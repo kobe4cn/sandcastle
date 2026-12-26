@@ -21,8 +21,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
+import type { InfraBackend } from "../src/console/infra-env.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
+import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
@@ -52,8 +54,8 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** 起一个随机端口的服务（todo / manage / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number }) => {
+/** 起一个随机端口的服务（todo / manage / maxParallel / infra 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel / infra all passed by hand — ui() stays out of it), registered for teardown. */
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number; infra?: { backend: InfraBackend; podman?: Podman } }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -230,6 +232,77 @@ describe("控制台场景走通 e2e（#1009）", () => {
     // (glm, until a minute out) hasn't expired: the empty-slot reason takes limit by priority, carrying an ISO
     // reset time.
     expect(snap.infra.reason).toEqual({ kind: "limit", until: expect.any(String) });
+  });
+
+  it("运行环境页沙箱与服务整个场景（#1114 验收标准 3，#1123）：Podman 下 /api/infra 回两组、对不上在跑交付的沙箱行标遗留、staleWorktrees 列出没在跑的 worktree，页面骨架带卡片与远端提示元素；ECS 下只回后端名与在跑个数、桩 podman 一次都不调", async () => {
+    // —— Podman 场景：临时 root 种一条在跑交付（#777）与一个没在跑的 worktree（#258），桩 podman 给两个沙箱
+    // （一个对得上在跑交付、一个对不上）与一个 postgres 服务。 / The Podman scenario: one running delivery
+    // (#777) and one idle worktree (#258) seeded on the temp root, a stub podman answering two sandboxes (one
+    // matching a running delivery, one not) and one postgres service.
+    const root = tempDir();
+    writeFreshLease(root);
+    saveDeliveryState(root, {
+      repo: root, issue: "777", delivery: "777-20261226000000", attempt: 1, attempts: 1,
+      phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+    });
+    mkdirSync(join(root, ".sandcastle/worktrees/sandcastle-issue-258"), { recursive: true });
+    const h = repoHash6(root);
+    const calls: string[][] = [];
+    const podman: Podman = async (args) => {
+      calls.push(args);
+      if (args[0] === "ps" && args.includes("name=^sandcastle-")) return "s1\ns2\n";
+      if (args[0] === "inspect") return [
+        `sandcastle-777-sbx|running|2026-12-26T01:00:00.000Z|${join(root, ".sandcastle/worktrees/sandcastle-issue-777")},${join(root, ".git")},`,
+        `sandcastle-258-sbx|running|2026-12-26T00:00:00.000Z|${join(root, ".sandcastle/worktrees/sandcastle-issue-258")},${join(root, ".git")},`,
+      ].join("\n");
+      if (args[0] === "ps") return JSON.stringify([{ Names: [`sandpipe-svc-${h}-postgres-1`], State: "running", Labels: { "sandpipe.repo": h, "sandpipe.service": "postgres" } }]);
+      throw new Error(`unexpected podman ${args.join(" ")}`);
+    };
+    const c = await started({ root, infra: { backend: "podman", podman } });
+    const cookie = await cookieFor(c);
+    const raw = await rawApi(c.port, "/api/infra", { cookie });
+    expect(raw.status).toBe(200);
+    const out = JSON.parse(raw.body) as { backend: string; running: number; sandboxes: { issue: number | null; name: string; status: string; startedAt: string | null; stale: boolean }[]; services: { name: string; stale: boolean }[]; staleWorktrees: number[] };
+    expect(out.backend).toBe("podman");
+    expect(out.running).toBe(1);
+    // 对得上的不标遗留、对不上在跑交付的标遗留；服务在租约有效下不标；遗留 worktree 只列 258。
+    // The matching one stays unmarked, the one without a running delivery marks leftover; the service stays
+    // unmarked under a valid lease; only 258 lists among the leftover worktrees.
+    expect(out.sandboxes).toEqual([
+      { issue: 777, name: "sandcastle-777-sbx", status: "running", startedAt: "2026-12-26T01:00:00.000Z", stale: false },
+      { issue: 258, name: "sandcastle-258-sbx", status: "running", startedAt: "2026-12-26T00:00:00.000Z", stale: true },
+    ]);
+    expect(out.services).toEqual([{ name: `sandpipe-svc-${h}-postgres-1`, status: "running", health: null, stale: false }]);
+    expect(out.staleWorktrees).toEqual([258]);
+    // 页面骨架：卡片、两张表的 id、远端提示元素都在。 / The page skeleton: the card, both tables' ids and the
+    // remote-note element all present.
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<section class="card" id="infra-env-card">');
+    expect(page.body).toContain('<div class="table-scroll"><table id="infra-sbx-table" hidden></table></div>');
+    expect(page.body).toContain('<div class="table-scroll"><table id="infra-svc-table" hidden></table></div>');
+    expect(page.body).toContain('<p class="lease card-empty" id="infra-env-remote" hidden></p>');
+    // —— ECS 场景：另起一个 console（10 秒缓存按实例算，不在同一个 console 里换后端），桩 podman 记下每次
+    // 调用。 / The ECS scenario: another console (the 10-second cache is per instance — never swap backends
+    // inside one), a stub podman recording every call.
+    const root2 = tempDir();
+    writeFreshLease(root2);
+    saveDeliveryState(root2, {
+      repo: root2, issue: "777", delivery: "777-20261226000000", attempt: 1, attempts: 1,
+      phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+    });
+    const ecsCalls: string[][] = [];
+    const ecsPodman: Podman = async (args) => {
+      ecsCalls.push(args);
+      return "";
+    };
+    const c2 = await started({ root: root2, infra: { backend: "ecs", podman: ecsPodman } });
+    const r2 = await rawApi(c2.port, "/api/infra", { cookie: await cookieFor(c2) });
+    expect(r2.status).toBe(200);
+    // 只有后端名与在跑个数，没有容器字段；远端 API 与 podman 都不碰。 / Only the backend name and the running
+    // count, no container fields; neither the remote API nor podman is touched.
+    expect(JSON.parse(r2.body)).toEqual({ backend: "ecs", running: 1 });
+    expect(ecsCalls).toEqual([]);
   });
 
   it("租约过期（验收标准 1）：首帧快照 controller 为 offline，页面仍带离线横幅元素（HTML 里始终 hidden，亮不亮由脚本按快照决定）", async () => {

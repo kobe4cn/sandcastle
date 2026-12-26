@@ -334,6 +334,27 @@ describe("startConsole", () => {
     setTermLanguage("zh", {});
   });
 
+  it("「沙箱与服务」远端后端提示（#1123）：骨架带 infra-env-remote、if-env-remote 中英文案齐、INFRA 带 envRemote；renderInfraEnv 非 Podman 分支填文案取消 hidden，未知块与 Podman 路径都把它藏回去", () => {
+    const page = consolePage();
+    // 提示行紧挨空状态（同一张卡片里，状态行之下）。 / The note line sits next to the empty state (same card, under the status line).
+    expect(page).toContain('<p class="lease card-empty" id="infra-env-none" hidden></p>\n<p class="lease card-empty" id="infra-env-remote" hidden></p>');
+    expect(page).toContain('<span id="if-env-remote" hidden>远端沙箱详情暂不显示</span>');
+    expect(page).toContain('envRemote: label("if-env-remote")');
+    const fn = page.slice(page.indexOf("function renderInfraEnv(data)"), page.indexOf("function show(snap)"));
+    // 非 Podman 分支：先填文案再取消 hidden。 / The non-Podman branch: fill the copy first, then unhide.
+    expect(fn).toContain("remoteEl.textContent = INFRA.envRemote;");
+    expect(fn.indexOf("remoteEl.textContent = INFRA.envRemote;")).toBeLessThan(fn.indexOf("remoteEl.hidden = false;"));
+    // 未知块与非 Podman 之外（Podman 继续）的两条路都藏回去（各一次）。 / Both the unknown block and the beyond-the-early-return (Podman continues) path hide it again (once each).
+    expect(fn.split("remoteEl.hidden = true;").length - 1).toBe(2);
+    expect(fn).not.toContain("innerHTML");
+    // 英文页面的同款文案。 / The en page's matching copy.
+    setTermLanguage("en", {});
+    const en = consolePage();
+    expect(en).toContain('<span id="if-env-remote" hidden>Remote sandbox details are not shown yet</span>');
+    expect(en).toContain('<p class="lease card-empty" id="infra-env-remote" hidden></p>');
+    setTermLanguage("zh", {});
+  });
+
   it("「沙箱与服务」两张表上方各有组标题（沙箱 / 共享服务），随表一起显隐；状态行上方不再多出外边距（#1121 验收版面观察）", () => {
     const page = consolePage();
     // 组标题紧跟在各自表格前面，初始和表一起藏着。 / Each group title sits right before its table, hidden with it at first.
