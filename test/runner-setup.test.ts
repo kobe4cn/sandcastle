@@ -16,7 +16,13 @@ import { setTermLanguage } from "../src/term.ts";
 const TOKEN = "glrt-faketoken0123456789abcdef";
 const PROJECT_JSON = JSON.stringify({ id: 42, path_with_namespace: "acme/app", web_url: "https://gitlab.com/acme/app" });
 const NO_RUNNERS = "[]";
-const ONLINE_RUNNER = JSON.stringify([{ id: 7, description: "sandpipe runner", status: "online", tag_list: ["sandpipe"] }]);
+// 真实形状（#1104 实测）：GitLab 的列表接口不返回 tag_list / tags，只有 status 等字段；带标签的要靠查询参数
+// tag_list=sandpipe 服务端过滤。
+// Real shape (measured, #1104): GitLab's list endpoint doesn't return tag_list / tags, only status and friends;
+// tag filtering happens server-side via the tag_list=sandpipe query parameter.
+const ONLINE_RUNNER = JSON.stringify([
+  { id: 7, description: "sandpipe runner", status: "online", runner_type: "project_type", online: true, paused: false },
+]);
 const LINUX_SOCKET = "/run/user/1000/podman/podman.sock";
 const MACHINE_RUNNING_ROOTLESS = JSON.stringify([{ Name: "podman-machine-default", State: "running", Rootful: false }]);
 const MACHINE_RUNNING_ROOTFUL = JSON.stringify([{ Name: "podman-machine-default", State: "running", Rootful: true }]);
@@ -148,7 +154,7 @@ describe("runner setup", () => {
     await setupRunner({ yes: false }, deps);
     expect(calls.map(joined)).toEqual([
       "glab api projects/:id",
-      "glab api projects/:id/runners?type=project_type",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
       "podman info",
       `podman ${INSPECT}`,
       expect.stringMatching(/^confirm /),
@@ -161,7 +167,7 @@ describe("runner setup", () => {
       "podman exec sandpipe-gitlab-runner chmod 600 /etc/gitlab-runner/config.toml",
       "podman exec sandpipe-gitlab-runner stat -c %a /etc/gitlab-runner/config.toml",
       "podman exec sandpipe-gitlab-runner gitlab-runner verify",
-      "glab api projects/:id/runners?type=project_type",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
     ]);
     // 确认前列出了将做的事：常驻容器、项目级 Runner、令牌落盘。
     expect(confirmMessages).toHaveLength(1);
@@ -195,7 +201,7 @@ describe("runner setup", () => {
     await setupRunner({ yes: false }, deps);
     expect(calls.map(joined)).toEqual([
       "glab api projects/:id",
-      "glab api projects/:id/runners?type=project_type",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
     ]);
     expect(logs.join("\n")).toContain("已在线");
     expect(logs.join("\n")).toContain("#7");
@@ -219,7 +225,7 @@ describe("runner setup", () => {
     const seq = calls.map(joined);
     expect(seq).toEqual([
       "glab api projects/:id",
-      "glab api projects/:id/runners?type=project_type",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
       "podman info",
       `podman ${INSPECT}`,
     ]);
@@ -310,7 +316,7 @@ describe("runner setup", () => {
     // 注册判断与 GitLab 侧有效性核实都是只读的、在确认之前；确认之后只 start、核对权限、verify、轮询。
     expect(seq.slice(0, 7)).toEqual([
       "glab api projects/:id",
-      "glab api projects/:id/runners?type=project_type",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
       "podman info",
       `podman ${INSPECT}`,
       expect.stringMatching(/^podman exec sandpipe-gitlab-runner sh -c /),
@@ -539,7 +545,7 @@ describe("runner setup", () => {
       { name: "列表不是数组", routes: happyRoutes().map((r) => (r.args.startsWith("api projects/:id/runners") ? { ...r, out: ["{}"] } : r)) },
       {
         name: "列表元素缺 status",
-        routes: happyRoutes().map((r) => (r.args.startsWith("api projects/:id/runners") ? { ...r, out: [JSON.stringify([{ id: 7, tag_list: ["sandpipe"] }])] } : r)),
+        routes: happyRoutes().map((r) => (r.args.startsWith("api projects/:id/runners") ? { ...r, out: [JSON.stringify([{ id: 7 }])] } : r)),
       },
     ];
     for (const c of cases) {
@@ -686,10 +692,16 @@ describe("runner setup", () => {
     expect(calls.filter((c) => c.cmd === "glab" && c.args.join(" ").startsWith("api projects/:id/runners"))).toHaveLength(1);
   });
 
-  it("注册成功但 Runner 一直不在线：轮询若干次后超时报错（fail-closed，不当作成功）", async () => {
-    const { deps, calls } = baseDeps(happyRoutes([NO_RUNNERS]));
-    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow();
+  it("注册成功但 Runner 一直不在线：轮询约 90 秒后超时报错（fail-closed，不当作成功，sleep 注入不真等）", async () => {
+    let slept = 0;
+    const { deps, calls } = baseDeps(happyRoutes([NO_RUNNERS]), { sleep: async (ms) => { slept += ms; } });
+    const err = await setupRunner({ yes: true }, deps).then(() => undefined, (e: unknown) => e as Error);
+    // 总时长与超时文案里的秒数一致（约 90 秒）。
+    expect(err?.message).toContain("90 秒");
+    expect(slept).toBeGreaterThanOrEqual(85000);
+    expect(slept).toBeLessThanOrEqual(95000);
     expect(calls.filter((c) => c.cmd === "glab" && c.args.join(" ").startsWith("api projects/:id/runners")).length).toBeGreaterThan(2);
+    expect(calls.filter((c) => c.cmd === "glab" && c.args.join(" ").includes("tag_list=sandpipe")).length).toBeGreaterThan(2);
   });
 
   it("runner 入口：不认识的参数报用法并置退出码 1；setup 的报错经入口置退出码 1", async () => {
@@ -747,6 +759,11 @@ describe("runner setup", () => {
     const online = baseDeps(happyRoutes([ONLINE_RUNNER]));
     await setupRunner({ yes: false }, online.deps);
     expect(online.logs.join("\n")).toContain("already online");
+
+    // 轮询超时的英文文案：秒数与常量一致（约 90 秒）。
+    const timeout = baseDeps(happyRoutes([NO_RUNNERS]));
+    const timeoutErr = await setupRunner({ yes: true }, timeout.deps).then(() => undefined, (e: unknown) => e as Error);
+    expect(timeoutErr?.message).toContain("90s");
 
     // 注册记录失效的英文文案：指路 --reregister。
     const stale = baseDeps(staleRoutes(STALE_REMOVED));
