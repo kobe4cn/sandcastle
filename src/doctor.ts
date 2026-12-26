@@ -22,6 +22,7 @@ import { daySpend } from "./budget.ts";
 import { claimDecision, claimTtlMs, claimant } from "./claim.ts";
 import { detectProject } from "./detect.ts";
 import type { Forge, IssueState } from "./forge.ts";
+import { parseRunners } from "./gitlab-runners.ts";
 import { blockersOf } from "./guide.ts";
 import { messages } from "./i18n.ts";
 import { buildImageArgs, containerfileHash, findContainerfile, imageLabel } from "./lifecycle.ts";
@@ -124,24 +125,24 @@ export function gateRunsE2e(script: string, e2e?: string): boolean {
  * GitLab Runner 检查（#1099，#1102 放宽）：项目有 .gitlab-ci.yml、合并又等检查（checks 不是 "none"）时，没有项目
  * 可用的在线 Runner 会让 CI 一直排队到超时——warn 并指路 sandpipe runner setup 或 mergeRequires.checks: "none"。
  * glab 查 projects/:id/runners（不带 type）：GitLab 返回项目能用的全部 Runner，含项目级、继承自祖先群组的和开了
- * 共享的。判可用 = status 是 "online" 且没被暂停：paused === true 或 active === false 算暂停（老版本 GitLab 只有
- * active），字段缺失按没暂停；paused / active 存在但不是布尔值按形状不对 warn。查询失败或返回解析不了（不是
- * JSON、不是数组、元素不是对象、缺字符串 status、paused / active 非布尔）也 warn、不报 ok（fail-closed，#1098
- * 同一写法）；forge 不是 gitlab、没有 .gitlab-ci.yml 或 checks 是 "none" 时返回 undefined（不出这一项）。判在线
- * 不过滤 sandpipe 标签（#1099 的 sandcastle:decided 评论）：用户自己注册的 Runner 同样能跑 CI。gitlab.com 有共享
- * Runner，所以只警告、不判失败。
+ * 共享的；返回的解析和「每台可不可用」的判定在 src/gitlab-runners.ts 的 parseRunners（#1124 抽出，控制台的
+ * 「运行环境」页共用同一口径），这里只做 forge / checks 模式 / .gitlab-ci.yml 的前置判断和 glab 调用，再把解析
+ * 失败按 kind 映射回原来的三条 warn 文案，ok = 有一台 available。查询失败或返回解析不了也 warn、不报 ok
+ * （fail-closed，#1098 同一写法）；forge 不是 gitlab、没有 .gitlab-ci.yml 或 checks 是 "none" 时返回 undefined
+ * （不出这一项）。判在线不过滤 sandpipe 标签（#1099 的 sandcastle:decided 评论）：用户自己注册的 Runner 同样能
+ * 跑 CI。gitlab.com 有共享 Runner，所以只警告、不判失败。
  * The GitLab runner check (#1099, widened by #1102): with a .gitlab-ci.yml present and merging waiting for checks
  * (checks not "none"), no online runner available to the project leaves CI queued until the timeout — warn and point
  * at sandpipe runner setup or mergeRequires.checks: "none". glab queries projects/:id/runners (without a type
  * filter): GitLab returns every runner the project can use — the project's own, ones inherited from ancestor groups,
- * and shared runners it has enabled. "Available" means status is "online" and the runner isn't paused: paused ===
- * true or active === false counts as paused (older GitLab only has active); a missing field counts as unpaused, and
- * a present but non-boolean paused / active is treated as a bad shape and warns. A failing glab query or an
- * unrecognizable return (not JSON, not an array, a non-object element, one lacking a string status, or a non-boolean
- * paused / active) also warns instead of ok (fail-closed, same shape as #1098); returns undefined (no such row) when
- * the forge isn't gitlab, there's no .gitlab-ci.yml, or checks is "none". Online is judged without filtering by the
- * sandpipe tag (the sandcastle:decided comment on #1099): a user-registered runner also runs CI. gitlab.com has
- * shared runners, so this only warns and never fails.
+ * and shared runners it has enabled; parsing that answer and judging each runner's availability lives in
+ * src/gitlab-runners.ts's parseRunners (extracted in #1124, shared with the console's infra page so both use the
+ * same rules), and this function only handles the forge / checks-mode / .gitlab-ci.yml preconditions and the glab
+ * call, then maps a parse failure back to the original three warn texts by kind, with ok meaning at least one
+ * available runner. A failing glab query or an unrecognizable return also warns instead of ok (fail-closed, same
+ * shape as #1098); returns undefined (no such row) when the forge isn't gitlab, there's no .gitlab-ci.yml, or
+ * checks is "none". Online is judged without filtering by the sandpipe tag (the sandcastle:decided comment on
+ * #1099): a user-registered runner also runs CI. gitlab.com has shared runners, so this only warns and never fails.
  */
 export function gitlabRunnerCheck(run: Runner, cwd: string, checksMode: string | undefined, forgeName: string | undefined): Check | undefined {
   if (forgeName !== "gitlab" || checksMode === "none" || !existsSync(join(cwd, ".gitlab-ci.yml"))) return undefined;
@@ -149,38 +150,25 @@ export function gitlabRunnerCheck(run: Runner, cwd: string, checksMode: string |
   const res = run("glab", ["api", "projects/:id/runners"]);
   if (!res.ok)
     return { name, level: "warn", detail: t(`查项目可用的 Runner 失败：${firstLine(res.out)}`, `Listing the runners available to the project failed: ${firstLine(res.out)}`) };
-  let raw: unknown;
-  try {
-    raw = JSON.parse(res.out);
-  } catch {
-    return { name, level: "warn", detail: t("查项目可用的 Runner 失败：glab 的返回不是 JSON。", "Listing the runners available to the project failed: glab's output isn't JSON.") };
+  // 解析与判可用在 parseRunners（src/gitlab-runners.ts，#1124）：失败按 kind 映射回原来的三条 warn 文案
+  // Parsing and availability live in parseRunners (src/gitlab-runners.ts, #1124): a failure maps back to the
+  // original three warn texts by kind
+  const parsed = parseRunners(res.out);
+  if (!parsed.ok) {
+    if (parsed.kind === "json")
+      return { name, level: "warn", detail: t("查项目可用的 Runner 失败：glab 的返回不是 JSON。", "Listing the runners available to the project failed: glab's output isn't JSON.") };
+    if (parsed.kind === "array")
+      return { name, level: "warn", detail: t("项目可用的 Runner 列表的形状不对（不是数组）。", "The list of runners available to the project has an unexpected shape (not an array).") };
+    return {
+      name,
+      level: "warn",
+      detail: t(
+        "项目可用的 Runner 列表里有元素不是对象、缺字符串 status，或 paused / active 不是布尔值。",
+        "An element of the runners list isn't an object, lacks a string status, or has a non-boolean paused / active.",
+      ),
+    };
   }
-  if (!Array.isArray(raw))
-    return { name, level: "warn", detail: t("项目可用的 Runner 列表的形状不对（不是数组）。", "The list of runners available to the project has an unexpected shape (not an array).") };
-  let online = false;
-  // 元素不是对象、缺字符串 status，或 paused / active 存在却不是布尔值：返回形状不认识，warn（不报 ok）
-  // An element that isn't an object, lacks a string status, or carries a present but non-boolean paused / active:
-  // unrecognized shape, warn (never ok)
-  const badShape: Check = {
-    name,
-    level: "warn",
-    detail: t(
-      "项目可用的 Runner 列表里有元素不是对象、缺字符串 status，或 paused / active 不是布尔值。",
-      "An element of the runners list isn't an object, lacks a string status, or has a non-boolean paused / active.",
-    ),
-  };
-  for (const item of raw) {
-    if (typeof item !== "object" || item === null) return badShape;
-    const r = item as Record<string, unknown>;
-    if (typeof r.status !== "string") return badShape;
-    // 老版本 GitLab 只有 active：两个暂停字段缺一个就按没暂停处理，存在但不是布尔值算形状不对
-    // Older GitLab only has active: a missing paused / active counts as unpaused, while a present non-boolean
-    // value is a bad shape
-    if (r.paused !== undefined && typeof r.paused !== "boolean") return badShape;
-    if (r.active !== undefined && typeof r.active !== "boolean") return badShape;
-    if (r.status === "online" && r.paused !== true && r.active !== false) online = true;
-  }
-  if (online) return { name, level: "ok", detail: t("有可用的在线 Runner", "An available runner is online") };
+  if (parsed.runners.some((r) => r.available)) return { name, level: "ok", detail: t("有可用的在线 Runner", "An available runner is online") };
   return {
     name,
     level: "warn",
