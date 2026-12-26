@@ -198,12 +198,16 @@ export const writeScenarioFiles = (root: string): void => {
     repo: root, issue: "258", delivery: "258-20261129040735", attempt: 2, attempts: 2,
     phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
   });
+  // 已调度 1120 带一条脏标题（#1111 浏览器验收）：议题页应显示剥净、遮掉、截到 200 码点后的样子；1009 不带标题，议题页仍显示「—」。
+  // / Scheduled 1120 carries a dirty title (browser check on #1111): the issues page should show it stripped, masked
+  // and clipped to 200 code points; 1009 carries none and still shows "—".
   // 在跑 258 和上面的在跑交付同号（议题页的标题回退落到同一行）；跳过 1101 等的是 #1100——议题页跳过行在位置后显示「在等 #1100 关闭」，与总览队列面板同一行同一份文案。 / Running 258 shares the number with the running delivery above (the issues page's title fallback lands on the same row); skipped 1101 waits on #1100 — the issues page shows "waiting on #1100 to close" after the location, the same copy as the overview queue panel's row.
   writeQueueSnapshot(root, {
     at: new Date().toISOString(),
     tickets: [
       { issue: ISSUE, state: "scheduled" },
       { issue: "1009", state: "scheduled" },
+      { issue: "1120", state: "scheduled", title: DIRTY_QUEUE_TITLE },
       { issue: "258", state: "running", title: "队列快照的标题贯通到议题页" },
       { issue: "1101", state: "skipped", reason: { kind: "blockers", issues: ["#1100"] } },
     ],
@@ -401,6 +405,15 @@ export const DEMO_NOTIFY: ResolvedNotifyTarget[] = [
 ];
 /** 演示用的假 webhook URL（只写 generic 那行；example.invalid 不会真发）。 / The demo's fake webhook URL (only the generic row is written; example.invalid never sends). */
 export const DEMO_WEBHOOK_URL = "https://hooks.example.invalid/demo-webhook";
+
+/**
+ * 已调度 1120 的快照标题（#1111 浏览器验收）：中间夹 U+202E 和 BEL、带假密钥 DEMO_WEBHOOK_URL（演示经 .env 认得）、
+ * 总长超过 200 个码点。服务端净化后读作「快照标题净化演示：接入方式 *** 长长…」，正好 200 个码点。
+ * / Scheduled 1120's snapshot title (browser check on #1111): U+202E and BEL in the middle, the fake secret
+ * DEMO_WEBHOOK_URL (known to the demo through the .env), over 200 code points long. After server-side cleaning it
+ * reads "快照标题净化演示：接入方式 *** 长长…", exactly 200 code points.
+ */
+export const DIRTY_QUEUE_TITLE = `快照标题净化演示：接入\u202e方式\u0007 ${DEMO_WEBHOOK_URL} ${"长".repeat(240)}`;
 
 /** 把演示的 .env 写进临时 root（只写有值的那一行）。 / Writes the demo's .env into the temp root (only the row carrying a value). */
 export const writeDemoEnv = (root: string): void => {

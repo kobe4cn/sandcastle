@@ -28,11 +28,11 @@ import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { buildTodo } from "../src/todo.ts";
-import { resetSecretsForTest } from "../src/redact.ts";
+import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 // 场景夹具与假 forge 挪进了 test/console-demo.ts（#1062：演示器与 e2e 共用这一份）。 / The scenario fixtures and
 // the fake forge moved into test/console-demo.ts (#1062: the demo and the e2e share this one copy).
-import { AGENT_LOGIN, commentsFor, gatherFor, HOST_LOGIN, ISSUE, makeForge, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
+import { AGENT_LOGIN, commentsFor, DEMO_WEBHOOK_URL, gatherFor, HOST_LOGIN, ISSUE, makeForge, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -144,6 +144,10 @@ describe("控制台场景走通 e2e（#1009）", () => {
     const root = tempDir();
     writeFreshLease(root);
     writeScenarioFiles(root);
+    // 1120 的快照标题夹着假密钥 DEMO_WEBHOOK_URL：演示进程经 .env 认得它，这里照 #1035 的做法用 registerSecret 登记同一值。
+    // / 1120's snapshot title carries the fake secret DEMO_WEBHOOK_URL: the demo knows it through the .env; here the
+    // same value is registered via registerSecret, as #1035 does.
+    registerSecret(DEMO_WEBHOOK_URL);
     const { forge } = makeForge({ comments: commentsFor() });
     const panel = todoPanel({ gather: gatherFor(forge), redact: consoleRedactor(root) });
     panel.refresh();
@@ -187,9 +191,10 @@ describe("控制台场景走通 e2e（#1009）", () => {
       ["258", "running", "队列快照的标题贯通到议题页"],
       [ISSUE, "scheduled", null],
       ["1009", "scheduled", null],
+      ["1120", "scheduled", `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`],
       ["1101", "skipped", null],
     ]);
-    expect(snap.queue.rows[3]?.reason).toBe("在等 #1100 关闭");
+    expect(snap.queue.rows[4]?.reason).toBe("在等 #1100 关闭");
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
     panel.close();
