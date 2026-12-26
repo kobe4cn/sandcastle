@@ -1113,17 +1113,14 @@ function label(id) { return document.getElementById(id).textContent; }
 function pad2(n) {
   return (n < 10 ? "0" : "") + n;
 }
-// 已用时长在前端按快照时间算；startedAt 缺（老格式交付 ID）或晚于快照时显示 —。 / Elapsed is computed here from the snapshot time; — shows when startedAt is missing (an old delivery id) or later than the snapshot.
+// 已用时长在前端按快照时间算（写法统一走 dur，#1145）；startedAt 缺（老格式交付 ID）或晚于快照时显示 —。
+// / Elapsed is computed here from the snapshot time (the wording rides the shared dur, #1145); — shows when
+// startedAt is missing (an old delivery id) or later than the snapshot.
 function elapsed(startedAt, at) {
   if (!startedAt) return "—";
   var ms = Date.parse(at) - Date.parse(startedAt);
   if (!(ms >= 0)) return "—";
-  var s = Math.floor(ms / 1000);
-  var h = Math.floor(s / 3600);
-  var m = Math.floor((s % 3600) / 60);
-  if (h > 0) return h + "h" + pad2(m) + "m";
-  if (m > 0) return m + "m" + pad2(s % 60) + "s";
-  return s + "s";
+  return dur(ms);
 }
 // token 数的紧凑写法（#1116）：中文用 万 / 亿、英文用 K / M / B，保留 1 位小数、去掉末尾的 .0；不足一万
 //（英文不足一千）照写原数，0 与取不到照写 0。先按 1 位小数四舍五入、整数部分越过本级上限（中文 1 万、英文
@@ -1323,9 +1320,21 @@ function renderTodo(snap) {
   var todo = snap.todo;
   var items = (todo && todo.items) || [];
   var meta = document.getElementById("todo-meta");
-  if (todo && todo.error) meta.textContent = TODO_META.failed + " " + (todo.fetchedAt || "—") + " " + todo.error;
-  else if (todo && todo.fetchedAt) meta.textContent = TODO_META.fetched + " " + todo.fetchedAt;
-  else meta.textContent = TODO_META.pending;
+  // 拉取时刻走 fmtShort 短格式（#1145：当天 HH:MM、跨天 MM/DD HH:MM，不露 ISO 原文），完整 ISO 放 title
+  // 悬停可见、没拉过清掉 title（照 renderStrip 的写法）。 / The fetch moment rides fmtShort's short format
+  // (#1145: HH:MM the same day, MM/DD HH:MM across days, the raw ISO never shows) with the full ISO on the
+  // hover title, cleared when never fetched (renderStrip's pattern).
+  if (todo && todo.error) {
+    meta.textContent = TODO_META.failed + " " + (todo.fetchedAt ? fmtShort(todo.fetchedAt, Date.now()) : "—") + " " + todo.error;
+    if (todo.fetchedAt) meta.setAttribute("title", todo.fetchedAt);
+    else meta.removeAttribute("title");
+  } else if (todo && todo.fetchedAt) {
+    meta.textContent = TODO_META.fetched + " " + fmtShort(todo.fetchedAt, Date.now());
+    meta.setAttribute("title", todo.fetchedAt);
+  } else {
+    meta.textContent = TODO_META.pending;
+    meta.removeAttribute("title");
+  }
   var list = document.getElementById("todo-list");
   list.textContent = "";
   items.forEach(function (it) {
@@ -1846,7 +1855,12 @@ function renderInbox(snap) {
   } else empty.hidden = true;
   var err = document.getElementById("inbox-error");
   if (failed) {
-    err.textContent = TODO_META.failed + " " + (todo.fetchedAt || "—") + " " + todo.error;
+    // 错误行的拉取时刻与待办面板同格式（#1145）：fmtShort 短格式，完整 ISO 放 title。 / The failure line's
+    // fetch moment reads the to-do panel's format (#1145): fmtShort's short format with the full ISO on the
+    // title.
+    err.textContent = TODO_META.failed + " " + (todo.fetchedAt ? fmtShort(todo.fetchedAt, Date.now()) : "—") + " " + todo.error;
+    if (todo.fetchedAt) err.setAttribute("title", todo.fetchedAt);
+    else err.removeAttribute("title");
     err.hidden = false;
   } else err.hidden = true;
 }
@@ -3305,14 +3319,27 @@ function renderIssue(num) {
   });
   document.getElementById("issue-run-none").hidden = runs.length !== 0;
 }
-// 时长写人话（§7）：「5 小时 12 分」/「5h 12m」。 / Durations read like words (§7): 5h 12m in either language.
+// 时长写人话（§7），全控制台唯一的时长格式化函数（#1145，elapsed / ciWait / 时间线 / 横幅都走它）：不足
+// 1 分钟只写秒，不足 1 小时写「分 秒」，1 小时以上写「小时 分」（不写秒、不进位到天，跨天照写
+// 「25 小时 1 分」）；中文数字与单位之间空一格，英文紧挨（47m50s）。负数、NaN、无穷一律当 0。
+// / Durations read like words (§7), the console's single duration formatter (#1145 — elapsed, ciWait, the
+// timeline and the banners all go through it): under a minute seconds only, under an hour "min sec", from an
+// hour "hours min" (no seconds, never promoted to days — across days it still reads 25h 1m). Chinese puts a
+// space between the number and the unit, English runs them together (47m50s). Negative, NaN and Infinity all
+// count as 0.
 function dur(ms) {
-  var s = Math.max(0, Math.floor(ms / 1000));
+  var s = isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
   var h = Math.floor(s / 3600);
   var m = Math.floor((s % 3600) / 60);
+  var sec = s % 60;
+  if (LANG === "en") {
+    if (h > 0) return h + UNITS.h + " " + m + UNITS.m;
+    if (m > 0) return m + UNITS.m + " " + sec + UNITS.s;
+    return sec + UNITS.s;
+  }
   if (h > 0) return h + " " + UNITS.h + " " + m + " " + UNITS.m;
-  if (m > 0) return m + " " + UNITS.m;
-  return s + " " + UNITS.s;
+  if (m > 0) return m + " " + UNITS.m + " " + sec + " " + UNITS.s;
+  return sec + " " + UNITS.s;
 }
 // 议题时间线（#1030）：进 #/issue/<n> 时向 /api/timeline/<n> 取一次（服务端请求时现算、整串脱敏），按议题号
 // 缓存；取回后重放 renderIssue（快照里没这个议题也显示卡片）再画 SVG。取不到（接口失败）不动卡片。SVG 全程
@@ -4023,8 +4050,13 @@ function showTables(snap) {
   else limits.forEach(function (r) {
     row(lt, [
       { text: r.profile },
-      { text: r.until },
-      { text: r.at || "-" },
+      // 恢复 / 记录时刻走 fmtShort 短格式（#1145，#1130 同款：当天 HH:MM、跨天 MM/DD HH:MM，不露 ISO 原文），
+      // 完整 ISO 放 title 悬停可见（§7：精确信息放 title）；记录时刻缺时照旧写 -。 / The reset / recorded
+      // moments ride fmtShort's short format (#1145, the #1130 style: HH:MM the same day, MM/DD HH:MM across
+      // days, the raw ISO never shows) with the full ISO on the hover title (§7: precise details in the
+      // title); a missing recorded time still reads -.
+      { text: fmtShort(r.until, Date.now()), title: r.until },
+      { text: r.at ? fmtShort(r.at, Date.now()) : "-", title: r.at || "" },
       { text: r.expired ? label("l-expired") : label("l-waiting"), cls: r.expired ? "expired" : "" },
       // 每行一个清除按钮（弹窗确认，#685）。 / One clear button per row (with a confirm dialog, #685).
       { text: "", btn: { text: ACT.clear, fn: function () { action("/api/limits/clear/" + encodeURIComponent(r.profile), ACT.confirmClear); } } }
@@ -5773,17 +5805,13 @@ function loadInfraCi(refresh) {
 // / The "refresh" button: one click re-pulls with ?refresh=1 (skipping the server's 60-second cache);
 // the loader above owns disabling / re-enabling the button.
 document.getElementById("infra-ci-refresh").addEventListener("click", function () { loadInfraCi(true); });
-// 排队等待的秒数照 §7 写成人话：「11 分 0 秒」/「11m 0s」；取不到（服务端给 null）写「等待时长未知」。不走
-// elapsed（它吃 ISO 串），也不照抄 dur（分钟以上丢秒——这里秒数正是重点）。 / The queue wait's seconds read
-// like words per §7: "11 分 0 秒" / "11m 0s"; unreadable (the server answered null) reads "wait unknown". Not
-// elapsed (it eats ISO strings), and not dur verbatim either (it drops the seconds past a minute — the seconds
-// are exactly the point here).
+// 排队等待的秒数照 §7 写成人话，统一走 dur（#1145）：「11 分 0 秒」/「11m 0s」（1 小时以上 dur 会丢秒）；
+// 取不到（服务端给 null）写「等待时长未知」。不走 elapsed（它吃 ISO 串）。 / The queue wait's seconds read
+// like words per §7 through the shared dur (#1145): "11 分 0 秒" / "11m 0s" (dur drops the seconds past an
+// hour); unreadable (the server answered null) reads "wait unknown". Not elapsed (it eats ISO strings).
 function ciWait(sec) {
   if (typeof sec !== "number" || !(sec >= 0)) return INFRA.ciWaitUnknown;
-  var m = Math.floor(sec / 60);
-  var s = Math.floor(sec % 60);
-  if (m > 0) return m + " " + UNITS.m + " " + s + " " + UNITS.s;
-  return s + " " + UNITS.s;
+  return dur(sec * 1000);
 }
 // 计数格：数字照写，取不到写 —（fail-visible，不装成 0）。 / A count cell: numbers print as-is, unreadable
 // reads — (fail-visible, never dressed up as 0).
