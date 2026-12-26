@@ -511,6 +511,15 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    tail lives on the issue page. */
 .slot-tail { margin:0; color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
+/* ---------- 运行环境页 CI 卡片（#1126）：刷新按钮推到卡头右侧（卡头是 flex，seg-ctl 同款做法）；排队超
+   10 分钟的 PR 行整行标黄。 / The infra page's CI card (#1126): the refresh button pushes to the card head's
+   right (the head is flex, the seg-ctl's own trick); a PR row queued past 10 minutes flags amber whole. ---------- */
+/* 排队超 10 分钟的行（服务端 warn 给的，ADR 0018）：--warn 的淡底整行标黄，行内等待格的「⚠」小标沿用
+   .stale-tag 的警告色——文字不只靠颜色。 / A row queued past 10 minutes (warned by the server, ADR 0018): a
+   pale --warn fill flags the whole row, the wait cell's ⚠ mark rides .stale-tag's warning color — text, never
+   color alone. */
+.ci-warn { background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
+
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */
 .pulse { animation:pulse 2s infinite; }

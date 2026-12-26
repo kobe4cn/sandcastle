@@ -405,6 +405,27 @@ non-Podman backend shows only the status line plus the "remote sandbox details a
 <ul class="infra-wt" id="infra-stale-wt" hidden></ul>
 </div>
 </section>
+<!-- CI 卡片（#1126，#1115 第三片）的骨架：卡头是标题与「刷新」按钮（点一下带 ?refresh=1 重拉、拉取期间禁用），
+卡体是 off 结论行、状态行（未知 / 空 PR 列表）、PR 表或 Runner 表（行体由 renderInfraCi 用 DOM 画，warn 行整行
+标黄）、排队 job 行（GitLab）与提示行（列表可能不完整）。数据进路由才按需拉 /api/infra/ci——不进 2 秒 SSE、
+服务端缓存 60 秒；warn 阈值、Runner 类型与「至少 N」都由服务端算好（ADR 0018：页面不放判断逻辑），文案全在
+隐藏 span。 / The CI card's (#1126, #1115's third slice) skeleton: the card head carries the title and the
+"refresh" button (one click re-pulls with ?refresh=1 and is disabled while fetching), the body an off verdict
+line, a status line (unknown / an empty PR list), the PR or runner table (rows drawn as DOM by renderInfraCi,
+warn rows flagged whole), the pending-jobs line (GitLab) and the note line (the list may be incomplete). Data is
+fetched on demand only when entering the route via /api/infra/ci — never the 2-second SSE, the server caches it
+for 60 seconds; the warn threshold, runner types and "at least N" are all computed server-side (ADR 0018: the
+page holds no judgment logic), with all copy in hidden spans. -->
+<section class="card" id="infra-ci-card">
+<div class="card-head"><h2>${label("CI", "CI")}</h2><button type="button" class="btn-ghost" id="infra-ci-refresh">${label("刷新", "Refresh")}</button></div>
+<div class="card-body">
+<p class="lease card-empty" id="infra-ci-off" hidden></p>
+<p class="lease" id="infra-ci-status" hidden></p>
+<div class="table-scroll"><table id="infra-ci-table" hidden></table></div>
+<p class="lease" id="infra-ci-pending" hidden></p>
+<p class="lease" id="infra-ci-note" hidden></p>
+</div>
+</section>
 </section>
 <section data-route="settings" id="route-settings" hidden>
 <h1>${label("设置", "Settings")}</h1>
@@ -728,6 +749,38 @@ remote note (#1123), the backend names, and both tables' headers. -->
 <span id="h-ie-dur" hidden>${label("运行时长", "Runtime")}</span>
 <span id="h-ie-name" hidden>${label("名称", "Name")}</span>
 <span id="h-ie-health" hidden>${label("健康", "Health")}</span>
+<!-- CI 卡片（#1126）的文案：未知、等待时长未知、warn 提示、off 结论、排队 job 行与「至少」、空列表、Runner 的
+类型 / 状态 / sandpipe 标签、列表可能不完整，加 GitHub 与 GitLab 两张表的表头。 / The CI card's (#1126) copy:
+unknown, wait unknown, the warn note, the off verdict, the pending-jobs line and "at least", the empty lists, the
+runner's type / state / sandpipe tag, the possibly-incomplete list, plus both tables' headers. -->
+<span id="if-ci-unknown" hidden>${label("未知：{r}", "Unknown: {r}")}</span>
+<span id="if-ci-wait-unknown" hidden>${label("等待时长未知", "Wait unknown")}</span>
+<span id="if-ci-warn" hidden>${label("可能是 Actions 并发或额度满了", "Possibly Actions concurrency or a full quota")}</span>
+<span id="if-ci-off" hidden>${label("本项目合并不等 CI", "CI is not a merge gate in this project")}</span>
+<span id="if-ci-pending" hidden>${label("排队中 job：{n}", "Pending jobs: {n}")}</span>
+<span id="if-ci-atleast" hidden>${label("至少 {n}", "at least {n}")}</span>
+<span id="if-ci-truncated" hidden>${label("PR 列表可能不完整", "The PR list may be incomplete")}</span>
+<span id="if-ci-nopr" hidden>${label("没有开着的 sandcastle/ PR", "No open sandcastle/ PRs")}</span>
+<span id="if-ci-norunner" hidden>${label("没有 Runner", "No runners")}</span>
+<span id="if-ci-t-project" hidden>${label("项目", "Project")}</span>
+<span id="if-ci-t-group" hidden>${label("群组", "Group")}</span>
+<span id="if-ci-t-instance" hidden>${label("共享", "Shared")}</span>
+<span id="if-ci-online" hidden>${label("在线", "Online")}</span>
+<span id="if-ci-paused" hidden>${label("已暂停", "Paused")}</span>
+<span id="if-ci-offline" hidden>${label("离线", "Offline")}</span>
+<span id="if-ci-tag-yes" hidden>${label("带 sandpipe 标签", "tagged sandpipe")}</span>
+<span id="if-ci-tag-no" hidden>${label("不带", "untagged")}</span>
+<span id="h-ic-pr" hidden>${label("PR", "PR")}</span>
+<span id="h-ic-branch" hidden>${label("分支", "Branch")}</span>
+<span id="h-ic-queued" hidden>${label("排队", "Queued")}</span>
+<span id="h-ic-running" hidden>${label("运行中", "Running")}</span>
+<span id="h-ic-failed" hidden>${label("失败", "Failed")}</span>
+<span id="h-ic-passed" hidden>${label("通过", "Passed")}</span>
+<span id="h-ic-wait" hidden>${label("已等", "Waited")}</span>
+<span id="h-ic-runner" hidden>${label("Runner", "Runner")}</span>
+<span id="h-ic-type" hidden>${label("类型", "Type")}</span>
+<span id="h-ic-state" hidden>${label("状态", "State")}</span>
+<span id="h-ic-tag" hidden>${label("sandpipe 标签", "sandpipe tag")}</span>
 <dialog id="cmdk" class="dlg">
 <input id="cmdk-input" type="text" autocomplete="off" placeholder="${label("跳到页面或议题…", "Jump to a page or issue…")}" aria-label="${label("搜索页面或议题", "Search pages and issues")}">
 <ul id="cmdk-list"></ul>
@@ -958,7 +1011,25 @@ var INFRA = {
   // 遗留标记与遗留 worktree 组（#1122）的文案键。 / The copy keys for the leftover mark and the leftover-worktree group (#1122).
   envStale: label("if-env-stale"),
   envStaleWt: label("if-env-stalewt"),
-  envWtUnknown: label("if-env-wtunknown")
+  envWtUnknown: label("if-env-wtunknown"),
+  // CI 卡片（#1126）的文案键。 / The copy keys for the CI card (#1126).
+  ciUnknown: label("if-ci-unknown"),
+  ciWaitUnknown: label("if-ci-wait-unknown"),
+  ciWarn: label("if-ci-warn"),
+  ciOff: label("if-ci-off"),
+  ciPending: label("if-ci-pending"),
+  ciAtLeast: label("if-ci-atleast"),
+  ciTruncated: label("if-ci-truncated"),
+  ciNoPr: label("if-ci-nopr"),
+  ciNoRunner: label("if-ci-norunner"),
+  ciTProject: label("if-ci-t-project"),
+  ciTGroup: label("if-ci-t-group"),
+  ciTInstance: label("if-ci-t-instance"),
+  ciOnline: label("if-ci-online"),
+  ciPaused: label("if-ci-paused"),
+  ciOffline: label("if-ci-offline"),
+  ciTagYes: label("if-ci-tag-yes"),
+  ciTagNo: label("if-ci-tag-no")
 };
 // 议题页队列卡片的空状态（§6 三件事：现状、为什么、可以做什么）。 / The issue page's queue-card empty state
 // (the three §6 things: the state now, why, and what to do).
@@ -5281,6 +5352,11 @@ function route() {
   // Entering the infra route fetches the sandbox / service container list once on demand (#1121): it never rides
   // the 2-second SSE, the server caches it for 10 seconds, and leaving and returning refetches.
   if (key === "infra") loadInfra();
+  // 进运行环境页也拉一次 CI 卡（#1126）：同样按需、不进 2 秒 SSE（服务端缓存 60 秒），离开再进重拉；刷新按钮
+  // 自己带 ?refresh=1。 / The infra route also fetches the CI card once (#1126): likewise on demand and never in
+  // the 2-second SSE (the server caches 60 seconds), refetching on leave-and-return; the refresh button carries
+  // its own ?refresh=1.
+  if (key === "infra") loadInfraCi(false);
   document.getElementById("route-issue").hidden = seg === null;
   if (seg !== null) {
     renderIssue(num);
@@ -5605,6 +5681,183 @@ function renderInfraEnv(data) {
       ]);
     });
   }
+}
+// CI 卡片（#1126）的数据：进路由才按需拉 /api/infra/ci——不进 2 秒 SSE、服务端缓存 60 秒；序号 + 可见路由双
+// 守卫照 loadTrends：离开页面后到的响应、点刷新后被顶掉的响应都不画，也都不恢复按钮。「刷新」带 ?refresh=1
+// 重拉、点击即禁用，只有仍持有序号的那个请求回来才恢复可点。拉不到（非 200 / 断连）画「未知：加载失败」，
+// 不静默留白。 / The CI card's (#1126) data: fetched on demand only when entering the route via /api/infra/ci —
+// never the 2-second SSE, the server caches it for 60 seconds; the sequence plus the visible-route guard follow
+// loadTrends: a response arriving after leaving the page, or one displaced by a refresh, neither draws nor
+// re-enables the button. "Refresh" re-pulls with ?refresh=1 and is disabled on click; only the response still
+// owning the sequence re-enables it. An unreachable fetch (non-200 / dropped connection) draws "unknown: failed
+// to load", never a silent blank.
+var infraCiSeq = 0;
+function loadInfraCi(refresh) {
+  var seq = ++infraCiSeq;
+  var btn = document.getElementById("infra-ci-refresh");
+  btn.disabled = true;
+  fetch("/api/infra/ci" + (refresh === true ? "?refresh=1" : "")).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (data) {
+    if (seq !== infraCiSeq || visibleRoute !== "route-infra") return;
+    btn.disabled = false;
+    renderInfraCi(data && typeof data === "object" ? data : null);
+  }).catch(function () {
+    if (seq !== infraCiSeq || visibleRoute !== "route-infra") return;
+    btn.disabled = false;
+    renderInfraCi(null);
+  });
+}
+// 排队等待的秒数照 §7 写成人话：「11 分 0 秒」/「11m 0s」；取不到（服务端给 null）写「等待时长未知」。不走
+// elapsed（它吃 ISO 串），也不照抄 dur（分钟以上丢秒——这里秒数正是重点）。 / The queue wait's seconds read
+// like words per §7: "11 分 0 秒" / "11m 0s"; unreadable (the server answered null) reads "wait unknown". Not
+// elapsed (it eats ISO strings), and not dur verbatim either (it drops the seconds past a minute — the seconds
+// are exactly the point here).
+function ciWait(sec) {
+  if (typeof sec !== "number" || !(sec >= 0)) return INFRA.ciWaitUnknown;
+  var m = Math.floor(sec / 60);
+  var s = Math.floor(sec % 60);
+  if (m > 0) return m + " " + UNITS.m + " " + s + " " + UNITS.s;
+  return s + " " + UNITS.s;
+}
+// 计数格：数字照写，取不到写 —（fail-visible，不装成 0）。 / A count cell: numbers print as-is, unreadable
+// reads — (fail-visible, never dressed up as 0).
+function ciNum(v) {
+  return typeof v === "number" ? String(v) : "—";
+}
+// Runner 类型照服务端给的值挑文案；认不出写「未知」（阈值与类型都是服务端算好带来的，页面不重算，ADR 0018）。
+// The runner type's copy picks by the server-given value; unrecognized reads unknown (thresholds and types all
+// arrive computed from the server, the page never recomputes — ADR 0018).
+function ciRunnerType(v) {
+  if (v === "project") return INFRA.ciTProject;
+  if (v === "group") return INFRA.ciTGroup;
+  if (v === "instance") return INFRA.ciTInstance;
+  return INFRA.envBUnknown;
+}
+// Runner 状态三选一，都有文字不只靠颜色：暂停优先（在线但暂停也报暂停），其次在线 / 离线。 / The runner's
+// state picks one of three, each carried by text and never color alone: paused first (online yet paused still
+// reads paused), then online / offline.
+function ciRunnerState(rn) {
+  if (!rn || typeof rn !== "object") return INFRA.envBUnknown;
+  if (rn.paused === true) return INFRA.ciPaused;
+  if (rn.online === true) return INFRA.ciOnline;
+  return INFRA.ciOffline;
+}
+// 画 CI 卡片（#1126）：先按 kind 分流——off 一行结论、unknown（与认不出的形状，fail-visible）一行带原因；
+// GitHub 表每条 PR 一行（排队 / 运行中 / 失败 / 通过计数加最早排队检查的等待时长，warn 行整行标黄、等待格带
+// 「⚠」小标——文字不只靠颜色；单条 PR 查不了整行「未知」带原因，绝不默认算通过），表下提示行写列表可能
+// 不完整；GitLab 表每台 Runner 一行（类型 / 状态 / sandpipe 标签，runners 半块 unknown 或空各占一行），表下
+// 排队 job 行写条数或「至少 N」（pending 半块独立 fail-closed）。每次重画先清表与三行文案。
+// Draws the CI card (#1126): branch on kind first — off is one verdict line, unknown (and an unrecognized shape,
+// fail-visible) one line with its reason; the GitHub table carries one row per PR (queued / running / failed /
+// passed counts plus the oldest queued check's wait, a warn row flagged whole with a ⚠ mark on the wait cell —
+// text, never color alone; a PR that can't be queried reads unknown whole with its reason, never defaulting to a
+// pass), with a note line under the table for a possibly incomplete list; the GitLab table carries one row per
+// runner (type / state / sandpipe tag, the runners half's unknown or empty each taking one row), with the
+// pending-jobs line under it carrying the count or "at least N" (the pending half fails closed on its own).
+// Every redraw clears the table and the three copy lines first.
+function renderInfraCi(data) {
+  var offEl = document.getElementById("infra-ci-off");
+  var statusEl = document.getElementById("infra-ci-status");
+  var tbl = document.getElementById("infra-ci-table");
+  var pendEl = document.getElementById("infra-ci-pending");
+  var noteEl = document.getElementById("infra-ci-note");
+  tbl.textContent = "";
+  offEl.hidden = true;
+  statusEl.hidden = true;
+  pendEl.hidden = true;
+  noteEl.hidden = true;
+  var kind = data && typeof data === "object" ? data.kind : null;
+  if (kind === "off") {
+    offEl.textContent = INFRA.ciOff;
+    offEl.hidden = false;
+    tbl.hidden = true;
+    return;
+  }
+  if (kind !== "github" && kind !== "gitlab") {
+    // unknown（整块查不了）与认不出的 kind 都走这里；reason 缺失写「加载失败」。 / Both an unknown (the whole
+    // block unqueryable) and an unrecognized kind land here; a missing reason reads "failed to load".
+    var r = kind === "unknown" && typeof data.reason === "string" && data.reason !== "" ? data.reason : INFRA.envLoadFail;
+    statusEl.textContent = INFRA.ciUnknown.split("{r}").join(r);
+    statusEl.hidden = false;
+    tbl.hidden = true;
+    return;
+  }
+  tbl.hidden = false;
+  if (kind === "github") {
+    var prs = Array.isArray(data.prs) ? data.prs : [];
+    if (prs.length === 0) {
+      tbl.hidden = true;
+      statusEl.textContent = INFRA.ciNoPr;
+      statusEl.hidden = false;
+    } else {
+      head(tbl, ["h-ic-pr", "h-ic-branch", "h-ic-queued", "h-ic-running", "h-ic-failed", "h-ic-passed", "h-ic-wait"], ["", "", "num", "num", "num", "num", "num"]);
+      prs.forEach(function (p) {
+        // 行元素先归一（数组里混进 null / 非对象按整行「—」画，fail-visible 不静默跳过）。 / Each row element
+        // normalizes first (a null / non-object smuggled into the array draws a whole "—" row, fail-visible,
+        // never silently skipped).
+        var o = p && typeof p === "object" ? p : null;
+        var num = o && typeof o.number === "number" ? "#" + String(o.number) : "—";
+        var br = o && typeof o.branch === "string" && o.branch !== "" ? o.branch : "—";
+        var un = o && o.unknown && typeof o.unknown.reason === "string" && o.unknown.reason !== "" ? o.unknown.reason : null;
+        if (un !== null) {
+          // 单条 PR 查不了：号与分支照写、整行「未知」带原因（fail-visible，绝不默认算通过）。 / This PR
+          // can't be queried: the number and branch stay, the whole row reads unknown with its reason
+          // (fail-visible, never defaulting to a pass).
+          row(tbl, [{ text: num }, { text: br }, { text: INFRA.ciUnknown.split("{r}").join(un), span: 5 }]);
+          return;
+        }
+        if (o === null) {
+          row(tbl, [{ text: "—" }, { text: "—", span: 6 }]);
+          return;
+        }
+        row(tbl, [
+          { text: num },
+          { text: br },
+          { text: ciNum(o.queued), cls: "num" },
+          { text: ciNum(o.running), cls: "num" },
+          { text: ciNum(o.failed), cls: "num" },
+          { text: ciNum(o.passed), cls: "num" },
+          { text: ciWait(o.oldestQueuedSec), cls: "num", tag: o.warn === true ? "⚠ " + INFRA.ciWarn : "" }
+        ]);
+        if (o.warn === true) tbl.lastChild.className = "ci-warn";
+      });
+    }
+    if (data.truncated === true) {
+      noteEl.textContent = INFRA.ciTruncated;
+      noteEl.hidden = false;
+    }
+    return;
+  }
+  // GitLab：Runner 表（runners 半块 unknown 或空各占一行，不静默），排队 job 行独立 fail-closed。 / GitLab: the
+  // runner table (the runners half's unknown or empty each taking a row, never a silent blank), the
+  // pending-jobs line failing closed on its own.
+  var half = data.runners && data.runners.ok === true && Array.isArray(data.runners.runners) ? data.runners.runners : null;
+  head(tbl, ["h-ic-runner", "h-ic-type", "h-ic-state", "h-ic-tag"]);
+  if (half === null) {
+    var rr = data.runners && typeof data.runners.reason === "string" && data.runners.reason !== "" ? data.runners.reason : INFRA.envLoadFail;
+    row(tbl, [{ text: INFRA.ciUnknown.split("{r}").join(rr), span: 4 }]);
+  } else if (half.length === 0) {
+    row(tbl, [{ text: INFRA.ciNoRunner, span: 4 }]);
+  } else {
+    half.forEach(function (rn) {
+      row(tbl, [
+        { text: rn && rn.id !== null && typeof rn.id === "number" ? "#" + String(rn.id) : "—" },
+        { text: ciRunnerType(rn && rn.type) },
+        { text: ciRunnerState(rn) },
+        { text: rn && rn.sandpipe === true ? INFRA.ciTagYes : INFRA.ciTagNo }
+      ]);
+    });
+  }
+  if (data.pending && data.pending.ok === true) {
+    var n = typeof data.pending.jobs === "number" ? String(data.pending.jobs) : "0";
+    var v = data.pending.atLeast === true ? INFRA.ciAtLeast.split("{n}").join(n) : n;
+    pendEl.textContent = INFRA.ciPending.split("{n}").join(v);
+  } else {
+    var pr = data.pending && typeof data.pending.reason === "string" && data.pending.reason !== "" ? data.pending.reason : INFRA.envLoadFail;
+    pendEl.textContent = INFRA.ciPending.split("{n}").join(INFRA.ciUnknown.split("{r}").join(pr));
+  }
+  pendEl.hidden = false;
 }
 function show(snap) {
   var focusKey = focusedRowKey();
