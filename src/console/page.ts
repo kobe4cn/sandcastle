@@ -382,7 +382,11 @@ status / runtime) and the shared service containers (name / status / health), th
 renderInfraEnv. The data does not ride the 2-second SSE: entering the route fetches /api/infra on demand and the
 server caches it for 10 seconds; the server has already applied sanitize → redact → clip (ADR 0020), so this
 only draws textContent. 每张表上方有组标题（沙箱 / 共享服务），随表一起显隐。 / Each table carries a group title
-above it (sandboxes / shared services), shown and hidden with its table. -->
+above it (sandboxes / shared services), shown and hidden with its table. #1122 起末尾多一组「遗留 worktree」
+（列表 id infra-stale-wt；组标题文案由 renderInfraEnv 从隐藏 span 取，所以这里不写死），读出错时改显原因行，
+整组只提醒、没有任何删除按钮。 / Since #1122 a trailing "leftover worktrees" group (list id infra-stale-wt; the
+group title's copy comes from a hidden span via renderInfraEnv, so none is written here), swapping to a reason
+line on a read error; the group only reminds and carries no delete button of any kind. -->
 <section class="card" id="infra-env-card">
 <div class="card-head"><h2>${label("沙箱与服务", "Sandboxes and services")}</h2></div>
 <div class="card-body">
@@ -392,6 +396,9 @@ above it (sandboxes / shared services), shown and hidden with its table. -->
 <div class="table-scroll"><table id="infra-sbx-table" hidden></table></div>
 <h3 class="infra-group" id="infra-svc-title" hidden>${label("共享服务", "Shared services")}</h3>
 <div class="table-scroll"><table id="infra-svc-table" hidden></table></div>
+<h3 class="infra-group" id="infra-wt-title" hidden></h3>
+<p class="lease" id="infra-wt-error" hidden></p>
+<ul class="infra-wt" id="infra-stale-wt" hidden></ul>
 </div>
 </section>
 </section>
@@ -708,6 +715,9 @@ backend names, and both tables' headers. -->
 <span id="if-env-loadfail" hidden>${label("加载失败", "Failed to load")}</span>
 <span id="if-env-custom" hidden>${label("自定义", "Custom")}</span>
 <span id="if-env-b-unknown" hidden>${label("未知", "Unknown")}</span>
+<span id="if-env-stale" hidden>${label("遗留", "Leftover")}</span>
+<span id="if-env-stalewt" hidden>${label("遗留 worktree", "Leftover worktrees")}</span>
+<span id="if-env-wtunknown" hidden>${label("未知：{r}", "Unknown: {r}")}</span>
 <span id="h-ie-issue" hidden>${label("议题", "Issue")}</span>
 <span id="h-ie-status" hidden>${label("状态", "Status")}</span>
 <span id="h-ie-dur" hidden>${label("运行时长", "Runtime")}</span>
@@ -938,7 +948,11 @@ var INFRA = {
   envNone: label("if-env-none"),
   envLoadFail: label("if-env-loadfail"),
   envCustom: label("if-env-custom"),
-  envBUnknown: label("if-env-b-unknown")
+  envBUnknown: label("if-env-b-unknown"),
+  // 遗留标记与遗留 worktree 组（#1122）的文案键。 / The copy keys for the leftover mark and the leftover-worktree group (#1122).
+  envStale: label("if-env-stale"),
+  envStaleWt: label("if-env-stalewt"),
+  envWtUnknown: label("if-env-wtunknown")
 };
 // 议题页队列卡片的空状态（§6 三件事：现状、为什么、可以做什么）。 / The issue page's queue-card empty state
 // (the three §6 things: the state now, why, and what to do).
@@ -1175,6 +1189,15 @@ function row(table, cs) {
   cs.forEach(function (c) {
     var td = document.createElement("td");
     if (c.btn) td.appendChild(opButton(c.btn.text, c.btn.fn));
+    else if (c.tag) {
+      // tag：状态格后面追加的小标（如「⚠ 遗留」，图标加文字，不只靠颜色）。 / tag: a small mark appended
+      // after the cell's text (say "⚠ leftover" — icon plus text, never color alone).
+      td.textContent = c.text;
+      var tg = document.createElement("span");
+      tg.className = "stale-tag";
+      tg.textContent = c.tag;
+      td.appendChild(tg);
+    }
     else td.textContent = c.text;
     // title 放完整文本（如用量数字的千分位原数），悬停可见。 / title carries the full text (e.g. the usage
     // number with separators), visible on hover.
@@ -5450,14 +5473,19 @@ function infraBackendName(b) {
 }
 // 画「沙箱与服务」：状态行先给结论——未知（podman 报错、拉取失败）带原因整块露出，fail-visible 不留白；
 // 正常是「后端 X · 在跑交付 n」。Podman 下两张表照数据画（沙箱议题取不到写「非议题沙箱」、时长用 elapsed，
-// 服务健康取不到写「未配置健康检查」），空表隐藏，两组全空露空状态；非 Podman 这一片只报后端名与在跑数，
-// 容器清单是 #1114 的后续小片。每次重画先清两张表。
+// 服务健康取不到写「未配置健康检查」），stale 的行在状态格后带「⚠ 遗留」小标（#1122，图标加文字），空表
+// 隐藏，两组全空露空状态；表后再画「遗留 worktree」组（读出错显「未知：<原因>」，正常列
+// sandcastle-issue-<n>，没有整组藏，只提醒没有删除按钮）；非 Podman 这一片只报后端名与在跑数，容器清单是
+// #1114 的后续小片。每次重画先清两张表与遗留 worktree 组。
 // Draws sandboxes-and-services: the status line states the verdict first — unknown (podman errors, fetch
 // failures) surfaces as a block with its reason, fail-visible, never blank; normally "Backend X · n deliveries
 // running". Under Podman both tables draw from the data (a sandbox without an issue prints "not an issue
-// sandbox", runtime via elapsed, a service without a health check prints "no health check configured"), empty
-// tables hide, both empty shows the empty state; a non-Podman backend only reports its name and running count
-// in this slice, the container list being a later #1114 slice. Both tables clear before every redraw.
+// sandbox", runtime via elapsed, a service without a health check prints "no health check configured"), stale
+// rows carry the "⚠ leftover" mark after their status cell (#1122, icon plus text), empty tables hide, both
+// empty shows the empty state; after the tables the leftover-worktrees group draws (a read error shows
+// "unknown: <reason>", normally it lists sandcastle-issue-<n>, nothing hides the whole group — a reminder with
+// no delete button); a non-Podman backend only reports its name and running count in this slice, the container
+// list being a later #1114 slice. Both tables and the leftover-worktrees group clear before every redraw.
 function renderInfraEnv(data) {
   var statusEl = document.getElementById("infra-env-status");
   var noneEl = document.getElementById("infra-env-none");
@@ -5465,8 +5493,39 @@ function renderInfraEnv(data) {
   var svcEl = document.getElementById("infra-svc-table");
   var sbxTitle = document.getElementById("infra-sbx-title");
   var svcTitle = document.getElementById("infra-svc-title");
+  var wtTitle = document.getElementById("infra-wt-title");
+  var wtErr = document.getElementById("infra-wt-error");
+  var wtEl = document.getElementById("infra-stale-wt");
   sbxEl.textContent = "";
   svcEl.textContent = "";
+  wtTitle.textContent = "";
+  wtErr.textContent = "";
+  wtEl.textContent = "";
+  // 遗留 worktree（#1122）：读出错显「未知：<原因>」（fail-visible，不吞成空列表）；正常列
+  // sandcastle-issue-<n>——服务端只发数字，名字由这里拼回；没有就整组藏。 / Leftover worktrees (#1122): a
+  // read error shows "unknown: <reason>" (fail-visible, never swallowed into an empty list); normally it lists
+  // sandcastle-issue-<n> — the server only sends numbers, the names are rebuilt here; nothing hides the whole
+  // group.
+  var drawWt = function (d) {
+    var err = d && typeof d.staleWorktreesError === "string" && d.staleWorktreesError !== "" ? d.staleWorktreesError : null;
+    var wts = d && Array.isArray(d.staleWorktrees) ? d.staleWorktrees : [];
+    wtTitle.textContent = INFRA.envStaleWt;
+    if (err !== null) {
+      wtErr.textContent = INFRA.envWtUnknown.split("{r}").join(err);
+      wtTitle.hidden = false;
+      wtErr.hidden = false;
+      wtEl.hidden = true;
+      return;
+    }
+    wts.forEach(function (n) {
+      var li = document.createElement("li");
+      li.textContent = "sandcastle-issue-" + String(n);
+      wtEl.appendChild(li);
+    });
+    wtTitle.hidden = wts.length === 0;
+    wtErr.hidden = true;
+    wtEl.hidden = wts.length === 0;
+  };
   var bad = !data || typeof data !== "object" || !!data.unknown;
   if (bad) {
     var reason = data && data.unknown && typeof data.unknown.reason === "string" && data.unknown.reason !== "" ? data.unknown.reason : INFRA.envLoadFail;
@@ -5475,6 +5534,9 @@ function renderInfraEnv(data) {
     svcEl.hidden = true;
     sbxTitle.hidden = sbxEl.hidden;
     svcTitle.hidden = svcEl.hidden;
+    wtTitle.hidden = true;
+    wtErr.hidden = true;
+    wtEl.hidden = true;
     noneEl.hidden = true;
     return;
   }
@@ -5484,9 +5546,13 @@ function renderInfraEnv(data) {
     svcEl.hidden = true;
     sbxTitle.hidden = sbxEl.hidden;
     svcTitle.hidden = svcEl.hidden;
+    wtTitle.hidden = true;
+    wtErr.hidden = true;
+    wtEl.hidden = true;
     noneEl.hidden = true;
     return;
   }
+  drawWt(data);
   var boxes = Array.isArray(data.sandboxes) ? data.sandboxes : [];
   var svcs = Array.isArray(data.services) ? data.services : [];
   sbxEl.hidden = boxes.length === 0;
@@ -5502,9 +5568,14 @@ function renderInfraEnv(data) {
   if (boxes.length > 0) {
     head(sbxEl, ["h-ie-issue", "h-ie-status", "h-ie-dur"]);
     boxes.forEach(function (r) {
+      // 非议题沙箱带上容器名（已在服务端截短），遗留与否能对到具体容器。 / A non-issue sandbox carries its
+      // container name (clipped server-side) so the leftover mark maps to a concrete container.
+      var issueText = INFRA.envNonIssue;
+      if (typeof r.issue === "number") issueText = "#" + String(r.issue);
+      else if (r.name) issueText = INFRA.envNonIssue + " · " + r.name;
       row(sbxEl, [
-        { text: typeof r.issue === "number" ? "#" + String(r.issue) : INFRA.envNonIssue },
-        { text: r.status || "—" },
+        { text: issueText },
+        { text: r.status || "—", tag: r.stale === true ? "⚠ " + INFRA.envStale : "" },
         { text: elapsed(r.startedAt, new Date().toISOString()) }
       ]);
     });
@@ -5514,7 +5585,7 @@ function renderInfraEnv(data) {
     svcs.forEach(function (r) {
       row(svcEl, [
         { text: r.name || "—" },
-        { text: r.status || "—" },
+        { text: r.status || "—", tag: r.stale === true ? "⚠ " + INFRA.envStale : "" },
         { text: r.health === null || r.health === undefined || r.health === "" ? INFRA.envNoHealth : r.health }
       ]);
     });
