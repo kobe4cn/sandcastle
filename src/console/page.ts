@@ -671,7 +671,7 @@ issues page. -->
 <span id="if-elapsed" hidden>${label("已跑时长", "Elapsed")}</span>
 <span id="if-max-unknown" hidden>${label("最大并行数未知", "Max parallelism unknown")}</span>
 <span id="if-r-offline" hidden>${label("控制器不在线", "The controller is offline")}</span>
-<span id="if-r-limit" hidden>${label("被限额暂停，写到 {t} 恢复", "Paused by a usage limit; lifts at {t}")}</span>
+<span id="if-r-limit" hidden>${label("被限额暂停，{t} 恢复", "Paused by a usage limit; lifts at {t}")}</span>
 <span id="if-r-waiting" hidden>${label("有 {n} 张票在等（冲突 / blocker）", "{n} tickets are waiting (conflicts / blockers)")}</span>
 <span id="if-r-waiting-link" hidden>${label("去议题页看在等的票", "See the waiting tickets under Issues")}</span>
 <span id="if-r-idle" hidden>${label("没有可开工的票", "No ticket ready to start")}</span>

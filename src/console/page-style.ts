@@ -475,6 +475,10 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 /* 选择器带 .card ul：卡片里 <ul> 的缩进列表样式（.card ul，0,1,1）不适用于格子，这里要盖过它。 / The selector
    carries .card ul: the card's indented-list look for <ul> (.card ul, 0,1,1) doesn't fit the cells and must be
    out-ranked here. */
+/* 原因行在格子上方：去掉 .card p.lease 的上外边距、下面留 12px，文字不贴格子顶边（id 选择器压过 .card p.lease）。
+   The reason line sits above the cells: drop .card p.lease's top margin and leave 12px below so the text doesn't
+   touch the cells' top edge (the id selector out-ranks .card p.lease). */
+.card p#infra-reason { margin:0 0 12px; }
 .card ul.slots { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:12px; margin:0; padding:0; list-style:none; }
 .slot { display:flex; flex-direction:column; gap:6px; min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; }
 .slot-busy { background:var(--surface-2); }

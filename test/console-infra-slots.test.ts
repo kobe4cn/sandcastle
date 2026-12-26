@@ -109,9 +109,15 @@ describe("页面文案中英（#1113）", () => {
     expect(page).toContain('id="route-infra"');
     expect(page).toContain("最大并行数未知");
     expect(page).toContain("控制器不在线");
-    expect(page).toContain("被限额暂停，写到 {t} 恢复");
+    expect(page).toContain("被限额暂停，{t} 恢复");
+    expect(page).not.toContain("写到 {t}");
     expect(page).toContain("有 {n} 张票在等（冲突 / blocker）");
     expect(page).toContain("没有可开工的票");
+  });
+
+  it("原因行与格子网格之间留出间距（浏览器验收：文字不能紧贴格子顶边）", () => {
+    const page = consolePage();
+    expect(page).toMatch(/\.card p#infra-reason \{[^}]*margin:0 0 12px;/);
   });
 
   it("英文页面：空槽原因与状态文字用英文", () => {
