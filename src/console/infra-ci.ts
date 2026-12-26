@@ -67,7 +67,7 @@ const CLIP_BRANCH = 80;
 const CLIP_REASON = 300;
 const CLIP_VALUE = 40;
 
-/** collectCi 的平台查询函数：cmd + 参数数组，TryResult 形状（gh 退出码 8 时 ok 照 true、out 是 stdout，见 execRun）。 / The forge-command function collectCi queries with: cmd plus an argument array, TryResult-shaped (gh's exit 8 reads as ok with out the stdout — see execRun). */
+/** collectCi 的平台查询函数：cmd + 参数数组，TryResult 形状（只有 gh 退出码 8 时 ok 照 true、out 是 stdout，其余非零退出一律 ok:false，见 execRun）。 / The forge-command function collectCi queries with: cmd plus an argument array, TryResult-shaped (only gh's exit 8 reads as ok with out the stdout; every other non-zero exit is ok:false — see execRun). */
 export type CiRun = (cmd: string, args: string[]) => TryResult;
 
 /** mergeRequires.checks 的三档（startConsole 的 ci.checks 类型）。 / The three mergeRequires.checks modes (startConsole's ci.checks type). */
@@ -191,21 +191,25 @@ export function summarizeChecks(json: string, now: number): CheckSummary {
 
 /**
  * 默认的平台查询：execFileSync 参数数组、cwd 是仓库根（gh / glab 都要站在仓库里才认得出项目）、20 秒超时。
- * `gh pr checks` 有检查在跑时以 8 退出、stdout 里仍有 JSON（trySh 只回 stderr、拿不到 stdout），所以失败时
- * stdout 非空就照成功算（github.ts 同款口径）——真的失败了下游的 JSON / 形状解析照样 fail-closed。
+ * `gh pr checks` 有检查在跑时以 8 退出、stdout 里仍有 JSON（trySh 只回 stderr、拿不到 stdout），所以只有
+ * cmd 是 gh 且退出码正好 8、stdout 非空时才拿 stdout 照成功算；其余非零退出（gh 的其他退出码、glab 的任何
+ * 非零退出、超时）一律 ok:false，回 stderr 当原因，下游显示「未知」——不因 stdout 里碰巧有 JSON 就 fail-open。
+ * 没有检查时 gh 的 stderr 含 no checks reported，由 prRow 按合法的 0 项处理。
  * The default forge-command runner: execFileSync with an argument array, cwd at the repo root (gh / glab only
  * recognize the project standing in it) and a 20-second timeout. `gh pr checks` exits 8 while checks are pending
- * with the JSON still in stdout (trySh only hands back stderr and loses the stdout), so a failure with non-empty
- * stdout reads as success (github.ts's rule) — a genuine failure still fails closed at the downstream JSON / shape
- * parsing.
+ * with the JSON still in stdout (trySh only hands back stderr and loses the stdout), so only cmd gh exiting exactly
+ * 8 with non-empty stdout reads the stdout as success; every other non-zero exit (gh's other codes, any non-zero
+ * glab exit, a timeout) is ok:false with stderr as the reason and shows "unknown" downstream — JSON that happens to
+ * sit in stdout never makes it fail open. With no checks at all gh's stderr carries "no checks reported", which
+ * prRow treats as legitimate zeros.
  */
 export const execRun = (root: string, timeoutMs = CI_TIMEOUT_MS): CiRun => (cmd, args) => {
   try {
     return { ok: true as const, out: execFileSync(cmd, args, { cwd: root, timeout: timeoutMs, killSignal: "SIGKILL", encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim() };
   } catch (e) {
-    const err = e as { stdout?: unknown; stderr?: unknown };
+    const err = e as { status?: unknown; stdout?: unknown; stderr?: unknown };
     const stdout = typeof err.stdout === "string" ? err.stdout.trim() : "";
-    if (stdout !== "") return { ok: true as const, out: stdout };
+    if (cmd === "gh" && err.status === 8 && stdout !== "") return { ok: true as const, out: stdout };
     return { ok: false as const, out: typeof err.stderr === "string" && err.stderr !== "" ? err.stderr : String(e) };
   }
 };

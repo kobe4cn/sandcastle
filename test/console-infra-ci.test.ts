@@ -25,7 +25,7 @@
 // away (no command runs), an unreadable or unrecognized forge answers unknown; execRun's default runner carries
 // cwd and a timeout, gh's exit 8 reading as success with the stdout; ciCache's 60-second window and the refresh
 // skip; matchApiRoute takes /api/infra/ci and nothing else under /api/infra/*; English copy gets its own case.
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -344,9 +344,54 @@ describe("execRun（默认查询，#1125）", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
-  it("gh 退出码 8（有检查在跑）时 stdout 里仍有 JSON：照成功算（github.ts 同款口径）", () => {
-    const out = execRun(root())("sh", ["-c", `printf '{"a":1}'; exit 8`]);
-    expect(out).toEqual({ ok: true, out: '{"a":1}' });
+  /** 在临时目录里放假的 gh / glab（按给定退出码退出、stdout 打 JSON），PATH 指过去再调 execRun。 / Drops fake gh / glab into a temp dir (exiting with the given code, JSON on stdout), points PATH at it, then calls execRun. */
+  const withFakeBin = <T>(fn: (dir: string) => T): T => {
+    const bin = mkdtempSync(join(tmpdir(), "sandpipe-infra-ci-bin-"));
+    for (const name of ["gh", "glab"]) {
+      writeFileSync(join(bin, name), `#!/bin/sh\nprintf '[{"id":1}]'\nexit "$FAKE_EXIT"\n`);
+      chmodSync(join(bin, name), 0o755);
+    }
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath ?? ""}`;
+    try {
+      return fn(bin);
+    } finally {
+      process.env.PATH = oldPath;
+      delete process.env.FAKE_EXIT;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  };
+
+  it("只有 gh 退出码 8（有检查在跑）且 stdout 有 JSON 才照成功算（github.ts 同款口径）", () => {
+    withFakeBin(() => {
+      process.env.FAKE_EXIT = "8";
+      expect(execRun(root())("gh", ["pr", "checks", "1"])).toEqual({ ok: true, out: '[{"id":1}]' });
+    });
+  });
+
+  it("gh 退出码 1、stdout 有 JSON → ok:false（不 fail-open），那条 PR / 整块显示 unknown", () => {
+    withFakeBin(() => {
+      process.env.FAKE_EXIT = "1";
+      expect(execRun(root())("gh", ["pr", "checks", "1"]).ok).toBe(false);
+      // 接进 collectCi：pr list 以 1 退出 → 整块 unknown。 / Wired into collectCi: pr list exiting 1 → the whole block unknown.
+      expect(collectCi({ forge: "github", checks: "all" }, execRun(root()), NOW).kind).toBe("unknown");
+    });
+  });
+
+  it("glab 任何非零退出（哪怕 8、stdout 有内容）→ ok:false，对应的半块 unknown", () => {
+    withFakeBin(() => {
+      for (const code of ["1", "8"]) {
+        process.env.FAKE_EXIT = code;
+        expect(execRun(root())("glab", ["api", "projects/:id/runners"]).ok, code).toBe(false);
+        const out = collectCi({ forge: "gitlab", checks: "all" }, execRun(root()), NOW);
+        expect(out.kind === "gitlab" && out.runners.ok, code).toBe(false);
+        expect(out.kind === "gitlab" && out.pending.ok, code).toBe(false);
+      }
+    });
+  });
+
+  it("非 gh 命令退出码 8 也不放行", () => {
+    expect(execRun(root())("sh", ["-c", `printf '{"a":1}'; exit 8`]).ok).toBe(false);
   });
 
   it("真的失败（stderr、无 stdout）→ ok:false 带原因", () => {
