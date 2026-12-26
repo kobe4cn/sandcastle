@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.9.0
+
+- 本版要点：控制台第二期完成（ADR 0020）——收件箱与通知分级去重、议题详情与时间线、依赖图、趋势页、管理操作确认弹窗、不可信文本净化；GitLab 新增 `sandpipe runner setup`（围绕 Podman 起项目级 Runner，已在 gitlab.com 实测）与 doctor 的 Runner 检查（项目、群组、共享 Runner 都算）。详细条目如下。
+
 - `sandpipe runner setup` 修好「认不出自己建的 Runner」（gitlab.com 实测发现，#1104）：GitLab 的 Runner 列表接口不返回 `tag_list` / `tags` 字段，客户端按标签筛永远筛不到、明明在线却报「等 10 秒仍未在线」——`findOnlineRunner`（`src/runner-setup.ts`）改用服务端过滤 `glab api projects/:id/runners?type=project_type&tag_list=sandpipe`，返回里只要有 `status === "online"` 的就算命中、不再读响应里的标签字段（`tagsOf` 删除）；注册后等上线的总时长从 10 秒放宽到约 90 秒（实测 GitLab 侧约 30～40 秒才显示 online，`ONLINE_POLLS = 30` × `ONLINE_POLL_MS = 3000`），超时文案里的秒数改成按常量算出的 90；其余 fail-closed 校验不变（closes #1104）
 
 - doctor 的「GitLab Runner」检查把项目可用的全部 Runner 都算上（#1102）：`gitlabRunnerCheck` 改调 `glab api projects/:id/runners`（不带 `type=project_type`）——GitLab 返回项目能用的全部 Runner，项目级、继承自祖先群组的和开了共享的都算，项目靠群组 / 共享 Runner 跑 CI 时不再误报 warn；判可用 = `status` 是 `online` 且没被暂停（`paused` 为 true 或 `active` 为 false 算暂停，老版本 GitLab 只有 `active`；字段缺失按没暂停，存在但不是布尔值按形状不对 warn），仍不按 tag 过滤、fail-closed 不变；warn 文案改「没有可用的在线 Runner（项目、群组、共享 Runner 都算）」；README / docs/config / GLOSSARY 的 Runner 表述同步（中英）（closes #1102）
