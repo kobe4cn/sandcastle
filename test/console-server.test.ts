@@ -186,10 +186,10 @@ describe("startConsole", () => {
     }
   });
 
-  it("外壳骨架：左导航五项、主区五个路由区块、状态条五项和主题按钮（#1005 验收标准 1、3）", () => {
+  it("外壳骨架：左导航六项、主区六个路由区块、状态条五项和主题按钮（#1005 验收标准 1、3）", () => {
     const page = consolePage();
-    // 导航五个入口和主区五个区块一一对应。 / Five nav entries map one-to-one onto five main-area sections.
-    for (const r of ["overview", "issues", "deps", "trends", "settings"]) {
+    // 导航六个入口和主区六个区块一一对应。 / Six nav entries map one-to-one onto six main-area sections.
+    for (const r of ["overview", "issues", "deps", "trends", "infra", "settings"]) {
       expect(page).toContain(`<a href="#/${r}" data-route="${r}">`);
       expect(page).toContain(`id="route-${r}"`);
     }
@@ -209,9 +209,9 @@ describe("startConsole", () => {
     expect(page).toContain("sandpipe-theme");
     expect(page).toContain("sseState(true)");
     expect(page).toContain("sseState(false)");
-    // 总览默认显示，其余四页先藏起来。 / The overview shows by default; the other four pages start hidden.
+    // 总览默认显示，其余五页先藏起来。 / The overview shows by default; the other five pages start hidden.
     expect(page).toContain('<section data-route="overview" id="route-overview">');
-    for (const r of ["issues", "deps", "trends", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
+    for (const r of ["issues", "deps", "trends", "infra", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
   });
 
   it("状态条「刷新于 N 秒前」只在断开或超过 5 秒没收到推送时显示（#1026 验收标准 1）", () => {
@@ -972,7 +972,12 @@ describe("startConsole", () => {
     const page = consolePage();
     // 卡片骨架：标题、只读说明、表格、空状态；整张卡片没有编辑入口。 / Card skeleton: the heading, the
     // read-only note, the table and the empty state; the whole card carries no editing entry.
-    const slice = page.slice(page.indexOf('<section class="card" id="notify-card"'), page.indexOf("</section>\n</section>"));
+    // 结束标记从卡片起点往后找：运行环境页（#1113）在设置页之前也以「卡片 + 路由区块」收尾，
+    // 全页第一个「</section>\n</section>」不再落在 notify-card 上。 / The end marker is searched from the
+    // card's start: the infra page (#1113) now also closes with "card + route section" before the settings
+    // page, so the page's first "</section>\n</section>" no longer lands on notify-card.
+    const notifyStart = page.indexOf('<section class="card" id="notify-card"');
+    const slice = page.slice(notifyStart, page.indexOf("</section>\n</section>", notifyStart));
     expect(slice).toContain("<h2>通知</h2>");
     expect(slice).toContain("推送目标只读展示");
     expect(slice).toContain('<table id="notify-table"></table>');
@@ -1355,13 +1360,13 @@ describe("startConsole", () => {
     expect(page).toContain('e.key === "Escape" || inTextTarget(tgt)');
     expect(page).toContain('tgt.closest("dialog")');
     expect(page).toContain('tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!(tg && tg.isContentEditable)');
-    // g 等第二键；五个跳页映射（无原型对象，防 __proto__ 这类键）。 / g waits for its second key; the five jump
+    // g 等第二键；六个跳页映射（无原型对象，防 __proto__ 这类键）。 / g waits for its second key; the six jump
     // entries (a prototype-less object, keeping __proto__-like keys out).
     expect(page).toContain("var pendingG = false;");
     // 带 Ctrl / ⌘ / Alt 的组合键（如 Ctrl+J 下载、Alt+G）不进单键分支，并取消挂着的 g。 / Combos with Ctrl /
     // ⌘ / Alt (e.g. Ctrl+J downloads, Alt+G) skip the single-key branch and cancel a pending g.
     expect(page).toContain("if (e.ctrlKey || e.metaKey || e.altKey) {\n    pendingG = false;\n    return;\n  }");
-    for (const [k, r] of [["o", "overview"], ["i", "issues"], ["d", "deps"], ["t", "trends"], ["s", "settings"]] as const) {
+    for (const [k, r] of [["o", "overview"], ["i", "issues"], ["d", "deps"], ["t", "trends"], ["e", "infra"], ["s", "settings"]] as const) {
       expect(page).toContain(`GOTO.${k} = "${r}"`);
     }
     // j / k 在当前可见路由的行间移动；行靠 tabindex=0 进来，Enter 执行主动作。 / j / k move across the visible

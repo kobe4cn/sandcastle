@@ -8,6 +8,7 @@ import { hostname } from "node:os";
 import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { levelOf, readNotifyState } from "../notify-policy.ts";
+import { infraView, type InfraView } from "./infra-slots.ts";
 import { clipText, sanitizeText } from "./redact.ts";
 import { runningDeliveries, type RunningDelivery } from "./run-panel.ts";
 import { readLimitsPanel, readUsagePanel, type LimitRow, type UsageRow } from "./usage-panel.ts";
@@ -27,7 +28,7 @@ export type ConsoleAlert = {
   text: string;
 };
 
-/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量、限额和队列三张面板，以及待办、依赖两块面板的缓存（没建面板时不带 todo / deps 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage, limits and queue panels and the to-do / deps panels' caches (no todo / deps key without a panel); every text field still goes through redaction before reaching the page. */
+/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量、限额和队列三张面板、运行环境页的执行槽位视图（#1113），以及待办、依赖两块面板的缓存（没建面板时不带 todo / deps 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage, limits and queue panels, the infra page's execution-slots view (#1113) and the to-do / deps panels' caches (no todo / deps key without a panel); every text field still goes through redaction before reaching the page. */
 export type ConsoleSnapshot = {
   at: string;
   controller: ControllerState;
@@ -41,6 +42,8 @@ export type ConsoleSnapshot = {
   queue: QueuePanel;
   /** 项目配置的 maxParallel（控制台进程读不到项目配置时为 null，页面状态条显示 —）。 / The project's maxParallel (null when the console process can't read the project config; the page's status strip shows —). */
   maxParallel: number | null;
+  /** 运行环境页的执行槽位视图（#1113，infra-slots.ts 算好）：格子数与空槽的共用原因，页面只画不判。 / The infra page's execution-slots view (#1113, computed by infra-slots.ts): the slot count and the empty slots' shared reason — the page draws, never judges. */
+  infra: InfraView;
   /** 最近的需要动作级通知（#1016）：读不到 notify-state.json 时为空数组，页面据此弹浏览器通知。 / Recent action-level notifications (#1016): an empty array when notify-state.json is unreadable, and what the page pops browser notifications from. */
   alerts: ConsoleAlert[];
   todo?: TodoState;
@@ -85,8 +88,11 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
   const running = runningDeliveries(root, redact);
   const alerts = recentAlerts(root, redact);
-  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null, running, usage, limits, queue, maxParallel, alerts };
-  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null, running, usage, limits, queue, maxParallel, alerts };
+  const controller: ControllerState = !lease || !leaseValid(lease, deps) ? "offline" : sameMachine(lease, deps) ? "online" : "otherHost";
+  // 运行环境页（#1113）的执行槽位视图：格子数与空槽原因在快照里一次算好，页面只画。 / The infra page's (#1113)
+  // execution-slots view: the slot count and the why-empty reason are computed once here, the page only draws.
+  const infra = infraView({ controller, limits, queue, maxParallel, running });
+  return { at, controller, lease: view ?? null, running, usage, limits, queue, maxParallel, alerts, infra };
 }
 
 /**
