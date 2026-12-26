@@ -41,6 +41,7 @@ import { DEFAULT_LABELS } from "../src/profile.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import { buildTodo } from "../src/todo.ts";
+import type { CiConfig, CiRun } from "../src/console/infra-ci.ts";
 
 /** 演示（和 e2e）的 stuck 议题号。 / The demo's (and e2e's) stuck issue number. */
 export const ISSUE = "953";
@@ -471,8 +472,78 @@ export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoSta
   return { forge, todo, manage };
 };
 
-// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] ——
-// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] ——
+/** 演示 CI 块的平台档（#1125 浏览器验收）：--ci github（缺省）/ gitlab / off。 / The demo CI block's platform (browser check on #1125): --ci github (default) / gitlab / off. */
+export type DemoCiKind = "github" | "gitlab" | "off";
+export const DEMO_CI_KINDS: readonly DemoCiKind[] = ["github", "gitlab", "off"];
+
+/**
+ * 演示的 CI 依赖（#1125 浏览器验收）：假 gh / glab，不碰网络，每次调用打一行 fake-ci 到 stdout（缓存命中不打、
+ * refresh=1 重打，日志里看得出 60 秒缓存）。输出照宿主机实测的 JSON 形状拼。github 档：PR #1042 四种状态各一项、
+ * 排队检查已等 12 分钟（warn）；#1043 排队检查的 startedAt 是零值（等待未知、不标黄）；#1044 没有检查（stderr
+ * 含 no checks reported → 0 项）；#1045 查询失败（这条 unknown）；另有一条非 sandcastle/ 分支与一条跨仓库 PR
+ * 被筛掉。gitlab 档：项目 / 群组 / 共享三台 Runner（只有项目那台带 sandpipe 标签，群组那台暂停、共享那台离线）、
+ * 3 个排队 job；Runner 带 description / token 字段，响应里不应出现。off 档：checks: "none"。
+ * The demo's CI deps (browser check on #1125): a fake gh / glab touching no network, each call printing one
+ * fake-ci line to stdout (a cache hit prints none, refresh=1 prints again, so the log shows the 60-second cache).
+ * Output mimics the JSON shapes measured on the host. github: PR #1042 has one check in each of the four states
+ * with the queued one waiting 12 minutes (warn); #1043's queued check has a zero startedAt (wait unknown, no flag);
+ * #1044 has no checks (stderr "no checks reported" → zero items); #1045's query fails (that row unknown); one
+ * non-sandcastle/ branch and one cross-repository PR are filtered out. gitlab: project / group / instance runners
+ * (only the project one tagged sandpipe, the group one paused, the instance one offline) and 3 pending jobs; the
+ * runners carry description / token fields that must not reach the response. off: checks: "none".
+ */
+export const demoCi = (kind: DemoCiKind, now: () => number = Date.now): CiConfig => {
+  if (kind === "off") return { forge: "github", checks: "none" };
+  const iso = (secAgo: number): string => new Date(now() - secAgo * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+  const ok = (out: unknown): ReturnType<CiRun> => ({ ok: true, out: JSON.stringify(out) });
+  const run: CiRun = (cmd, args) => {
+    console.log(`fake-ci ${cmd} ${args.slice(0, 2).join(" ")}${args[0] === "pr" && args[1] === "checks" ? ` ${args[2] ?? ""}` : ""}`);
+    if (cmd === "gh" && args[0] === "pr" && args[1] === "list") {
+      return ok([
+        { number: 1042, headRefName: `sandcastle/issue-${PR_OPEN_ISSUE}`, isCrossRepository: false },
+        { number: 1043, headRefName: "sandcastle/issue-1060", isCrossRepository: false },
+        { number: 1044, headRefName: `sandcastle/issue-${ISSUE}`, isCrossRepository: false },
+        { number: 1045, headRefName: "sandcastle/issue-1120", isCrossRepository: false },
+        { number: 1046, headRefName: "feature/manual-work", isCrossRepository: false },
+        { number: 1047, headRefName: "sandcastle/issue-1", isCrossRepository: true },
+      ]);
+    }
+    if (cmd === "gh" && args[0] === "pr" && args[1] === "checks") {
+      switch (args[2]) {
+        case "1042":
+          return ok([
+            { bucket: "pending", name: "gate", startedAt: iso(720), state: "QUEUED" },
+            { bucket: "pending", name: "lint", startedAt: iso(90), state: "IN_PROGRESS" },
+            { bucket: "fail", name: "unit", startedAt: iso(300), state: "FAILURE" },
+            { bucket: "pass", name: "typecheck", startedAt: iso(400), state: "SUCCESS" },
+          ]);
+        case "1043":
+          return ok([
+            { bucket: "pending", name: "gate", startedAt: "0001-01-01T00:00:00Z", state: "QUEUED" },
+            { bucket: "pass", name: "lint", startedAt: iso(200), state: "SUCCESS" },
+          ]);
+        case "1044":
+          return { ok: false, out: `no checks reported on the 'sandcastle/issue-${ISSUE}' branch` };
+        default:
+          return { ok: false, out: "HTTP 502: Bad Gateway (https://api.github.com/graphql)" };
+      }
+    }
+    if (cmd === "glab" && args[1] === "projects/:id/runners") {
+      return ok([
+        { id: 11, description: "demo project runner", token: "glrt-demo-not-a-secret", runner_type: "project_type", status: "online", paused: false },
+        { id: 12, description: "demo group runner", runner_type: "group_type", status: "online", paused: true },
+        { id: 13, description: "demo shared runner", runner_type: "instance_type", status: "offline", paused: false },
+      ]);
+    }
+    if (cmd === "glab" && args[1]?.startsWith("projects/:id/runners?tag_list=")) return ok([{ id: 11, description: "demo project runner" }]);
+    if (cmd === "glab" && args[1]?.startsWith("projects/:id/jobs?")) return ok([{ id: 901 }, { id: 902 }, { id: 903 }]);
+    return { ok: false, out: `fake-ci: unexpected ${cmd} ${args.join(" ")}` };
+  };
+  return { forge: kind, checks: "required", run, now };
+};
+
+// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci github|gitlab|off] ——
+// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci github|gitlab|off] ——
 
 /** 端口默认 5190（PROJECT.md 的浏览器验收步骤写死它）；--url-file 默认 /tmp/console-url。 / The port defaults to 5190 (the PROJECT.md browser steps pin it); --url-file defaults to /tmp/console-url. */
 const DEFAULT_PORT = 5190;
@@ -488,6 +559,11 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   const urlFile = flagValue("--url-file") ?? DEFAULT_URL_FILE;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     console.error(`console-demo: --port ${flagValue("--port") ?? ""} 不是合法端口 / not a valid port`);
+    process.exit(1);
+  }
+  const ciKind = (flagValue("--ci") ?? "github") as DemoCiKind;
+  if (!DEMO_CI_KINDS.includes(ciKind)) {
+    console.error(`console-demo: --ci ${ciKind} 只认 github / gitlab / off / only takes github / gitlab / off`);
     process.exit(1);
   }
   // 夹具全部写进临时 root，不碰仓库自己的 .sandcastle。 / All fixtures go into the temp root, never the repo's own .sandcastle.
@@ -523,7 +599,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   };
   // deps 面板（#1035）：依赖图页在演示里有父子、跨层角标与环可看。 / The deps panel (#1035): the deps page gets
   // parent-child, cross-layer badges and a cycle to look at in the demo.
-  const console_ = await startConsole({ root, port, todo, manage, deps: demoDepsPanel(), maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman } });
+  const console_ = await startConsole({ root, port, todo, manage, deps: demoDepsPanel(), maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind) });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);
