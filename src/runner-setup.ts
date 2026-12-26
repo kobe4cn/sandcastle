@@ -62,9 +62,17 @@ const TAG = "sandpipe";
 const LABEL_KEY = "sandpipe.runner";
 const LABEL_VALUE = "1";
 const CONFIG_TOML = "/etc/gitlab-runner/config.toml";
-/** 注册后等 Runner 在线的轮询：verify 已过，GitLab 侧状态很快跟上；超时按失败处理，不当作成功。 / How long to poll for the runner coming online after registration: verify has passed, GitLab's status catches up quickly; a timeout fails instead of passing. */
-const ONLINE_POLLS = 10;
-const ONLINE_POLL_MS = 1000;
+/**
+ * 注册后等 Runner 在线的轮询：verify 已过，但 GitLab 侧要约 30～40 秒才显示 online（gitlab.com 实测，#1104），
+ * 总共等约 90 秒；超时按失败处理，不当作成功。
+ * How long to poll for the runner coming online after registration: verify has passed, but GitLab's side takes
+ * roughly 30–40s to show online (measured on gitlab.com, #1104), so wait about 90s in total; a timeout fails
+ * instead of passing.
+ */
+const ONLINE_POLLS = 30;
+const ONLINE_POLL_MS = 3000;
+/** 等待总秒数：写进超时文案，和轮询参数算出来保持一致。 / Total wait in seconds: written into the timeout copy, kept consistent with the polling constants. */
+const ONLINE_WAIT_S = (ONLINE_POLLS * ONLINE_POLL_MS) / 1000;
 /** 失败路径的错误里可能带着令牌（glab / gitlab-runner 的原文输出），先按这个形状抠出来登记再脱敏。 / A failure path's error can carry the token (glab / gitlab-runner raw output); matches of this shape are registered first so redaction masks them. */
 const GLRT_RE = /glrt-[A-Za-z0-9_-]+/g;
 
@@ -380,8 +388,8 @@ export async function setupRunner(
   }
   throw new Error(
     t(
-      `Runner 已注册，但 ${ONLINE_POLLS} 秒后仍未在线；稍后重跑本命令再查（已在线时只报状态）。若 GitLab 上已把这个 Runner 删掉（本地注册记录还在时会一直等不到在线），重跑加 --reregister 清掉旧注册重新建。`,
-      `The runner registered but is still not online after ${ONLINE_POLLS}s; re-run this command later to check (an online runner is only reported). If the runner was deleted on GitLab's side (a leftover local registration never comes online), re-run with --reregister to wipe it and start over.`,
+      `Runner 已注册，但 ${ONLINE_WAIT_S} 秒后仍未在线；稍后重跑本命令再查（已在线时只报状态）。若 GitLab 上已把这个 Runner 删掉（本地注册记录还在时会一直等不到在线），重跑加 --reregister 清掉旧注册重新建。`,
+      `The runner registered but is still not online after ${ONLINE_WAIT_S}s; re-run this command later to check (an online runner is only reported). If the runner was deleted on GitLab's side (a leftover local registration never comes online), re-run with --reregister to wipe it and start over.`,
     ),
   );
 }
@@ -623,16 +631,18 @@ function fetchProject(deps: RunnerSetupDeps): GitLabProject {
 }
 
 /**
- * 查项目级 Runner 里带 sandpipe 标签且 status === "online" 的那一个；返回列表必须是对象数组、每个元素有字符串
- * status，标签字段只认字符串数组——形状不对明确报错（fail-closed，不当成「没有在线的」继续往下建）。
- * Finds the project-level runner tagged sandpipe whose status === "online"; the list must be an array of objects
- * each carrying a string status, and the tag fields only string arrays — any other shape errors out (fail-closed,
- * never read as "none online" to keep building).
+ * 查项目级 Runner 里 status === "online" 的那一个：标签由服务端按 tag_list=sandpipe 过滤——GitLab 的 Runner
+ * 列表接口不返回 tag_list / tags 字段（gitlab.com 实测，#1104），客户端读不到标签，不能再按标签筛；返回列表
+ * 必须是对象数组、每个元素有字符串 status——形状不对明确报错（fail-closed，不当成「没有在线的」继续往下建）。
+ * Finds the project-level runner whose status === "online": tags are filtered server-side via
+ * tag_list=sandpipe — GitLab's runners list endpoint doesn't return tag_list / tags (measured on gitlab.com,
+ * #1104), so the client can't read them; the list must be an array of objects each carrying a string status —
+ * any other shape errors out (fail-closed, never read as "none online" to keep building).
  */
 function findOnlineRunner(deps: RunnerSetupDeps): OnlineRunner | undefined {
   let out: string;
   try {
-    out = deps.exec("glab", ["api", "projects/:id/runners?type=project_type"]);
+    out = deps.exec("glab", ["api", `projects/:id/runners?type=project_type&tag_list=${TAG}`]);
   } catch (e) {
     throw new Error(t("查项目级 Runner 列表失败：", "listing the project's runners failed: ") + oneLine(errText(e)));
   }
@@ -653,8 +663,7 @@ function findOnlineRunner(deps: RunnerSetupDeps): OnlineRunner | undefined {
     if (typeof r.status !== "string") {
       throw new Error(t("项目级 Runner 列表里有元素缺字符串 status。", "a runner in the project runners list lacks a string status."));
     }
-    const tags = tagsOf(r);
-    if (!tags.includes(TAG) || r.status !== "online") continue;
+    if (r.status !== "online") continue;
     const id = idText(r.id);
     if (!/^\d+$/.test(id)) {
       throw new Error(t("在线 Runner 的 id 不是纯数字，按失败处理。", "the online runner's id isn't digits; failing."));
@@ -663,16 +672,6 @@ function findOnlineRunner(deps: RunnerSetupDeps): OnlineRunner | undefined {
     return { id, description };
   }
   return undefined;
-}
-
-/** 标签字段：REST 的 tag_list（旧）或 tags（新），只认字符串数组；字段缺失算没有标签，形状不对报错。 / The tag field: REST's tag_list (older) or tags (newer), only a string array; a missing field counts as untagged, an unexpected shape errors. */
-function tagsOf(r: Record<string, unknown>): string[] {
-  const raw = r.tag_list ?? r.tags;
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.some((v) => typeof v !== "string")) {
-    throw new Error(t("Runner 列表里的标签字段不是字符串数组。", "a runner's tag field isn't a string array."));
-  }
-  return raw as string[];
 }
 
 /**
