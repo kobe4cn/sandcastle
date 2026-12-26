@@ -403,6 +403,68 @@ describe("控制台演示启动器（#1062）", () => {
     spy.mockRestore();
   });
 
+  it("CI 演示桩失败档（#1125 浏览器验收）：--ci github-badjson / github-badshape 的 PR 列表非 JSON、形状不对，整块 unknown 带原因；gitlab-bad 的 Runner 非 JSON、排队 job 不是数组，两半各自 unknown", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const get = async (ci: CiConfig): Promise<InfraCi> => {
+      const c = await started({ root, ci });
+      const r = await rawApi(c.port, "/api/infra/ci", { cookie: await cookieFor(c) });
+      expect(r.status).toBe(200);
+      return JSON.parse(r.body) as InfraCi;
+    };
+    expect(await get(demoCi("github-badjson"))).toEqual({ kind: "unknown", reason: "gh 的 PR 列表不是 JSON" });
+    expect(await get(demoCi("github-badshape"))).toEqual({ kind: "unknown", reason: "PR 列表里有元素缺数字 number" });
+    expect(await get(demoCi("gitlab-bad"))).toMatchObject({
+      kind: "gitlab",
+      runners: { ok: false, reason: expect.stringMatching(/JSON/) },
+      pending: { ok: false, reason: "排队 job 的返回不是数组" },
+    });
+  });
+
+  it("CI 演示桩 --ci github-flaky（#1125 浏览器验收）：前两次 PR 列表查询失败回整块 unknown 且不进缓存（每次请求都重查），第三次恢复后回 github 并缓存 60 秒", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const clock = Date.parse("2026-12-26T08:00:00Z");
+    const c = await started({ root, now: () => clock, ci: demoCi("github-flaky", () => clock) });
+    const cookie = await cookieFor(c);
+    const get = async (): Promise<InfraCi> => JSON.parse((await rawApi(c.port, "/api/infra/ci", { cookie })).body) as InfraCi;
+    const lists = (): number => logs.filter((l) => l === "fake-ci gh pr list").length;
+    expect(await get()).toMatchObject({ kind: "unknown", reason: expect.stringContaining("HTTP 503") });
+    expect(lists()).toBe(1);
+    expect(await get()).toMatchObject({ kind: "unknown" });
+    expect(lists()).toBe(2);
+    expect((await get()).kind).toBe("github");
+    expect(lists()).toBe(3);
+    expect((await get()).kind).toBe("github");
+    expect(lists()).toBe(3);
+  });
+
+  it("CI 演示桩 --ci github-exit8（#1125 浏览器验收）：走真 execRun + 临时目录里的假 gh 可执行文件——退出码 8 带 JSON 照常解析，退出码 1 即使 stdout 有 JSON 也只那条 unknown，退出码 0 但检查非 JSON / 不是数组的各自 unknown", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const pathBefore = process.env.PATH;
+    const c = await started({ root, ci: demoCi("github-exit8") });
+    const r = await rawApi(c.port, "/api/infra/ci", { cookie: await cookieFor(c) });
+    expect(process.env.PATH).toBe(pathBefore);
+    const ci = JSON.parse(r.body) as InfraCi;
+    if (ci.kind !== "github") throw new Error(`not github: ${r.body}`);
+    expect(ci.prs.map((p) => p.number)).toEqual([2001, 2002, 2003, 2004]);
+    expect(ci.prs[0]).toMatchObject({ number: 2001, queued: 0, running: 1, failed: 0, passed: 1 });
+    expect(ci.prs[1]).toMatchObject({ number: 2002, unknown: { reason: expect.stringContaining("exit 1") } });
+    expect(ci.prs[2]).toMatchObject({ number: 2003, unknown: { reason: expect.stringContaining("不是 JSON") } });
+    expect(ci.prs[3]).toMatchObject({ number: 2004, unknown: { reason: expect.stringContaining("不是数组") } });
+    expect(logs.filter((l) => l.startsWith("fake-ci gh "))).toHaveLength(5);
+  });
+
   it("spawn 真进程（验收标准 1）：node --import tsx test/console-demo.ts --port 0 --url-file <f> 起得来、url-file 写进实际端口的链接、GET 它 302，SIGTERM 干净退出", async () => {
     const dir = tempDir();
     const urlFile = join(dir, "console-url");
