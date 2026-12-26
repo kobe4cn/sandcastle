@@ -486,13 +486,13 @@ describe("startConsole", () => {
     // "failed to load".
     expect(fn).toContain("offEl.textContent = INFRA.ciOff;");
     expect(fn).toContain('kind === "unknown" && typeof data.reason === "string" && data.reason !== "" ? data.reason : INFRA.envLoadFail');
-    // GitHub：七列表头，计数列右对齐（复用用量表的 num）；等待时长自拼 N 分 M 秒（不吃 elapsed / dur），取不到
-    // 写「等待时长未知」；warn 行整行 ci-warn、等待格带 ⚠ 小标；单条 PR 查不了整行「未知」带原因。 / GitHub: a
-    // seven-column head, count columns right-aligned (the usage table's num reused); the wait is rebuilt as N
-    // min M sec (no elapsed / dur), unreadable reading "wait unknown"; a warn row takes ci-warn whole with the ⚠
-    // mark on the wait cell; an unqueryable PR reads unknown whole with its reason.
+    // GitHub：七列表头，计数列右对齐（复用用量表的 num）；等待时长统一走 dur（#1145），取不到写
+    // 「等待时长未知」；warn 行整行 ci-warn、等待格带 ⚠ 小标；单条 PR 查不了整行「未知」带原因。 / GitHub: a
+    // seven-column head, count columns right-aligned (the usage table's num reused); the wait rides the shared
+    // dur (#1145), unreadable reading "wait unknown"; a warn row takes ci-warn whole with the ⚠ mark on the
+    // wait cell; an unqueryable PR reads unknown whole with its reason.
     expect(fn).toContain('head(tbl, ["h-ic-pr", "h-ic-branch", "h-ic-queued", "h-ic-running", "h-ic-failed", "h-ic-passed", "h-ic-wait"], ["", "", "num", "num", "num", "num", "num"])');
-    expect(fn).toContain('return m + " " + UNITS.m + " " + s + " " + UNITS.s;');
+    expect(fn).toContain("return dur(sec * 1000);");
     expect(fn).toContain("return INFRA.ciWaitUnknown;");
     expect(fn).toContain('tbl.lastChild.className = "ci-warn";');
     expect(fn).toContain('tag: o.warn === true ? "⚠ " + INFRA.ciWarn : ""');
@@ -593,11 +593,11 @@ describe("startConsole", () => {
       "h-ic-tag": "sandpipe 标签",
     };
     const api = new Function(
-      "document", "label", "INFRA", "UNITS",
-      lift("head") + "\n" + lift("row") + "\n" + lift("ciWait") + "\n" + lift("ciNum") + "\n" +
+      "document", "label", "INFRA", "UNITS", "LANG",
+      lift("dur") + "\n" + lift("head") + "\n" + lift("row") + "\n" + lift("ciWait") + "\n" + lift("ciNum") + "\n" +
         lift("ciRunnerType") + "\n" + lift("ciRunnerState") + "\n" + lift("renderInfraCi") +
         "\nreturn { renderInfraCi: renderInfraCi, ciWait: ciWait, ciNum: ciNum };",
-    )(doc, (id: string) => HEADS[id] ?? "", INFRA, { m: "分", s: "秒" }) as {
+    )(doc, (id: string) => HEADS[id] ?? "", INFRA, { m: "分", s: "秒" }, "zh") as {
       renderInfraCi(data: unknown): void;
       ciWait(sec: unknown): string;
       ciNum(v: unknown): string;
@@ -858,6 +858,79 @@ describe("startConsole", () => {
     // 执行槽位的限额原因行同格式，两处一致（#1130）。 / The slots' limit reason line formats the same way, both places consistent (#1130).
     expect(page).toContain('INFRA.rLimit.split("{t}").join(fmtShort(reason.until, Date.now()))');
     expect(page).not.toContain('INFRA.rLimit.split("{t}").join(fmtT(reason.until))');
+  });
+
+  it("时长统一走 dur（#1145）：中文「X 小时 Y 分 / Y 分 Z 秒 / Z 秒」数字与单位空一格、英文紧挨「Xh Ym / Ym Zs / Zs」，1 小时以上不写秒、跨天不进位到天，负数与 NaN 当 0", () => {
+    const page = consolePage();
+    // 把 dur 抠出来执行（自包含：只碰注入的 UNITS / LANG）。 / Lift dur out and run it (self-contained: only
+    // the injected UNITS / LANG are touched).
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const mk = (lang: string): ((ms: number) => string) =>
+      new Function("UNITS", "LANG", grab("dur") + "return dur;")(
+        lang === "en" ? { h: "h", m: "m", s: "s" } : { h: "小时", m: "分", s: "秒" },
+        lang,
+      );
+    const zh = mk("zh");
+    const en = mk("en");
+    // 边界：0、59 秒、1 分、59 分 59 秒、1 小时、跨天（25 小时 1 分，不进位到天）。 / Boundaries: 0, 59s,
+    // 1min, 59m59s, 1h, and across days (25h 1m, never promoted to days).
+    expect(zh(0)).toBe("0 秒");
+    expect(zh(59000)).toBe("59 秒");
+    expect(zh(60000)).toBe("1 分 0 秒");
+    expect(zh(3599000)).toBe("59 分 59 秒");
+    expect(zh(3600000)).toBe("1 小时 0 分");
+    expect(zh(90061000)).toBe("25 小时 1 分");
+    expect(en(0)).toBe("0s");
+    expect(en(59000)).toBe("59s");
+    expect(en(60000)).toBe("1m 0s");
+    expect(en(3599000)).toBe("59m 59s");
+    expect(en(3600000)).toBe("1h 0m");
+    expect(en(90061000)).toBe("25h 1m");
+    // 负数、NaN 当 0。 / Negatives and NaN count as 0.
+    expect(zh(-1000)).toBe("0 秒");
+    expect(zh(NaN)).toBe("0 秒");
+    expect(en(-1000)).toBe("0s");
+    // elapsed 只留取不到 startedAt / 晚于快照写 —，毫秒交给 dur（#1145 前是自拼 XhYYm）。 / elapsed keeps only
+    // the missing-startedAt / later-than-snapshot "—" and hands the milliseconds to dur (before #1145 it
+    // hand-built XhYYm).
+    const fns = new Function("UNITS", "LANG", grab("dur") + grab("elapsed") + "return { elapsed: elapsed };")(
+      { h: "小时", m: "分", s: "秒" },
+      "zh",
+    ) as { elapsed(startedAt: unknown, at: string): string };
+    expect(fns.elapsed(undefined, "2026-12-26T20:03:00.000Z")).toBe("—");
+    expect(fns.elapsed("2026-12-26T20:03:01.000Z", "2026-12-26T20:03:00.000Z")).toBe("—");
+    expect(fns.elapsed("2026-12-26T20:03:00.000Z", "2026-12-26T20:03:00.000Z")).toBe("0 秒");
+    expect(fns.elapsed("2026-12-26T19:15:10.000Z", "2026-12-26T20:03:00.000Z")).toBe("47 分 50 秒");
+  });
+
+  it("限额表与待办的原始 ISO 改短格式（#1145）：恢复 / 记录时刻走 fmtShort、完整 ISO 放 title，记录缺时照旧 -；待办与收件箱的拉取时刻同格式带 title、没拉过清 title", () => {
+    const page = consolePage();
+    // 限额表：恢复与记录两格走 fmtShort（#1130 同款：当天 HH:MM、跨天 MM/DD HH:MM），完整 ISO 进 title。
+    // / The limits table: the reset and recorded cells ride fmtShort (the #1130 style: HH:MM the same day,
+    // MM/DD HH:MM across days) with the full ISO on the title.
+    expect(page).toContain("{ text: fmtShort(r.until, Date.now()), title: r.until }");
+    expect(page).toContain('{ text: r.at ? fmtShort(r.at, Date.now()) : "-", title: r.at || "" }');
+    expect(page).not.toContain("{ text: r.until }");
+    expect(page).not.toContain("{ text: r.at || \"-\" }");
+    // 待办：拉取时刻走 fmtShort，完整 ISO 进 title，没拉过清掉 title（照 renderStrip 的写法）。 / The to-do:
+    // the fetch moment rides fmtShort with the full ISO on the title, cleared when never fetched (renderStrip's
+    // pattern).
+    const todo = page.slice(page.indexOf("function renderTodo"), page.indexOf("function loadReads"));
+    expect(todo).toContain("fmtShort(todo.fetchedAt, Date.now())");
+    expect(todo).toContain('meta.setAttribute("title", todo.fetchedAt)');
+    expect(todo).toContain('meta.removeAttribute("title")');
+    expect(todo).not.toContain('" " + todo.fetchedAt');
+    // 收件箱的错误行同样不再原样拼 todo.fetchedAt。 / The inbox's failure line stops splicing todo.fetchedAt in
+    // raw the same way.
+    const inbox = page.slice(page.indexOf("function renderInbox"), page.indexOf("function toast"));
+    expect(inbox).toContain("fmtShort(todo.fetchedAt, Date.now())");
+    expect(inbox).toContain('err.setAttribute("title", todo.fetchedAt)');
+    expect(inbox).toContain('err.removeAttribute("title")');
+    expect(inbox).not.toContain('" " + todo.fetchedAt');
   });
 
   it("四块面板（运行、待办、队列、用量 / 限额）都迁进了总览区块（#1005 验收标准 1）", () => {
