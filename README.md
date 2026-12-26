@@ -112,6 +112,26 @@ Besides turning tickets into PRs, sandpipe can also accept **PRs other people op
 
 Drafts and PRs labelled `sandcastle:no-accept` are skipped. The fields are in the `prAcceptance` row of [docs/config.md](docs/config.md).
 
+## Console
+
+`sandpipe ui` opens a local console (bound to 127.0.0.1) for watching and steering the pipeline. Screenshots below use the built-in demo data.
+
+**Overview**: a "needs you" inbox sorted by severity and wait time, with one next-step button per row, plus what's running, the queue, usage and limits.
+
+![Overview](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/overview.en.png)
+
+**Issue detail**: every attempt of every stage on one timeline (failures hatched in red), with logs and the admin actions.
+
+![Issue detail](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/issue.en.png)
+
+**Dependencies**: an SVG graph of blocking edges and parents; cycles get an amber dashed outline.
+
+![Dependencies](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/deps.en.png)
+
+**Trends**: merged PRs, median cycle time, first-pass rate and human interventions over 7 / 30 / 90 days, plus failure causes by week.
+
+![Trends](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/trends.en.png)
+
 ## Security
 
 The sandbox policy above is one layer of the security model. It spells out what's protected (credentials, write access to the host repository, other tickets' code and databases), which attackers are assumed (malicious ticket text, injected dependencies, a steered agent), which boundary is enforced by which mechanism and config option, and how each is verified today — and, just as important, what is **not** promised: on the Podman sandbox all tickets share one host kernel and runtime user, so strong multi-tenancy, container escape, kernel vulnerabilities and side channels are out of scope. The ECS Fargate sandbox instead gives each ticket its own task and kernel; its boundary is in the [ECS sandbox section](docs/security.md#ecs-sandbox) of the security model, with the manual at [docs/ecs-sandbox.md](docs/ecs-sandbox.md). See [docs/security.md](docs/security.md).
