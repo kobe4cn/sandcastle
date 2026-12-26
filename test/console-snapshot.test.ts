@@ -106,6 +106,23 @@ describe("consoleSnapshot", () => {
     expect(consoleSnapshot(tempDir(), here(), undefined, undefined, 4).maxParallel).toBe(4);
   });
 
+  it("infra 执行槽位视图随快照带出（#1113）：控制器离线 reason 是 offline，在线且传了 maxParallel 时 max 按它与在跑取大", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: process.pid, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    // 队列快照带一条 blockers 跳过行：在线无限额时空槽原因取 waiting、n 是行数。 / The queue snapshot carries a
+    // blockers skipped row: online with no limit, the empty-slot reason takes waiting with n the row count.
+    writeQueueSnapshot(root, {
+      at: "2026-12-23T08:00:00.000Z",
+      tickets: [{ issue: "12", state: "skipped", reason: { kind: "blockers", issues: ["#11"] } }],
+    });
+    const off = consoleSnapshot(tempDir(), here());
+    expect(off.infra).toEqual({ max: null, reason: { kind: "offline" } });
+    const on = consoleSnapshot(root, here(), undefined, undefined, 3);
+    expect(on.controller).toBe("online");
+    expect(on.infra.max).toBe(3);
+    expect(on.infra.reason).toEqual({ kind: "waiting", n: 1 });
+  });
+
   // 写一份最小 notify-state.json：只有 recent 数组，条目形状照 NotifyRecent。 / Writes a minimal notify-state.json:
   // only the recent array, entries shaped like NotifyRecent.
   const writeRecent = (root: string, recent: unknown): void => {

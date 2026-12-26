@@ -1,4 +1,4 @@
-// 控制台页面（sandpipe ui，ADR 0018 / 0020）：第二期外壳——左侧导航（总览 / 议题 / 依赖图 / 趋势 / 设置）、
+// 控制台页面（sandpipe ui，ADR 0018 / 0020）：第二期外壳——左侧导航（总览 / 议题 / 依赖图 / 趋势 / 运行环境 / 设置）、
 // 顶部常驻状态条（控制器三态、运行中 N/max、限额、断开或超 5 秒没推送才显示的「刷新于 N 秒前」、SSE 实时 / 重连中）、主区按 URL hash 切换
 // （认不出的 hash 回总览；#/issues 列快照里队列与待办涉及的议题，#/issue/<n> 显示单个议题的队列状态、待办
 // 和在跑交付，外加进页面时向 /api/timeline/<n> 取一次、手绘 SVG 的七条泳道时间线）；第一版的运行、待办、队列、用量 / 限额面板在总览，依赖图 / 趋势 / 设置仍是
@@ -12,7 +12,7 @@
 // 正则）；服务端的插值（状态文案）一律过 escapeHtml，动态文案走隐藏 span，客户端 label(id) 读 textContent。
 // 快照里的文本在服务端已脱敏。
 // The console page (sandpipe ui, ADR 0018 / 0020): the phase-2 shell — left navigation (overview / issues /
-// deps / trends / settings), a persistent top status strip (the controller's three states, running N/max, the
+// deps / trends / infra / settings), a persistent top status strip (the controller's three states, running N/max, the
 // limits state, refreshed N seconds ago, SSE live / reconnecting), and the main area switched by URL hash (an
 // unknown hash falls back to the overview; #/issues lists the issues the snapshot's queue and to-dos touch, and
 // #/issue/<n> shows one issue's queue state, to-dos and running deliveries, plus a seven-lane timeline drawn as
@@ -119,6 +119,7 @@ try {
 <a href="#/issues" data-route="issues"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>${label("议题", "Issues")}</a>
 <a href="#/deps" data-route="deps"><svg class="i" aria-hidden="true"><use href="#i-graph"/></svg>${label("依赖图", "Dependencies")}</a>
 <a href="#/trends" data-route="trends"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg>${label("趋势", "Trends")}</a>
+<a href="#/infra" data-route="infra"><svg class="i" aria-hidden="true"><use href="#i-running"/></svg>${label("运行环境", "Infrastructure")}</a>
 <a href="#/settings" data-route="settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>${label("设置", "Settings")}</a>
 </nav>
 <main id="main">
@@ -351,6 +352,27 @@ an aria-label and their own data table. -->
 <b id="tr-empty-title">${label("趋势还没有数据", "No trends data yet")}</b>
 <p id="tr-empty-why"></p>
 </div>
+</section>
+<section data-route="infra" id="route-infra" hidden>
+<h1>${label("运行环境", "Infrastructure")}</h1>
+<!-- 运行环境页（#1113）第一块「执行槽位」的骨架：格子数按 maxParallel 画、在跑的交付占格，格子本体由
+renderInfra 用 DOM 画进 <ul>（语义化列表，状态有文字不只靠颜色）；空槽的原因整页共用一条，服务端
+infra-slots.ts 按优先级算好放在快照的 infra.reason，waiting 的那条带去议题页的链接；maxParallel 读不到
+在列表下注明。只读、没有操作按钮，数据跟着 SSE 快照走、不另外起轮询。 / The infra page's (#1113) first
+block, the execution slots' skeleton: one cell per maxParallel slot with running deliveries occupying them, the
+cells themselves drawn by renderInfra into the <ul> (a semantic list whose states carry text, never color
+alone); the empty slots' reason is one line for the whole page, computed server-side by infra-slots.ts's
+priority and riding the snapshot's infra.reason, the waiting one carrying a link to the issues page; with
+maxParallel unreadable a note goes under the list. Read-only with no action buttons; the data follows the SSE
+snapshot, no extra polling. -->
+<section class="card" id="infra-card">
+<div class="card-head"><h2>${label("执行槽位", "Execution slots")}</h2></div>
+<div class="card-body">
+<p class="lease" id="infra-reason" hidden></p>
+<ul class="slots" id="infra-slots"></ul>
+<p class="lease" id="infra-max-note" hidden></p>
+</div>
+</section>
 </section>
 <section data-route="settings" id="route-settings" hidden>
 <h1>${label("设置", "Settings")}</h1>
@@ -638,6 +660,21 @@ gate / review / limit / transient / other (§5). -->
 <span id="log-paused" hidden>${label("已暂停跟随", "Following paused")}</span>
 <span id="log-more-n" hidden>${label("↓ 有 {n} 行新输出", "↓ {n} new lines")}</span>
 <span id="log-pruned" hidden>${label("日志已被清理", "Log pruned")}</span>
+<!-- 运行环境页（#1113）「执行槽位」的文案：两种格子状态、阶段与已跑时长前缀、格子数未知注记、四种空槽原因
+（limit 的 {t}、waiting 的 {n} 整串换）与 waiting 原因带去的议题页链接文字。 / The infra page's (#1113)
+execution-slots copy: both slot states, the phase and elapsed prefixes, the unknown-slot-count note, the four
+empty-slot reasons (limit's {t} and waiting's {n} swapped whole) and the waiting reason's link text to the
+issues page. -->
+<span id="if-busy" hidden>${label("运行中", "Running")}</span>
+<span id="if-idle" hidden>${label("空闲", "Idle")}</span>
+<span id="if-phase" hidden>${label("阶段", "Phase")}</span>
+<span id="if-elapsed" hidden>${label("已跑时长", "Elapsed")}</span>
+<span id="if-max-unknown" hidden>${label("最大并行数未知", "Max parallelism unknown")}</span>
+<span id="if-r-offline" hidden>${label("控制器不在线", "The controller is offline")}</span>
+<span id="if-r-limit" hidden>${label("被限额暂停，写到 {t} 恢复", "Paused by a usage limit; lifts at {t}")}</span>
+<span id="if-r-waiting" hidden>${label("有 {n} 张票在等（冲突 / blocker）", "{n} tickets are waiting (conflicts / blockers)")}</span>
+<span id="if-r-waiting-link" hidden>${label("去议题页看在等的票", "See the waiting tickets under Issues")}</span>
+<span id="if-r-idle" hidden>${label("没有可开工的票", "No ticket ready to start")}</span>
 <dialog id="cmdk" class="dlg">
 <input id="cmdk-input" type="text" autocomplete="off" placeholder="${label("跳到页面或议题…", "Jump to a page or issue…")}" aria-label="${label("搜索页面或议题", "Search pages and issues")}">
 <ul id="cmdk-list"></ul>
@@ -649,7 +686,7 @@ gate / review / limit / transient / other (§5). -->
 <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd></td><td>${label("命令面板", "Command palette")}</td></tr>
 <tr><td><kbd>j</kbd> <kbd>k</kbd></td><td>${label("在当前页的列表里移动焦点", "Move focus within the current page's lists")}</td></tr>
 <tr><td><kbd>Enter</kbd></td><td>${label("执行所在行的主动作（或打开链接）", "Run the focused row's primary action (or open its link)")}</td></tr>
-<tr><td><kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>t</kbd> <kbd>s</kbd></td><td>${label("g 后按第二键跳页：总览 / 议题 / 依赖图 / 趋势 / 设置", "After g a second key jumps: overview / issues / deps / trends / settings")}</td></tr>
+<tr><td><kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd></td><td>${label("g 后按第二键跳页：总览 / 议题 / 依赖图 / 趋势 / 运行环境 / 设置", "After g a second key jumps: overview / issues / deps / trends / infra / settings")}</td></tr>
 <tr><td><kbd>?</kbd></td><td>${label("快捷键帮助", "This help")}</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>${label("关闭弹窗，焦点回到触发元素", "Close the dialog; focus returns to the trigger")}</td></tr>
 </tbody></table>
@@ -815,7 +852,7 @@ var CTRL = {
   offline: { icon: "i-action", cls: "t-action" },
   otherHost: { icon: "i-warn", cls: "t-warn" }
 };
-var ROUTES = ["overview", "issues", "deps", "trends", "settings"];
+var ROUTES = ["overview", "issues", "deps", "trends", "infra", "settings"];
 // 时长单位与横幅文案（服务端 t() 定好）；d 供时间线刻度标「天」。 / Duration units and the banner copy
 // (decided server-side by t()); d feeds the timeline's "day" tick labels.
 var UNITS = {
@@ -835,6 +872,22 @@ var BANNER = {
 var RUN_EMPTY = {
   none: label("r-empty-none"),
   offline: label("r-empty-offline")
+};
+// 运行环境页（#1113）「执行槽位」的文案：空槽原因四选一（infra-slots.ts 的优先级在服务端算好，这里只按
+// infra.reason.kind 挑句子拼占位）。 / The infra page's (#1113) execution-slots copy: one of four empty-slot
+// reasons (the priority is computed server-side by infra-slots.ts; here the sentence is only picked by
+// infra.reason.kind and its placeholder filled).
+var INFRA = {
+  busy: label("if-busy"),
+  idle: label("if-idle"),
+  phase: label("if-phase"),
+  elapsed: label("if-elapsed"),
+  maxUnknown: label("if-max-unknown"),
+  rOffline: label("if-r-offline"),
+  rLimit: label("if-r-limit"),
+  rWaiting: label("if-r-waiting"),
+  rWaitingLink: label("if-r-waiting-link"),
+  rIdle: label("if-r-idle")
 };
 // 议题页队列卡片的空状态（§6 三件事：现状、为什么、可以做什么）。 / The issue page's queue-card empty state
 // (the three §6 things: the state now, why, and what to do).
@@ -5049,8 +5102,8 @@ function icon(name) {
   svg.appendChild(use);
   return svg;
 }
-// hash 路由：#/overview 等五个认得出的路由切主区并高亮导航；认不出的 hash 显示总览（不回写 URL，刷新后仍按
-// 原 hash 判）。初始就调一次，刷新后停在原处。 / Hash routing: the five recognized routes switch the main area
+// hash 路由：#/overview 等六个认得出的路由切主区并高亮导航；认不出的 hash 显示总览（不回写 URL，刷新后仍按
+// 原 hash 判）。初始就调一次，刷新后停在原处。 / Hash routing: the six recognized routes switch the main area
 // and highlight the nav; an unknown hash shows the overview without rewriting the URL, so a refresh still judges
 // by the original hash. Called once up front, which is what keeps a refresh on the same route.
 function route() {
@@ -5068,9 +5121,9 @@ function route() {
   routedIssue = seg !== null && num !== "" ? num : null;
   visibleRoute = seg !== null ? "route-issue" : "route-" + key;
   ROUTES.forEach(function (r) {
-    // 显隐和高亮是两个变量：#/issue/<n> 的 key 是 "issue"，不在 ROUTES 里，五个区块全隐藏、只剩议题区块
+    // 显隐和高亮是两个变量：#/issue/<n> 的 key 是 "issue"，不在 ROUTES 里，六个区块全隐藏、只剩议题区块
     // （#1023 验收：列表不再和详情一起显示）；导航仍按父路由高亮「议题」。 / Visibility and highlighting are
-    // two variables: a #/issue/<n> hash has the key "issue", which is not in ROUTES, so all five sections hide
+    // two variables: a #/issue/<n> hash has the key "issue", which is not in ROUTES, so all six sections hide
     // and only the issue section shows (acceptance on #1023: the list no longer renders under the detail);
     // the nav still highlights Issues, the deep link's parent route.
     document.getElementById("route-" + r).hidden = r !== key;
@@ -5132,6 +5185,129 @@ function restoreRowFocus(key) {
     }
   }
 }
+// 按码点截断（代理对不劈开），超长补省略号；gateTail 尾行服务端已截到 2000，页面上再截到 120。 / Clips by
+// code point (surrogate pairs never split), an ellipsis when truncated; gateTail's tail lines are clipped at
+// 2000 server-side and again at 120 here.
+function clipCp(s, n) {
+  var cps = Array.from(String(s));
+  return cps.length > n ? cps.slice(0, n).join("") + "…" : String(s);
+}
+// 运行环境页（#1113）的一个占用格子：状态行（图标 + 「运行中」，文字不只靠颜色）、议题号 + 标题（issueIndex
+// 取，不可信文本只走 textContent，取不到显示 —）、阶段与已跑时长（elapsed）、gateTail 最后一行（clipCp 截
+// 120）。可聚焦（focusRow），点击 / Enter 跳该议题的时间线（#/issue/<n>，议题号先过 isIssueNum，拼不出就不
+// 绑跳转）。行键 infra:<议题号>，2 秒重绘后焦点按它找回同一格。
+// / One occupied cell on the infra page (#1113): a state line (icon + "running" — text, never color alone), the
+// issue number + title (via issueIndex, untrusted text only ever through textContent, "—" when unavailable), the
+// phase and elapsed, and gateTail's last line (clipCp at 120). Focusable (focusRow); click / Enter jumps to that
+// issue's timeline (#/issue/<n>, the number passing isIssueNum first — no jump bound when it doesn't). The row
+// key infra:<issue> hands the focus back to the same cell after each 2-second redraw.
+function infraBusyCell(r, snap, title) {
+  var li = document.createElement("li");
+  li.className = "slot slot-busy";
+  var state = document.createElement("div");
+  state.className = "slot-state";
+  state.appendChild(icon("i-running"));
+  state.appendChild(document.createTextNode(" " + INFRA.busy));
+  li.appendChild(state);
+  var head = document.createElement("div");
+  head.className = "slot-head";
+  var num = document.createElement("b");
+  num.textContent = "#" + r.issue;
+  head.appendChild(num);
+  var ttl = document.createElement("span");
+  ttl.className = "slot-title";
+  ttl.textContent = title || "—";
+  head.appendChild(ttl);
+  li.appendChild(head);
+  var meta = document.createElement("div");
+  meta.className = "slot-meta";
+  var phase = document.createElement("span");
+  phase.textContent = INFRA.phase + " " + r.phase;
+  meta.appendChild(phase);
+  var el = document.createElement("span");
+  el.textContent = INFRA.elapsed + " " + elapsed(r.startedAt, snap.at);
+  meta.appendChild(el);
+  li.appendChild(meta);
+  var lines = r.gateTail || [];
+  if (lines.length > 0) {
+    var tail = document.createElement("p");
+    tail.className = "slot-tail";
+    tail.textContent = clipCp(lines[lines.length - 1], 120);
+    li.appendChild(tail);
+  }
+  if (isIssueNum(r.issue)) {
+    var jump = function () {
+      location.hash = "#/issue/" + r.issue;
+    };
+    li.onclick = jump;
+    focusRow(li, jump, "infra:" + r.issue);
+  }
+  return li;
+}
+// 运行环境页（#1113）的执行槽位：格子数按 infra.max（maxParallel 与在跑取大；null 只画在跑的格子并在列表下
+// 注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。空槽的原因整页共用一条（服务端
+// infra-slots.ts 按优先级算好），只在有空槽或一张在跑的都没有时显示；waiting 的那条带去议题页的链接；limit
+// 的恢复时刻走 fmtT（24 小时制）。每次重画先清空列表和原因行。
+// / The infra page's (#1113) execution slots: the cell count follows infra.max (maxParallel vs running, the
+// larger; null draws only the running cells plus an unknown-max note under the list). An empty cell just says
+// "idle" (its dashed border comes from the styles). The empty slots' reason is one line for the whole page
+// (computed server-side by infra-slots.ts's priority), shown only while an empty cell exists or nothing runs at
+// all; the waiting one carries a link to the issues page; a limit's reset time rides fmtT (24-hour). The list
+// and the reason line both clear before every redraw.
+function renderInfra(snap) {
+  var list = document.getElementById("infra-slots");
+  var reasonEl = document.getElementById("infra-reason");
+  var noteEl = document.getElementById("infra-max-note");
+  var infra = snap.infra || { max: null, reason: { kind: "idle" } };
+  var running = snap.running || [];
+  var max = infra.max;
+  var count = max === null ? running.length : Math.max(max, running.length);
+  noteEl.hidden = max !== null;
+  if (max === null) noteEl.textContent = INFRA.maxUnknown;
+  // 标题从议题索引取一次（待办 → 队列行 → 依赖图，服务端已清洗）；键用无原型对象防 __proto__ 这类键。
+  // / Titles come off the issue index once (to-do → queue row → deps graph, cleaned server-side); the lookup is
+  // a prototype-less object keeping __proto__-like keys out.
+  var titles = Object.create(null);
+  issueIndex(snap).forEach(function (s) {
+    titles[s.num] = s.title;
+  });
+  list.textContent = "";
+  for (var i = 0; i < count; i++) {
+    var r = running[i];
+    if (!r) {
+      var empty = document.createElement("li");
+      empty.className = "slot slot-empty";
+      var st = document.createElement("div");
+      st.className = "slot-state";
+      st.appendChild(icon("i-idle"));
+      st.appendChild(document.createTextNode(" " + INFRA.idle));
+      empty.appendChild(st);
+      list.appendChild(empty);
+      continue;
+    }
+    list.appendChild(infraBusyCell(r, snap, titles[String(r.issue)]));
+  }
+  var hasEmpty = count === 0 || count > running.length;
+  reasonEl.hidden = !hasEmpty;
+  if (!hasEmpty) return;
+  var reason = infra.reason || { kind: "idle" };
+  reasonEl.textContent = "";
+  if (reason.kind === "offline") {
+    reasonEl.textContent = INFRA.rOffline;
+  } else if (reason.kind === "limit") {
+    reasonEl.textContent = INFRA.rLimit.split("{t}").join(fmtT(reason.until));
+  } else if (reason.kind === "waiting") {
+    var n = typeof reason.n === "number" ? reason.n : 0;
+    reasonEl.textContent = INFRA.rWaiting.split("{n}").join(String(n));
+    reasonEl.appendChild(document.createTextNode(" "));
+    var a = document.createElement("a");
+    a.href = "#/issues";
+    a.textContent = INFRA.rWaitingLink;
+    reasonEl.appendChild(a);
+  } else {
+    reasonEl.textContent = INFRA.rIdle;
+  }
+}
 function show(snap) {
   var focusKey = focusedRowKey();
   if (loadTimer !== null) {
@@ -5149,6 +5325,7 @@ function show(snap) {
   renderInbox(snap);
   renderQueue(snap);
   renderIssues(snap);
+  renderInfra(snap);
   renderBanners(snap);
   renderDeps(snap);
   if (routedIssue !== null) renderIssue(routedIssue);
@@ -5266,10 +5443,10 @@ cmdkInput.addEventListener("keydown", function (e) {
     jumpCmdk(cmdkActive);
   }
 });
-// 键盘（§6）：⌘K / Ctrl+K 命令面板、? 帮助、g + o/i/d/t/s 跳页、j / k 移动行焦点；焦点在输入框或弹窗里时
+// 键盘（§6）：⌘K / Ctrl+K 命令面板、? 帮助、g + o/i/d/t/e/s 跳页、j / k 移动行焦点；焦点在输入框或弹窗里时
 // 单键一律不响应（Esc 关弹窗是 <dialog> 的原生行为，关闭后焦点也由原生回到触发元素）。g 等第二键，期间按
 // 别的键就取消；跳页映射用无原型对象避免 __proto__ 这类键。 / Keyboard (§6): ⌘K / Ctrl+K the palette, ? help,
-// g + o/i/d/t/s jumps and j / k row focus; while the focus sits in an input or a dialog single keys never respond
+// g + o/i/d/t/e/s jumps and j / k row focus; while the focus sits in an input or a dialog single keys never respond
 // (Esc closing a dialog is the <dialog>'s native behavior, which also returns focus to the trigger). g waits for
 // its second key and any other key in between cancels; the jump map is a prototype-less object to keep
 // __proto__-like keys out.
@@ -5278,6 +5455,7 @@ GOTO.o = "overview";
 GOTO.i = "issues";
 GOTO.d = "deps";
 GOTO.t = "trends";
+GOTO.e = "infra";
 GOTO.s = "settings";
 var pendingG = false;
 function inTextTarget(tg) {

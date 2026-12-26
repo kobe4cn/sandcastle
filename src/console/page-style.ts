@@ -470,6 +470,25 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .chart-axis { fill:var(--muted); font-size:12px; }
 .chart-line { fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
 
+/* ---------- 运行环境页（#1113）的执行槽位：格子网格（≤900px 退单列），外框复用 .card。 / The infra page's
+   (#1113) execution slots: a grid of cells (single column at ≤900px), framed by the shared .card. ---------- */
+/* 选择器带 .card ul：卡片里 <ul> 的缩进列表样式（.card ul，0,1,1）不适用于格子，这里要盖过它。 / The selector
+   carries .card ul: the card's indented-list look for <ul> (.card ul, 0,1,1) doesn't fit the cells and must be
+   out-ranked here. */
+.card ul.slots { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:12px; margin:0; padding:0; list-style:none; }
+.slot { display:flex; flex-direction:column; gap:6px; min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; }
+.slot-busy { background:var(--surface-2); }
+/* 空格子：虚线边框加 muted——和「空闲」文字一起，状态不只靠颜色传达。 / An empty cell: a dashed border plus
+   muted — alongside the "idle" text, the state never rides color alone. */
+.slot-empty { border-style:dashed; color:var(--muted); }
+.slot-state { display:flex; align-items:center; gap:4px; font-weight:600; }
+.slot-head { display:flex; align-items:baseline; gap:8px; min-width:0; }
+.slot-title { color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.slot-meta { display:flex; flex-wrap:wrap; gap:4px 12px; color:var(--muted); font-size:12px; }
+/* 门槛日志尾行：单行省略；完整尾行在议题页看。 / The gate-log tail line: one line with an ellipsis; the full
+   tail lives on the issue page. */
+.slot-tail { margin:0; color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */
 .pulse { animation:pulse 2s infinite; }
@@ -501,6 +520,9 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   /* 趋势页四张指标卡窄屏退单列（§6）。 / The trends page's four metric cards fall back to a single column on
      narrow screens (§6). */
   .kpis { grid-template-columns:1fr; }
+  /* 运行环境页的槽位格子窄屏退单列（§6，#1113）。 / The infra page's slot cells fall back to a single column on
+     narrow screens (§6, #1113). */
+  .card ul.slots { grid-template-columns:1fr; }
   /* 收件箱行退化为四段（§6：徽章 / 一句话 / 等待与超时 / 整宽主按钮），⋯ 按钮浮在右上角。 / Inbox rows fall
      back to four stacks (§6: badge / sentence / wait and overdue / a full-width primary button), the ⋯ button
      floating at the top right. */

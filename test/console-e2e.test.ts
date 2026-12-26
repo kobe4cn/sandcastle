@@ -1,5 +1,5 @@
 // 控制台第二期 A7 的场景走通 e2e（#1009，#970 的 Scenario）：进程内起控制台（假 forge + 真 todoPanel），
-// 一个用例锁新外壳的页面结构与四块面板的数据来源（导航 5 项、状态条 5 格、主题切换 / 命令面板 / 帮助 / 决定弹窗、
+// 一个用例锁新外壳的页面结构与四块面板的数据来源（导航 6 项、状态条 5 格、主题切换 / 命令面板 / 帮助 / 决定弹窗、
 // 收件箱与运行 / 待办 / 队列 / 用量 / 限额面板，首帧 SSE 快照 controller 在线、待办含 stuck 议题），一个用例锁
 // 租约过期时首帧 controller 离线、页面带离线横幅元素，一个用例把人工决定走完整条链路：/api/stuck 的选项 A、B
 // → 取 nonce → choice=B 过三道门 → 假 forge 发「决定：B（经控制台）」、依次摘 stuck 与 ready-for-human、
@@ -30,6 +30,7 @@ import { DEFAULT_LABELS } from "../src/profile.ts";
 import { buildTodo } from "../src/todo.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
+import { saveDeliveryState } from "../src/delivery-state.ts";
 // 场景夹具与假 forge 挪进了 test/console-demo.ts（#1062：演示器与 e2e 共用这一份）。 / The scenario fixtures and
 // the fake forge moved into test/console-demo.ts (#1062: the demo and the e2e share this one copy).
 import { AGENT_LOGIN, commentsFor, DEMO_WEBHOOK_URL, gatherFor, HOST_LOGIN, ISSUE, makeForge, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
@@ -115,7 +116,7 @@ const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> =>
 // —— 场景夹具（#1062 起挪进 test/console-demo.ts，与演示器共用）：一个 stuck 议题（#953）+ 一条在跑交付 + 队列 / 用量 / 限额文件 ——
 // —— The scenario fixtures (moved into test/console-demo.ts in #1062, shared with the demo): one stuck issue (#953) + one running delivery + queue / usage / limits files. ——
 
-/** 新外壳的页面锚点（page.ts）：导航 5 项之外的结构都在这份清单里。 / The new shell's page anchors (page.ts): everything beyond the 5 nav items lives in this list. */
+/** 新外壳的页面锚点（page.ts）：导航 6 项之外的结构都在这份清单里。 / The new shell's page anchors (page.ts): everything beyond the 6 nav items lives in this list. */
 const ANCHORS = [
   '<div class="status-strip" id="strip"',
   'id="stat-controller"',
@@ -140,7 +141,7 @@ const ANCHORS = [
 ];
 
 describe("控制台场景走通 e2e（#1009）", () => {
-  it("新外壳与四块面板（验收标准 1）：token 换 cookie 后页面带导航 5 项、状态条、主题 / 命令面板 / 帮助 / 决定弹窗与离线横幅锚点，首帧快照在线且四块面板各有数据", async () => {
+  it("新外壳与四块面板（验收标准 1）：token 换 cookie 后页面带导航 6 项、状态条、主题 / 命令面板 / 帮助 / 决定弹窗与离线横幅锚点，首帧快照在线且四块面板各有数据", async () => {
     const root = tempDir();
     writeFreshLease(root);
     writeScenarioFiles(root);
@@ -164,7 +165,7 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(page.status).toBe(200);
     // 导航恰好 5 项、顺序固定（深链接的路由名）。 / Exactly 5 nav items in a fixed order (the deep links' route names).
     const nav = page.body.slice(page.body.indexOf('<nav class="nav"'), page.body.indexOf("</nav>"));
-    expect([...nav.matchAll(/data-route="([a-z]+)"/g)].map((m) => m[1])).toEqual(["overview", "issues", "deps", "trends", "settings"]);
+    expect([...nav.matchAll(/data-route="([a-z]+)"/g)].map((m) => m[1])).toEqual(["overview", "issues", "deps", "trends", "infra", "settings"]);
     expect(nav).toContain('href="#/trends"');
     for (const a of ANCHORS) expect(page.body, a).toContain(a);
     // 主题切换、深链接、键盘的机制都在页内脚本里（截图核对前的进程内锁）。 / The theme toggle, deep links and
@@ -198,6 +199,37 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
     panel.close();
+  });
+
+  it("运行环境页执行槽位（#1113 验收标准 3）：两格占用、其余空闲——maxParallel 4 时快照 infra.max 为 4、两条在跑交付各占一格，演示限额未过期所以空槽原因取 limit，页面带 #/infra 导航入口与路由区块（不改共享演示数据）", async () => {
+    const root = tempDir();
+    writeFreshLease(root);
+    writeScenarioFiles(root);
+    // 在共享场景上再写一条在跑交付（不碰 console-demo.ts 本身，README 截图与 console-demo.test.ts 不受影响）：
+    // 777 不在队列快照里，议题页标题的回退会落到「—」。 / One more running delivery on top of the shared
+    // scenario (console-demo.ts itself untouched, so the README screenshots and console-demo.test.ts stay put):
+    // 777 isn't in the queue snapshot, the issue page's title fallback lands on "—".
+    saveDeliveryState(root, {
+      repo: root, issue: "777", delivery: "777-20261129040740", attempt: 1, attempts: 1,
+      phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+    });
+    const c = await started({ root, maxParallel: 4 });
+    const cookie = await cookieFor(c);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    // 侧栏入口在趋势和设置之间，主区带路由区块（默认隐藏，亮不亮由脚本按 hash 决定）。 / The nav entry sits
+    // between trends and settings, the main area carries the route section (hidden by default; the script
+    // decides visibility from the hash).
+    expect(page.body).toContain('<a href="#/infra" data-route="infra">');
+    expect(page.body).toContain('<section data-route="infra" id="route-infra" hidden>');
+    expect(page.body).toContain('<ul class="slots" id="infra-slots">');
+    const snap = await firstFrame(c, cookie);
+    expect(snap.running.map((r) => r.issue)).toEqual(["258", "777"]);
+    expect(snap.infra.max).toBe(4);
+    // 演示限额（glm，until 在一分钟后）没过期：空槽原因按优先级取 limit，带 ISO 恢复时刻。 / The demo limit
+    // (glm, until a minute out) hasn't expired: the empty-slot reason takes limit by priority, carrying an ISO
+    // reset time.
+    expect(snap.infra.reason).toEqual({ kind: "limit", until: expect.any(String) });
   });
 
   it("租约过期（验收标准 1）：首帧快照 controller 为 offline，页面仍带离线横幅元素（HTML 里始终 hidden，亮不亮由脚本按快照决定）", async () => {

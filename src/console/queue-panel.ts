@@ -23,7 +23,7 @@ const MAX_BYTES = 1024 * 1024;
 /** 快照多久没更新算过期。 / How long without an update makes the snapshot stale. */
 const STALE_MS = 15 * 60_000;
 
-/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态、没开工的原因（scheduled / running 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）、标题（快照带非空 title 才有：过 sanitizeText → redact → clipText 到 200，#1109；没有为 null——不可信文本，页面只按纯文本渲染）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state, why it didn't start (an empty string for scheduled / running and reason-less skipped rows), the links for the issue numbers inside that reason (blockers / missingBlockers only) and the title (only for a non-empty title in the snapshot: through sanitizeText → redact → clipText at 200, #1109; null otherwise — untrusted text, rendered as plain text only). */
+/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态、没开工的原因（scheduled / running 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）、标题（快照带非空 title 才有：过 sanitizeText → redact → clipText 到 200，#1109；没有为 null——不可信文本，页面只按纯文本渲染）、原因的种类（给运行环境页按类筛「在等」的跳过行用，#1113；没带 reason 是 null）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state, why it didn't start (an empty string for scheduled / running and reason-less skipped rows), the links for the issue numbers inside that reason (blockers / missingBlockers only), the title (only for a non-empty title in the snapshot: through sanitizeText → redact → clipText at 200, #1109; null otherwise — untrusted text, rendered as plain text only) and the reason's kind (how the infra page filters waiting skipped rows by class, #1113; null without a reason). */
 export type QueueRow = {
   issue: string;
   href: string | null;
@@ -31,6 +31,7 @@ export type QueueRow = {
   reason: string;
   links: { text: string; href: string | null }[];
   title: string | null;
+  kind: QueueReason["kind"] | null;
 };
 
 /** 一份队列面板：status 是快照的可用性（none 没有文件、corrupt 读不了、stale 过期、fresh 新鲜），at 是快照时刻（none / corrupt 为 null），note 是给页面的说明行（fresh 没有，为 null）。 / One queue panel: status is the snapshot's usability (none: no file, corrupt: unreadable, stale: expired, fresh: current), at is the snapshot instant (null for none / corrupt) and note is the line for the page (null when fresh). */
@@ -114,6 +115,7 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
       state: tk.state,
       reason: tk.reason === undefined ? "" : reasonText(tk.reason),
       links: reasonLinks(tk.reason, webBase),
+      kind: tk.reason === undefined ? null : tk.reason.kind,
       title:
         typeof tk.title === "string" && tk.title.length > 0
           ? clipText(redact ? redact(sanitizeText(tk.title)) : sanitizeText(tk.title), 200)
