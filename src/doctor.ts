@@ -1,10 +1,10 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
-// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、GitLab Runner（有 .gitlab-ci.yml 却没有在线的项目级 Runner 时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知目标（逐个目标查 URL 和密钥变量有没有值；--notify-test 时逐目标各发一条测试消息）、平台登录与权限、
+// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、GitLab Runner（有 .gitlab-ci.yml 却没有项目可用的在线 Runner——项目、群组、共享都算，暂停的不算——时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知目标（逐个目标查 URL 和密钥变量有没有值；--notify-test 时逐目标各发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
 // 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 议题的 Blocked by 引用、开着的 main-broken 议题、分议题范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、ECS 沙箱（配了 ecsSandbox 时查栈、权限、配额、本机容器工具）、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、机器资源（CPU / 内存 vs maxParallel，估算）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
-// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), the GitLab Runner (warns when there's a .gitlab-ci.yml but no project runner online), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify targets (per target, whether each URL and secret variable has a value; one test message per target with --notify-test), forge login and permissions,
+// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), the GitLab Runner (warns when there's a .gitlab-ci.yml but no online runner available to the project — project, group and shared runners all count, paused ones don't), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify targets (per target, whether each URL and secret variable has a value; one test message per target with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
 // labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, the work scope, live claims by other controllers, remote base branch, sandbox image, the ECS sandbox (stack, permissions, quota and local container tooling when ecsSandbox is configured), gate services, free disk space (working directory, container storage), machine resources (CPU / memory vs maxParallel, estimated), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
@@ -121,53 +121,70 @@ export function gateRunsE2e(script: string, e2e?: string): boolean {
 }
 
 /**
- * GitLab Runner 检查（#1099）：项目有 .gitlab-ci.yml、合并又等检查（checks 不是 "none"）时，没有在线的项目级
- * Runner 会让 CI 一直排队到超时——warn 并指路 sandpipe runner setup 或 mergeRequires.checks: "none"。glab 查询
- * 失败或返回解析不了（不是 JSON、不是数组、元素不是对象或缺字符串 status）也 warn、不报 ok（fail-closed，#1098
+ * GitLab Runner 检查（#1099，#1102 放宽）：项目有 .gitlab-ci.yml、合并又等检查（checks 不是 "none"）时，没有项目
+ * 可用的在线 Runner 会让 CI 一直排队到超时——warn 并指路 sandpipe runner setup 或 mergeRequires.checks: "none"。
+ * glab 查 projects/:id/runners（不带 type）：GitLab 返回项目能用的全部 Runner，含项目级、继承自祖先群组的和开了
+ * 共享的。判可用 = status 是 "online" 且没被暂停：paused === true 或 active === false 算暂停（老版本 GitLab 只有
+ * active），字段缺失按没暂停；paused / active 存在但不是布尔值按形状不对 warn。查询失败或返回解析不了（不是
+ * JSON、不是数组、元素不是对象、缺字符串 status、paused / active 非布尔）也 warn、不报 ok（fail-closed，#1098
  * 同一写法）；forge 不是 gitlab、没有 .gitlab-ci.yml 或 checks 是 "none" 时返回 undefined（不出这一项）。判在线
- * 不过滤 sandpipe 标签（#1099 的 sandcastle:decided 评论）：用户自己注册的项目级 Runner 同样能跑 CI。
- * gitlab.com 有共享 Runner，所以只警告、不判失败。
- * The GitLab runner check (#1099): with a .gitlab-ci.yml present and merging waiting for checks (checks not "none"),
- * a missing online project runner leaves CI queued until the timeout — warn and point at sandpipe runner setup or
- * mergeRequires.checks: "none". A failing glab query or an unrecognizable return (not JSON, not an array, a
- * non-object element or one lacking a string status) also warns instead of ok (fail-closed, same shape as #1098);
- * returns undefined (no such row) when the forge isn't gitlab, there's no .gitlab-ci.yml, or checks is "none".
- * Online is judged without filtering by the sandpipe tag (the sandcastle:decided comment on #1099): a user-
- * registered project runner also runs CI. gitlab.com has shared runners, so this only warns and never fails.
+ * 不过滤 sandpipe 标签（#1099 的 sandcastle:decided 评论）：用户自己注册的 Runner 同样能跑 CI。gitlab.com 有共享
+ * Runner，所以只警告、不判失败。
+ * The GitLab runner check (#1099, widened by #1102): with a .gitlab-ci.yml present and merging waiting for checks
+ * (checks not "none"), no online runner available to the project leaves CI queued until the timeout — warn and point
+ * at sandpipe runner setup or mergeRequires.checks: "none". glab queries projects/:id/runners (without a type
+ * filter): GitLab returns every runner the project can use — the project's own, ones inherited from ancestor groups,
+ * and shared runners it has enabled. "Available" means status is "online" and the runner isn't paused: paused ===
+ * true or active === false counts as paused (older GitLab only has active); a missing field counts as unpaused, and
+ * a present but non-boolean paused / active is treated as a bad shape and warns. A failing glab query or an
+ * unrecognizable return (not JSON, not an array, a non-object element, one lacking a string status, or a non-boolean
+ * paused / active) also warns instead of ok (fail-closed, same shape as #1098); returns undefined (no such row) when
+ * the forge isn't gitlab, there's no .gitlab-ci.yml, or checks is "none". Online is judged without filtering by the
+ * sandpipe tag (the sandcastle:decided comment on #1099): a user-registered runner also runs CI. gitlab.com has
+ * shared runners, so this only warns and never fails.
  */
 export function gitlabRunnerCheck(run: Runner, cwd: string, checksMode: string | undefined, forgeName: string | undefined): Check | undefined {
   if (forgeName !== "gitlab" || checksMode === "none" || !existsSync(join(cwd, ".gitlab-ci.yml"))) return undefined;
   const name = t("GitLab Runner", "GitLab Runner");
-  const res = run("glab", ["api", "projects/:id/runners?type=project_type"]);
+  const res = run("glab", ["api", "projects/:id/runners"]);
   if (!res.ok)
-    return { name, level: "warn", detail: t(`查项目级 Runner 失败：${firstLine(res.out)}`, `Listing the project's runners failed: ${firstLine(res.out)}`) };
+    return { name, level: "warn", detail: t(`查项目可用的 Runner 失败：${firstLine(res.out)}`, `Listing the runners available to the project failed: ${firstLine(res.out)}`) };
   let raw: unknown;
   try {
     raw = JSON.parse(res.out);
   } catch {
-    return { name, level: "warn", detail: t("查项目级 Runner 失败：glab 的返回不是 JSON。", "Listing the project's runners failed: glab's output isn't JSON.") };
+    return { name, level: "warn", detail: t("查项目可用的 Runner 失败：glab 的返回不是 JSON。", "Listing the runners available to the project failed: glab's output isn't JSON.") };
   }
   if (!Array.isArray(raw))
-    return { name, level: "warn", detail: t("项目级 Runner 列表的形状不对（不是数组）。", "The project runners list's shape is unexpected (not an array).") };
+    return { name, level: "warn", detail: t("项目可用的 Runner 列表的形状不对（不是数组）。", "The list of runners available to the project has an unexpected shape (not an array).") };
   let online = false;
-  // 元素不是对象或缺字符串 status：返回形状不认识，warn（不报 ok）
-  // An element that isn't an object or lacks a string status: unrecognized shape, warn (never ok)
+  // 元素不是对象、缺字符串 status，或 paused / active 存在却不是布尔值：返回形状不认识，warn（不报 ok）
+  // An element that isn't an object, lacks a string status, or carries a present but non-boolean paused / active:
+  // unrecognized shape, warn (never ok)
   const badShape: Check = {
     name,
     level: "warn",
-    detail: t("项目级 Runner 列表里有元素不是对象或缺字符串 status。", "An element of the project runners list isn't an object or lacks a string status."),
+    detail: t(
+      "项目可用的 Runner 列表里有元素不是对象、缺字符串 status，或 paused / active 不是布尔值。",
+      "An element of the runners list isn't an object, lacks a string status, or has a non-boolean paused / active.",
+    ),
   };
   for (const item of raw) {
     if (typeof item !== "object" || item === null) return badShape;
     const r = item as Record<string, unknown>;
     if (typeof r.status !== "string") return badShape;
-    if (r.status === "online") online = true;
+    // 老版本 GitLab 只有 active：两个暂停字段缺一个就按没暂停处理，存在但不是布尔值算形状不对
+    // Older GitLab only has active: a missing paused / active counts as unpaused, while a present non-boolean
+    // value is a bad shape
+    if (r.paused !== undefined && typeof r.paused !== "boolean") return badShape;
+    if (r.active !== undefined && typeof r.active !== "boolean") return badShape;
+    if (r.status === "online" && r.paused !== true && r.active !== false) online = true;
   }
-  if (online) return { name, level: "ok", detail: t("有在线的项目级 Runner", "A project runner is online") };
+  if (online) return { name, level: "ok", detail: t("有可用的在线 Runner", "An available runner is online") };
   return {
     name,
     level: "warn",
-    detail: t("没有在线的项目级 Runner，PR 上的检查会一直排队到超时", "No project runner is online, so checks on the PR queue until the timeout"),
+    detail: t("没有可用的在线 Runner（项目、群组、共享 Runner 都算），PR 上的检查会一直排队到超时", "No online runner available to the project (project, group and shared runners all count), so checks on the PR queue until the timeout"),
     fix: t(
       `运行 sandpipe runner setup（围绕 Podman 起一个项目级 Runner）；不想要 CI 就设 mergeRequires.checks: "none"`,
       `Run sandpipe runner setup (it starts a project runner around Podman); set mergeRequires.checks: "none" if you don't want CI`,
@@ -544,11 +561,12 @@ export async function diagnose(opts: {
   }
 
   // ---- GitLab Runner ---- / GitLab Runner
-  // 项目有 .gitlab-ci.yml、又等检查（checks 不是 none）却没有在线的项目级 Runner 时，CI 会一直排队到超时（#1099）；
-  // gitlab.com 有共享 Runner，所以只警告，--fix 不处理。配置加载失败时没有这一项。
-  // With a .gitlab-ci.yml and checks awaited (not "none") but no online project runner, CI queues until the
-  // timeout (#1099); gitlab.com has shared runners, so this only warns and --fix leaves it alone. Absent when the
-  // config fails to load.
+  // 项目有 .gitlab-ci.yml、又等检查（checks 不是 none）却没有项目可用的在线 Runner（项目、群组、共享都算，
+  // 暂停的不算）时，CI 会一直排队到超时（#1099、#1102）；gitlab.com 有共享 Runner，所以只警告，--fix 不处理。
+  // 配置加载失败时没有这一项。
+  // With a .gitlab-ci.yml and checks awaited (not "none") but no online runner available to the project (project,
+  // group and shared all count, paused ones don't), CI queues until the timeout (#1099, #1102); gitlab.com has
+  // shared runners, so this only warns and --fix leaves it alone. Absent when the config fails to load.
   const runnerCheck = gitlabRunnerCheck(run, cwd, project?.mergeRequires.checks, forge?.name);
   if (runnerCheck) add(runnerCheck.name, runnerCheck.level, runnerCheck.detail, runnerCheck.fix);
 
