@@ -381,13 +381,16 @@ and running-delivery count (or unknown with its reason), two tables listing the 
 status / runtime) and the shared service containers (name / status / health), their rows drawn as DOM by
 renderInfraEnv. The data does not ride the 2-second SSE: entering the route fetches /api/infra on demand and the
 server caches it for 10 seconds; the server has already applied sanitize → redact → clip (ADR 0020), so this
-only draws textContent. -->
+only draws textContent. 每张表上方有组标题（沙箱 / 共享服务），随表一起显隐。 / Each table carries a group title
+above it (sandboxes / shared services), shown and hidden with its table. -->
 <section class="card" id="infra-env-card">
 <div class="card-head"><h2>${label("沙箱与服务", "Sandboxes and services")}</h2></div>
 <div class="card-body">
 <p class="lease" id="infra-env-status"></p>
 <p class="lease card-empty" id="infra-env-none" hidden></p>
+<h3 class="infra-group" id="infra-sbx-title" hidden>${label("沙箱", "Sandboxes")}</h3>
 <div class="table-scroll"><table id="infra-sbx-table" hidden></table></div>
+<h3 class="infra-group" id="infra-svc-title" hidden>${label("共享服务", "Shared services")}</h3>
 <div class="table-scroll"><table id="infra-svc-table" hidden></table></div>
 </div>
 </section>
@@ -5460,6 +5463,8 @@ function renderInfraEnv(data) {
   var noneEl = document.getElementById("infra-env-none");
   var sbxEl = document.getElementById("infra-sbx-table");
   var svcEl = document.getElementById("infra-svc-table");
+  var sbxTitle = document.getElementById("infra-sbx-title");
+  var svcTitle = document.getElementById("infra-svc-title");
   sbxEl.textContent = "";
   svcEl.textContent = "";
   var bad = !data || typeof data !== "object" || !!data.unknown;
@@ -5468,6 +5473,8 @@ function renderInfraEnv(data) {
     statusEl.textContent = INFRA.envUnknown.split("{r}").join(reason);
     sbxEl.hidden = true;
     svcEl.hidden = true;
+    sbxTitle.hidden = sbxEl.hidden;
+    svcTitle.hidden = svcEl.hidden;
     noneEl.hidden = true;
     return;
   }
@@ -5475,6 +5482,8 @@ function renderInfraEnv(data) {
   if (data.backend !== "podman") {
     sbxEl.hidden = true;
     svcEl.hidden = true;
+    sbxTitle.hidden = sbxEl.hidden;
+    svcTitle.hidden = svcEl.hidden;
     noneEl.hidden = true;
     return;
   }
@@ -5482,6 +5491,8 @@ function renderInfraEnv(data) {
   var svcs = Array.isArray(data.services) ? data.services : [];
   sbxEl.hidden = boxes.length === 0;
   svcEl.hidden = svcs.length === 0;
+  sbxTitle.hidden = sbxEl.hidden;
+  svcTitle.hidden = svcEl.hidden;
   if (boxes.length === 0 && svcs.length === 0) {
     noneEl.textContent = INFRA.envNone;
     noneEl.hidden = false;

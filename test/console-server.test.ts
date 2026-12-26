@@ -325,6 +325,26 @@ describe("startConsole", () => {
     setTermLanguage("zh", {});
   });
 
+  it("「沙箱与服务」两张表上方各有组标题（沙箱 / 共享服务），随表一起显隐；状态行上方不再多出外边距（#1121 验收版面观察）", () => {
+    const page = consolePage();
+    // 组标题紧跟在各自表格前面，初始和表一起藏着。 / Each group title sits right before its table, hidden with it at first.
+    expect(page).toContain('<h3 class="infra-group" id="infra-sbx-title" hidden>沙箱</h3>\n<div class="table-scroll"><table id="infra-sbx-table" hidden></table></div>');
+    expect(page).toContain('<h3 class="infra-group" id="infra-svc-title" hidden>共享服务</h3>\n<div class="table-scroll"><table id="infra-svc-table" hidden></table></div>');
+    // 重画时标题跟着表的 hidden 走（每处设表 hidden 的地方都同步标题）。 / Redraws keep each title's hidden in step with its table.
+    const fn = page.slice(page.indexOf("function renderInfraEnv(data)"), page.indexOf("function show(snap)"));
+    expect(fn.split("sbxTitle.hidden = sbxEl.hidden;").length - 1).toBe(3);
+    expect(fn.split("svcTitle.hidden = svcEl.hidden;").length - 1).toBe(3);
+    // 样式：状态行去掉上外边距、下留 12px；组标题 13px，第二组上方留空分开两张表。 / Styles: the status line drops its top margin and keeps 12px below; group titles at 13px, the second group spaced from the first.
+    expect(page).toContain(".card p#infra-env-status { margin:0 0 12px; }");
+    expect(page).toContain(".infra-group { font-size:13px; font-weight:600; margin:0 0 6px; }");
+    expect(page).toContain(".table-scroll + .infra-group { margin-top:16px; }");
+    setTermLanguage("en", {});
+    const en = consolePage();
+    expect(en).toContain('<h3 class="infra-group" id="infra-sbx-title" hidden>Sandboxes</h3>');
+    expect(en).toContain('<h3 class="infra-group" id="infra-svc-title" hidden>Shared services</h3>');
+    setTermLanguage("zh", {});
+  });
+
   it("状态条「刷新于 N 秒前」只在断开或超过 5 秒没收到推送时显示（#1026 验收标准 1）", () => {
     const page = consolePage();
     // 阈值是具名常量 5 秒。 / The threshold is a named constant, 5 seconds.
