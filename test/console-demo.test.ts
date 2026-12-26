@@ -21,10 +21,11 @@ import type { ManageDeps } from "../src/console/actions.ts";
 import type { TodoState } from "../src/console/todo-panel.ts";
 import type { DepsState } from "../src/console/deps-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
+import type { CiConfig, InfraCi } from "../src/console/infra-ci.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoDeps, demoDepsPanel, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -59,7 +60,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（todo / manage / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number }) => {
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number; ci?: CiConfig; now?: () => number }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -337,6 +338,131 @@ describe("控制台演示启动器（#1062）", () => {
     expect(forgeLines.map((l) => l.split(" ").slice(0, 3).join(" "))).toEqual([`fake-forge ensureLabel ${DEFAULT_LABELS.allowProtected}`, `fake-forge addLabel ${PR_OPEN_ISSUE}`, `fake-forge commentPr ${PR_OPEN_PR}`]);
     spy.mockRestore();
     todo.close();
+  });
+
+  it("CI 演示桩（#1125 浏览器验收）：--ci github 时 GET /api/infra/ci 回四种状态与超 10 分钟 warn、零值 startedAt 等待未知、无检查算 0、单条失败 unknown，非 sandcastle/ 与跨仓库 PR 不进列表；fake-ci 行打到 stdout，60 秒内再取不重调、refresh=1 重拉", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    let clock = Date.parse("2026-12-26T08:00:00Z");
+    const c = await started({ root, now: () => clock, ci: demoCi("github", () => clock) });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/infra/ci", { cookie });
+    expect(r.status).toBe(200);
+    const ci = JSON.parse(r.body) as InfraCi;
+    expect(ci.kind).toBe("github");
+    if (ci.kind !== "github") throw new Error("not github");
+    expect(ci.prs.map((p) => p.number)).toEqual([1042, 1043, 1044, 1045]);
+    expect(ci.prs[0]).toEqual({ number: 1042, branch: "sandcastle/issue-1001", queued: 1, running: 1, failed: 1, passed: 1, oldestQueuedSec: 720, warn: true });
+    expect(ci.prs[1]).toEqual({ number: 1043, branch: "sandcastle/issue-1060", queued: 1, running: 0, failed: 0, passed: 1, oldestQueuedSec: null, warn: false });
+    expect(ci.prs[2]).toEqual({ number: 1044, branch: "sandcastle/issue-953", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false });
+    expect(ci.prs[3]).toMatchObject({ number: 1045, branch: "sandcastle/issue-1120", unknown: { reason: expect.stringContaining("#1045") } });
+    const calls = (): string[] => logs.filter((l) => l.startsWith("fake-ci "));
+    expect(calls()[0]).toBe("fake-ci gh pr list");
+    expect(calls()).toHaveLength(5);
+    // 缓存期内（59 秒）再取不重调；refresh=1 重拉一轮。 / Within the cache window (59 s) no re-call; refresh=1 re-pulls a round.
+    clock += 59_000;
+    expect((await rawApi(c.port, "/api/infra/ci", { cookie })).status).toBe(200);
+    expect(calls()).toHaveLength(5);
+    expect((await rawApi(c.port, "/api/infra/ci?refresh=1", { cookie })).status).toBe(200);
+    expect(calls()).toHaveLength(10);
+    spy.mockRestore();
+  });
+
+  it("CI 演示桩（#1125 浏览器验收）：--ci gitlab 回三台 Runner（类型 / 在线 / 暂停 / sandpipe 标签）与排队 job 数，不带 description、token；--ci off 回 off 且不调命令", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const c = await started({ root, ci: demoCi("gitlab") });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/infra/ci", { cookie });
+    expect(r.status).toBe(200);
+    expect(r.body).not.toMatch(/description|token/);
+    const ci = JSON.parse(r.body) as InfraCi;
+    expect(ci).toMatchObject({
+      kind: "gitlab",
+      runners: { ok: true, runners: [
+        { id: 11, type: "project", online: true, paused: false, sandpipe: true },
+        { id: 12, type: "group", online: true, paused: true, sandpipe: false },
+        { id: 13, type: "instance", online: false, paused: false, sandpipe: false },
+      ] },
+      pending: { ok: true, jobs: 3, atLeast: false },
+    });
+    const off = await started({ root, ci: demoCi("off") });
+    const offCookie = await cookieFor(off);
+    const before = logs.filter((l) => l.startsWith("fake-ci ")).length;
+    const o = await rawApi(off.port, "/api/infra/ci", { cookie: offCookie });
+    expect(JSON.parse(o.body)).toEqual({ kind: "off" });
+    expect(logs.filter((l) => l.startsWith("fake-ci ")).length).toBe(before);
+    spy.mockRestore();
+  });
+
+  it("CI 演示桩失败档（#1125 浏览器验收）：--ci github-badjson / github-badshape 的 PR 列表非 JSON、形状不对，整块 unknown 带原因；gitlab-bad 的 Runner 非 JSON、排队 job 不是数组，两半各自 unknown", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const get = async (ci: CiConfig): Promise<InfraCi> => {
+      const c = await started({ root, ci });
+      const r = await rawApi(c.port, "/api/infra/ci", { cookie: await cookieFor(c) });
+      expect(r.status).toBe(200);
+      return JSON.parse(r.body) as InfraCi;
+    };
+    expect(await get(demoCi("github-badjson"))).toEqual({ kind: "unknown", reason: "gh 的 PR 列表不是 JSON" });
+    expect(await get(demoCi("github-badshape"))).toEqual({ kind: "unknown", reason: "PR 列表里有元素缺数字 number" });
+    expect(await get(demoCi("gitlab-bad"))).toMatchObject({
+      kind: "gitlab",
+      runners: { ok: false, reason: expect.stringMatching(/JSON/) },
+      pending: { ok: false, reason: "排队 job 的返回不是数组" },
+    });
+  });
+
+  it("CI 演示桩 --ci github-flaky（#1125 浏览器验收）：前两次 PR 列表查询失败回整块 unknown 且不进缓存（每次请求都重查），第三次恢复后回 github 并缓存 60 秒", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const clock = Date.parse("2026-12-26T08:00:00Z");
+    const c = await started({ root, now: () => clock, ci: demoCi("github-flaky", () => clock) });
+    const cookie = await cookieFor(c);
+    const get = async (): Promise<InfraCi> => JSON.parse((await rawApi(c.port, "/api/infra/ci", { cookie })).body) as InfraCi;
+    const lists = (): number => logs.filter((l) => l === "fake-ci gh pr list").length;
+    expect(await get()).toMatchObject({ kind: "unknown", reason: expect.stringContaining("HTTP 503") });
+    expect(lists()).toBe(1);
+    expect(await get()).toMatchObject({ kind: "unknown" });
+    expect(lists()).toBe(2);
+    expect((await get()).kind).toBe("github");
+    expect(lists()).toBe(3);
+    expect((await get()).kind).toBe("github");
+    expect(lists()).toBe(3);
+  });
+
+  it("CI 演示桩 --ci github-exit8（#1125 浏览器验收）：走真 execRun + 临时目录里的假 gh 可执行文件——退出码 8 带 JSON 照常解析，退出码 1 即使 stdout 有 JSON 也只那条 unknown，退出码 0 但检查非 JSON / 不是数组的各自 unknown", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const pathBefore = process.env.PATH;
+    const c = await started({ root, ci: demoCi("github-exit8") });
+    const r = await rawApi(c.port, "/api/infra/ci", { cookie: await cookieFor(c) });
+    expect(process.env.PATH).toBe(pathBefore);
+    const ci = JSON.parse(r.body) as InfraCi;
+    if (ci.kind !== "github") throw new Error(`not github: ${r.body}`);
+    expect(ci.prs.map((p) => p.number)).toEqual([2001, 2002, 2003, 2004]);
+    expect(ci.prs[0]).toMatchObject({ number: 2001, queued: 0, running: 1, failed: 0, passed: 1 });
+    expect(ci.prs[1]).toMatchObject({ number: 2002, unknown: { reason: expect.stringContaining("exit 1") } });
+    expect(ci.prs[2]).toMatchObject({ number: 2003, unknown: { reason: expect.stringContaining("不是 JSON") } });
+    expect(ci.prs[3]).toMatchObject({ number: 2004, unknown: { reason: expect.stringContaining("不是数组") } });
+    expect(logs.filter((l) => l.startsWith("fake-ci gh "))).toHaveLength(5);
   });
 
   it("spawn 真进程（验收标准 1）：node --import tsx test/console-demo.ts --port 0 --url-file <f> 起得来、url-file 写进实际端口的链接、GET 它 302，SIGTERM 干净退出", async () => {

@@ -7,7 +7,8 @@
 // DNS rebinding，不符合 403。写操作还要过 actions.ts 的 Origin 与一次性 nonce 两道门，GET 永远不写文件。
 // #1004 起另有 /api/stuck/:issue 读路由（弹窗取卡住原因与选项，凭 cookie）和 /api/decide/:issue 写路由
 // （表单提交人工决定），#1057 起再有 /api/issue-pause|issue-unpause/:issue 写路由（暂停 / 恢复议题，同一套
-// 表单与防护），写路由的请求体限长 4 KB、超限回 413 并断开。
+// 表单与防护），写路由的请求体限长 4 KB、超限回 413 并断开；#1125 起另有 /api/infra/ci 读路由（运行环境页的
+// CI 块，按需现算、服务端缓存 60 秒、?refresh=1 重拉）。
 // --port 指定的端口被占用时打一句提示、退出码 1。GET /events 是 SSE：连上推一次，之后每 2 秒推一次快照
 // （先 JSON 序列化再整串过脱敏），连接断开清掉自己的定时器，close() 结束全部连接。
 // The console server (sandpipe ui, ADR 0018): its own process, bound to 127.0.0.1 only, node:http with no extra
@@ -21,7 +22,9 @@
 // still has to pass actions.ts's Origin and one-time-nonce gates; GET never writes files. #1004 adds the
 // /api/stuck/:issue read route (the popup's stuck reason and options, riding on the cookie) and the /api/decide/:issue
 // write route (a manual decision submitted as a form); #1057 adds the /api/issue-pause|issue-unpause/:issue write
-// routes (pause / resume an issue, same form and guards); write-route bodies are capped at 4 KB — over it, 413 and cut.
+// routes (pause / resume an issue, same form and guards); write-route bodies are capped at 4 KB — over it, 413 and
+// cut; #1125 adds the /api/infra/ci read route (the infra page's CI block, computed fresh on demand and cached
+// server-side for 60 seconds, ?refresh=1 re-pulls).
 // A --port already taken answers with one line and exit code 1. GET /events is SSE: one push on connect, then one
 // every 2 seconds (JSON-serialized, then the whole string through redaction), each connection clearing its own timer
 // on disconnect, and close() ends them all.
@@ -37,6 +40,7 @@ import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
 import { backendOf, collectInfraEnv, type InfraBackend } from "./infra-env.ts";
+import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { podmanRun, type Podman } from "../sandbox/services.ts";
 import { leaseValid, readLease } from "../lease.ts";
@@ -161,7 +165,9 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * nonce 表放在这里的闭包里；decide 与暂停 / 恢复的请求体限长 4 KB、要表单类型，其余写路由照旧丢弃）；GET /api/nonce 只发
  * nonce、不写文件。#1121 起另有可选 infra { backend, podman }：GET /api/infra 按需回运行环境页的沙箱与服务
  * （backend 由 ui() 从项目配置判一次、podman 用异步执行器；回答在闭包里缓存 10 秒，now 拨这个钟），不传时
- * backend 视为「未知」。返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
+ * backend 视为「未知」。#1125 起另有可选 ci（CiConfig）：GET /api/infra/ci 按需回运行环境页的 CI 块（collectCi
+ * 同步调 gh / glab，闭包里缓存 60 秒、?refresh=1 重拉），没传时整块回 unknown——fail-closed，不装成正常。
+ * 返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
  * （测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、
  * 清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
  * Starts the console (tests call it in-process, with port: 0 for a random port). With todo — the to-do panel (built
@@ -181,13 +187,16 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * issues a nonce and writes nothing. #1121 adds the optional infra { backend, podman }: GET /api/infra answers
  * the infra page's sandboxes and services on demand (the backend judged once by ui() from the project config,
  * podman the async executor; the answer is cached in this closure for 10 seconds, now winding that clock), and
- * without infra the backend reads as unknown. Returns the link printed for the user (the token shows up only
+ * without infra the backend reads as unknown. #1125 adds the optional ci (CiConfig): GET /api/infra/ci answers
+ * the infra page's CI block on demand (collectCi calling gh / glab synchronously, cached in this closure for 60
+ * seconds with ?refresh=1 re-pulling), and without ci the whole block answers unknown — fail-closed, never
+ * looking normal. Returns the link printed for the user (the token shows up only
  * there), the
  * address and port actually bound, the live SSE count (tests watch it to check disconnect cleanup) and close();
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman } }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -201,6 +210,11 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // The /api/infra 10-second cache (#1121): { at, value } keeps the final redacted response string, answered
   // byte-identical within the window.
   let infraCache: { at: number; value: string } | null = null;
+  // /api/infra/ci 的 60 秒缓存（#1125）：infra-ci.ts 的 ciCache 存 collectCi 的结构化结果，缓存期内序列化结果
+  // byte 级一致；?refresh=1 走 refresh 跳过缓存重拉。
+  // The /api/infra/ci 60-second cache (#1125): infra-ci.ts's ciCache keeps collectCi's structured result,
+  // serialized byte-identical within the window; ?refresh=1 passes refresh to skip the cache and re-pull.
+  const ciStore = ciCache();
   // 队列面板的 issue 链接前缀启动时算一次（解析本地 git remote，不连平台）；不能每 2 秒跑一次 git。
   // The queue panel's issue-URL prefix is computed once at startup (parsing the local git remote, never the
   // platform); git must not run every 2 seconds.
@@ -294,6 +308,36 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     infraCache = { at, value: out };
     res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
     res.end(out);
+  };
+  // /api/infra/ci 的处理（#1125）：collectCi 同步调 gh / glab（execRun 自带 cwd 与 20 秒超时；同步的代价
+  // ADR 0018 已接受——每个 PR 一次子进程、最多 50 个），成功的结果（github / gitlab / off）进 ciStore 缓存
+  // 60 秒；缓存期内回同一份结构化结果，?refresh=1 跳过；整块 unknown 不缓存，下次请求重新查。collectCi 抛错也按 unknown 报（fail-closed，不给 500）；整串 JSON 过脱敏兜底。
+  // The /api/infra/ci handler (#1125): collectCi calls gh / glab synchronously (execRun carries its own cwd and
+  // a 20-second timeout; the synchronous cost is accepted by ADR 0018 — one subprocess per PR, at most 50), and
+  // a successful result (github / gitlab / off) goes into the ciStore cache for 60 seconds; within the window the
+  // same structured result answers, ?refresh=1 skips it; a whole-block unknown is never cached, so the next
+  // request queries again. A collectCi throw answers unknown too (fail-closed, never 500); the whole JSON string
+  // passes the redaction backstop.
+  const serveCi = (res: ServerResponse, at: number, refresh: boolean): void => {
+    const cached = ciStore.get(at, refresh);
+    if (cached === null) {
+      let value: InfraCi;
+      try {
+        value = collectCi({ forge: o.ci?.forge, checks: o.ci?.checks }, o.ci?.run ?? execRun(o.root), o.ci?.now?.() ?? at);
+      } catch {
+        value = { kind: "unknown", reason: t("CI 状态读不到", "the CI status is unreadable") };
+      }
+      // 整块 unknown（查询失败或抛错）不进缓存：平台恢复后下次请求就能看到，不用再等一分钟。
+      // A whole-block unknown (a failed query or a throw) stays out of the cache: once the forge recovers the next
+      // request sees it, without another minute's wait.
+      if (value.kind !== "unknown") ciStore.put(value, at);
+      const out = `${redact(JSON.stringify(value))}\n`;
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(out);
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+    res.end(`${redact(JSON.stringify(cached))}\n`);
   };
   const server: Server = createServer((req, res) => {
     // req.url 是外部进程发来的原样字节，畸形路径（坏的百分号编码等）会让 new URL 抛错：接住回 400，不能崩掉服务。
@@ -537,6 +581,36 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
           // serveInfra has its own backstop; what lands here is the stray "threw after the response went out" —
           // the service must not crash.
         });
+        return;
+      }
+      // 运行环境页「CI」块的数据（#1125，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405。
+      // `refresh` 是请求带来的不可信输入：只认一个 refresh=1（跳过 60 秒缓存重拉），出现别的值或重复多个
+      // 一律 400（照 trends 的 days 口径，不能让 searchParams.get 只看第一个）。数据同步现算（collectCi，
+      // ADR 0018 接受同步代价），闭包里缓存 60 秒。
+      // The infra page's "CI" block data (#1125, a GET read route): rides on the cookie (the read 401 happened
+      // in the auth layer), non-GET 405. `refresh` is untrusted input from the request: only a single refresh=1
+      // (skipping the 60-second cache and re-pulling) is accepted, any other value or several at once answers
+      // 400 (the trends days rule — searchParams.get reading only the first would swallow the rest). The data is
+      // computed synchronously (collectCi, the synchronous cost accepted by ADR 0018), cached in the closure for
+      // 60 seconds.
+      if (route.kind === "infraCi") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        const refreshes = u.searchParams.getAll("refresh");
+        let refresh = false;
+        if (refreshes.length === 1) {
+          if (refreshes[0] !== "1") {
+            deny(res, 400, t("sandpipe ui：refresh 只认 1", "sandpipe ui: refresh only takes 1"));
+            return;
+          }
+          refresh = true;
+        } else if (refreshes.length > 1) {
+          deny(res, 400, t("sandpipe ui：refresh 只认 1", "sandpipe ui: refresh only takes 1"));
+          return;
+        }
+        serveCi(res, o.now?.() ?? Date.now(), refresh);
         return;
       }
       // 设置页的数据（#1058，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、没接上 manage
@@ -785,11 +859,18 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // synchronous Run / trySh — those would stall the whole service and the SSE); with the project unreadable infra
   // stays absent and the endpoint reads the backend as unknown.
   let infra: { backend: InfraBackend; podman: Podman } | undefined;
+  // CI 块（#1125）：forge 名与 checks 档从项目配置取（启动时定死），run / now 缺省（execRun 自带 cwd 与超时、
+  // 时钟用 startConsole 的）；读不到项目时 ci 缺省，接口整块回 unknown。 / The CI block (#1125): the forge name
+  // and checks mode come from the project config (fixed at startup), run / now defaulting (execRun carries its
+  // own cwd and timeout, the clock startConsole's); with the project unreadable ci stays absent and the endpoint
+  // answers the whole block unknown.
+  let ci: CiConfig | undefined;
   try {
     const project = await loadOnce();
     maxParallel = project.maxParallel ?? null;
     notify = project.notify.targets;
     infra = { backend: backendOf(project), podman: podmanRun };
+    ci = { forge: project.forge.name, checks: project.mergeRequires.checks };
     manage = {
       forge: redactingForge(project.forge, consoleRedactor(root)),
       labels: project.labels,
@@ -807,7 +888,7 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     // answer 503), the server still starts.
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, manage, notify, infra });
+    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, manage, notify, infra, ci });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.

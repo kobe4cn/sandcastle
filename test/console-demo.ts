@@ -19,7 +19,7 @@
 // covers it) while scripts/ is protected and outside it; it is not a sandpipe ui --demo (nothing in dist, no CLI
 // surface change). The fixture writing (the fake forge's shared label set, the fresh / stale lease criteria) is
 // shared with console-e2e.test.ts through this file.
-import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -41,6 +41,7 @@ import { DEFAULT_LABELS } from "../src/profile.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import { buildTodo } from "../src/todo.ts";
+import { execRun, type CiConfig, type CiRun } from "../src/console/infra-ci.ts";
 
 /** 演示（和 e2e）的 stuck 议题号。 / The demo's (and e2e's) stuck issue number. */
 export const ISSUE = "953";
@@ -471,8 +472,150 @@ export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoSta
   return { forge, todo, manage };
 };
 
-// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] ——
-// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] ——
+/**
+ * 演示 CI 块的档（#1125 浏览器验收）：--ci github（缺省）/ gitlab / off 是正常数据；其余是 fail-closed 档——
+ * github-badjson（PR 列表不是 JSON）、github-badshape（PR 列表元素 number 是字符串）、github-flaky（前两次 PR
+ * 列表查询 HTTP 503 回整块 unknown、不进缓存，第三次起恢复成 github 档的数据并缓存）、github-exit8（不用注入桩，
+ * 走真 execRun，PATH 临时指向一个假 gh 可执行文件：退出码 8 带 JSON、退出码 1 带 JSON、退出码 0 非 JSON、退出码
+ * 0 不是数组各一条 PR）、gitlab-bad（Runner 返回不是 JSON、排队 job 返回不是数组）。
+ * The demo CI block's modes (browser check on #1125): --ci github (default) / gitlab / off carry normal data; the
+ * rest are fail-closed modes — github-badjson (the PR list isn't JSON), github-badshape (a PR-list element's number
+ * is a string), github-flaky (the first two PR-list queries fail with HTTP 503, so the whole block is unknown and
+ * uncached; from the third on it recovers to the github mode's data and caches), github-exit8 (no injected stub:
+ * the real execRun with PATH pointed for the call at a fake gh executable — one PR each for exit 8 with JSON, exit
+ * 1 with JSON, exit 0 non-JSON and exit 0 not an array) and gitlab-bad (the runners output isn't JSON, the
+ * pending-jobs output isn't an array).
+ */
+export type DemoCiKind = "github" | "gitlab" | "off" | "github-badjson" | "github-badshape" | "github-flaky" | "github-exit8" | "gitlab-bad";
+export const DEMO_CI_KINDS: readonly DemoCiKind[] = ["github", "gitlab", "off", "github-badjson", "github-badshape", "github-flaky", "github-exit8", "gitlab-bad"];
+
+/** fake-ci 日志行：命令加前两个参数，pr checks 再带 PR 号。 / The fake-ci log line: the command plus its first two arguments, and the PR number for pr checks. */
+const logFakeCi = (cmd: string, args: string[]): void => {
+  console.log(`fake-ci ${cmd} ${args.slice(0, 2).join(" ")}${args[0] === "pr" && args[1] === "checks" ? ` ${args[2] ?? ""}` : ""}`);
+};
+
+/**
+ * github-exit8 档的假 gh（sh 脚本）：pr list 回 2001–2004 四条 PR；pr checks 2001 打 JSON（一项在跑、一项通过）
+ * 后以 8 退出，2002 打全通过的 JSON 后以 1 退出（stderr 写原因），2003 以 0 退出但打的不是 JSON，2004 以 0 退出
+ * 但打的是对象不是数组。
+ * The fake gh for github-exit8 (an sh script): pr list answers PRs 2001–2004; pr checks 2001 prints JSON (one
+ * running, one passing) and exits 8, 2002 prints all-passing JSON and exits 1 (reason on stderr), 2003 exits 0 with
+ * non-JSON output, 2004 exits 0 with an object rather than an array.
+ */
+const FAKE_GH_SCRIPT = `#!/bin/sh
+if [ "$1 $2" = "pr list" ]; then
+  echo '[{"number":2001,"headRefName":"sandcastle/issue-2001","isCrossRepository":false},{"number":2002,"headRefName":"sandcastle/issue-2002","isCrossRepository":false},{"number":2003,"headRefName":"sandcastle/issue-2003","isCrossRepository":false},{"number":2004,"headRefName":"sandcastle/issue-2004","isCrossRepository":false}]'
+  exit 0
+fi
+if [ "$1 $2" = "pr checks" ]; then
+  case "$3" in
+    2001) echo '[{"bucket":"pending","name":"gate","startedAt":"2026-12-26T05:55:49Z","state":"IN_PROGRESS"},{"bucket":"pass","name":"lint","startedAt":"2026-12-26T05:50:00Z","state":"SUCCESS"}]'; exit 8 ;;
+    2002) echo '[{"bucket":"pass","name":"gate","startedAt":"2026-12-26T05:55:49Z","state":"SUCCESS"}]'; echo 'fake gh: exit 1 even though stdout has JSON' >&2; exit 1 ;;
+    2003) echo 'checks are loading, try again later'; exit 0 ;;
+    2004) echo '{"checks":[]}'; exit 0 ;;
+  esac
+fi
+echo "fake gh: unexpected $*" >&2
+exit 1
+`;
+
+/** github-exit8 档的 run：把假 gh 写进临时目录，每次调用期间把它放到 PATH 最前再调真 execRun（同步调用，调完立刻还原）。 / The run for github-exit8: writes the fake gh into a temp dir and, for each call, puts it at the front of PATH and calls the real execRun (synchronous, restored right after). */
+const fakeGhExecRun = (root: string): CiRun => {
+  const bin = mkdtempSync(join(tmpdir(), "sandpipe-demo-fake-gh-"));
+  writeFileSync(join(bin, "gh"), FAKE_GH_SCRIPT);
+  chmodSync(join(bin, "gh"), 0o755);
+  const real = execRun(root);
+  return (cmd, args) => {
+    logFakeCi(cmd, args);
+    const before = process.env.PATH;
+    process.env.PATH = `${bin}:${before ?? ""}`;
+    try {
+      return real(cmd, args);
+    } finally {
+      process.env.PATH = before;
+    }
+  };
+};
+
+/**
+ * 演示的 CI 依赖（#1125 浏览器验收）：假 gh / glab，不碰网络，每次调用打一行 fake-ci 到 stdout（缓存命中不打、
+ * refresh=1 重打，日志里看得出 60 秒缓存）。输出照宿主机实测的 JSON 形状拼。github 档：PR #1042 四种状态各一项、
+ * 最早排队的等了 12 分钟（warn）；#1043 排队检查的 startedAt 是零值（等待未知）；#1044 没有检查；#1045 查询失败
+ * （只这条 unknown）；另有一条非 sandcastle/ 分支、一条跨仓库 PR，都会
+ * 被筛掉。gitlab 档：项目 / 群组 / 共享三台 Runner（只有项目那台带 sandpipe 标签，群组那台暂停、共享那台离线）、
+ * 3 个排队 job；Runner 带 description / token 字段，响应里不应出现。off 档：checks: "none"。失败档见 DemoCiKind。
+ * The demo's CI deps (browser check on #1125): fake gh / glab, no network, each call printing one
+ * fake-ci line to stdout (a cache hit prints none, refresh=1 prints again, so the log shows the 60-second cache).
+ * Output mimics the JSON shapes measured on the host. github: PR #1042 has one check in each of the four states
+ * with the oldest queued one 12 minutes old (warn); #1043's queued check has a zero startedAt (wait unknown); #1044
+ * has no checks; #1045's query fails (only that row is unknown); one
+ * non-sandcastle/ branch and one cross-repository PR are filtered out. gitlab: project / group / instance runners
+ * (only the project one tagged sandpipe, the group one paused, the instance one offline) and 3 pending jobs; the
+ * runners carry description / token fields that must not reach the response. off: checks: "none". The fail-closed
+ * modes are described at DemoCiKind.
+ */
+export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: string = tmpdir()): CiConfig => {
+  if (kind === "off") return { forge: "github", checks: "none" };
+  if (kind === "github-exit8") return { forge: "github", checks: "required", run: fakeGhExecRun(root), now };
+  const iso = (secAgo: number): string => new Date(now() - secAgo * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+  const ok = (out: unknown): ReturnType<CiRun> => ({ ok: true, out: JSON.stringify(out) });
+  let prListCalls = 0;
+  const run: CiRun = (cmd, args) => {
+    logFakeCi(cmd, args);
+    if (cmd === "gh" && args[0] === "pr" && args[1] === "list") {
+      prListCalls++;
+      if (kind === "github-badjson") return { ok: true, out: "<html><body>502 Bad Gateway</body></html>" };
+      if (kind === "github-badshape") return ok([{ number: "1042", headRefName: `sandcastle/issue-${PR_OPEN_ISSUE}`, isCrossRepository: false }]);
+      if (kind === "github-flaky" && prListCalls <= 2) return { ok: false, out: "HTTP 503: Service Unavailable (https://api.github.com/graphql)" };
+      return ok([
+        { number: 1042, headRefName: `sandcastle/issue-${PR_OPEN_ISSUE}`, isCrossRepository: false },
+        { number: 1043, headRefName: "sandcastle/issue-1060", isCrossRepository: false },
+        { number: 1044, headRefName: `sandcastle/issue-${ISSUE}`, isCrossRepository: false },
+        { number: 1045, headRefName: "sandcastle/issue-1120", isCrossRepository: false },
+        { number: 1046, headRefName: "feature/manual-work", isCrossRepository: false },
+        { number: 1047, headRefName: "sandcastle/issue-1", isCrossRepository: true },
+      ]);
+    }
+    if (cmd === "gh" && args[0] === "pr" && args[1] === "checks") {
+      switch (args[2]) {
+        case "1042":
+          return ok([
+            { bucket: "pending", name: "gate", startedAt: iso(720), state: "QUEUED" },
+            { bucket: "pending", name: "lint", startedAt: iso(90), state: "IN_PROGRESS" },
+            { bucket: "fail", name: "unit", startedAt: iso(300), state: "FAILURE" },
+            { bucket: "pass", name: "typecheck", startedAt: iso(400), state: "SUCCESS" },
+          ]);
+        case "1043":
+          return ok([
+            { bucket: "pending", name: "gate", startedAt: "0001-01-01T00:00:00Z", state: "QUEUED" },
+            { bucket: "pass", name: "lint", startedAt: iso(200), state: "SUCCESS" },
+          ]);
+        case "1044":
+          return { ok: false, out: `no checks reported on the 'sandcastle/issue-${ISSUE}' branch` };
+        default:
+          return { ok: false, out: "HTTP 502: Bad Gateway (https://api.github.com/graphql)" };
+      }
+    }
+    if (cmd === "glab" && args[1] === "projects/:id/runners") {
+      if (kind === "gitlab-bad") return { ok: true, out: "<!DOCTYPE html><title>GitLab is not responding</title>" };
+      return ok([
+        { id: 11, description: "demo project runner", token: "glrt-demo-not-a-secret", runner_type: "project_type", status: "online", paused: false },
+        { id: 12, description: "demo group runner", runner_type: "group_type", status: "online", paused: true },
+        { id: 13, description: "demo shared runner", runner_type: "instance_type", status: "offline", paused: false },
+      ]);
+    }
+    if (cmd === "glab" && args[1]?.startsWith("projects/:id/runners?tag_list=")) return ok([{ id: 11, description: "demo project runner" }]);
+    if (cmd === "glab" && args[1]?.startsWith("projects/:id/jobs?")) {
+      if (kind === "gitlab-bad") return ok({ message: "403 Forbidden" });
+      return ok([{ id: 901 }, { id: 902 }, { id: 903 }]);
+    }
+    return { ok: false, out: `fake-ci: unexpected ${cmd} ${args.join(" ")}` };
+  };
+  return { forge: kind.startsWith("gitlab") ? "gitlab" : "github", checks: "required", run, now };
+};
+
+// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] ——
+// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] ——
 
 /** 端口默认 5190（PROJECT.md 的浏览器验收步骤写死它）；--url-file 默认 /tmp/console-url。 / The port defaults to 5190 (the PROJECT.md browser steps pin it); --url-file defaults to /tmp/console-url. */
 const DEFAULT_PORT = 5190;
@@ -488,6 +631,11 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   const urlFile = flagValue("--url-file") ?? DEFAULT_URL_FILE;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     console.error(`console-demo: --port ${flagValue("--port") ?? ""} 不是合法端口 / not a valid port`);
+    process.exit(1);
+  }
+  const ciKind = (flagValue("--ci") ?? "github") as DemoCiKind;
+  if (!DEMO_CI_KINDS.includes(ciKind)) {
+    console.error(`console-demo: --ci ${ciKind} 只认 / only takes ${DEMO_CI_KINDS.join(" / ")}`);
     process.exit(1);
   }
   // 夹具全部写进临时 root，不碰仓库自己的 .sandcastle。 / All fixtures go into the temp root, never the repo's own .sandcastle.
@@ -523,7 +671,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   };
   // deps 面板（#1035）：依赖图页在演示里有父子、跨层角标与环可看。 / The deps panel (#1035): the deps page gets
   // parent-child, cross-layer badges and a cycle to look at in the demo.
-  const console_ = await startConsole({ root, port, todo, manage, deps: demoDepsPanel(), maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman } });
+  const console_ = await startConsole({ root, port, todo, manage, deps: demoDepsPanel(), maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root) });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);
