@@ -317,10 +317,10 @@ expandable data table, and the reason-carrying empty state (hidden by default). 
 the surrounding text already states, while the two real figures — per-day and per-week — each carry role="img",
 an aria-label and their own data table. -->
 <div class="kpis" id="tr-kpis">
-<div class="card kpi" id="tr-card-merged"><span class="kpi-label">${label("合并的 PR", "Merged PRs")}</span><span class="kpi-value"><b id="tr-val-merged">—</b><span class="kpi-unit" id="tr-unit-merged"></span></span><span class="kpi-delta" id="tr-delta-merged"></span><span class="spark" id="tr-spark-merged"></span></div>
-<div class="card kpi" id="tr-card-cycle"><span class="kpi-label">${label("中位周期", "Median cycle")}</span><span class="kpi-value"><b id="tr-val-cycle">—</b><span class="kpi-unit" id="tr-unit-cycle"></span></span><span class="kpi-delta" id="tr-delta-cycle"></span><span class="spark" id="tr-spark-cycle"></span></div>
-<div class="card kpi" id="tr-card-firstPass"><span class="kpi-label">${label("首次过门槛率", "First-pass rate")}</span><span class="kpi-value"><b id="tr-val-firstPass">—</b><span class="kpi-unit" id="tr-unit-firstPass"></span></span><span class="kpi-delta" id="tr-delta-firstPass"></span><span class="spark" id="tr-spark-firstPass"></span></div>
-<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("人工介入次数", "Human interventions")}</span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
+<div class="card kpi" id="tr-card-merged"><span class="kpi-label">${label("合并的 PR", "Merged PRs")}<span class="kpi-help" tabindex="0" title="${label("窗口内 merges.jsonl 的合并条数；同一张票重开后再合并，每条都算一次", "Merges recorded in merges.jsonl within the window; a reopened issue re-merging counts again")}" aria-label="${label("窗口内 merges.jsonl 的合并条数；同一张票重开后再合并，每条都算一次", "Merges recorded in merges.jsonl within the window; a reopened issue re-merging counts again")}">?</span></span><span class="kpi-value"><b id="tr-val-merged">—</b><span class="kpi-unit" id="tr-unit-merged"></span></span><span class="kpi-delta" id="tr-delta-merged"></span><span class="spark" id="tr-spark-merged"></span></div>
+<div class="card kpi" id="tr-card-cycle"><span class="kpi-label">${label("中位周期", "Median cycle")}<span class="kpi-help" tabindex="0" title="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}" aria-label="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}">?</span></span><span class="kpi-value"><b id="tr-val-cycle">—</b><span class="kpi-unit" id="tr-unit-cycle"></span></span><span class="kpi-delta" id="tr-delta-cycle"></span><span class="spark" id="tr-spark-cycle"></span></div>
+<div class="card kpi" id="tr-card-firstPass"><span class="kpi-label">${label("首次过门槛率", "First-pass rate")}<span class="kpi-help" tabindex="0" title="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}" aria-label="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}">?</span></span><span class="kpi-value"><b id="tr-val-firstPass">—</b><span class="kpi-unit" id="tr-unit-firstPass"></span></span><span class="kpi-delta" id="tr-delta-firstPass"></span><span class="spark" id="tr-spark-firstPass"></span></div>
+<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("人工介入次数", "Human interventions")}<span class="kpi-help" tabindex="0" title="${label("卡住等人决定 + PR 留给人合并 + 在控制台做的决定", "Stuck waiting on a decision + PRs left for a human to merge + decisions made in the console")}" aria-label="${label("卡住等人决定 + PR 留给人合并 + 在控制台做的决定", "Stuck waiting on a decision + PRs left for a human to merge + decisions made in the console")}">?</span></span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
 </div>
 <p class="tr-loading" id="tr-loading-note" role="status" hidden></p>
 <section class="card" id="tr-daily-card">
@@ -332,7 +332,7 @@ an aria-label and their own data table. -->
 </div>
 </div>
 <div class="card-body" id="tr-daily-body">
-<div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("失败事件（虚线）", "Failures (dashed)")}</span></div>
+<div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("异常事件（虚线）", "Anomalies (dashed)")}<span class="kpi-help" tabindex="0" title="${label("每次门槛不过、审查打回、断连重试、限额、留给人处理都记一条；同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, limit hit, or hand-off to a human; retries of the same issue count separately")}" aria-label="${label("每次门槛不过、审查打回、断连重试、限额、留给人处理都记一条；同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, limit hit, or hand-off to a human; retries of the same issue count separately")}">?</span></span></div>
 <div id="tr-daily-chart"></div>
 <details id="tr-daily-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-daily-tbody"></tbody></table></details>
 </div>
@@ -549,14 +549,15 @@ column headers, the two empty-state reasons, the four state names, and both fetc
 <span id="dp-fetched-fail" hidden>${label("上次成功 {t}", "Last succeeded at {t}")}</span>
 <!-- 趋势页（#1034）的文案（四张卡的名字直接写在骨架里）：计数单位两态、首次过门槛率的百分号、环比「较前 {n} 天」、
 首次过门槛率环比的百分点单位、五类失败名、两图的整图 aria（迷你走势线装饰性 aria-hidden，不配文案）、结论句模板（{c} 类别 / {p} 百分比整串换）、
-空状态两个标题与两种原因、加载中提示、环比 sr-only 的变好 / 变差、不满一周注记（括号随语言）、数据表四列表头。分类颜色 --chart-1…5 的顺序固定为
-门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy (the four cards' names sit
+空状态两个标题与两种原因、加载中提示、环比 sr-only 的变好 / 变差、环比方向三档与完整句模板（#1112）、不满一周注记（括号随语言）、数据表四列表头。
+分类颜色 --chart-1…5 的顺序固定为门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy (the four cards' names sit
 in the skeleton itself): the two count units, the first-pass percent sign, the "vs previous {n} days" delta tail,
 the first-pass delta's percentage-point unit, the five failure-cause names, both figures' whole-figure aria
 (the sparklines are decorative aria-hidden and carry no copy), the verdict template
 ({c} category / {p} percent swapped whole), both empty-state titles and reasons, the loading note, the delta's
-sr-only better / worse, the partial-week note (parentheses follow the language) and the tables' four headers.
-The --chart-1…5 color order is fixed as gate / review / limit / transient / other (§5). -->
+sr-only better / worse, the delta's three direction words and the full-sentence templates (#1112), the partial-week
+note (parentheses follow the language) and the tables' four headers. The --chart-1…5 color order is fixed as
+gate / review / limit / transient / other (§5). -->
 <span id="tr-u-count" hidden>${label("个", "")}</span>
 <span id="tr-u-times" hidden>${label("次", "")}</span>
 <span id="tr-u-pct" hidden>${label("%", "%")}</span>
@@ -567,7 +568,7 @@ The --chart-1…5 color order is fixed as gate / review / limit / transient / ot
 <span id="tr-cat-limit" hidden>${label("限额", "Limit")}</span>
 <span id="tr-cat-transient" hidden>${label("断连", "Transient")}</span>
 <span id="tr-cat-other" hidden>${label("其他", "Other")}</span>
-<span id="tr-daily-aria" hidden>${label("近 {n} 天每日合并的 PR 与失败事件折线图，数据表见下", "Daily merged PRs and failures over the last {n} days; the data table is below")}</span>
+<span id="tr-daily-aria" hidden>${label("近 {n} 天每日合并的 PR 与异常事件折线图，数据表见下", "Daily merged PRs and anomalies over the last {n} days; the data table is below")}</span>
 <span id="tr-fail-aria" hidden>${label("按周的失败原因堆叠条，数据表见下", "Failure causes stacked by week; the data table is below")}</span>
 <span id="tr-verdict" hidden>${label("{c}类失败占比最高（{p}%）。", "{c} failures are the largest share ({p}%).")}</span>
 <span id="tr-empty-none" hidden>${label("最近 {n} 天还没有合并或失败记录。", "No merges or failures in the last {n} days.")}</span>
@@ -577,10 +578,15 @@ The --chart-1…5 color order is fixed as gate / review / limit / transient / ot
 <span id="tr-title-fail" hidden>${label("趋势数据暂不可用", "Trends unavailable")}</span>
 <span id="tr-better" hidden>${label("变好", "Better")}</span>
 <span id="tr-worse" hidden>${label("变差", "Worse")}</span>
+<span id="tr-dir-up" hidden>${label("增加", "up")}</span>
+<span id="tr-dir-down" hidden>${label("减少", "down")}</span>
+<span id="tr-dir-flat" hidden>${label("持平", "unchanged")}</span>
+<span id="tr-full" hidden>${label("较前 {n} 天{dir} {v}", "vs previous {n} days: {dir} {v}")}</span>
+<span id="tr-full-verdict" hidden>${label("，{verdict}", ", {verdict}")}</span>
 <span id="tr-partial" hidden>${label("（不满一周）", " (partial)")}</span>
 <span id="tr-h-date" hidden>${label("日期", "Date")}</span>
 <span id="tr-h-merged" hidden>${label("合并的 PR", "Merged PRs")}</span>
-<span id="tr-h-failures" hidden>${label("失败事件", "Failures")}</span>
+<span id="tr-h-failures" hidden>${label("异常事件", "Anomalies")}</span>
 <span id="tr-h-week" hidden>${label("周", "Week")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
@@ -4388,6 +4394,8 @@ function trLabels() {
       partial: label("tr-partial"),
       titleNone: label("tr-title-none"), titleFail: label("tr-title-fail"),
       better: label("tr-better"), worse: label("tr-worse"), loading: label("tr-loading"),
+      dirUp: label("tr-dir-up"), dirDown: label("tr-dir-down"), dirFlat: label("tr-dir-flat"),
+      full: label("tr-full"), fullVerdict: label("tr-full-verdict"),
     };
   }
   return TR;
@@ -4473,21 +4481,36 @@ function trValue(L, key, v) {
   if (key === "interventions") return { text: String(Math.round(v)), unit: L.times };
   return { text: String(Math.round(v)), unit: L.count };
 }
-// 环比数值 = 当前窗口 − 前一窗口，按卡片自己的单位格式化（计数差 / 比率百分点差 / 时长差），带符号；任一侧
-// 取不到就没有数值。方向由 better 决定，这里只管数值。 / The delta reads current window minus previous, formatted
-// in the card's own unit (a count / percentage-point / duration diff) with its sign; either side unknown, no
-// delta. better decides the direction, this only builds the amount.
-function trDeltaText(L, key, v, prev) {
-  if (typeof v !== "number" || !isFinite(v) || typeof prev !== "number" || !isFinite(prev)) return null;
-  var d = v - prev;
-  if (d === 0) return null;
-  var sign = d > 0 ? "+" : "−";
+// 差值的绝对值按卡片自己的单位格式化（计数差 / 比率百分点差 / 时长差），不带符号——完整句的 {v} 也用它。
+// / A diff's absolute value formatted in the card's own unit (a count / percentage-point / duration diff),
+// unsigned — the full sentence's {v} reuses it.
+function trAmount(L, key, d) {
   var f = trValue(L, key, Math.abs(d));
   // 两个比率相减是百分点差，不套「%」（「+5 %」读着像相对涨了 5%）。 / Two ratios subtracted give a
   // percentage-point diff, never "%" ("+5 %" reads like a relative 5% rise).
   if (key === "firstPass") f.unit = L.pt;
-  if (f.unit === "") return sign + f.text;
-  return sign + f.text + " " + f.unit;
+  if (f.unit === "") return f.text;
+  return f.text + " " + f.unit;
+}
+// 环比数值 = 当前窗口 − 前一窗口，带符号（+ 涨 / − 跌，#1112：箭头跟这个正负走）；任一侧取不到返回 null，
+// 持平返回「—」由 trCard 写（完整句里是「持平」）。 / The delta reads current window minus previous with its
+// sign (+ up / − down, #1112: the arrow follows this sign); either side unknown returns null, a tie returns
+// "—" for trCard to write (the full sentence reads it as "unchanged").
+function trDeltaText(L, key, v, prev) {
+  if (typeof v !== "number" || !isFinite(v) || typeof prev !== "number" || !isFinite(prev)) return null;
+  var d = v - prev;
+  if (d === 0) return "—";
+  return (d > 0 ? "+" : "−") + trAmount(L, key, d);
+}
+// 环比的完整句：较前 N 天 方向 数值，再接好坏（如「较前 7 天减少 347 次，变好」）；持平无数值（模板里的
+// 尾空格剪掉），好坏取不到就只说到方向。 / The delta's full sentence: vs previous N days direction amount,
+// then the verdict (e.g. "down 347, better"); tied carries no amount (the template's trailing space is cut),
+// and with no verdict the sentence stops at the direction.
+function trSentence(L, days, dir, amount, verdict) {
+  var s = L.full.split("{n}").join(String(days)).split("{dir}").join(dir).split("{v}").join(amount);
+  if (s.charAt(s.length - 1) === " ") s = s.slice(0, -1);
+  if (verdict) s += L.fullVerdict.split("{verdict}").join(verdict);
+  return s;
 }
 // 96×32 迷你走势线（§5，无坐标轴、装饰性 aria-hidden）：非空值按 min/max 归一，null 断开不画，值全取不到
 // 就只有空 svg。 / The 96×32 sparkline (§5, no axes, decorative aria-hidden): non-null values normalized by
@@ -4549,10 +4572,12 @@ function trSpark(vals) {
   flush();
   return svg;
 }
-// 一张指标卡：值与单位（null 写「—」）、环比（箭头 + 数值 + 较前 N 天；better 决定方向——变好 ok 色加向上
-// 箭头、变差 muted 加向下箭头，取不到或持平不标）、迷你走势线。 / One metric card: value and unit (null reads
-// "—"), the delta (arrow + amount + vs previous N days; better decides the direction — better in ok with an up
-// arrow, worse in muted with a down arrow, unknown or tied unmarked), the sparkline.
+// 一张指标卡：值与单位（null 写「—」）、环比（#1112：箭头跟数值的正负——涨 i-up、跌 i-down、持平写「—」；
+// 颜色才看好坏——变好 trend-up 绿、变差 trend-down 红、持平或取不到 trend-flat 中性；完整句进 title 与
+// aria-label，好坏不只靠颜色传达）、迷你走势线。 / One metric card: value and unit (null reads "—"), the delta
+// (#1112: the arrow follows the amount's sign — up i-up, down i-down, tied reads "—"; the color reads good/bad —
+// better in green trend-up, worse in red trend-down, tied or unknown in neutral trend-flat; the full sentence
+// goes into title and aria-label, so good/bad never rides on color alone), the sparkline.
 function trCard(L, c, days) {
   var key = c.key;
   var val = trValue(L, key, c.value);
@@ -4561,28 +4586,58 @@ function trCard(L, c, days) {
   var de = document.getElementById("tr-delta-" + key);
   de.textContent = "";
   de.className = "kpi-delta";
+  de.removeAttribute("title");
+  de.removeAttribute("aria-label");
   var dtext = trDeltaText(L, key, c.value, c.prev);
-  if ((c.better === true || c.better === false) && dtext !== null) {
-    if (c.better) de.className = "kpi-delta trend-up";
-    else de.className = "kpi-delta trend-down";
-    de.appendChild(icon(c.better ? "i-up" : "i-down"));
-    // 箭头是 aria-hidden 的装饰，读屏用户听不到好坏：补一段 sr-only 的「变好 / 变差」。
-    // / The arrow is an aria-hidden decoration screen readers never announce: back it with an sr-only
-    // "better / worse" word.
-    var sr = document.createElement("span");
-    sr.className = "sr-only";
-    sr.textContent = c.better ? L.better : L.worse;
-    de.appendChild(sr);
-    de.appendChild(document.createTextNode(" " + dtext + " " + L.ctx.split("{n}").join(String(days))));
+  if (dtext !== null) {
+    var d = c.value - c.prev;
+    // 箭头跟着正负走（同一行只说一个意思），持平没有图标 symbol、直接写文本。 / The arrow follows the sign
+    // (one meaning per line); tied has no icon symbol, the text stands in.
+    if (d > 0) de.appendChild(icon("i-up"));
+    else if (d < 0) de.appendChild(icon("i-down"));
+    else de.appendChild(document.createTextNode(dtext));
+    var cls = "kpi-delta trend-flat";
+    if (c.better === true) cls = "kpi-delta trend-up";
+    else if (c.better === false) cls = "kpi-delta trend-down";
+    de.className = cls;
+    if (c.better === true || c.better === false) {
+      // 颜色读屏听不到：sr-only 的「变好 / 变差」保留；持平或取不到没有好坏可说，就不加。
+      // / Color is silent to screen readers: the sr-only "better / worse" word stays; tied or unknown has no
+      // verdict to speak, so none is added.
+      var sr = document.createElement("span");
+      sr.className = "sr-only";
+      sr.textContent = c.better ? L.better : L.worse;
+      de.appendChild(sr);
+    }
+    var tail = " " + L.ctx.split("{n}").join(String(days));
+    if (d !== 0) tail = " " + dtext + tail;
+    de.appendChild(document.createTextNode(tail));
+    // 完整句（方向 + 数值 + 好坏）写进 title 与 aria-label。 / The full sentence (direction + amount +
+    // verdict) goes into title and aria-label.
+    var dir = L.dirFlat;
+    var amount = "";
+    if (d > 0) {
+      dir = L.dirUp;
+      amount = trAmount(L, key, d);
+    } else if (d < 0) {
+      dir = L.dirDown;
+      amount = trAmount(L, key, d);
+    }
+    var verdict = "";
+    if (c.better === true) verdict = L.better;
+    else if (c.better === false) verdict = L.worse;
+    var sentence = trSentence(L, days, dir, amount, verdict);
+    de.setAttribute("title", sentence);
+    de.setAttribute("aria-label", sentence);
   }
   var host = document.getElementById("tr-spark-" + key);
   host.textContent = "";
   host.appendChild(trSpark(c.spark));
 }
-// 每日折线（§5）：第一条合并的 PR 实线（--chart-1）、第二条失败事件虚线（--chart-4），末端各加圆点；纵轴
+// 每日折线（§5）：第一条合并的 PR 实线（--chart-1）、第二条异常事件虚线（--chart-4），末端各加圆点；纵轴
 // 5 条网格线（含 0 与最大刻度）、左侧刻度值；横轴约 6 个日期刻度。整图 role="img" + aria-label，数据表在下。
 // 宽按容器实际宽出图（#1046 的同一口径：藏着时 clientWidth 0 退 760，显示后 ResizeObserver 按真宽补画）。
-// / The daily polyline (§5): merged PRs solid in --chart-1, failures dashed in --chart-4, a dot at each line's
+// / The daily polyline (§5): merged PRs solid in --chart-1, anomalies dashed in --chart-4, a dot at each line's
 // end; five horizontal gridlines (0 through the max tick) with their values at the left; about six date ticks
 // across. The whole figure carries role="img" + an aria-label, its data table sits below. Width draws at the
 // container's real width (#1046's same rule: a hidden host has clientWidth 0 and falls back to 760, with the

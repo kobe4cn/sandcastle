@@ -403,23 +403,32 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .dedge.parent { stroke-dasharray:4 3; }
 .dbadge { fill:var(--muted); }
 
-/* ---------- 趋势页（#1034；§8 颜色只吃 token，§2 图表不碰 --action / --warn） / Trends page (#1034; §8 colors
-   only from tokens, §2 charts never touch --action / --warn) ---------- */
+/* ---------- 趋势页（#1034；§8 颜色只吃 token，§2 图表不碰 --action / --warn——环比文字例外，#1112 变差用
+   --action） / Trends page (#1034; §8 colors only from tokens, §2 charts never touch --action / --warn — the
+   delta text excepted, #1112 puts worse in --action) ---------- */
 /* 四张指标卡一行（窄屏退单列）：大数字 20px、单位 14px 灰、96×32 迷你走势线、环比一行。 / Four metric cards to
    a row (single column on narrow screens): the big number at 20px, a 14px gray unit, a 96×32 sparkline, the
    delta on its own line. */
 .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:16px; }
 .kpi { display:flex; flex-direction:column; gap:6px; padding:14px 16px; }
 .kpi-label { color:var(--muted); font-size:13px; }
+/* 「?」口径提示（#1112）：muted 小圆框跟在标签旁，悬停 / 聚焦出 title 里的完整口径句；焦点圈走全局
+   :focus-visible。 / The "?" definition hint (#1112): a small muted round chip beside the label, the full
+   definition in title on hover / focus; the focus ring stays the global :focus-visible. */
+.kpi-help { display:inline-block; margin-left:5px; padding:0 5px; border:1px solid var(--border-strong); border-radius:8px; color:var(--muted); font-size:12px; line-height:14px; cursor:help; }
 .kpi-value { display:flex; align-items:baseline; gap:4px; }
 .kpi-value b { font-size:20px; font-weight:600; color:var(--fg); }
 .kpi-unit { color:var(--muted); font-size:14px; }
 .kpi-delta { display:inline-flex; align-items:center; gap:2px; font-size:12px; color:var(--muted); min-height:16px; }
 .kpi-delta svg.i { width:12px; height:12px; }
-/* 环比方向：变好 ok 色向上箭头，变差仍 muted 加向下箭头（§5：不给警示色）。 / Delta direction: better reads
-   ok with an up arrow, worse stays muted with a down arrow (§5: never a warning color). */
+/* 环比（#1112）：箭头跟数值的正负，颜色才看好坏——变好 ok 绿、变差 --action 红（议题「决定」，是本节
+   「图表不碰 --action」的唯一例外：环比是页面文字不是图表）、持平或取不到 muted 中性。 / The delta (#1112):
+   the arrow follows the amount's sign while the color reads good/bad — better in ok green, worse in --action
+   red (the issue's decision, the one exception to this section's "charts never touch --action": the delta is
+   page text, not a chart), tied or unknown in muted neutral. */
 .trend-up { color:var(--ok); }
-.trend-down { color:var(--muted); }
+.trend-down { color:var(--action); }
+.trend-flat { color:var(--muted); }
 .spark { display:block; color:var(--chart-1); }
 .spark polyline { fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
 /* 孤立单点画成小圆点（#1095：两侧 null 断开时的 lone point 不丢）。 / An isolated lone point (null breaks on

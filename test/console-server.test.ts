@@ -1987,11 +1987,15 @@ describe("startConsole", () => {
     // check (fail-closed) and the empty judgment: all-zero counts or an empty daily both count as no data.
     expect(page).toContain("function trOk(data)");
     expect(page).toContain("function trHasData(data)");
-    // 环比按好坏不看涨跌：变好 ok 色加向上箭头、变差 muted 加向下箭头。 / The delta reads good/bad, not up/down:
-    // better in ok with an up arrow, worse in muted with a down arrow.
-    expect(page).toContain('better ? "i-up" : "i-down"');
+    // 环比：箭头跟数值的正负——涨 i-up、跌 i-down、持平写「—」（#1112）；颜色才看好坏——变好 trend-up 绿、
+    // 变差 trend-down 红、持平或取不到 trend-flat 中性。 / The delta: the arrow follows the amount's sign — up
+    // i-up, down i-down, tied reads "—" (#1112); the color reads good/bad — better in green trend-up, worse in
+    // red trend-down, tied or unknown in neutral trend-flat.
+    expect(page).toContain('icon("i-up")');
+    expect(page).toContain('icon("i-down")');
     expect(page).toContain('"kpi-delta trend-up"');
     expect(page).toContain('"kpi-delta trend-down"');
+    expect(page).toContain('"kpi-delta trend-flat"');
     // SVG 手绘：网格线、轴文字、折线、迷你走势线、堆叠条各有自己的类，颜色全走 token。 / Hand-drawn SVG: the
     // gridlines, axis text, polylines, sparklines and stacked bars each carry their own class, colors through
     // tokens only.
@@ -2069,14 +2073,34 @@ describe("startConsole", () => {
     expect(obody).toContain("renderTrends(trCache, trCacheDays, null)");
   });
 
-  it("趋势页首次过门槛率的环比单位是百分点不是 %，没人读的卡名隐藏 span 已删（#1034 验收标准 1）", () => {
+  it("趋势页首次过门槛率的环比单位是百分点不是 %（#1112 起在 trAmount），没人读的卡名隐藏 span 已删（#1034 验收标准 1）", () => {
     const page = consolePage();
-    const s = page.indexOf("function trDeltaText(");
+    const s = page.indexOf("function trAmount(");
     const body = page.slice(s, page.indexOf("\n}", s));
     expect(body).toContain("L.pt");
     expect(page).toContain('id="tr-u-pt"');
     expect(page).not.toContain('id="tr-k-');
     expect(page).not.toContain("cards: { merged: label(");
+  });
+
+  it("趋势页口径提示：四张卡与异常事件图例都有 kpi-help 且 title 非空，人工介入写明口径，失败事件改名异常事件（#1112 验收标准 2）", () => {
+    const page = consolePage();
+    // 「?」口径提示共 5 处：四张指标卡 + 每日图例的异常事件，都带非空 title（服务端 label() 已转义，可直接进属性）。
+    // / Five "?" definition hints: the four metric cards plus the daily legend's anomalies, each with a non-empty
+    // title (escaped server-side by label(), attribute-safe as-is).
+    const helps = [...page.matchAll(/class="kpi-help"[^>]*?title="([^"]*)"/g)].map((m) => m[1]);
+    expect(helps).toHaveLength(5);
+    for (const t of helps) expect(t.length).toBeGreaterThan(0);
+    // 人工介入的口径用议题「决定」里给的那句。 / Interventions carries the sentence the issue decided on.
+    expect(page).toContain("卡住等人决定 + PR 留给人合并 + 在控制台做的决定");
+    // 图例与数据表表头都改名「异常事件」，整图 aria 同步；旧名不再出现在趋势页这几处。
+    // / The legend and the table header rename to "anomalies" and the whole-figure aria follows; the old name
+    // is gone from these spots on the trends page.
+    expect(page).toContain("异常事件（虚线）");
+    expect(page).toContain('<span id="tr-h-failures" hidden>异常事件</span>');
+    expect(page).toContain('<span id="tr-daily-aria" hidden>近 {n} 天每日合并的 PR 与异常事件折线图，数据表见下</span>');
+    expect(page).not.toContain("失败事件（虚线）");
+    expect(page).not.toContain("每日合并的 PR 与失败事件");
   });
 
   it("趋势页加载态：trBusy 真跑置位/清除，busy 的清除只在请求仍持有序号时发生（#1095 验收标准 1）", () => {
@@ -2188,52 +2212,109 @@ describe("startConsole", () => {
     expect(prevented).toBe(4);
   });
 
-  it("趋势页环比箭头旁带 sr-only 的变好/变差文字，better 为 null 时不加（#1095 验收标准 3）", () => {
+  it("趋势页环比：箭头跟数值正负、颜色跟好坏、完整句进 title 与 aria-label（#1112 验收标准 1）", () => {
     const page = consolePage();
-    const s = page.indexOf("function trCard(");
-    expect(s).toBeGreaterThan(0);
-    // trCard 抠出来真跑（document 与绘图依赖打桩）：better=true/false 时环比里第三个子元素是 sr-only 的
-    // 「变好」/「变差」，better=null 时整个环比不加。 / trCard lifted out and actually run (document and the
-    // drawing deps stubbed): with better=true / false the delta's third child is the sr-only "better" /
-    // "worse" text; with better=null the delta stays empty.
-    const run = (better: boolean | null) => {
-      type DeltaEl = { textContent: string; className: string; kids: { className?: string; textContent?: string }[]; appendChild: (c: { className?: string; textContent?: string }) => void };
-      const els: Record<string, DeltaEl> = {};
-      const el = (id: string): DeltaEl => (els[id] = els[id] || {
-        textContent: "",
-        className: "",
-        kids: [],
-        appendChild(c) { this.kids.push(c); },
-      });
+    // trCard 连同真的 trValue / trDeltaText / trAmount / trSentence 一起抠出来真跑（document 打桩）：
+    // 箭头跟 value − prev 的正负（涨 i-up、跌 i-down、持平写「—」），class 跟 better（变好 trend-up 绿、
+    // 变差 trend-down 红、持平或取不到 trend-flat 中性），完整句（较前 N 天 方向 数值，好坏）进 title 与
+    // aria-label。 / trCard lifted out with the real trValue / trDeltaText / trAmount / trSentence and run
+    // (document stubbed): the arrow follows value − prev's sign (up i-up, down i-down, tied reads "—"), the
+    // class follows better (better trend-up green, worse trend-down red, tied or unknown trend-flat neutral),
+    // and the full sentence (vs-previous-N-days direction amount, verdict) goes into title and aria-label.
+    const lift = (name: string) => {
+      const at = page.indexOf("function " + name + "(");
+      expect(at).toBeGreaterThan(0);
+      return page.slice(at, page.indexOf("\n}", at) + 3);
+    };
+    type Kid = { className?: string; textContent?: string; icon?: string };
+    class FakeEl {
+      kids: Kid[] = [];
+      attrs: Record<string, string> = {};
+      className = "";
+      private text = "";
+      get textContent(): string { return this.text; }
+      // 真实 DOM 的 textContent = "" 会清空子节点，桩照做——重画场景靠它清掉上一次的环比子节点。
+      // / The real DOM's textContent = "" empties the children too, and so does the stub — the redraw
+      // scenario relies on it to drop the previous delta's children.
+      set textContent(v: string) { this.text = v; if (v === "") this.kids = []; }
+      appendChild(c: Kid): void { this.kids.push(c); }
+      setAttribute(k: string, v: string): void { this.attrs[k] = v; }
+      removeAttribute(k: string): void { delete this.attrs[k]; }
+    }
+    const make = () => {
+      const els: Record<string, FakeEl> = {};
+      const el = (id: string): FakeEl => (els[id] = els[id] || new FakeEl());
       const doc = {
         getElementById: (id: string) => el(id),
         createElement: () => ({ className: "", textContent: "" }),
         createTextNode: (t: string) => ({ textContent: t }),
       };
-      const trCard = new Function("document", "trValue", "trDeltaText", "icon", "trSpark", page.slice(s, page.indexOf("\n}", s) + 3) + "return trCard;")(
+      const trCard = new Function(
+        "document", "icon", "trSpark",
+        lift("trValue") + "\n" + lift("trDeltaText") + "\n" + lift("trAmount") + "\n" + lift("trSentence") + "\n" + lift("trCard") + "\nreturn trCard;",
+      )(
         doc,
-        () => ({ text: "5", unit: "" }),
-        () => "+2",
         (n: string) => ({ icon: n }),
         () => ({}),
-      ) as (L: Record<string, string>, c: { key: string; value: number; prev: number; better: boolean | null; spark: number[] }, days: number) => void;
-      trCard({ ctx: "vs previous {n} days", better: "变好", worse: "变差" }, { key: "merged", value: 5, prev: 3, better, spark: [] }, 30);
-      return el("tr-delta-merged");
+      ) as (L: Record<string, string>, c: { key: string; value: number | null; prev: number | null; better: boolean | null; spark: number[] }, days: number) => void;
+      return { trCard, el };
     };
-    const up = run(true);
-    expect(up.className).toBe("kpi-delta trend-up");
-    expect(up.kids).toHaveLength(3);
-    // 顺序：箭头、sr-only 的变好、数值与较前 N 天。 / Order: the arrow, the sr-only "better", then the
-    // amount and the vs-previous tail.
-    expect(up.kids[1].className).toBe("sr-only");
-    expect(up.kids[1].textContent).toBe("变好");
-    expect(up.kids[2].textContent).toContain("+2");
-    const down = run(false);
+    const L = {
+      ctx: "较前 {n} 天", pct: "%", count: "个", times: "次", pt: "个百分点",
+      better: "变好", worse: "变差", dirUp: "增加", dirDown: "减少", dirFlat: "持平",
+      full: "较前 {n} 天{dir} {v}", fullVerdict: "，{verdict}",
+    };
+    // 越低越好的指标（人工介入）数值下降：↓ 绿——i-down + trend-up，sr-only 变好，
+    // 完整句「较前 7 天减少 347 次，变好」。 / A lower-is-better metric (interventions) falling: down in
+    // green — i-down + trend-up, the sr-only "better", the full sentence reading "fewer … , better".
+    const a = make();
+    a.trCard(L, { key: "interventions", value: 180, prev: 527, better: true, spark: [] }, 7);
+    const fewer = a.el("tr-delta-interventions");
+    expect(fewer.className).toBe("kpi-delta trend-up");
+    expect(fewer.kids[0]).toEqual({ icon: "i-down" });
+    expect(fewer.kids[1]).toEqual({ className: "sr-only", textContent: "变好" });
+    expect(fewer.kids[2].textContent).toContain("−347 次");
+    expect(fewer.attrs["title"]).toBe("较前 7 天减少 347 次，变好");
+    expect(fewer.attrs["aria-label"]).toBe("较前 7 天减少 347 次，变好");
+    // 越高越好的指标（合并的 PR）数值下降：↓ 红——i-down + trend-down，sr-only 变差。 / A higher-is-better
+    // metric (merged PRs) falling: down in red — i-down + trend-down, the sr-only "worse".
+    const b = make();
+    b.trCard(L, { key: "merged", value: 5, prev: 8, better: false, spark: [] }, 30);
+    const down = b.el("tr-delta-merged");
     expect(down.className).toBe("kpi-delta trend-down");
-    expect(down.kids[1].className).toBe("sr-only");
-    expect(down.kids[1].textContent).toBe("变差");
-    const flat = run(null);
-    expect(flat.kids).toHaveLength(0);
+    expect(down.kids[0]).toEqual({ icon: "i-down" });
+    expect(down.kids[1]).toEqual({ className: "sr-only", textContent: "变差" });
+    expect(down.attrs["title"]).toBe("较前 30 天减少 3 个，变差");
+    // 持平：写「—」不加箭头，中性 trend-flat，无数值、无 sr-only，完整句「较前 7 天持平」。 / Tied: the "—"
+    // text, no arrow, neutral trend-flat, no amount, no sr-only word, the full sentence reading "unchanged".
+    const c = make();
+    c.trCard(L, { key: "merged", value: 5, prev: 5, better: null, spark: [] }, 7);
+    const flat = c.el("tr-delta-merged");
+    expect(flat.className).toBe("kpi-delta trend-flat");
+    expect(flat.kids).toHaveLength(2);
+    expect(flat.kids[0].textContent).toBe("—");
+    expect(flat.kids[1].textContent).toBe(" 较前 7 天");
+    expect(flat.attrs["title"]).toBe("较前 7 天持平");
+    // better 取不到但有差值（防御）：数值照显、中性色、无 sr-only，完整句不带好坏。 / better unknown with a
+    // real diff (defensive): the amount still shows, neutral class, no sr-only word, sentence without a verdict.
+    const d = make();
+    d.trCard(L, { key: "merged", value: 5, prev: 3, better: null, spark: [] }, 30);
+    const noVerdict = d.el("tr-delta-merged");
+    expect(noVerdict.className).toBe("kpi-delta trend-flat");
+    expect(noVerdict.kids[0]).toEqual({ icon: "i-up" });
+    expect(noVerdict.kids[1].textContent).toContain("+2 个");
+    expect(noVerdict.attrs["aria-label"]).toBe("较前 30 天增加 2 个");
+    // 英文模板同一条路径：完整句「vs previous 7 days: down 347, better」。 / The English template rides the
+    // same path: the full sentence "vs previous 7 days: down 347, better".
+    const en = make();
+    en.trCard({ ...L, ctx: "vs previous {n} days", times: "", better: "Better", worse: "Worse", dirUp: "up", dirDown: "down", dirFlat: "unchanged", full: "vs previous {n} days: {dir} {v}", fullVerdict: ", {verdict}" }, { key: "interventions", value: 180, prev: 527, better: true, spark: [] }, 7);
+    expect(en.el("tr-delta-interventions").attrs["title"]).toBe("vs previous 7 days: down 347, Better");
+    // 同一元素重画成「一边取不到」：整行留空，上次的 title / aria-label 也要清掉。 / The same element redrawn
+    // with one side unknown: the row empties and the previous title / aria-label are cleared too.
+    b.trCard(L, { key: "merged", value: 5, prev: null, better: null, spark: [] }, 30);
+    expect(down.className).toBe("kpi-delta");
+    expect(down.kids).toHaveLength(0);
+    expect(Object.keys(down.attrs)).toHaveLength(0);
   });
 
   it("趋势页失败原因图上方右侧有五类图例，trSpark 的孤立单点画成 r=1.5 的圆点（#1095 验收标准 2）", () => {
@@ -2382,7 +2463,7 @@ describe("startConsole", () => {
       expect(page).toContain(">7 days</button>");
       expect(page).toContain(">30 days</button>");
       expect(page).toContain(">90 days</button>");
-      expect(page).toContain("Daily merged PRs and failures over the last {n} days; the data table is below");
+      expect(page).toContain("Daily merged PRs and anomalies over the last {n} days; the data table is below");
       expect(page).toContain("Failure causes stacked by week; the data table is below");
       expect(page).toContain("are the largest share ({p}%)");
       expect(page).toContain("No merges or failures in the last {n} days");
@@ -2396,6 +2477,17 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="tr-title-fail" hidden>Trends unavailable</span>');
       expect(page).toContain('<span id="tr-better" hidden>Better</span>');
       expect(page).toContain('<span id="tr-worse" hidden>Worse</span>');
+      // #1112：异常事件改名、两处口径提示、环比方向三档与完整句模板的英文文案。 / #1112: the anomalies rename,
+      // the two definition hints, and the delta's three direction words and full-sentence templates in English.
+      expect(page).toContain('<span id="tr-h-failures" hidden>Anomalies</span>');
+      expect(page).toContain("Anomalies (dashed)");
+      expect(page).toContain("Stuck waiting on a decision + PRs left for a human to merge + decisions made in the console");
+      expect(page).toContain("One record per gate rejection, review send-back, transient retry, limit hit, or hand-off to a human; retries of the same issue count separately");
+      expect(page).toContain('<span id="tr-dir-up" hidden>up</span>');
+      expect(page).toContain('<span id="tr-dir-down" hidden>down</span>');
+      expect(page).toContain('<span id="tr-dir-flat" hidden>unchanged</span>');
+      expect(page).toContain('<span id="tr-full" hidden>vs previous {n} days: {dir} {v}</span>');
+      expect(page).toContain('<span id="tr-full-verdict" hidden>, {verdict}</span>');
       expect(page).toContain("></span>Gate</span>");
       expect(page).toContain("></span>Other</span>");
     } finally {

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 队列快照 `.sandcastle/logs/queue.json` 补记议题标题（#1109 第一片，#1111 由控制台议题页显示）：每条 ticket 带可选字段 `title`（`src/queue-snapshot.ts` 的 `QueueTicket`）——标题只用控制器手里已有的议题信息（`queueRecorder` 的 `schedule` / `running` / `skip` 各加可选 title 参数，plan 本轮候选自带；每轮实际落盘的 `refreshRunning` / `markLimit` 各加 `titleOf` 参数从 `running` Map 取），不为补标题额外调平台，拿不到或空串就不写这个字段（空位全满、限额轮沿用上一轮 ticket 时保留旧标题）；`readQueueSnapshot` 读回时只认字符串，缺失或类型不对都当没有标题、整条 ticket 照读不丢；老版本写的快照照读。文件头「快照不需要脱敏」的说法同步：标题是不可信文本，原样透传，净化在控制台读取处做（ADR 0020）（closes #1110）
+- 控制台趋势页环比箭头改跟数值正负、颜色才表好坏，「失败事件」改叫「异常事件」（#1112）：`src/console/page.ts` 的 `trCard` 改成箭头跟 `value − prev` 的正负（涨 `i-up`、跌 `i-down`、持平写「—」，`trDeltaText` 持平也返回可显示的「—」、数值格式化拆出 `trAmount`），class 只按 `better` 给色——变好 `trend-up` 绿（`--ok`）、变差 `trend-down` 红（`--action`，`src/console/page-style.ts`，图表规则不变、环比文字是例外）、持平或取不到新增中性 `trend-flat`；环比行整行 `title` / `aria-label` 写完整句（如「较前 7 天减少 347 次，变好」，新增 `tr-dir-up` / `tr-dir-down` / `tr-dir-flat` 与 `tr-full` / `tr-full-verdict` 隐藏 span，sr-only 的「变好 / 变差」保留）；四张指标卡标签旁与每日图例旁加「?」口径提示（`.kpi-help`，title 同文，人工介入那句写「卡住等人决定 + PR 留给人合并 + 在控制台做的决定」）；趋势页的「失败事件」改名「异常事件」（每日图例、数据表表头 `tr-h-failures`、整图 aria `tr-daily-aria`；英文用 Anomalies，议题上的 decided 评论；span id 不动，`/api/trends` 的返回结构与统计口径都不改）。README / docs/config 里出现的「失败事件」指 events.jsonl 的失败事件、与趋势页无关，不改；docs/design/console.md §5 同步新颜色规则（closes #1112）
 
 ## 1.9.1
 
