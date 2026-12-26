@@ -40,12 +40,14 @@ export type ParseRunnersResult =
   | { ok: true; runners: GitlabRunner[] }
   | { ok: false; kind: "json" | "array" | "shape"; reason: string };
 
-/** runner_type → GitlabRunner["type"]；不在表里的值（含非字符串）一律 unknown。 / runner_type → GitlabRunner["type"]; anything off the table (including non-strings) is unknown. */
-const TYPES: Record<string, GitlabRunner["type"]> = {
-  project_type: "project",
-  group_type: "group",
-  instance_type: "instance",
-};
+/** runner_type → GitlabRunner["type"]；用 Map 防原型链键——runner_type 是平台返回的数据，普通对象查表会撞上 constructor / toString 这类键，查出来的是函数不是 unknown。 / runner_type → GitlabRunner["type"]; a Map to dodge prototype-chain keys — runner_type is platform data, and a plain-object table hits constructor / toString keys, handing back a function instead of "unknown". */
+const TYPES = new Map<string, GitlabRunner["type"]>(
+  Object.entries({
+    project_type: "project",
+    group_type: "group",
+    instance_type: "instance",
+  } satisfies Record<string, GitlabRunner["type"]>),
+);
 
 /**
  * 解析 glab api projects/:id/runners 的 stdout，给每台 Runner 一个 id / 类型 / 在线 / 暂停 / 可用的判定。
@@ -75,7 +77,7 @@ export function parseRunners(out: string): ParseRunnersResult {
     // 老版本 GitLab 只有 active：两个暂停字段缺一个按没暂停处理，available = 在线且没暂停
     // Older GitLab only has active: a missing paused / active counts as unpaused; available = online and unpaused
     const paused = r.paused === true || r.active === false;
-    const type = typeof r.runner_type === "string" ? TYPES[r.runner_type] ?? "unknown" : "unknown";
+    const type = typeof r.runner_type === "string" ? TYPES.get(r.runner_type) ?? "unknown" : "unknown";
     const id = typeof r.id === "number" && Number.isFinite(r.id) ? r.id : null;
     runners.push({ id, type, online, paused, available: online && !paused });
   }

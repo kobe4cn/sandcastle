@@ -16,6 +16,14 @@ describe("parseRunners：glab api projects/:id/runners 的解析与判可用（#
     expect(parseRunners('[{"id":5,"status":"online","runner_type":7}]')).toMatchObject({ runners: [{ type: "unknown" }] });
   });
 
+  it("runner_type 取原型链键（constructor / toString / __proto__）也记 unknown，不透出函数或对象", () => {
+    // 平台数据可伪造：普通对象按字符串查表会撞上原型链上的键，type 必须始终是声明的四个值之一
+    // platform data can be forged: a plain-object table hits prototype-chain keys; type must stay one of the four declared values
+    expect(parseRunners('[{"id":1,"status":"online","runner_type":"constructor"}]')).toMatchObject({ runners: [{ type: "unknown" }] });
+    expect(parseRunners('[{"id":1,"status":"online","runner_type":"toString"}]')).toMatchObject({ runners: [{ type: "unknown" }] });
+    expect(parseRunners('[{"id":1,"status":"online","runner_type":"__proto__"}]')).toMatchObject({ runners: [{ type: "unknown" }] });
+  });
+
   it("id 缺失或不是有限数字记 null，不算失败", () => {
     expect(parseRunners('[{"status":"online"}]')).toMatchObject({ runners: [{ id: null }] });
     expect(parseRunners('[{"id":"x","status":"online"}]')).toMatchObject({ runners: [{ id: null }] });
