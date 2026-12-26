@@ -310,12 +310,13 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     res.end(out);
   };
   // /api/infra/ci 的处理（#1125）：collectCi 同步调 gh / glab（execRun 自带 cwd 与 20 秒超时；同步的代价
-  // ADR 0018 已接受——每个 PR 一次子进程、最多 50 个），结果进 ciStore 缓存 60 秒；缓存期内回同一份结构化
-  // 结果，?refresh=1 跳过。collectCi 抛错也按 unknown 报（fail-closed，不给 500）；整串 JSON 过脱敏兜底。
+  // ADR 0018 已接受——每个 PR 一次子进程、最多 50 个），成功的结果（github / gitlab / off）进 ciStore 缓存
+  // 60 秒；缓存期内回同一份结构化结果，?refresh=1 跳过；整块 unknown 不缓存，下次请求重新查。collectCi 抛错也按 unknown 报（fail-closed，不给 500）；整串 JSON 过脱敏兜底。
   // The /api/infra/ci handler (#1125): collectCi calls gh / glab synchronously (execRun carries its own cwd and
   // a 20-second timeout; the synchronous cost is accepted by ADR 0018 — one subprocess per PR, at most 50), and
-  // the result goes into the ciStore cache for 60 seconds; within the window the same structured result answers,
-  // ?refresh=1 skips it. A collectCi throw answers unknown too (fail-closed, never 500); the whole JSON string
+  // a successful result (github / gitlab / off) goes into the ciStore cache for 60 seconds; within the window the
+  // same structured result answers, ?refresh=1 skips it; a whole-block unknown is never cached, so the next
+  // request queries again. A collectCi throw answers unknown too (fail-closed, never 500); the whole JSON string
   // passes the redaction backstop.
   const serveCi = (res: ServerResponse, at: number, refresh: boolean): void => {
     const cached = ciStore.get(at, refresh);
@@ -326,7 +327,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       } catch {
         value = { kind: "unknown", reason: t("CI 状态读不到", "the CI status is unreadable") };
       }
-      ciStore.put(value, at);
+      // 整块 unknown（查询失败或抛错）不进缓存：平台恢复后下次请求就能看到，不用再等一分钟。
+      // A whole-block unknown (a failed query or a throw) stays out of the cache: once the forge recovers the next
+      // request sees it, without another minute's wait.
+      if (value.kind !== "unknown") ciStore.put(value, at);
       const out = `${redact(JSON.stringify(value))}\n`;
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(out);

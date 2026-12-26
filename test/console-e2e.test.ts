@@ -456,6 +456,41 @@ describe("GET /api/infra/ci 路由（#1125）", () => {
     expect(calls.length).toBe(afterRefresh);
   });
 
+  it("unknown 不进缓存：桩先失败回 unknown，窗口内（不带 refresh）第二次请求会再调命令，恢复后拿到 github 并缓存", async () => {
+    const calls: string[] = [];
+    let healthy = false;
+    const run: CiRun = (cmd, args) => {
+      calls.push([cmd, ...args].join(" "));
+      return healthy ? { ok: true, out: "[]" } : { ok: false, out: "gh: HTTP 502" };
+    };
+    const c = await started({ root: tempDir(), ci: { forge: "github", checks: "all", run } });
+    const cookie = await cookieFor(c);
+    const r1 = JSON.parse((await rawApi(c.port, "/api/infra/ci", { cookie })).body) as { kind: string };
+    expect(r1.kind).toBe("unknown");
+    expect(calls.length).toBe(1);
+    // 平台恢复：窗口内、不带 refresh 也重新查，拿到正常结果。 / The forge recovers: re-queried inside the window without refresh, getting the real answer.
+    healthy = true;
+    const r2 = JSON.parse((await rawApi(c.port, "/api/infra/ci", { cookie })).body) as { kind: string };
+    expect(r2.kind).toBe("github");
+    expect(calls.length).toBe(2);
+    // 成功的结果进缓存：再请求不重调。 / The successful result is cached: another request doesn't re-run.
+    await rawApi(c.port, "/api/infra/ci", { cookie });
+    expect(calls.length).toBe(2);
+  });
+
+  it("collectCi 抛错得到的 unknown 也不进缓存：下次请求重新查", async () => {
+    let n = 0;
+    const run: CiRun = () => {
+      n++;
+      throw new Error("boom");
+    };
+    const c = await started({ root: tempDir(), ci: { forge: "github", checks: "all", run } });
+    const cookie = await cookieFor(c);
+    expect((JSON.parse((await rawApi(c.port, "/api/infra/ci", { cookie })).body) as { kind: string }).kind).toBe("unknown");
+    expect((JSON.parse((await rawApi(c.port, "/api/infra/ci", { cookie })).body) as { kind: string }).kind).toBe("unknown");
+    expect(n).toBe(2);
+  });
+
   it("没接 ci（ui() 读不到项目配置时的缺省）：fail-closed 回 unknown，不调用任何 forge 命令", async () => {
     const c = await started({ root: tempDir() });
     const cookie = await cookieFor(c);
