@@ -373,6 +373,24 @@ snapshot, no extra polling. -->
 <p class="lease" id="infra-max-note" hidden></p>
 </div>
 </section>
+<!-- 「沙箱与服务」（#1121）的骨架：状态行放后端名与在跑交付数（或未知带原因），两张表分别列沙箱容器
+（议题 / 状态 / 运行时长）与共享服务容器（名称 / 状态 / 健康），行体由 renderInfraEnv 用 DOM 画。数据不是
+跟着 2 秒 SSE 走：进路由才按需请求 /api/infra，服务端缓存 10 秒；服务端已按 清洗 → 脱敏 → 截断（ADR 0020）
+处理，这里只画 textContent。 / The sandboxes-and-services (#1121) skeleton: a status line for the backend name
+and running-delivery count (or unknown with its reason), two tables listing the sandbox containers (issue /
+status / runtime) and the shared service containers (name / status / health), their rows drawn as DOM by
+renderInfraEnv. The data does not ride the 2-second SSE: entering the route fetches /api/infra on demand and the
+server caches it for 10 seconds; the server has already applied sanitize → redact → clip (ADR 0020), so this
+only draws textContent. -->
+<section class="card" id="infra-env-card">
+<div class="card-head"><h2>${label("沙箱与服务", "Sandboxes and services")}</h2></div>
+<div class="card-body">
+<p class="lease" id="infra-env-status"></p>
+<p class="lease card-empty" id="infra-env-none" hidden></p>
+<div class="table-scroll"><table id="infra-sbx-table" hidden></table></div>
+<div class="table-scroll"><table id="infra-svc-table" hidden></table></div>
+</div>
+</section>
 </section>
 <section data-route="settings" id="route-settings" hidden>
 <h1>${label("设置", "Settings")}</h1>
@@ -675,6 +693,23 @@ issues page. -->
 <span id="if-r-waiting" hidden>${label("有 {n} 张票在等（冲突 / blocker）", "{n} tickets are waiting (conflicts / blockers)")}</span>
 <span id="if-r-waiting-link" hidden>${label("去议题页看在等的票", "See the waiting tickets under Issues")}</span>
 <span id="if-r-idle" hidden>${label("没有可开工的票", "No ticket ready to start")}</span>
+<!-- 「沙箱与服务」（#1121）的文案：状态行两段、未知原因、空状态、后端名，与两张表的表头。 / The
+sandboxes-and-services (#1121) copy: the status line's two halves, the unknown reason, the empty state, the
+backend names, and both tables' headers. -->
+<span id="if-env-backend" hidden>${label("后端 {b}", "Backend {b}")}</span>
+<span id="if-env-running" hidden>${label("在跑交付 {n}", "{n} deliveries running")}</span>
+<span id="if-env-unknown" hidden>${label("未知：{r}", "Unknown: {r}")}</span>
+<span id="if-env-nonissue" hidden>${label("非议题沙箱", "Not an issue sandbox")}</span>
+<span id="if-env-nohealth" hidden>${label("未配置健康检查", "No health check configured")}</span>
+<span id="if-env-none" hidden>${label("本仓库现在没有沙箱或服务容器", "No sandbox or service containers for this repo right now")}</span>
+<span id="if-env-loadfail" hidden>${label("加载失败", "Failed to load")}</span>
+<span id="if-env-custom" hidden>${label("自定义", "Custom")}</span>
+<span id="if-env-b-unknown" hidden>${label("未知", "Unknown")}</span>
+<span id="h-ie-issue" hidden>${label("议题", "Issue")}</span>
+<span id="h-ie-status" hidden>${label("状态", "Status")}</span>
+<span id="h-ie-dur" hidden>${label("运行时长", "Runtime")}</span>
+<span id="h-ie-name" hidden>${label("名称", "Name")}</span>
+<span id="h-ie-health" hidden>${label("健康", "Health")}</span>
 <dialog id="cmdk" class="dlg">
 <input id="cmdk-input" type="text" autocomplete="off" placeholder="${label("跳到页面或议题…", "Jump to a page or issue…")}" aria-label="${label("搜索页面或议题", "Search pages and issues")}">
 <ul id="cmdk-list"></ul>
@@ -890,7 +925,17 @@ var INFRA = {
   rLimit: label("if-r-limit"),
   rWaiting: label("if-r-waiting"),
   rWaitingLink: label("if-r-waiting-link"),
-  rIdle: label("if-r-idle")
+  rIdle: label("if-r-idle"),
+  // 「沙箱与服务」（#1121）的文案键。 / The copy keys for sandboxes-and-services (#1121).
+  envBackend: label("if-env-backend"),
+  envRunning: label("if-env-running"),
+  envUnknown: label("if-env-unknown"),
+  envNonIssue: label("if-env-nonissue"),
+  envNoHealth: label("if-env-nohealth"),
+  envNone: label("if-env-none"),
+  envLoadFail: label("if-env-loadfail"),
+  envCustom: label("if-env-custom"),
+  envBUnknown: label("if-env-b-unknown")
 };
 // 议题页队列卡片的空状态（§6 三件事：现状、为什么、可以做什么）。 / The issue page's queue-card empty state
 // (the three §6 things: the state now, why, and what to do).
@@ -5200,6 +5245,10 @@ function route() {
   // Entering the trends route fetches once at the current range (#1034): leaving and returning refetches, so the
   // figures and deltas follow the latest data; the range stays in trendsDays.
   if (key === "trends") loadTrends(trendsDays);
+  // 进运行环境页按需拉一次沙箱与服务的容器清单（#1121）：不进 2 秒 SSE、服务端缓存 10 秒，离开再进重拉。
+  // Entering the infra route fetches the sandbox / service container list once on demand (#1121): it never rides
+  // the 2-second SSE, the server caches it for 10 seconds, and leaving and returning refetches.
+  if (key === "infra") loadInfra();
   document.getElementById("route-issue").hidden = seg === null;
   if (seg !== null) {
     renderIssue(num);
@@ -5366,6 +5415,98 @@ function renderInfra(snap) {
     reasonEl.appendChild(a);
   } else {
     reasonEl.textContent = INFRA.rIdle;
+  }
+}
+// 「沙箱与服务」（#1121）的数据：进路由才按需拉 /api/infra——不进 2 秒 SSE、服务端缓存 10 秒；序号 +
+// 可见路由双守卫，离开页面后到的响应不画。拉不到（非 200 / 断连）画「未知：加载失败」整块，不静默留白。
+// The sandboxes-and-services (#1121) data: fetched on demand only when entering the route via /api/infra — it
+// never rides the 2-second SSE and the server caches it for 10 seconds; the sequence plus the visible-route
+// guard keeps a response arriving after leaving the page from drawing. An unreachable fetch (non-200 / dropped
+// connection) draws the "unknown: failed to load" block, never a silent blank.
+var infraEnvSeq = 0;
+function loadInfra() {
+  var seq = ++infraEnvSeq;
+  fetch("/api/infra").then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (data) {
+    if (seq !== infraEnvSeq || visibleRoute !== "route-infra") return;
+    renderInfraEnv(data && typeof data === "object" ? data : null);
+  }).catch(function () {
+    if (seq !== infraEnvSeq || visibleRoute !== "route-infra") return;
+    renderInfraEnv(null);
+  });
+}
+// 后端显示名：podman / ECS / Daytona 照写产品名，custom 与读不出走文案。 / The backend's display name: podman /
+// ECS / Daytona print the product name as-is; custom and unreadable go through the copy.
+function infraBackendName(b) {
+  if (b === "podman") return "Podman";
+  if (b === "ecs") return "ECS";
+  if (b === "daytona") return "Daytona";
+  if (b === "custom") return INFRA.envCustom;
+  return INFRA.envBUnknown;
+}
+// 画「沙箱与服务」：状态行先给结论——未知（podman 报错、拉取失败）带原因整块露出，fail-visible 不留白；
+// 正常是「后端 X · 在跑交付 n」。Podman 下两张表照数据画（沙箱议题取不到写「非议题沙箱」、时长用 elapsed，
+// 服务健康取不到写「未配置健康检查」），空表隐藏，两组全空露空状态；非 Podman 这一片只报后端名与在跑数，
+// 容器清单是 #1114 的后续小片。每次重画先清两张表。
+// Draws sandboxes-and-services: the status line states the verdict first — unknown (podman errors, fetch
+// failures) surfaces as a block with its reason, fail-visible, never blank; normally "Backend X · n deliveries
+// running". Under Podman both tables draw from the data (a sandbox without an issue prints "not an issue
+// sandbox", runtime via elapsed, a service without a health check prints "no health check configured"), empty
+// tables hide, both empty shows the empty state; a non-Podman backend only reports its name and running count
+// in this slice, the container list being a later #1114 slice. Both tables clear before every redraw.
+function renderInfraEnv(data) {
+  var statusEl = document.getElementById("infra-env-status");
+  var noneEl = document.getElementById("infra-env-none");
+  var sbxEl = document.getElementById("infra-sbx-table");
+  var svcEl = document.getElementById("infra-svc-table");
+  sbxEl.textContent = "";
+  svcEl.textContent = "";
+  var bad = !data || typeof data !== "object" || !!data.unknown;
+  if (bad) {
+    var reason = data && data.unknown && typeof data.unknown.reason === "string" && data.unknown.reason !== "" ? data.unknown.reason : INFRA.envLoadFail;
+    statusEl.textContent = INFRA.envUnknown.split("{r}").join(reason);
+    sbxEl.hidden = true;
+    svcEl.hidden = true;
+    noneEl.hidden = true;
+    return;
+  }
+  statusEl.textContent = INFRA.envBackend.split("{b}").join(infraBackendName(data.backend)) + " · " + INFRA.envRunning.split("{n}").join(String(typeof data.running === "number" ? data.running : 0));
+  if (data.backend !== "podman") {
+    sbxEl.hidden = true;
+    svcEl.hidden = true;
+    noneEl.hidden = true;
+    return;
+  }
+  var boxes = Array.isArray(data.sandboxes) ? data.sandboxes : [];
+  var svcs = Array.isArray(data.services) ? data.services : [];
+  sbxEl.hidden = boxes.length === 0;
+  svcEl.hidden = svcs.length === 0;
+  if (boxes.length === 0 && svcs.length === 0) {
+    noneEl.textContent = INFRA.envNone;
+    noneEl.hidden = false;
+    return;
+  }
+  noneEl.hidden = true;
+  if (boxes.length > 0) {
+    head(sbxEl, ["h-ie-issue", "h-ie-status", "h-ie-dur"]);
+    boxes.forEach(function (r) {
+      row(sbxEl, [
+        { text: typeof r.issue === "number" ? "#" + String(r.issue) : INFRA.envNonIssue },
+        { text: r.status || "—" },
+        { text: elapsed(r.startedAt, new Date().toISOString()) }
+      ]);
+    });
+  }
+  if (svcs.length > 0) {
+    head(svcEl, ["h-ie-name", "h-ie-status", "h-ie-health"]);
+    svcs.forEach(function (r) {
+      row(svcEl, [
+        { text: r.name || "—" },
+        { text: r.status || "—" },
+        { text: r.health === null || r.health === undefined || r.health === "" ? INFRA.envNoHealth : r.health }
+      ]);
+    });
   }
 }
 function show(snap) {

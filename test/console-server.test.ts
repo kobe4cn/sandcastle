@@ -277,6 +277,54 @@ describe("startConsole", () => {
     for (const r of ["issues", "deps", "trends", "infra", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
   });
 
+  it("运行环境页「沙箱与服务」卡片（#1121）：两张表 + 状态行加空状态的骨架、if-env-* 隐藏文案中英齐、进路由才按需拉 /api/infra（seq + 可见路由双守卫），新脚本不碰 innerHTML", () => {
+    const page = consolePage();
+    // 卡片骨架：执行槽位那张卡之后（同一路由区块内）。 / The card skeleton: after the execution-slots card (inside the same route section).
+    expect(page).toContain('<section class="card" id="infra-env-card">');
+    for (const id of ["infra-env-status", "infra-env-none", "infra-sbx-table", "infra-svc-table"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    // 隐藏文案 span（中文页面原文）；表头 span 照 head() 的取法。 / The hidden copy spans (the zh page's exact text); header spans follow head()'s lookup.
+    for (const [id, text] of [
+      ["if-env-backend", "后端 {b}"],
+      ["if-env-running", "在跑交付 {n}"],
+      ["if-env-unknown", "未知：{r}"],
+      ["if-env-nonissue", "非议题沙箱"],
+      ["if-env-nohealth", "未配置健康检查"],
+      ["if-env-none", "本仓库现在没有沙箱或服务容器"],
+      ["if-env-loadfail", "加载失败"],
+      ["if-env-custom", "自定义"],
+      ["if-env-b-unknown", "未知"],
+      ["h-ie-issue", "议题"],
+      ["h-ie-status", "状态"],
+      ["h-ie-dur", "运行时长"],
+      ["h-ie-name", "名称"],
+      ["h-ie-health", "健康"],
+    ] as const) {
+      expect(page).toContain(`<span id="${id}" hidden>${text}</span>`);
+    }
+    // INFRA 对象带上对应键。 / The INFRA object carries the matching keys.
+    expect(page).toContain('envBackend: label("if-env-backend")');
+    expect(page).toContain('envNoHealth: label("if-env-nohealth")');
+    // 按需拉取 + 递增序号 + 可见路由双守卫。 / The on-demand fetch with the rising sequence plus the visible-route guard.
+    expect(page).toContain('if (key === "infra") loadInfra();');
+    expect(page).toContain("var infraEnvSeq = 0;");
+    expect(page).toContain('fetch("/api/infra")');
+    expect(page).toContain('if (seq !== infraEnvSeq || visibleRoute !== "route-infra") return;');
+    // 新画的整段脚本不碰 innerHTML（loadInfra + renderInfraEnv 落在 renderInfra 与 show 之间）。 / The newly drawn script never touches innerHTML (loadInfra + renderInfraEnv sit between renderInfra and show).
+    const fn = page.slice(page.indexOf("var infraEnvSeq = 0;"), page.indexOf("function show(snap)"));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn).not.toContain("innerHTML");
+    // 英文页面的同款文案。 / The en page's matching copy.
+    setTermLanguage("en", {});
+    const en = consolePage();
+    expect(en).toContain('<span id="if-env-nohealth" hidden>No health check configured</span>');
+    expect(en).toContain('<span id="if-env-nonissue" hidden>Not an issue sandbox</span>');
+    expect(en).toContain('<span id="if-env-loadfail" hidden>Failed to load</span>');
+    expect(en).toContain("<h2>Sandboxes and services</h2>");
+    setTermLanguage("zh", {});
+  });
+
   it("状态条「刷新于 N 秒前」只在断开或超过 5 秒没收到推送时显示（#1026 验收标准 1）", () => {
     const page = consolePage();
     // 阈值是具名常量 5 秒。 / The threshold is a named constant, 5 seconds.
