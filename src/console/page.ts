@@ -419,7 +419,7 @@ page holds no judgment logic), with all copy in hidden spans. -->
 <section class="card" id="infra-ci-card">
 <div class="card-head"><h2>${label("CI", "CI")}</h2><button type="button" class="btn-ghost" id="infra-ci-refresh">${label("刷新", "Refresh")}</button></div>
 <div class="card-body">
-<p class="lease card-empty" id="infra-ci-off" hidden></p>
+<p class="lease" id="infra-ci-off" hidden></p>
 <p class="lease" id="infra-ci-status" hidden></p>
 <div class="table-scroll"><table id="infra-ci-table" hidden></table></div>
 <p class="lease" id="infra-ci-pending" hidden></p>
@@ -5815,6 +5815,9 @@ function renderInfraCi(data) {
           row(tbl, [{ text: "—" }, { text: "—", span: 6 }]);
           return;
         }
+        // 没有排队检查（queued 为 0）时等待格写「—」（没有可等的），有排队但时长取不到才写「等待时长未知」。 /
+        // With no queued check (queued 0) the wait cell reads "—" (nothing waiting); only a queued check whose
+        // wait is unreadable reads "wait unknown".
         row(tbl, [
           { text: num },
           { text: br },
@@ -5822,7 +5825,7 @@ function renderInfraCi(data) {
           { text: ciNum(o.running), cls: "num" },
           { text: ciNum(o.failed), cls: "num" },
           { text: ciNum(o.passed), cls: "num" },
-          { text: ciWait(o.oldestQueuedSec), cls: "num", tag: o.warn === true ? "⚠ " + INFRA.ciWarn : "" }
+          { text: o.queued === 0 ? "—" : ciWait(o.oldestQueuedSec), cls: "num", tag: o.warn === true ? "⚠ " + INFRA.ciWarn : "" }
         ]);
         if (o.warn === true) tbl.lastChild.className = "ci-warn";
       });

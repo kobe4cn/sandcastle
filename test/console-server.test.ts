@@ -364,6 +364,11 @@ describe("startConsole", () => {
     for (const id of ["infra-ci-off", "infra-ci-status", "infra-ci-table", "infra-ci-pending", "infra-ci-note"]) {
       expect(page).toContain(`id="${id}"`);
     }
+    // off 行与 unknown 状态行同一缩进（都只用 lease，不带 card-empty 的额外内边距；浏览器验收观察）。 / The off line
+    // and the unknown status line share one indent (both lease only, without card-empty's extra padding; a
+    // browser-check observation).
+    expect(page).toContain('<p class="lease" id="infra-ci-off" hidden></p>');
+    expect(page).toContain('<p class="lease" id="infra-ci-status" hidden></p>');
     // 隐藏文案 span（中文页面原文）；表头 span 照 head() 的取法。 / The hidden copy spans (the zh page's exact text); header spans follow head()'s lookup.
     for (const [id, text] of [
       ["if-ci-unknown", "未知：{r}"],
@@ -629,6 +634,19 @@ describe("startConsole", () => {
     expect((dashRow.kids[1] as FakeEl).colSpan).toBe(6);
     expect(el("infra-ci-note").textContent).toBe("PR 列表可能不完整");
     expect(el("infra-ci-note").hidden).toBe(false);
+    // 没有排队检查（queued 为 0）时等待格写「—」，不写「等待时长未知」；有排队但时长取不到才写未知。 / With no
+    // queued check (queued 0) the wait cell reads "—", not "wait unknown"; only a queued check with an
+    // unreadable wait reads unknown.
+    api.renderInfraCi({
+      kind: "github",
+      prs: [
+        { number: 1044, branch: "a", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false },
+        { number: 1046, branch: "b", queued: 2, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false },
+      ],
+      truncated: false,
+    });
+    expect(((el("infra-ci-table").kids[1] as FakeEl).kids[6] as FakeEl).textContent).toBe("—");
+    expect(((el("infra-ci-table").kids[2] as FakeEl).kids[6] as FakeEl).textContent).toBe("等待时长未知");
     // 空列表走状态行不画表。 / An empty list takes the status line, no table.
     api.renderInfraCi({ kind: "github", prs: [] });
     expect(el("infra-ci-status").textContent).toBe("没有开着的 sandcastle/ PR");
