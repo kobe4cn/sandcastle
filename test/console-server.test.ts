@@ -355,6 +355,342 @@ describe("startConsole", () => {
     setTermLanguage("zh", {});
   });
 
+  it("运行环境页 CI 卡片（#1126）：卡片骨架与刷新按钮、if-ci-* / h-ic-* 隐藏文案中英齐、INFRA 带 ci 键；只在进 #/infra 时拉 /api/infra/ci（seq + 可见路由双守卫），刷新带 refresh=1、拉取期间按钮禁用，新脚本不碰 innerHTML", () => {
+    const page = consolePage();
+    // 卡片骨架：沙箱与服务那张卡之后（同一路由区块内），卡头是标题与刷新按钮。 / The card skeleton: after the
+    // sandboxes-and-services card (inside the same route section), the head carrying the title and the refresh button.
+    expect(page).toContain('<section class="card" id="infra-ci-card">');
+    expect(page).toContain('<div class="card-head"><h2>CI</h2><button type="button" class="btn-ghost" id="infra-ci-refresh">刷新</button></div>');
+    for (const id of ["infra-ci-off", "infra-ci-status", "infra-ci-table", "infra-ci-pending", "infra-ci-note"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    // off 行与 unknown 状态行同一缩进（都只用 lease，不带 card-empty 的额外内边距；浏览器验收观察）。 / The off line
+    // and the unknown status line share one indent (both lease only, without card-empty's extra padding; a
+    // browser-check observation).
+    expect(page).toContain('<p class="lease" id="infra-ci-off" hidden></p>');
+    expect(page).toContain('<p class="lease" id="infra-ci-status" hidden></p>');
+    // 隐藏文案 span（中文页面原文）；表头 span 照 head() 的取法。 / The hidden copy spans (the zh page's exact text); header spans follow head()'s lookup.
+    for (const [id, text] of [
+      ["if-ci-unknown", "未知：{r}"],
+      ["if-ci-wait-unknown", "等待时长未知"],
+      ["if-ci-warn", "可能是 Actions 并发或额度满了"],
+      ["if-ci-off", "本项目合并不等 CI"],
+      ["if-ci-pending", "排队中 job：{n}"],
+      ["if-ci-atleast", "至少 {n}"],
+      ["if-ci-truncated", "PR 列表可能不完整"],
+      ["if-ci-nopr", "没有开着的 sandcastle/ PR"],
+      ["if-ci-norunner", "没有 Runner"],
+      ["if-ci-t-project", "项目"],
+      ["if-ci-t-group", "群组"],
+      ["if-ci-t-instance", "共享"],
+      ["if-ci-online", "在线"],
+      ["if-ci-paused", "已暂停"],
+      ["if-ci-offline", "离线"],
+      ["if-ci-tag-yes", "带 sandpipe 标签"],
+      ["if-ci-tag-no", "不带"],
+      ["h-ic-pr", "PR"],
+      ["h-ic-branch", "分支"],
+      ["h-ic-queued", "排队"],
+      ["h-ic-running", "运行中"],
+      ["h-ic-failed", "失败"],
+      ["h-ic-passed", "通过"],
+      ["h-ic-wait", "已等"],
+      ["h-ic-runner", "Runner"],
+      ["h-ic-type", "类型"],
+      ["h-ic-state", "状态"],
+      ["h-ic-tag", "sandpipe 标签"],
+    ] as const) {
+      expect(page).toContain(`<span id="${id}" hidden>${text}</span>`);
+    }
+    // INFRA 对象带上对应键。 / The INFRA object carries the matching keys.
+    expect(page).toContain('ciUnknown: label("if-ci-unknown")');
+    expect(page).toContain('ciWaitUnknown: label("if-ci-wait-unknown")');
+    expect(page).toContain('ciWarn: label("if-ci-warn")');
+    expect(page).toContain('ciOff: label("if-ci-off")');
+    expect(page).toContain('ciAtLeast: label("if-ci-atleast")');
+    expect(page).toContain('ciTruncated: label("if-ci-truncated")');
+    // 只在进路由时拉（loadInfraCi 只出现定义与路由钩子两次，不进 SSE 轮询）；刷新带 ?refresh=1；按钮拉取期间
+    // 禁用、先禁再发；序号 + 可见路由双守卫照 loadTrends。 / Fetched only on route entry (loadInfraCi shows up
+    // in exactly three places — its definition, the route hook and the refresh button — never inside the SSE loop); refresh carries ?refresh=1;
+    // the button disables while fetching, disabled before the request goes out; the sequence plus the
+    // visible-route guard follow loadTrends.
+    expect(page).toContain('if (key === "infra") loadInfraCi(false);');
+    // 「刷新」按钮绑了点击：点一下调 loadInfraCi(true)（定义、路由钩子、点击绑定共三处）。 / The "refresh"
+    // button has a click handler calling loadInfraCi(true) (definition, route hook, click binding: three in all).
+    expect(page).toContain('document.getElementById("infra-ci-refresh").addEventListener("click", function () { loadInfraCi(true); });');
+    expect(page.split("loadInfraCi").length - 1).toBe(3);
+    expect(page).toContain("var infraCiSeq = 0;");
+    expect(page).toContain('fetch("/api/infra/ci"');
+    expect(page).toContain('"?refresh=1"');
+    expect(page).toContain("if (seq !== infraCiSeq || visibleRoute !== \"route-infra\") return;");
+    expect(page.indexOf("btn.disabled = true;")).toBeGreaterThan(-1);
+    expect(page.indexOf("btn.disabled = true;")).toBeLessThan(page.indexOf('fetch("/api/infra/ci"'));
+    expect(page.split("btn.disabled = false;").length - 1).toBe(2);
+    // 新画的整段脚本不碰 innerHTML（loadInfraCi + renderInfraCi 落在 renderInfraEnv 之后、show 之前）。
+    // The newly drawn script never touches innerHTML (loadInfraCi + renderInfraCi sit after renderInfraEnv,
+    // before show).
+    const fn = page.slice(page.indexOf("var infraCiSeq = 0;"), page.indexOf("function show(snap)"));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn).not.toContain("innerHTML");
+    // 英文页面的同款文案。 / The en page's matching copy.
+    setTermLanguage("en", {});
+    const en = consolePage();
+    expect(en).toContain('<div class="card-head"><h2>CI</h2><button type="button" class="btn-ghost" id="infra-ci-refresh">Refresh</button></div>');
+    expect(en).toContain('<span id="if-ci-unknown" hidden>Unknown: {r}</span>');
+    expect(en).toContain('<span id="if-ci-wait-unknown" hidden>Wait unknown</span>');
+    expect(en).toContain('<span id="if-ci-warn" hidden>Possibly Actions concurrency or a full quota</span>');
+    expect(en).toContain('<span id="if-ci-off" hidden>CI is not a merge gate in this project</span>');
+    expect(en).toContain('<span id="if-ci-pending" hidden>Pending jobs: {n}</span>');
+    expect(en).toContain('<span id="if-ci-atleast" hidden>at least {n}</span>');
+    expect(en).toContain('<span id="if-ci-truncated" hidden>The PR list may be incomplete</span>');
+    expect(en).toContain('<span id="if-ci-t-instance" hidden>Shared</span>');
+    expect(en).toContain('<span id="if-ci-paused" hidden>Paused</span>');
+    expect(en).toContain('<span id="if-ci-tag-yes" hidden>tagged sandpipe</span>');
+    expect(en).toContain('<span id="h-ic-branch" hidden>Branch</span>');
+    expect(en).toContain('<span id="h-ic-wait" hidden>Waited</span>');
+    setTermLanguage("zh", {});
+  });
+
+  it("运行环境页 CI 卡片绘制（#1126）：off / unknown 整块换一行结论、GitHub 表七列（计数右对齐、等待时长按 N 分 M 秒、warn 行标黄带 ⚠ 小标、单条 PR 查不了整行未知）、GitLab 表 Runner 三态与 sandpipe 标签、排队 job 行独立 fail-closed", () => {
+    const page = consolePage();
+    const fn = page.slice(page.indexOf("var infraCiSeq = 0;"), page.indexOf("function show(snap)"));
+    expect(fn.length).toBeGreaterThan(0);
+    // off 一行结论；unknown（与认不出的 kind）走状态行带原因，reason 缺失写「加载失败」。 / off is one verdict
+    // line; unknown (and an unrecognized kind) goes to the status line with its reason, a missing reason reading
+    // "failed to load".
+    expect(fn).toContain("offEl.textContent = INFRA.ciOff;");
+    expect(fn).toContain('kind === "unknown" && typeof data.reason === "string" && data.reason !== "" ? data.reason : INFRA.envLoadFail');
+    // GitHub：七列表头，计数列右对齐（复用用量表的 num）；等待时长自拼 N 分 M 秒（不吃 elapsed / dur），取不到
+    // 写「等待时长未知」；warn 行整行 ci-warn、等待格带 ⚠ 小标；单条 PR 查不了整行「未知」带原因。 / GitHub: a
+    // seven-column head, count columns right-aligned (the usage table's num reused); the wait is rebuilt as N
+    // min M sec (no elapsed / dur), unreadable reading "wait unknown"; a warn row takes ci-warn whole with the ⚠
+    // mark on the wait cell; an unqueryable PR reads unknown whole with its reason.
+    expect(fn).toContain('head(tbl, ["h-ic-pr", "h-ic-branch", "h-ic-queued", "h-ic-running", "h-ic-failed", "h-ic-passed", "h-ic-wait"], ["", "", "num", "num", "num", "num", "num"])');
+    expect(fn).toContain('return m + " " + UNITS.m + " " + s + " " + UNITS.s;');
+    expect(fn).toContain("return INFRA.ciWaitUnknown;");
+    expect(fn).toContain('tbl.lastChild.className = "ci-warn";');
+    expect(fn).toContain('tag: o.warn === true ? "⚠ " + INFRA.ciWarn : ""');
+    expect(fn).toContain('{ text: INFRA.ciUnknown.split("{r}").join(un), span: 5 }');
+    expect(fn).toContain("noteEl.textContent = INFRA.ciTruncated;");
+    // GitLab：Runner 表（类型 / 状态 / sandpipe 标签，两半各自 fail-closed），排队 job 行写条数或「至少 N」。
+    // GitLab: the runner table (type / state / sandpipe tag, both halves failing closed on their own), the
+    // pending-jobs line carrying the count or "at least N".
+    expect(fn).toContain('head(tbl, ["h-ic-runner", "h-ic-type", "h-ic-state", "h-ic-tag"])');
+    expect(fn).toContain("if (rn.paused === true) return INFRA.ciPaused;");
+    expect(fn).toContain("if (rn.online === true) return INFRA.ciOnline;");
+    expect(fn).toContain("return INFRA.ciOffline;");
+    expect(fn).toContain('rn.sandpipe === true ? INFRA.ciTagYes : INFRA.ciTagNo');
+    expect(fn).toContain('INFRA.ciAtLeast.split("{n}")');
+    expect(fn).not.toContain("innerHTML");
+  });
+
+  // 抠 CI 绘制函数出来配桩真跑（#1126）：off / unknown 整行、GitHub warn 行与未知行、GitLab Runner 行与排队
+  // job 行、等待时长边界，全程只碰 textContent。 / The CI drawing functions are lifted out with stubs and
+  // really run (#1126): the off / unknown whole lines, the GitHub warn and unknown rows, the GitLab runner and
+  // pending-jobs lines, and the wait boundaries — textContent only, throughout.
+  it("运行环境页 CI 卡片绘制真跑（#1126）：warn 行整行 ci-warn、等待格「11 分 0 秒」带 ⚠ 小标、单条 PR 未知与坏行 fail-visible、GitLab Runner 三态与排队 job「至少 N」、等待时长人话边界", () => {
+    const page = consolePage();
+    const lift = (name: string) => {
+      const at = page.indexOf(`function ${name}(`);
+      expect(at, name).toBeGreaterThan(0);
+      return page.slice(at, page.indexOf("\n}\n", at) + 3);
+    };
+    class FakeEl {
+      kids: FakeEl[] = [];
+      #text = "";
+      className = "";
+      hidden = true;
+      lastChild: FakeEl | null = null;
+      colSpan = 0;
+      // textContent 照真 DOM 语义：赋值先清空子节点（否则重画时行会越叠越多）。 / textContent follows real DOM
+      // semantics: assignment clears the children first (otherwise redraws pile rows up).
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.lastChild = null;
+        this.#text = v;
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+        this.lastChild = c;
+      }
+    }
+    const els = new Map<string, FakeEl>();
+    const doc = {
+      getElementById: (id: string): FakeEl => {
+        let e = els.get(id);
+        if (!e) {
+          e = new FakeEl();
+          els.set(id, e);
+        }
+        return e;
+      },
+      createElement: (): FakeEl => new FakeEl(),
+    };
+    const el = (id: string): FakeEl => doc.getElementById(id);
+    // INFRA 文案照页面隐藏 span 的中文原样给桩（{r} / {n} 占位符也在）。 / The INFRA copy stubs carry the page
+    // hidden spans' Chinese text verbatim ({r} / {n} placeholders included).
+    const INFRA = {
+      ciUnknown: "未知：{r}",
+      ciWaitUnknown: "等待时长未知",
+      ciWarn: "可能是 Actions 并发或额度满了",
+      ciOff: "本项目合并不等 CI",
+      ciPending: "排队中 job：{n}",
+      ciAtLeast: "至少 {n}",
+      ciTruncated: "PR 列表可能不完整",
+      ciNoPr: "没有开着的 sandcastle/ PR",
+      ciNoRunner: "没有 Runner",
+      ciTProject: "项目",
+      ciTGroup: "群组",
+      ciTInstance: "共享",
+      ciOnline: "在线",
+      ciPaused: "已暂停",
+      ciOffline: "离线",
+      ciTagYes: "带 sandpipe 标签",
+      ciTagNo: "不带 sandpipe 标签",
+      envBUnknown: "未知",
+      envLoadFail: "加载失败",
+    };
+    const HEADS: Record<string, string> = {
+      "h-ic-pr": "PR",
+      "h-ic-branch": "分支",
+      "h-ic-queued": "排队",
+      "h-ic-running": "运行中",
+      "h-ic-failed": "失败",
+      "h-ic-passed": "通过",
+      "h-ic-wait": "已等",
+      "h-ic-runner": "Runner",
+      "h-ic-type": "类型",
+      "h-ic-state": "状态",
+      "h-ic-tag": "sandpipe 标签",
+    };
+    const api = new Function(
+      "document", "label", "INFRA", "UNITS",
+      lift("head") + "\n" + lift("row") + "\n" + lift("ciWait") + "\n" + lift("ciNum") + "\n" +
+        lift("ciRunnerType") + "\n" + lift("ciRunnerState") + "\n" + lift("renderInfraCi") +
+        "\nreturn { renderInfraCi: renderInfraCi, ciWait: ciWait, ciNum: ciNum };",
+    )(doc, (id: string) => HEADS[id] ?? "", INFRA, { m: "分", s: "秒" }) as {
+      renderInfraCi(data: unknown): void;
+      ciWait(sec: unknown): string;
+      ciNum(v: unknown): string;
+    };
+    // off：整卡换一行结论，表藏起来。 / off: the whole card becomes one verdict line, the table hidden.
+    api.renderInfraCi({ kind: "off" });
+    expect(el("infra-ci-off").textContent).toBe("本项目合并不等 CI");
+    expect(el("infra-ci-off").hidden).toBe(false);
+    expect(el("infra-ci-table").hidden).toBe(true);
+    // unknown 带原因；认不出的 kind 落到「加载失败」（fail-visible）。 / unknown carries its reason; an
+    // unrecognized kind falls to "failed to load" (fail-visible).
+    api.renderInfraCi({ kind: "unknown", reason: "gh: HTTP 502" });
+    expect(el("infra-ci-status").textContent).toBe("未知：gh: HTTP 502");
+    api.renderInfraCi({ kind: "wat" });
+    expect(el("infra-ci-status").textContent).toBe("未知：加载失败");
+    // 等待时长人话边界：600 秒整「10 分 0 秒」，不足一分只写秒，取不到 / 负数写「等待时长未知」；计数取不到
+    // 写 —。 / Wait boundaries in words: 600s flat "10 分 0 秒", under a minute seconds only, unreadable /
+    // negative reading "wait unknown"; unreadable counts read —.
+    expect(api.ciWait(600)).toBe("10 分 0 秒");
+    expect(api.ciWait(45)).toBe("45 秒");
+    expect(api.ciWait(null)).toBe("等待时长未知");
+    expect(api.ciWait(-5)).toBe("等待时长未知");
+    expect(api.ciNum(3)).toBe("3");
+    expect(api.ciNum(undefined)).toBe("—");
+    // GitHub：warn 行整行 ci-warn（等待格「11 分 0 秒」加 ⚠ 小标）、单条 PR 未知整行跨五列、混进的 null 整行
+    // 「—」跨六列、截断提示行点亮。 / GitHub: the warn row reads ci-warn whole (the wait cell "11 分 0 秒"
+    // with the ⚠ mark), an unqueryable PR one unknown row spanning five, a smuggled null one "—" row spanning
+    // six, and the truncation note lights up.
+    api.renderInfraCi({
+      kind: "github",
+      prs: [
+        { number: 1126, branch: "sandcastle/issue-1126", queued: 1, failed: 2, passed: 3, oldestQueuedSec: 660, warn: true },
+        { number: 777, branch: "x", unknown: { reason: "gh pr checks 777: boom" } },
+        null,
+      ],
+      truncated: true,
+    });
+    const tbl = el("infra-ci-table");
+    expect(tbl.hidden).toBe(false);
+    expect(tbl.kids).toHaveLength(4);
+    const headRow = tbl.kids[0] as FakeEl;
+    expect(headRow.kids).toHaveLength(7);
+    expect((headRow.kids[6] as FakeEl).textContent).toBe("已等");
+    expect((headRow.kids[2] as FakeEl).className).toBe("num");
+    expect((headRow.kids[1] as FakeEl).className).toBe("");
+    const warnRow = tbl.kids[1] as FakeEl;
+    expect(warnRow.className).toBe("ci-warn");
+    expect(warnRow.kids).toHaveLength(7);
+    expect((warnRow.kids[2] as FakeEl).textContent).toBe("1");
+    expect((warnRow.kids[3] as FakeEl).textContent).toBe("—");
+    expect((warnRow.kids[6] as FakeEl).textContent).toBe("11 分 0 秒");
+    expect((warnRow.kids[6] as FakeEl).kids[0]?.className).toBe("stale-tag");
+    expect((warnRow.kids[6] as FakeEl).kids[0]?.textContent).toBe("⚠ 可能是 Actions 并发或额度满了");
+    const unRow = tbl.kids[2] as FakeEl;
+    expect(unRow.kids).toHaveLength(3);
+    expect((unRow.kids[2] as FakeEl).textContent).toBe("未知：gh pr checks 777: boom");
+    expect((unRow.kids[2] as FakeEl).colSpan).toBe(5);
+    const dashRow = tbl.kids[3] as FakeEl;
+    expect((dashRow.kids[1] as FakeEl).textContent).toBe("—");
+    expect((dashRow.kids[1] as FakeEl).colSpan).toBe(6);
+    expect(el("infra-ci-note").textContent).toBe("PR 列表可能不完整");
+    expect(el("infra-ci-note").hidden).toBe(false);
+    // 没有排队检查（queued 为 0）时等待格写「—」，不写「等待时长未知」；有排队但时长取不到才写未知。 / With no
+    // queued check (queued 0) the wait cell reads "—", not "wait unknown"; only a queued check with an
+    // unreadable wait reads unknown.
+    api.renderInfraCi({
+      kind: "github",
+      prs: [
+        { number: 1044, branch: "a", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false },
+        { number: 1046, branch: "b", queued: 2, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false },
+      ],
+      truncated: false,
+    });
+    expect(((el("infra-ci-table").kids[1] as FakeEl).kids[6] as FakeEl).textContent).toBe("—");
+    expect(((el("infra-ci-table").kids[2] as FakeEl).kids[6] as FakeEl).textContent).toBe("等待时长未知");
+    // 空列表走状态行不画表。 / An empty list takes the status line, no table.
+    api.renderInfraCi({ kind: "github", prs: [] });
+    expect(el("infra-ci-status").textContent).toBe("没有开着的 sandcastle/ PR");
+    // GitLab：Runner 行四格（号 / 类型 / 状态 / 标签，暂停优先于在线），排队 job「至少 100」。 / GitLab: the
+    // runner rows in four cells (number / type / state / tag, paused outranking online), pending jobs
+    // "at least 100".
+    api.renderInfraCi({
+      kind: "gitlab",
+      runners: { ok: true, runners: [
+        { id: 9, type: "project", online: true, sandpipe: true },
+        { id: 10, type: "group", online: true, paused: true, sandpipe: false },
+      ] },
+      pending: { ok: true, jobs: 100, atLeast: true },
+    });
+    const gl = el("infra-ci-table");
+    expect(gl.hidden).toBe(false);
+    expect((gl.kids[0] as FakeEl).kids).toHaveLength(4);
+    const r9 = gl.kids[1] as FakeEl;
+    expect(r9.kids).toHaveLength(4);
+    expect((r9.kids[0] as FakeEl).textContent).toBe("#9");
+    expect((r9.kids[1] as FakeEl).textContent).toBe("项目");
+    expect((r9.kids[2] as FakeEl).textContent).toBe("在线");
+    expect((r9.kids[3] as FakeEl).textContent).toBe("带 sandpipe 标签");
+    const r10 = gl.kids[2] as FakeEl;
+    expect((r10.kids[1] as FakeEl).textContent).toBe("群组");
+    expect((r10.kids[2] as FakeEl).textContent).toBe("已暂停");
+    expect((r10.kids[3] as FakeEl).textContent).toBe("不带 sandpipe 标签");
+    expect(el("infra-ci-pending").textContent).toBe("排队中 job：至少 100");
+    // runners 半块查不了整行未知跨四列；pending 半块独立 fail-closed（「排队中 job：未知：<原因>」）。
+    // / An unqueryable runners half reads unknown whole spanning four; the pending half fails closed on its
+    // own ("排队中 job：未知：<reason>").
+    api.renderInfraCi({
+      kind: "gitlab",
+      runners: { ok: false, reason: "gl: HTTP 403" },
+      pending: { ok: false, reason: "gl jobs: boom" },
+    });
+    const fb = el("infra-ci-table");
+    expect(fb.kids).toHaveLength(2);
+    expect((fb.kids[1] as FakeEl).kids).toHaveLength(1);
+    expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).textContent).toBe("未知：gl: HTTP 403");
+    expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).colSpan).toBe(4);
+    expect(el("infra-ci-pending").textContent).toBe("排队中 job：未知：gl jobs: boom");
+  });
+
   it("「沙箱与服务」两张表上方各有组标题（沙箱 / 共享服务），随表一起显隐；状态行上方不再多出外边距（#1121 验收版面观察）", () => {
     const page = consolePage();
     // 组标题紧跟在各自表格前面，初始和表一起藏着。 / Each group title sits right before its table, hidden with it at first.
@@ -412,12 +748,20 @@ describe("startConsole", () => {
     // text (row's tag branch, span.stale-tag).
     expect(page).toContain('tg.className = "stale-tag";');
     expect(page).toContain("tg.textContent = c.tag;");
-    // 卡片整块没有任何删除按钮（只提醒不删）。 / The whole card carries no delete button (a reminder, never removal).
-    const card = page.slice(page.indexOf('<section class="card" id="infra-env-card">'), page.indexOf('<section data-route="settings"'));
+    // 卡片整块没有任何删除按钮（只提醒不删）；#1126 起同一区块后面还有 CI 卡，切片到它为止，CI 卡自己
+    // 单独查——只有「刷新」一个按钮，也没有删除。 / The whole card carries no delete button (a reminder, never
+    // removal); since #1126 the CI card follows in the same route, so the slice ends at it and the CI card is
+    // checked on its own — only the one "refresh" button, no delete either.
+    const card = page.slice(page.indexOf('<section class="card" id="infra-env-card">'), page.indexOf('<section class="card" id="infra-ci-card">'));
     expect(card.length).toBeGreaterThan(0);
     expect(card).not.toContain("<button");
     expect(card).not.toContain("opButton");
     expect(card).not.toContain("删除");
+    const ciCard = page.slice(page.indexOf('<section class="card" id="infra-ci-card">'), page.indexOf('<section data-route="settings"'));
+    expect(ciCard.length).toBeGreaterThan(0);
+    expect(ciCard).not.toContain("删除");
+    expect(ciCard).not.toContain("opButton");
+    expect(ciCard.split("<button").length - 1).toBe(1);
     // 样式：警告色小标、小字号缩进列表。 / Styles: the warning-colored mark, the small indented list.
     expect(page).toContain(".stale-tag { color:var(--warn); font-weight:600; margin-left:8px; }");
     expect(page).toContain(".infra-wt { margin:0; padding:0 0 0 18px; font-size:13px; }");

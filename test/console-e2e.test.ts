@@ -501,3 +501,100 @@ describe("GET /api/infra/ci 路由（#1125）", () => {
     expect(out.reason).toContain("项目配置");
   });
 });
+
+// —— 运行环境页 CI 卡片整个场景（#1126，#1115 验收标准 3）：GitHub 桩（一条排队 11 分钟 warn、一条四态齐，
+// ?refresh=1 真重拉）、GitLab 桩（Runner 类型 / 在线 / 暂停 / sandpipe 标签、排队满 100 的 atLeast）、
+// checks none 的 off 与 gh 失败的 unknown，各起一个 console（60 秒缓存按实例算，不在同一个 console 里换桩）；
+// 页面骨架带 CI 卡与刷新按钮。 gh / glab 桩的输出形状照抄 test/console-infra-ci.test.ts。 ——
+// —— The infra page's CI-card whole scenario (#1126, #1115's acceptance criterion 3): a GitHub stub (one PR
+// queued 11 minutes carrying warn, one with all four states, ?refresh=1 really re-pulling), a GitLab stub
+// (runner type / online / paused / the sandpipe tag, pending jobs full 100 carrying atLeast), checks none's off
+// and a failing gh's unknown — each console started separately (the 60-second cache is per instance, never swap
+// stubs inside one); the page skeleton carries the CI card and its refresh button. The gh / glab stubs' output
+// shapes copy test/console-infra-ci.test.ts. ——
+describe("运行环境页 CI 卡片整个场景（#1126）", () => {
+  const NOW = 1_767_000_000_000;
+  /** now 往前 sec 秒的 ISO 时刻（gh 的 startedAt 形状）。 / An ISO instant sec seconds before now (gh's startedAt shape). */
+  const ago = (sec: number): string => new Date(NOW - sec * 1000).toISOString();
+  /** 一条 gh pr checks 的检查行（真实输出形状：name、state、bucket、startedAt）。 / One gh pr checks row (the real output shape: name, state, bucket, startedAt). */
+  const check = (state: string, bucket: string, startedAt?: string): unknown => ({ name: "gate", state, bucket, ...(startedAt === undefined ? {} : { startedAt }) });
+  const listArgs = "gh pr list --state open --search head:sandcastle/ --json number,headRefName,isCrossRepository --limit 50";
+  const checksArgs = (n: number): string => `gh pr checks ${n} --json name,state,bucket,startedAt`;
+
+  it("GitHub：排队 11 分钟的 PR warn: true、四态 PR warn: false，?refresh=1 回 200 并真重拉，页面骨架带 infra-ci-card 与刷新按钮", async () => {
+    const calls: string[] = [];
+    const run: CiRun = (cmd, args) => {
+      const key = [cmd, ...args].join(" ");
+      calls.push(key);
+      if (key === listArgs) return { ok: true, out: JSON.stringify([
+        { number: 1126, headRefName: "sandcastle/issue-1126", isCrossRepository: false },
+        { number: 777, headRefName: "sandcastle/issue-777", isCrossRepository: false },
+      ]) };
+      if (key === checksArgs(1126)) return { ok: true, out: JSON.stringify([check("QUEUED", "pending", ago(660)), check("SUCCESS", "pass")]) };
+      if (key === checksArgs(777)) return { ok: true, out: JSON.stringify([check("QUEUED", "pending", ago(30)), check("IN_PROGRESS", "pending"), check("FAILURE", "fail"), check("SUCCESS", "pass")]) };
+      return { ok: false, out: `stub: unexpected ${key}` };
+    };
+    const c = await started({ root: tempDir(), ci: { forge: "github", checks: "all", run, now: () => NOW } });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/infra/ci", { cookie });
+    expect(r.status).toBe(200);
+    // 排队 660 秒（> 10 分钟）的那条 warn、四态齐的那条不 warn。 / The 660-second (past 10 minutes) row warns,
+    // the all-four-states one doesn't.
+    expect(JSON.parse(r.body)).toEqual({
+      kind: "github",
+      prs: [
+        { number: 1126, branch: "sandcastle/issue-1126", queued: 1, running: 0, failed: 0, passed: 1, oldestQueuedSec: 660, warn: true },
+        { number: 777, branch: "sandcastle/issue-777", queued: 1, running: 1, failed: 1, passed: 1, oldestQueuedSec: 30, warn: false },
+      ],
+      truncated: false,
+    });
+    // ?refresh=1 回 200 并真的跳过缓存重拉（pr list 桩被调第二次）。 / ?refresh=1 answers 200 and really skips
+    // the cache to re-pull (the pr list stub runs a second time).
+    expect((await rawApi(c.port, "/api/infra/ci?refresh=1", { cookie })).status).toBe(200);
+    expect(calls.filter((k) => k === listArgs).length).toBe(2);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<section class="card" id="infra-ci-card">');
+    expect(page.body).toContain('<div class="card-head"><h2>CI</h2><button type="button" class="btn-ghost" id="infra-ci-refresh">刷新</button></div>');
+  });
+
+  it("GitLab：Runner 的类型 / 在线 / 暂停 / sandpipe 标签照实回，排队 job 满 100 带 atLeast: true", async () => {
+    const runnersArgs = "glab api projects/:id/runners";
+    const tagArgs = "glab api projects/:id/runners?tag_list=sandpipe";
+    const jobsArgs = "glab api projects/:id/jobs?scope[]=pending&per_page=100";
+    const run: CiRun = (cmd, args) => {
+      const key = [cmd, ...args].join(" ");
+      if (key === runnersArgs) return { ok: true, out: JSON.stringify([
+        { id: 9, status: "online", runner_type: "project_type" },
+        { id: 10, status: "online", paused: true, runner_type: "group_type" },
+        { id: 11, status: "offline", runner_type: "instance_type" },
+      ]) };
+      if (key === tagArgs) return { ok: true, out: JSON.stringify([{ id: 9 }]) };
+      if (key === jobsArgs) return { ok: true, out: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: i }))) };
+      return { ok: false, out: `stub: unexpected ${key}` };
+    };
+    const c = await started({ root: tempDir(), ci: { forge: "gitlab", checks: "required", run } });
+    const r = await rawApi(c.port, "/api/infra/ci", { cookie: await cookieFor(c) });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body)).toEqual({
+      kind: "gitlab",
+      runners: { ok: true, runners: [
+        { id: 9, type: "project", online: true, paused: false, available: true, sandpipe: true },
+        { id: 10, type: "group", online: true, paused: true, available: false, sandpipe: false },
+        { id: 11, type: "instance", online: false, paused: false, available: false, sandpipe: false },
+      ] },
+      pending: { ok: true, jobs: 100, atLeast: true },
+    });
+  });
+
+  it("off 与 unknown：checks none 一个命令不调直接 off；gh 失败 fail-closed 回 unknown 带原因", async () => {
+    const cOff = await started({ root: tempDir(), ci: { forge: "github", checks: "none" } });
+    expect(JSON.parse((await rawApi(cOff.port, "/api/infra/ci", { cookie: await cookieFor(cOff) })).body)).toEqual({ kind: "off" });
+    const run: CiRun = () => ({ ok: false, out: "gh: HTTP 502" });
+    const cBad = await started({ root: tempDir(), ci: { forge: "github", checks: "all", run } });
+    const out = JSON.parse((await rawApi(cBad.port, "/api/infra/ci", { cookie: await cookieFor(cBad) })).body) as { kind: string; reason: string };
+    expect(out.kind).toBe("unknown");
+    expect(out.reason).toContain("查开着的 PR 失败");
+    expect(out.reason).toContain("502");
+  });
+});
