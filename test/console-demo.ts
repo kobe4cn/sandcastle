@@ -39,6 +39,7 @@ import { runLockPath } from "../src/lifecycle.ts";
 import type { ResolvedNotifyTarget } from "../src/notify-targets.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
+import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import { buildTodo } from "../src/todo.ts";
 
 /** 演示（和 e2e）的 stuck 议题号。 / The demo's (and e2e's) stuck issue number. */
@@ -485,9 +486,36 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   const root = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-"));
   seedConsoleDemo(root, { stale: args.includes("--stale") });
   const { todo, manage } = demoDeps(root);
+  // 「沙箱与服务」（#1121）的假 podman：两个沙箱容器（一个挂议题 953 的 worktree、一个只挂仓库内目录，
+  // 议题列写「非议题沙箱」）加一个 postgres 共享服务（没配健康检查，正好演示「未配置健康检查」）；输出照
+  // podman ps -a / inspect 的真实格式拼，全部挂在本仓库 root 之下，别的项目的容器不会出现。
+  // The fake podman for sandboxes-and-services (#1121): two sandbox containers (one mounting issue 953's
+  // worktree, one mounting just a directory inside the repo so the issue column prints "not an issue sandbox")
+  // plus one postgres shared service (no health check, demonstrating exactly that cell); the output mimics real
+  // podman ps -a / inspect formats, everything mounts under this repo's root, and other projects' containers
+  // never appear.
+  const startedIso = (minutesAgo: number): string => {
+    // podman 的 Go 模板把 StartedAt 打成「YYYY-MM-DD HH:MM:SS +0000 UTC」。 / podman's Go template prints
+    // StartedAt as "YYYY-MM-DD HH:MM:SS +0000 UTC".
+    return new Date(Date.now() - minutesAgo * 60_000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " +0000 UTC");
+  };
+  const demoPodman: Podman = (podmanArgs: string[]): Promise<string> => {
+    if (podmanArgs[0] === "inspect") {
+      return Promise.resolve([
+        `sandcastle-issue-953-sbx|running|${startedIso(37)}|${join(root, ".sandcastle", "worktrees", "sandcastle-issue-953")},`,
+        `sandcastle-helper-sbx|running|${startedIso(184)}|${join(root, "docs")},`
+      ].join("\n") + "\n");
+    }
+    if (podmanArgs.some((a) => a.startsWith("name=^sandcastle-"))) {
+      return Promise.resolve("sandcastle-issue-953-sbx\nsandcastle-helper-sbx\n");
+    }
+    return Promise.resolve(JSON.stringify([
+      { Names: ["sandpipe-demo-postgres"], State: "running", Status: "Up 41 minutes", Labels: { "sandpipe.repo": repoHash6(root) } }
+    ]));
+  };
   // deps 面板（#1035）：依赖图页在演示里有父子、跨层角标与环可看。 / The deps panel (#1035): the deps page gets
   // parent-child, cross-layer badges and a cycle to look at in the demo.
-  const console_ = await startConsole({ root, port, todo, manage, deps: demoDepsPanel(), maxParallel: 2, notify: DEMO_NOTIFY });
+  const console_ = await startConsole({ root, port, todo, manage, deps: demoDepsPanel(), maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman } });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);

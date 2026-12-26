@@ -34,6 +34,9 @@ import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
+import { backendOf, collectInfraEnv, type InfraBackend } from "./infra-env.ts";
+import { runningDeliveries } from "./run-panel.ts";
+import { podmanRun, type Podman } from "../sandbox/services.ts";
 import { MAX_BYTES } from "../events.ts";
 import { logTail } from "./log-tail.ts";
 import { repoWebBase } from "./queue-panel.ts";
@@ -56,6 +59,8 @@ const SSE_INTERVAL_MS = 2_000;
 const BODY_LIMIT_BYTES = 4096;
 /** 会话 cookie 名（预览网关的是 sandpipe_preview，这里分开避免互相盖）。 / The session cookie's name (the preview gateway uses sandpipe_preview; separate so they never overwrite each other). */
 const COOKIE = "sandpipe_ui";
+/** /api/infra 的缓存时长（#1121）：打开 #/infra 才按需调用，podman 一轮要起好几个进程，10 秒内的请求回同一份。 / The /api/infra cache duration (#1121): fetched on demand only while #/infra is open, and one podman round spawns several processes, so requests within 10 seconds share one answer. */
+const INFRA_CACHE_MS = 10_000;
 
 /** sha256 后先比长度再 timingSafeEqual（照 GATEWAY_SOURCE 的 ok）。 / sha256 first, then a length compare before timingSafeEqual (following GATEWAY_SOURCE's ok). */
 const tokenOk = (tok: string | undefined, hash: string): boolean => {
@@ -150,7 +155,9 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * 没传时这些路由回 503。GET /api/settings 的响应并进 notify 只读行（#1060，notifySettings 只给变量名与布尔；
  * notify 没传时是空数组）。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
  * nonce 表放在这里的闭包里；decide 与暂停 / 恢复的请求体限长 4 KB、要表单类型，其余写路由照旧丢弃）；GET /api/nonce 只发
- * nonce、不写文件。返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
+ * nonce、不写文件。#1121 起另有可选 infra { backend, podman }：GET /api/infra 按需回运行环境页的沙箱与服务
+ * （backend 由 ui() 从项目配置判一次、podman 用异步执行器；回答在闭包里缓存 10 秒，now 拨这个钟），不传时
+ * backend 视为「未知」。返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
  * （测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、
  * 清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
  * Starts the console (tests call it in-process, with port: 0 for a random port). With todo — the to-do panel (built
@@ -167,12 +174,16 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * go to actions.ts's handleAction (the Origin and one-time-nonce gates live there, the nonce table in this closure;
  * decide's and pause / resume's bodies are capped at 4 KB and must be a form, other write routes still drain and
  * drop it); GET /api/nonce
- * issues a nonce and writes nothing. Returns the link printed for the user (the token shows up only there), the
+ * issues a nonce and writes nothing. #1121 adds the optional infra { backend, podman }: GET /api/infra answers
+ * the infra page's sandboxes and services on demand (the backend judged once by ui() from the project config,
+ * podman the async executor; the answer is cached in this closure for 10 seconds, now winding that clock), and
+ * without infra the backend reads as unknown. Returns the link printed for the user (the token shows up only
+ * there), the
  * address and port actually bound, the live SSE count (tests watch it to check disconnect cleanup) and close();
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[] }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman } }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -182,6 +193,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // line before serialization (a secret with quotes, backslashes or newlines never matches after the whole-string
   // pass), then the whole JSON-serialized string goes through once more as the second layer.
   const redact = consoleRedactor(o.root);
+  // /api/infra 的 10 秒缓存（#1121）：{ at, value } 存最终脱敏后的响应串，缓存期内 byte 级原样回。
+  // The /api/infra 10-second cache (#1121): { at, value } keeps the final redacted response string, answered
+  // byte-identical within the window.
+  let infraCache: { at: number; value: string } | null = null;
   // 队列面板的 issue 链接前缀启动时算一次（解析本地 git remote，不连平台）；不能每 2 秒跑一次 git。
   // The queue panel's issue-URL prefix is computed once at startup (parsing the local git remote, never the
   // platform); git must not run every 2 seconds.
@@ -246,6 +261,25 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     );
     res.writeHead(out.status, { "content-type": "application/json; charset=utf-8" });
     res.end(`${JSON.stringify(out.body)}\n`);
+  };
+  // /api/infra 的处理（#1121）：异步闭包照 serveAction 的写法（HTTP 处理里只等异步 Podman，绝不碰同步的
+  // Run / trySh——那会卡住整个服务和 SSE）。数据现算、兜底 catch 按 unknown 报（fail-visible，不给 500），
+  // 最终脱敏后的响应串写进 infraCache 供缓存期内的请求 byte 级复用。
+  // The /api/infra handler (#1121): an async closure written like serveAction (the HTTP path awaits only the
+  // async Podman, never the synchronous Run / trySh — those would stall the whole service and the SSE). The data
+  // is computed fresh, the backstop catch answers unknown (fail-visible, never 500), and the final redacted
+  // response string goes into infraCache for requests inside the cache window to reuse byte-identical.
+  const serveInfra = async (res: ServerResponse, at: number): Promise<void> => {
+    let body: string;
+    try {
+      body = JSON.stringify(await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running: runningDeliveries(o.root, redact), redact }));
+    } catch {
+      body = JSON.stringify({ backend: o.infra?.backend ?? "unknown", running: 0, unknown: { reason: t("运行环境读不到", "the infrastructure is unreadable") } });
+    }
+    const out = `${redact(body)}\n`;
+    infraCache = { at, value: out };
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+    res.end(out);
   };
   const server: Server = createServer((req, res) => {
     // req.url 是外部进程发来的原样字节，畸形路径（坏的百分号编码等）会让 new URL 抛错：接住回 400，不能崩掉服务。
@@ -461,6 +495,34 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(`${redact(body)}\n`);
+        return;
+      }
+      // 运行环境页「沙箱与服务」的数据（#1121，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET
+      // 405。打开 #/infra 时页面按需来取（不进每 2 秒的 SSE），podman 一轮要起好几个进程，闭包里存
+      // { at, value } 缓存 10 秒（时间取注入的 now，测试可拨钟；缓存期内回 byte 级同一份）；缓存过期才调
+      // serveInfra 现算（异步闭包，写操作 serveAction 同款收尾）。
+      // The infra page's "sandboxes and services" data (#1121, a GET read route): rides on the cookie (the read
+      // 401 happened in the auth layer), non-GET 405. The page fetches on demand while #/infra is open (never
+      // inside the 2-second SSE), and one podman round spawns several processes, so the closure keeps an { at,
+      // value } cache for 10 seconds (time from the injected now — tests can wind the clock; within the window
+      // the byte-identical response answers); only a stale cache calls serveInfra to recompute (an async closure,
+      // finished off like the write routes' serveAction).
+      if (route.kind === "infra") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        const nowMs = o.now?.() ?? Date.now();
+        if (infraCache !== null && nowMs - infraCache.at < INFRA_CACHE_MS) {
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+          res.end(infraCache.value);
+          return;
+        }
+        void serveInfra(res, nowMs).catch(() => {
+          // serveInfra 内部已兜底，这里接住的是「响应已发出后再抛」之类的边角：别让服务崩。
+          // serveInfra has its own backstop; what lands here is the stray "threw after the response went out" —
+          // the service must not crash.
+        });
         return;
       }
       // 设置页的数据（#1058，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、没接上 manage
@@ -702,10 +764,18 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // project.notify.targets from the same loadOnce; stays undefined when unreadable (startConsole then treats it
   // as an empty array, the endpoint invents no targets).
   let notify: ResolvedNotifyTarget[] | undefined;
+  // 沙箱与服务（#1121）：backend 由项目配置判一次（启动时定死，配置不会中途换），podman 执行器用异步的
+  // podmanRun（绝不碰同步的 Run / trySh——那会卡住整个服务和 SSE）；读不到项目时 infra 缺省，接口把
+  // backend 视为「未知」。 / Sandboxes and services (#1121): the backend is judged once from the project config
+  // (fixed at startup; the config doesn't swap mid-run), the podman executor being the async podmanRun (never the
+  // synchronous Run / trySh — those would stall the whole service and the SSE); with the project unreadable infra
+  // stays absent and the endpoint reads the backend as unknown.
+  let infra: { backend: InfraBackend; podman: Podman } | undefined;
   try {
     const project = await loadOnce();
     maxParallel = project.maxParallel ?? null;
     notify = project.notify.targets;
+    infra = { backend: backendOf(project), podman: podmanRun };
     manage = {
       forge: redactingForge(project.forge, consoleRedactor(root)),
       labels: project.labels,
@@ -723,7 +793,7 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     // answer 503), the server still starts.
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, manage, notify });
+    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, manage, notify, infra });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.

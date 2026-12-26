@@ -483,6 +483,13 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    The reason line sits above the cells: drop .card p.lease's top margin and leave 12px below so the text doesn't
    touch the cells' top edge (the id selector out-ranks .card p.lease). */
 .card p#infra-reason { margin:0 0 12px; }
+/* 「沙箱与服务」（#1121）：状态行同样去掉上外边距、下留 12px，上下留白一致；两张表上方各有组标题，第二组上方
+   留 16px 把两张表分开。 / Sandboxes and services (#1121): the status line likewise drops its top margin and keeps
+   12px below so the space above and below match; each table carries a group title, the second spaced 16px from
+   the first table. */
+.card p#infra-env-status { margin:0 0 12px; }
+.infra-group { font-size:13px; font-weight:600; margin:0 0 6px; }
+.table-scroll + .infra-group { margin-top:16px; }
 .card ul.slots { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:12px; margin:0; padding:0; list-style:none; }
 .slot { display:flex; flex-direction:column; gap:6px; min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; }
 .slot-busy { background:var(--surface-2); }

@@ -111,7 +111,7 @@ export type Nonces = ReturnType<typeof createNonces>;
  * 清全部（rawTarget undefined）；#1004 起另有 /api/stuck/:issue 读路由（弹窗取卡住原因与选项）和 /api/decide/:issue
  * 写路由（人工决定）；#1030 起另有 /api/timeline/:issue 读路由（议题详情的时间线，请求时现算）；#1031 起另有
  * /api/log/:issue 读路由（时间线色块展开的日志尾部，?file= 指定日志名）；#1033 起另有 /api/trends 读路由
- * （趋势聚合，请求时现算）。
+ * （趋势聚合，请求时现算）；#1121 起另有 /api/infra 读路由（运行环境页的沙箱与服务，按需现算、服务端缓存 10 秒）。
  * 认不出的路径回 null（server 回 404）。
  * The /api route parse (one source of truth shared by server.ts and handleAction): /api/nonce is a GET read; each
  * write action names one path whose last segment is the delivery id / profile name (raw bytes, decoded in
@@ -122,10 +122,11 @@ export type Nonces = ReturnType<typeof createNonces>;
  * #1058 adds the /api/scope write route (the settings page's save, no target segment) and the /api/settings read
  * route (the settings page's data: open issues plus the current list); #1059 adds the /api/allow-protected/:pr write
  * route (allowing a protected PR, its number parsed like an issue number); #1033 adds the /api/trends read route
- * (the trends aggregation, computed fresh per request).
+ * (the trends aggregation, computed fresh per request); #1121 adds the /api/infra read route (the infra page's
+ * sandboxes and services, computed fresh on demand and cached server-side for 10 seconds).
  * An unrecognized path returns null (the server answers 404).
  */
-export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" } | { kind: "trends" };
+export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" } | { kind: "trends" } | { kind: "infra" };
 
 const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide", "issue-pause": "issue-pause", "issue-unpause": "issue-unpause", "allow-protected": "allow-protected" };
 
@@ -134,6 +135,7 @@ export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/scope") return { kind: "action", action: "scope" };
   if (pathname === "/api/settings") return { kind: "settings" };
   if (pathname === "/api/trends") return { kind: "trends" };
+  if (pathname === "/api/infra") return { kind: "infra" };
   const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause|allow-protected)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+))$/.exec(pathname);
   if (m === null) return null;
   const action = KIND_BY_WORD[m[1] ?? ""];
