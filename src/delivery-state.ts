@@ -44,7 +44,7 @@ export type DeliveryState = {
   issue: string;
   delivery: string;
   attempt: number;
-  /** 进度：当前阶段（implement / verify / review / gate / ended）、阶段结果（running / ok / failed）。 / Progress: the current phase (implement / verify / review / gate / ended) and its result (running / ok / failed). */
+  /** 进度：当前阶段（implement / verify / review / gate / ended）、阶段结果（running / ok / failed / cancelled / abandoned）。 / Progress: the current phase (implement / verify / review / gate / ended) and its result (running / ok / failed / cancelled / abandoned). */
   phase: string;
   phaseResult: string;
   /** 进度：这条交付到目前累计的尝试次数（本地状态丢过会少计，只影响记录）。 / Progress: attempts counted for this delivery so far (undercounted if the local state was lost; a record only). */
@@ -429,4 +429,26 @@ export function listCurrentDeliveries(root: string): DeliveryState[] {
     }
   }
   return out.sort((a, b) => byCodePoint(a.issue, b.issue));
+}
+
+/**
+ * 收尾已关闭议题的遗留交付记录（#1136 决定 1、3）：议题已关闭、phase 不是 ended、也不在本进程的 running 表里的
+ * 记录改成 ended / abandoned，其他字段保留、用 saveDeliveryState 照常另存历史副本（ADR 0009：本地状态可丢，只改
+ * JSON 里两个字段；ADR 0014：只收尾已关闭议题，与别的控制器无冲突）。不删文件、不写 events。返回被收尾的议题号
+ * （按 listCurrentDeliveries 的排序）；读不了目录返回空数组，不抛。
+ * Close out leftover delivery records of closed tickets (#1136's decisions 1 and 3): a record whose ticket is closed,
+ * whose phase isn't ended, and which isn't in this process's running table becomes ended / abandoned with every other
+ * field kept and the history copy saved as usual via saveDeliveryState (ADR 0009: local state may be lost, so only two
+ * JSON fields change; ADR 0014: only closed tickets are closed out, so other controllers never conflict). No files
+ * deleted, no events written. Returns the closed-out issue numbers (in listCurrentDeliveries's order); an unreadable
+ * directory gives an empty array, never a throw.
+ */
+export function abandonClosedDeliveries(root: string, running: ReadonlySet<string>, isClosed: (issue: string) => boolean): string[] {
+  const closedOut: string[] = [];
+  for (const s of listCurrentDeliveries(root)) {
+    if (s.phase === "ended" || running.has(s.issue) || !isClosed(s.issue)) continue;
+    saveDeliveryState(root, { ...s, phase: "ended", phaseResult: "abandoned" });
+    closedOut.push(s.issue);
+  }
+  return closedOut;
 }

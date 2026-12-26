@@ -1,11 +1,11 @@
 // 交付标记与本地交付状态（S08a，#258）：标记评论往返、交付 ID、恢复判定、本地状态读写。
 // Delivery marks and the local delivery state (S08a, #258): marker comment round trips, delivery ids, the resume decision, local state I/O.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  applyRequest, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal,
+  abandonClosedDeliveries, applyRequest, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal,
   listCurrentDeliveries, listDeliveryHistory, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
   type CrashPoint, type DeliveryState,
 } from "../src/delivery-state.ts";
@@ -407,6 +407,45 @@ describe("delivery-state", () => {
     expect(current[1]).toEqual({ ...minimal, issue: "259", delivery: "259-20261129040735" });
     // 目录不在时返回空数组，不抛。 / A missing directory gives an empty array, never a throw.
     expect(listCurrentDeliveries(join(dir, "empty"))).toEqual([]);
+  });
+
+  it("abandonClosedDeliveries：已关闭的未结束记录标 ended / abandoned 且历史副本同步，未关闭、在跑、已 ended 的不动", () => {
+    const minimal: DeliveryState = { ...full(dir), env: undefined, resource: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
+    const seed = (issue: string, extra: Partial<DeliveryState> = {}) =>
+      saveDeliveryState(dir, { ...minimal, issue, delivery: `${issue}-20261129040735`, attempt: 1, attempts: 1, ...extra });
+    seed("301"); // 已关闭且未结束：收尾。 / Closed and unfinished: closed out.
+    seed("302"); // 未关闭：不动。 / Still open: untouched.
+    seed("303"); // 本进程在跑：不动。 / Running in this process: untouched.
+    seed("304", { phase: "ended", phaseResult: "ok" }); // 已结束：不重写。 / Already ended: not rewritten.
+    // 把已结束记录的 mtime 定到纪元，用「文件没被重新写」断言不重写（内容相等区分不了）。 / Pin the ended
+    // record's mtime to the epoch and assert "file not rewritten" via it (equal content can't tell).
+    const endedFile = join(dir, ".sandcastle/logs/deliveries/304.json");
+    utimesSync(endedFile, new Date(0), new Date(0));
+
+    expect(abandonClosedDeliveries(dir, new Set(["303"]), (issue) => issue === "301")).toEqual(["301"]);
+
+    const done = readDeliveryState(dir, "301")!;
+    expect(done.phase).toBe("ended");
+    expect(done.phaseResult).toBe("abandoned");
+    // 其他字段保留。 / Every other field kept.
+    expect(done.delivery).toBe("301-20261129040735");
+    expect(done.attempt).toBe(1);
+    expect(done.headSha).toBe(minimal.headSha);
+    expect(done.repo).toBe(dir);
+    // 历史副本也更新（saveDeliveryState 同时另存）。 / The history copy is updated too (saveDeliveryState's side file).
+    const history = JSON.parse(readFileSync(join(dir, ".sandcastle/logs/deliveries/301/301-20261129040735-1.json"), "utf8")) as DeliveryState;
+    expect(history.phase).toBe("ended");
+    expect(history.phaseResult).toBe("abandoned");
+
+    const open = readDeliveryState(dir, "302")!;
+    expect(open.phase).toBe("gate");
+    expect(open.phaseResult).toBe("running");
+    const running = readDeliveryState(dir, "303")!;
+    expect(running.phase).toBe("gate");
+    expect(running.phaseResult).toBe("running");
+    expect(statSync(endedFile).mtimeMs).toBe(0); // 没被重新写。 / Not rewritten.
+    // 目录不在时返回空数组，不抛。 / A missing directory gives an empty array, never a throw.
+    expect(abandonClosedDeliveries(join(dir, "empty"), new Set(), () => true)).toEqual([]);
   });
 
   it("saveDeliveryState 写不进只警告不抛（本地状态可丢），终恢复语言为中文", () => {
