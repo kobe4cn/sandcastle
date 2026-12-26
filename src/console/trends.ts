@@ -13,7 +13,7 @@
  * - 人工介入次数：窗口内 notify 为 stuck / leftForHuman 的失败事件，加上 console-actions 里
  *   action === "decide" && ok === true 的行。
  * - 环比方向看好坏不看涨跌：合并的 PR 和首次过门槛率越高越好，中位周期和人工介入次数越低越好；
- *   better 为 null 是 value 或 prev 取不到，或者两窗相等。
+ *   better 为 null 是 value 或 prev 取不到，或者两窗相等。页面上箭头跟涨跌、颜色跟 better（#1112）。
  * - 窗口是 [now - days×24h, now]，两端都算在内；前一窗口紧接在它前面、长度相同（右端不与当前窗口重叠）。
  * - 每日折线：按本地日期从 now 往回数恰好 days 个点（窗口起点可能比最早的点早半天，指标卡与折线
  *   因此不必逐点相等）；合并的 PR 一条，失败事件数一条（虚线由 #1034 画）。
@@ -38,7 +38,7 @@
  *   with action === "decide" && ok === true.
  * - The period-over-period direction reads good/bad, not up/down: merged PRs and the first-pass rate are better
  *   higher, the median cycle and interventions better lower; better is null when value or prev is unavailable, or
- *   the two windows are equal.
+ *   the two windows are equal. On the page the arrow follows up/down and the color follows better (#1112).
  * - The window is [now - days×24h, now] with both ends included; the previous window sits right before it, the
  *   same length (its right edge doesn't overlap the current one).
  * - The daily polyline: exactly days points as local dates counting back from now (the window's start may sit
