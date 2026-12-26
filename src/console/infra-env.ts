@@ -159,6 +159,14 @@ export function parseSandboxRows(out: string, roots: readonly string[]): Sandbox
   return rows;
 }
 
+/** podman ps 的 Health 字段：新版是对象（取 Status），旧版是字符串；空串或没有为 null（没配健康检查）。 / podman ps's Health field: an object in newer podman (take Status), a string in older; empty or absent is null (no health check configured). */
+function healthOf(h: unknown): string | null {
+  let raw: unknown = h;
+  if (typeof h === "object" && h !== null) raw = (h as { Status?: unknown }).Status;
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  return raw.trim();
+}
+
 /**
  * 纯函数：解析 `podman ps -a --filter label=sandpipe.repo=<hash> --format json` 的输出成共享服务组（照
  * services.ts 的 listServiceContainers：ps 失败 / 不是数组回 null 区分「查不到」和「没有」，podman 对空结果打
@@ -198,15 +206,10 @@ export function parseServiceRows(out: string, repoHash: string): ServiceRow[] | 
     // too (stub tests and odd podman output are both blocked here).
     const labels: Record<string, unknown> = typeof rec.Labels === "object" && rec.Labels !== null ? (rec.Labels as Record<string, unknown>) : {};
     if (labels["sandpipe.repo"] !== repoHash) continue;
-    const state = typeof rec.State === "string" ? rec.State : typeof rec.Status === "string" ? rec.Status : "";
-    const h = rec.Health;
-    const health =
-      typeof h === "string" && h.trim() !== ""
-        ? h.trim()
-        : typeof h === "object" && h !== null && typeof (h as { Status?: unknown }).Status === "string" && (h as { Status: string }).Status.trim() !== ""
-          ? (h as { Status: string }).Status.trim()
-          : null;
-    rows.push({ name: final, status: state, health });
+    let state = "";
+    if (typeof rec.State === "string") state = rec.State;
+    else if (typeof rec.Status === "string") state = rec.Status;
+    rows.push({ name: final, status: state, health: healthOf(rec.Health) });
   }
   return rows;
 }
