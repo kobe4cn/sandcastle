@@ -459,9 +459,12 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
   lines.push(`  ${t("日志", "logs")}: .sandcastle/logs/sandcastle-issue-${issue}-*.log, .sandcastle/logs/gate-${issue}-*.log`);
   const current = readDeliveryState(root, issue);
   const has = (kind: string) => existsSync(join(root, CANCEL_REQUESTS_DIR, `${kind}-${id}`));
-  // 遗留交付不算「不能动」（#1160）：retry / resume 的判定带 metrics.stale，下一步列得上。 / A stale delivery
-  // isn't "off limits" (#1160): the retry / resume decisions carry metrics.stale, so the next actions list them.
-  lines.push(`  ${t("下一步可执行", "next actions")}: ${nextActions(current, id, leaseOk(s, current), has)}`);
+  // 遗留交付不算「不能动」（#1160）：retry / resume 的判定带 metrics.stale，下一步列得上；cancel 一项走原始租约
+  // 有效性（#1165，与 sandpipe cancel 的 requestCancel 同口径）——遗留交付照样能取消。
+  // A stale delivery isn't "off limits" (#1160): the retry / resume decisions carry metrics.stale, so the next actions
+  // list them; the cancel item goes by the raw lease validity (#1165, the same rule as sandpipe cancel's requestCancel) —
+  // a stale delivery can still be cancelled.
+  lines.push(`  ${t("下一步可执行", "next actions")}: ${nextActions(current, id, leaseOk(s, current), has, s.lease.valid)}`);
   console.log(lines.join("\n"));
 }
 
@@ -476,27 +479,35 @@ export function envLine(state: DeliveryState): string | undefined {
 /**
  * 这张议题的交付算不算「不能动」（#1160）：租约有效，且它不在 metrics.stale 里（owner 记着旧控制器、租约已易主
  * 的遗留交付，ADR 0014）。retry / resume 的 requestDecision 与 inspect 的下一步用它当 leaseValid 传入——遗留
- * 交付 phaseResult 停在 running 但已经没人跑，不再把 retry / resume 拒成「正在跑」；cancel 的判定不走这里，
- * 仍用原始租约有效性（对遗留交付取消同样只需控制进程在跑）。
+ * 交付 phaseResult 停在 running 但已经没人跑，不再把 retry / resume 拒成「正在跑」；cancel 的判定不走这里
+ * （#1165：inspect 的 cancel 一项与 `sandpipe cancel` 同走原始租约有效性，见 nextActions 的 cancelLeaseValid），
+ * 对遗留交付取消同样只需控制进程在跑。
  * Whether this ticket's delivery counts as "off limits" (#1160): the lease is valid AND the delivery isn't in
  * metrics.stale (a leftover whose owner records an old controller with the lease moved on, ADR 0014). requestDecision
  * for retry / resume and inspect's next actions take it as leaseValid — a stale delivery's phaseResult still reads
  * running but nobody is running it, so retry / resume are no longer refused as "running"; cancel's decision doesn't
- * come through here and keeps the raw lease validity (cancelling a stale delivery likewise only needs a live control
- * process).
+ * come through here (#1165: inspect's cancel item shares the raw lease validity with `sandpipe cancel`, see
+ * nextActions' cancelLeaseValid) — cancelling a stale delivery likewise only needs a live control process.
  */
 const leaseOk = (s: OpsSummary, current: DeliveryState | null): boolean =>
   s.lease.valid && !(s.metrics.stale ?? []).some((x) => x.issue === current?.issue);
 
 /**
  * inspect 的「下一步可执行」（纯函数，M3 出口，#225）：和 cancel / retry / resume 用同一套判定，只列此刻会写请求文件的命令；
- * 已经请求过的标出来；一个都没有时说明原因（已结束、不是当前交付）。
+ * 已经请求过的标出来；一个都没有时说明原因（已结束、不是当前交付）。retry / resume 的判定用 leaseValid（inspect
+ * 传 leaseOk，遗留交付也列得上，#1160）；cancel 一项用 cancelLeaseValid——inspect 传原始租约有效性，与
+ * `sandpipe cancel` 的 requestCancel 同口径（#1165：遗留交付 owner 记着旧控制器，但取消只要求控制进程在跑）。
+ * 默认值取 leaseValid，老调用点行为不变。
  * inspect's "next actions" (pure, M3 exit, #225): the same decisions cancel / retry / resume use, listing only the
  * commands that would write a request now; already-requested ones are marked; with none, the reason (ended, not current).
+ * The retry / resume decisions use leaseValid (inspect passes leaseOk so stale deliveries are listed too, #1160); the
+ * cancel item uses cancelLeaseValid — inspect passes the raw lease validity, the same rule as `sandpipe cancel`'s
+ * requestCancel (#1165: a stale delivery's owner records an old controller, but cancelling only needs a live control
+ * process). The default is leaseValid, so older call sites behave unchanged.
  */
-export function nextActions(current: DeliveryState | null, id: string, leaseValid: boolean, requested: (kind: string) => boolean = () => false): string {
+export function nextActions(current: DeliveryState | null, id: string, leaseValid: boolean, requested: (kind: string) => boolean = () => false, cancelLeaseValid: boolean = leaseValid): string {
   const out: string[] = [];
-  const c = cancelDecision(current, id, true, leaseValid, requested("cancel"));
+  const c = cancelDecision(current, id, true, cancelLeaseValid, requested("cancel"));
   if (c === "request") out.push(`sandpipe cancel ${id}`);
   else if (c === "already" && requested("cancel")) out.push(t("（已请求取消）", "(cancel requested)"));
   for (const kind of ["retry", "resume"] as const) {

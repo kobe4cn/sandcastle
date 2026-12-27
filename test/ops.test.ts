@@ -473,6 +473,34 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(text.indexOf("遗留（控制器已重启）：#261 gate")).toBeGreaterThan(text.indexOf("在跑 1 张：#258 gate"));
   });
 
+  it("status：租约过期（pid 死了）时不拆遗留：261 照旧在跑、stale 为空数组、还在排队，文本没有遗留行（#1165 验收标准）", () => {
+    const root = withStale261(seeded());
+    const d = { ...deps({ alive: () => false }), now: () => NOW };
+    const json = run((a) => status(a, root, d), ["--json"]);
+    const v = JSON.parse(json) as { running: { issue: string }[]; stale: { issue: string; phase: string }[]; queued: string[] };
+    // ownerStale 在租约失效时判 false（不猜谁是当前持有者）：261 不拆出 stale、照旧在跑。 / ownerStale says false
+    // on an expired lease (the current holder is never guessed): 261 stays in running, never split into stale.
+    expect(v.running).toEqual([{ issue: "258", phase: "gate" }, { issue: "261", phase: "gate" }]);
+    expect(v.stale).toEqual([]);
+    // 没东西进 stale 就不去排队。 / Nothing entered stale, so nothing left the queue.
+    expect(v.queued).toEqual(["261", "300", "301"]);
+    const text = run((a) => status(a, root, d), []);
+    expect(text).toContain("在跑 2 张：#258 gate、#261 gate");
+    expect(text).not.toContain("遗留（控制器已重启）");
+  });
+
+  it("status：没有租约文件时不拆遗留：261 照旧在跑、stale 为空数组、还在排队（#1165 验收标准）", () => {
+    const root = withStale261(seeded());
+    rmSync(runLockPath(root));
+    const json = run((a) => status(a, root, { ...deps(), now: () => NOW }), ["--json"]);
+    const v = JSON.parse(json) as { running: { issue: string }[]; stale: { issue: string; phase: string }[]; queued: string[] };
+    // 租约读不回时 lease 为 null，ownerStale 判 false，拆分不跑。 / With the lease unreadable it reads null,
+    // ownerStale says false, the split never runs.
+    expect(v.running).toEqual([{ issue: "258", phase: "gate" }, { issue: "261", phase: "gate" }]);
+    expect(v.stale).toEqual([]);
+    expect(v.queued).toEqual(["261", "300", "301"]);
+  });
+
   it("status --json 不写任何文件（验收标准 3）", () => {
     const root = seeded();
     const before = snapshot(root);
@@ -974,6 +1002,32 @@ describe("requestCancel / requestRetryResume（#685：控制台与 CLI 共用的
     expect(ins).toContain("sandpipe retry 261-20261129040700");
     expect(ins).toContain("sandpipe resume 261-20261129040700");
   });
+
+  it("遗留交付的 cancel：inspect 的下一步与 sandpipe cancel 同按原始租约判定（#1165 验收标准）", async () => {
+    // 租约有效：inspect 列出 cancel（和 retry / resume 并列），requestCancel 也写出请求——同一口径。
+    // / With a valid lease inspect lists cancel (next to retry / resume) and requestCancel writes the request —
+    // the same rule.
+    const root = withStale261(seeded());
+    const ins = await runA((a) => inspect(a, root, { loadProject: noConfig, ...deps() }), ["261-20261129040700"]);
+    expect(ins).toContain("sandpipe cancel 261-20261129040700");
+    expect(ins).toContain("sandpipe retry 261-20261129040700");
+    const root2 = withStale261(seeded());
+    const r = requestCancel(root2, "261-20261129040700", { deps: deps() });
+    expect(r.ok).toBe(true);
+    expect(r.written).toBe(true);
+    expect(existsSync(join(root2, CANCEL_REQUESTS_DIR, "cancel-261-20261129040700"))).toBe(true);
+    // 租约过期（pid 死了）：inspect 不列 cancel，requestCancel 也不写（idle）——inspect 与 cancel 一致。
+    // / With an expired lease (dead pid) inspect lists no cancel and requestCancel writes none (idle) — inspect
+    // and cancel agree.
+    const root3 = withStale261(seeded());
+    const ins3 = await runA((a) => inspect(a, root3, { loadProject: noConfig, ...deps({ alive: () => false }) }), ["261-20261129040700"]);
+    expect(ins3).not.toContain("sandpipe cancel 261-20261129040700");
+    const root4 = withStale261(seeded());
+    const r4 = requestCancel(root4, "261-20261129040700", { deps: deps({ alive: () => false }) });
+    expect(r4.ok).toBe(true);
+    expect(r4.written).toBeUndefined();
+    expect(existsSync(join(root4, CANCEL_REQUESTS_DIR, "cancel-261-20261129040700"))).toBe(false);
+  });
 });
 
 describe("英文文案", () => {
@@ -1196,6 +1250,19 @@ describe("inspect 的环境与下一步（#225）", () => {
     expect(nextActions(null, id, false)).toBe("无（不是这个议题的当前交付）");
     expect(nextActions(st({ phaseResult: "failed" }), id, false, (k) => k === "retry")).toBe(`（已请求重试）, sandpipe resume ${id}`);
     expect(nextActions(st(), id, true, (k) => k === "cancel")).toBe("（已请求取消）");
+  });
+
+  it("nextActions：cancel 一项用第五个参数 cancelLeaseValid（默认取 leaseValid，老调用点不变；#1165）", () => {
+    setTermLanguage("zh", {});
+    // running + leaseValid=false：cancel 不列（idle），retry / resume 照旧列得上。 / running with leaseValid=false:
+    // no cancel (idle), retry / resume still listed.
+    expect(nextActions(st(), id, false)).toBe(`sandpipe retry ${id}, sandpipe resume ${id}`);
+    // 第五个参数放开 cancel：inspect 对遗留交付传原始租约有效性，cancel 与 retry / resume 并列。 / The fifth
+    // argument re-enables cancel: inspect passes the raw lease validity for stale deliveries, cancel joins retry / resume.
+    expect(nextActions(st(), id, false, () => false, true)).toBe(`sandpipe cancel ${id}, sandpipe retry ${id}, sandpipe resume ${id}`);
+    // 反向也成立：leaseValid=true、cancelLeaseValid=false 时只少 cancel 一项。 / And the other way: leaseValid=true
+    // with cancelLeaseValid=false loses exactly the cancel item.
+    expect(nextActions(st({ phaseResult: "failed" }), id, true, () => false, false)).toBe(`sandpipe retry ${id}, sandpipe resume ${id}`);
   });
 
   it("inspect 输出带环境、日志路径和下一步（用注入的租约探测）", async () => {
