@@ -336,6 +336,62 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(impl.totalMs).toBe((att2 - att1) + (mtime - att2));
   });
 
+  it("控制器被接管补写的 interrupt / cancelled 事件照认领窗切段：前一段标已中断、中断到恢复之间留白（#1200）", () => {
+    // 验收 1 的形状：旧控制器 kill -9 没写 SIGTERM 事件就消失，新控制器启动收尾旧交付记录时按会话日志
+    // mtime 补了一条 interrupt / cancelled（reason "controller exited"，与 SIGTERM 同形状），之后恢复同一次
+    // 实现（日志追加第二个开工头）。时间线不用改：认领窗直接认出，前一段在事件时刻收尾、标 failed +
+    // interrupted，恢复段照 #1178 标 resumed、同 seq，中断到恢复之间的空档不进任何泳道。
+    // / Acceptance 1's shape: the old controller was kill -9'd without writing its SIGTERM event; the new
+    // controller, closing out the old delivery record at startup, backfills an interrupt / cancelled with the
+    // session log's mtime (reason "controller exited", the SIGTERM event's shape), then resumes the same
+    // implement (a second start header appended to the log). The timeline needs no change: the claim window
+    // recognizes it, the earlier segment ends at the event marked failed + interrupted, the resumed one carries
+    // resumed with the shared seq per #1178, and the interrupt-to-resume gap enters no lane.
+    const att1 = T(14, 27, 23), exitAt = T(14, 32, 21), att2 = T(14, 47, 37), mtime = T(14, 57);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(att1, "3032"), phase: "implement", pr: false }],
+      logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: mtime, runStarts: [att1, att2] }],
+      events: [fail(exitAt, "interrupt", { class: "cancelled", reason: "controller exited", durationMs: exitAt - att1 })],
+    }, T(15));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(2);
+    const [second, first] = impl.segments;
+    // 前一段：认领窗 [att1, att2] 里的事件认领，终点取事件时刻、标 failed + interrupted（页面「已中断」）。
+    // / The earlier attempt: the event inside [att1, att2] claims it, ending at the event's moment, failed +
+    // interrupted (the page's "interrupted").
+    expect(first.attempt).toBe(1);
+    expect(first).toMatchObject({ start: att1, end: exitAt, status: "failed", interrupted: true, approx: true });
+    // 恢复段照旧：从第二个开工头到 mtime、在跑，标 resumed、两段 seq 同号。 / The resumed one as usual: from
+    // the second start to the mtime, running, resumed, both sharing seq.
+    expect(second.attempt).toBe(2);
+    expect(second).toMatchObject({ start: att2, end: mtime, status: "running", approx: true, resumed: true });
+    expect(second.seq).toBe(first.seq);
+    // 中间留空：前一段终点（exitAt，上面已钉）早于恢复段起点，空档不进任何泳道耗时。 / The gap stays blank:
+    // the earlier segment's end (exitAt, pinned above) predates the resumed start, billed to no lane.
+    expect(exitAt).toBeLessThan(att2);
+    expect(impl.totalMs).toBe((exitAt - att1) + (mtime - att2));
+  });
+
+  it("拿不到可靠时刻没补事件：前一段照旧标已结束（结果未知），不猜成已中断（#1200 验收 2，fail-closed）", () => {
+    // 验收 2：日志被清理（或 mtime 落在开工前 / 未来、90 秒内已有 SIGTERM 事件）时接管方不写事件——时间线
+    // 看到的就是两次开工、没有 interrupt / cancelled 可认领，前一段照旧以下一次开工收尾、标 unknown
+    // （页面「已结束（结果未知）」），绝不硬标「已中断」。 / Acceptance 2: when the logs were pruned (or the
+    // mtime predates the start / sits in the future, or a SIGTERM event already sits within 90s) the taker-over
+    // writes no event — the timeline just sees two starts with no claimable interrupt / cancelled, the earlier
+    // attempt ends at the next start marked unknown (the page's "ended, result unknown"), never forced into
+    // "interrupted".
+    const att1 = T(14, 27, 23), att2 = T(14, 47, 37), mtime = T(14, 57);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(att1, "3032"), phase: "implement", pr: false }],
+      logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: mtime, runStarts: [att1, att2] }],
+    }, T(15));
+    const first = laneOf(tl, "implement").segments[1];
+    expect(first).toMatchObject({ start: att1, end: att2, status: "unknown", approx: true });
+    expect(first.interrupted).toBeUndefined();
+  });
+
   it("末段之后有中断事件、后面没恢复：末段标「已中断」、终点取事件时刻、不算在跑（#1199）", () => {
     // A（#1189 评审遗留）：会话日志的最后一段之后来了 interrupt / cancelled 事件、之后再没开工——以前
     // 末段照旧标 running（或 done），中断被吞掉。现在末段也认领中断事件（认领窗 [最后一个开工头, 段终点

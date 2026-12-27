@@ -209,6 +209,7 @@ export function classifyFailure(
  */
 export const REASON = {
   interruptSignal: "interrupt signal",
+  controllerExited: "controller exited",
   agentAuth: "credential failure (agent auth)",
   policyEnforce: "policy blocking (runPolicy enforce)",
   runTimeout: "RunTimeout",
@@ -234,6 +235,7 @@ export const REASON = {
 // goes through evidence and passes through verbatim.
 const REASON_TEXT: Readonly<Record<string, string>> = {
   [REASON.interruptSignal]: "中断信号",
+  [REASON.controllerExited]: "控制器退出（被新控制器接管）",
   [REASON.agentAuth]: "凭据失效（agent 认证）",
   [REASON.policyEnforce]: "策略阻断（runPolicy enforce）",
   [REASON.runTimeout]: "总时长超限",

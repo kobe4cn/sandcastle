@@ -188,6 +188,7 @@ describe("reasonText / classText", () => {
 
   it("中文：原因码翻成中文（含 cancel 命令、用量限额、reviewed 不一致），认不出的原样返回（验收标准 1）", () => {
     expect(reasonText("interrupt signal")).toBe("中断信号");
+    expect(reasonText(REASON.controllerExited)).toBe("控制器退出（被新控制器接管）");
     expect(reasonText("credential failure (agent auth)")).toBe("凭据失效（agent 认证）");
     expect(reasonText("policy blocking (runPolicy enforce)")).toBe("策略阻断（runPolicy enforce）");
     expect(reasonText("RunTimeout")).toBe("总时长超限");
@@ -230,6 +231,7 @@ describe("reasonText / classText", () => {
   it("英文文案：reasonText / classText 照旧返回英文码（setTermLanguage(\"en\")，英文界面照旧）", () => {
     setTermLanguage("en", {});
     expect(reasonText("interrupt signal")).toBe("interrupt signal");
+    expect(reasonText("controller exited")).toBe("controller exited");
     expect(reasonText(EXTERNAL_QUOTA_REASON)).toBe(EXTERNAL_QUOTA_REASON);
     expect(reasonText("cancel command")).toBe("cancel command");
     expect(reasonText("file missing: shots/01.png")).toBe("file missing: shots/01.png");
