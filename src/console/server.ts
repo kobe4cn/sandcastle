@@ -42,6 +42,7 @@ import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
 import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraEnv } from "./infra-env.ts";
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
 import { isStaleRecord, runningDeliveries } from "./run-panel.ts";
+import { gateWaiting } from "./infra-slots.ts";
 import type { Podman } from "../sandbox/services.ts";
 import { leaseValid, readLease } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
@@ -307,7 +308,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       // moment — their sandboxes and worktrees follow with the leftover reminder (collectInfraEnv's rules stay).
       const leaseOk = lease !== null && leaseValid(lease);
       const running = runningDeliveries(o.root, redact).filter((r) => !isStaleRecord(r, at, leaseOk));
-      value = await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running, redact, leaseValid: leaseOk, now: at });
+      // 等门槛的交付（#1155）不算「在跑交付」，与快照的 infra.busy 同口径（gateWaiting 同一份判据）。
+      // / Gate-waiting deliveries (#1155) don't count among the "running deliveries" — the same rule as the
+      // snapshot's infra.busy (the same gateWaiting judgment).
+      value = await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running, redact, leaseValid: leaseOk, now: at, waiting: gateWaiting(running, at) });
     } catch {
       value = { backend: o.infra?.backend ?? "unknown", running: 0, unknown: { reason: t("运行环境读不到", "the infrastructure is unreadable") } };
     }

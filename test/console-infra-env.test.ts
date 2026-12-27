@@ -22,6 +22,8 @@ import { request } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { utimesSync } from "node:fs";
+import { saveDeliveryState } from "../src/delivery-state.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { matchApiRoute } from "../src/console/actions.ts";
 import { backendOf, collectInfraEnv, parseSandboxRows, parseServiceRows, staleWorktrees, type InfraBackend, type PodmanParse } from "../src/console/infra-env.ts";
@@ -269,6 +271,23 @@ describe("staleWorktrees（#1122）", () => {
 });
 
 describe("collectInfraEnv", () => {
+  it("#1155：waiting 里的等门槛交付不算进 running 个数，但仍算在跑议题——它们的沙箱与 worktree 不标遗留", async () => {
+    const root = tempDir();
+    const gate = (issue: string) => ({ issue, delivery: `${issue}-1`, phase: "gate", startedAt: null, gateTail: [], gateLogMs: null });
+    const running = [gate("12"), gate("13"), gate("14")];
+    const redact = (s: string) => s;
+    // 非 Podman：running 只数真在跑的那个。 / Non-Podman: running counts only the one actually running.
+    expect(await collectInfraEnv({ root, backend: "daytona", running, redact, leaseValid: true, waiting: new Set(["13-1", "14-1"]) })).toEqual({ backend: "daytona", running: 1 });
+    // 不传 waiting：照旧全数。 / Without waiting: counts everything as before.
+    expect(await collectInfraEnv({ root, backend: "daytona", running, redact, leaseValid: true })).toEqual({ backend: "daytona", running: 3 });
+    // Podman：等门槛的 #13 沙箱与 worktree 不标遗留。 / Podman: waiting #13's sandbox and worktree stay unmarked.
+    mkdirSync(join(root, ".sandcastle/worktrees/sandcastle-issue-13"), { recursive: true });
+    const { podman } = stubPodman({ ids: "a1\n", inspect: `/sandcastle-13-1|running|2026-12-26T01:00:00.000Z|${join(root, ".sandcastle/worktrees/sandcastle-issue-13")},`, services: "[]" });
+    const out = await collectInfraEnv({ root, backend: "podman", podman, running, redact, leaseValid: true, waiting: new Set(["13-1", "14-1"]) });
+    expect(out).toMatchObject({ backend: "podman", running: 1, staleWorktrees: [] });
+    expect("sandboxes" in out && out.sandboxes[0]?.stale).toBe(false);
+  });
+
   it("Podman 后端：两组并行列出（沙箱两行、服务一行 postgres），在跑交付个数照带，行带 stale 标记、顶层带 staleWorktrees；非 Podman 只回后端名与在跑数，绝不调 podman", async () => {
     const root = tempDir();
     const h = repoHash6(root);
@@ -507,6 +526,21 @@ describe("collectInfraEnv", () => {
 });
 
 describe("GET /api/infra 路由", () => {
+  it("#1155：「在跑交付」不数等门槛的交付——3 个停在 gate、只有 1 个有正在写的 gate 日志 → running 1", async () => {
+    const root = tempDir();
+    for (const [issue, delivery] of [["12", "12-20261223080000"], ["13", "13-20261223080001"], ["14", "14-20261223080002"]] as const) {
+      saveDeliveryState(root, { repo: root, issue, delivery, phase: "gate", attempt: 1, phaseResult: "running", attempts: 1, baseSha: "b".repeat(40), headSha: "a".repeat(40) });
+    }
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    const log = join(root, ".sandcastle/logs", "gate-12-20261223-080000.log");
+    writeFileSync(log, "gate running\n");
+    const logAt = new Date("2026-12-23T08:04:00.000Z");
+    utimesSync(log, logAt, logAt);
+    const c = await started({ root, now: () => Date.parse("2026-12-23T08:05:00.000Z"), infra: { backend: "daytona" } });
+    const r = JSON.parse((await rawApi(c.port, "/api/infra", { cookie: await cookieFor(c) })).body) as Record<string, unknown>;
+    expect(r).toEqual({ backend: "daytona", running: 1 });
+  });
+
   it("matchApiRoute 认 /api/infra → { kind: \"infra\" }，别的 /api/infra/* 不认", () => {
     expect(matchApiRoute("/api/infra")).toEqual({ kind: "infra" });
     expect(matchApiRoute("/api/infra/1")).toBeNull();

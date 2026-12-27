@@ -407,8 +407,14 @@ export function parseServiceRows(out: string, repoHash: string): PodmanParse<Ser
  * run.lock lease (unreadable / unparsable both count as invalid, fail-closed), now is injectable (tests dial the
  * clock). Every untrusted text is cleaned by sanitize → redact → clip (fixed order, ADR 0020).
  */
-export async function collectInfraEnv(input: { root: string; backend: InfraBackend; podman?: Podman | undefined; running: RunningDelivery[]; redact: (s: string) => string; leaseValid: boolean; now?: number }): Promise<InfraEnv> {
-  const running = Array.isArray(input.running) ? input.running.length : 0;
+export async function collectInfraEnv(input: { root: string; backend: InfraBackend; podman?: Podman | undefined; running: RunningDelivery[]; redact: (s: string) => string; leaseValid: boolean; now?: number; waiting?: ReadonlySet<string> }): Promise<InfraEnv> {
+  // 「在跑交付」个数不数等门槛的交付（#1155，waiting 由调用方用 gateWaiting 算好传入，与顶栏 infra.busy 同口径）；
+  // 遗留判断的在跑议题集合仍用全部 running——等门槛的交付还活着，它的沙箱与 worktree 不是遗留。
+  // / The running-delivery count leaves out the gate-waiting ones (#1155; waiting arrives computed by the caller
+  // with gateWaiting, the same rule as the strip's infra.busy); the leftover judgment's running-issue set still
+  // uses all of running — a gate-waiting delivery is alive, so its sandbox and worktree aren't leftovers.
+  const list = Array.isArray(input.running) ? input.running : [];
+  const running = input.waiting === undefined ? list.length : list.filter((r) => !input.waiting?.has(r.delivery)).length;
   const issueSet = runningIssueSet(input.running);
   const now = input.now ?? Date.now();
   // 非 Podman：第一期只回后端名与在跑数，不调远端 API（#1114 决定）。 / Non-Podman: phase one answers only the backend name and the running count, never calling a remote API (#1114's decision).
