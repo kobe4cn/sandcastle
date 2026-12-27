@@ -5,7 +5,9 @@
  * 口径按票下 decided 评论代拍板的结论（2026-12-25）：
  * - 实现 / 审查 / prep 段：终点取 usage 记录的 `at`（会话结束时刻），没有 usage 的会话取日志 mtime；
  *   起点取同一议题里这段终点之前最近一段的终点，第一段取交付开工时间（交付 ID 尾部时间戳），
- *   都取不到画成点；这类段一律标 `approx`。
+ *   都取不到画成点；这类段一律标 `approx`。带 `--- Run started:` 头的 log-only 会话段（#1149）按头拆段：
+ *   每段起点直接取各自的开工时刻（排队等待不进任何泳道），中断的尝试以两次开工之间 interrupt / cancelled
+ *   事件的时刻收尾、标 failed + interrupted；没有这种头的老日志照旧一段、走起点链。
  * - 门槛段：起点取门槛日志文件名里的本地时间，终点取 mtime，精确不标 `approx`；门槛失败事件若
  *   `at` 落在某个门槛段的时间窗附近则给那段标 failed（不另立段、多条只标一次），否则独立画
  *   `at - durationMs` 到 `at`。
@@ -26,7 +28,10 @@
  * - Implement / review / prep segments: the end takes the usage record's `at` (session end), or the log's
  *   mtime for sessions without usage; the start takes the nearest earlier segment end within the issue, the
  *   first one takes the delivery's start (the timestamp at the delivery id's tail); when nothing is available
- *   it draws as a point — such segments always carry `approx`.
+ *   it draws as a point — such segments always carry `approx`. Log-only session segments carrying `--- Run
+ *   started:` headers (#1149) split per header: each segment starts at its own start time (queueing enters no
+ *   lane), an interrupted attempt ends at the interrupt / cancelled event between two starts, marked
+ *   failed + interrupted; old logs without the headers keep one segment on the start chain.
  * - Gate segments: the start is the local time inside the gate log's file name, the end its mtime, exact with
  *   no `approx`; a gate failure whose `at` falls near a gate segment's window marks that segment failed (no
  *   extra segment, many failures still mark it once), otherwise it draws standalone from `at - durationMs` to
@@ -45,7 +50,7 @@
  * - Phases that leave no log (schedule / start / resume / interrupt) draw nothing.
  */
 
-import { readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { deliveryTimestamp, listDeliveryHistory } from "../delivery-state.ts";
 import { MAX_BYTES, readEvents, readLinesCapped, type FailureEvent } from "../events.ts";
@@ -56,7 +61,7 @@ import { clipText, sanitizeText } from "./redact.ts";
 export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
 export type Lane = (typeof LANES)[number];
 
-/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log). */
+/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy). */
 export type Segment = {
   lane: Lane;
   attempt: number;
@@ -65,6 +70,7 @@ export type Segment = {
   status: "done" | "running" | "failed";
   approx?: boolean;
   log?: string;
+  interrupted?: true;
 };
 
 /** 一条泳道：段按最新在前排（attempt 从旧到新 1 起数），totalMs 只累计有起止的段，count 是段数。 / One lane: segments newest first (attempts count from 1, oldest to newest), totalMs sums only segments with a span, count is the segment count. */
@@ -76,13 +82,13 @@ export type TimelineDelivery = { delivery: string; phase: string; pr: boolean };
 /** usage 行的窄形状。 / The narrow usage shape. */
 export type TimelineUsageRow = { at: string; phase: string; run: string };
 
-/** timelineFor 的输入：全是已经按议题筛过的观测数据（events 的 reason 等不进输出）。 / timelineFor's input: observational data already filtered to the issue (events' reason and friends never reach the output). */
+/** timelineFor 的输入：全是已经按议题筛过的观测数据（events 的 reason 等不进输出）。runStarts 是日志里各个 `--- Run started:` 头的时刻（UTC 毫秒、从旧到新；readIssueLogs 抽出，#1149）。 / timelineFor's input: observational data already filtered to the issue (events' reason and friends never reach the output). runStarts holds each `--- Run started:` header's moment in the log (UTC ms, oldest to newest; extracted by readIssueLogs, #1149). */
 export type TimelineInput = {
   deliveries: TimelineDelivery[];
   events: FailureEvent[];
   usage: TimelineUsageRow[];
   merges: MergeRecord[];
-  logs: { name: string; mtimeMs: number }[];
+  logs: { name: string; mtimeMs: number; runStarts?: number[] }[];
 };
 
 /** phase → 泳道（含只出现在失败事件里的 build / browser / land 等；Map 防原型链键）。 / phase → lane (including build / browser / land and friends that only appear in failure events; a Map to dodge prototype-chain keys). */
@@ -117,6 +123,23 @@ const RUN_PREFIX_LANE = new Map<string, Lane>(
 
 /** 门槛失败事件认领门槛段的窗口：事件 at 比日志 mtime 晚几秒很正常（日志写完才记事件），再大就会误认下一轮。 / Window for a gate failure to claim a gate segment: the event's at lands a few seconds after the log's mtime (the log closes before the event is written), much wider would swallow the next round. */
 const GATE_MATCH_SLACK_MS = 90_000;
+
+/** 会话日志里的开工头（sandcastle 写的整行，同一 run 重启后往同一文件追加）。 / The run-start header inside a session log (a whole line written by sandcastle, appended to the same file on restarts of one run). */
+const RUN_STARTED_RE = /^--- Run started: (\S+) ---$/;
+
+/**
+ * runStarts 整组校验：非空、全为有限正数、严格递增、最后一个不晚于日志 mtime + 90 秒（日志写完才停，
+ * 同门槛容差）。会话日志是 agent 输出、能伪造 `Run started` 行，任何一条不满足都整组作废、退回起点链
+ * ——fail-closed 不放行。
+ * Whole-group validation for runStarts: non-empty, all finite positive numbers, strictly increasing, the last
+ * one no later than the log's mtime + 90s (the log stops being written after the run, gate slack again). Session
+ * logs are agent output and can forge `Run started` lines, so any violation voids the whole group back to the
+ * start chain — fail-closed, never a pass-through.
+ */
+const validRunStarts = (starts: readonly number[], mtimeMs: number): boolean =>
+  starts.length > 0 &&
+  starts.every((t, i) => typeof t === "number" && Number.isFinite(t) && t > 0 && (i === 0 || t > starts[i - 1])) &&
+  starts[starts.length - 1] <= mtimeMs + GATE_MATCH_SLACK_MS;
 
 /** 会话 / prep 日志名里的 run 名（gate 前缀在上面单独处理，别的不认）。 / The run name inside a session / prep log name (gate prefixes are handled separately above, nothing else is recognized). */
 const RUN_LOG_RE = /^(?:sandcastle-issue-[0-9]+-(.+)|sandcastle-prep-base-(.+))\.log$/;
@@ -196,7 +219,7 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // written means the session is alive.
   type GateAgg = { start: number; end: number; log: string };
   const gateAggs: GateAgg[] = [];
-  const logRuns = new Map<string, { mtimeMs: number; log: string }>();
+  const logRuns = new Map<string, { mtimeMs: number; log: string; runStarts?: number[] }>();
   for (const f of input.logs) {
     const gm = GATE_LOG_RE.exec(f.name);
     if (gm !== null) {
@@ -205,24 +228,67 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
       continue;
     }
     const rm = RUN_LOG_RE.exec(f.name);
-    if (rm !== null && !logRuns.has(rm[1] ?? rm[2])) logRuns.set(rm[1] ?? rm[2], { mtimeMs: f.mtimeMs, log: f.name });
+    if (rm !== null && !logRuns.has(rm[1] ?? rm[2])) logRuns.set(rm[1] ?? rm[2], { mtimeMs: f.mtimeMs, log: f.name, runStarts: f.runStarts });
   }
 
   // 会话段（一律 approx）。 / Session segments (always approx).
   for (const [run, agg] of runs) {
     segs.push({ lane: agg.lane, end: agg.end, status: "done", approx: true, log: logRuns.get(run)?.log });
   }
-  // log-only 的会话段：终点取 mtime，泳道从 run 名前缀认；这些段也是「进行中」标记的候选。
-  // Log-only session segments: the end is their mtime, the lane comes from the run-name prefix; these are also
-  // the candidates for the "running" mark.
+  // log-only 的会话段：泳道从 run 名前缀认。日志带合法的 `Run started` 头时按次拆段（#1149），每段起点直接
+  // 取各自的开工时刻——上一段终点到第一次开工之间的排队等待不进任何泳道、时间线留白（设了 start 的段天然
+  // 跳过起点链）。中断的尝试在两次开工之间认领 interrupt / cancelled 事件：找到就以事件 at 收尾、标
+  // failed + interrupted（终点不取 durationMs——那是整个交付已跑时长，也不取下一次开工——那会把重启空档算进
+  // 前一次）；认领不上以下一次开工收尾。最后一段终点照旧 mtime（还在被写 = 会话还活着），只有它进「进行中」
+  // 候选。没有头的老日志照旧一段、不设起点、走起点链。
+  // Log-only session segments: the lane comes from the run-name prefix. With valid `Run started` headers the
+  // log splits per attempt (#1149), each segment starting at its own start time — queueing between the previous
+  // segment's end and the first start enters no lane and stays blank on the timeline (a segment with a start
+  // skips the start chain by itself). An interrupted attempt claims an interrupt / cancelled event between the
+  // two starts: found, the event's at ends it, marked failed + interrupted (the end is not durationMs — that is
+  // the whole delivery's age — and not the next start, which would bill the restart gap to the earlier attempt);
+  // unclaimed, the next start ends it. The last segment keeps the mtime end (still being written = alive) and is
+  // the only running candidate. Old logs without headers keep one segment with no start on the start chain.
   const liveCandidates: RawSeg[] = [];
   for (const [run, agg] of logRuns) {
     if (runs.has(run)) continue;
     const lane = RUN_PREFIX_LANE.get(run.split("-")[0]);
     if (lane === undefined) continue;
-    const seg: RawSeg = { lane, end: agg.mtimeMs, status: "done", approx: true, log: agg.log };
-    segs.push(seg);
-    liveCandidates.push(seg);
+    const starts = agg.runStarts !== undefined && validRunStarts(agg.runStarts, agg.mtimeMs) ? agg.runStarts : undefined;
+    if (starts === undefined) {
+      const seg: RawSeg = { lane, end: agg.mtimeMs, status: "done", approx: true, log: agg.log };
+      segs.push(seg);
+      liveCandidates.push(seg);
+      continue;
+    }
+    for (let i = 0; i < starts.length; i++) {
+      const last = i === starts.length - 1;
+      const next = last ? agg.mtimeMs : starts[i + 1];
+      const seg: RawSeg = { lane, start: starts[i], end: next, status: "done", approx: true, log: agg.log };
+      if (last) {
+        liveCandidates.push(seg);
+      } else {
+        // 在 [本次开工, 下一次开工] 里认领 interrupt / cancelled 事件：多条取最早的一条。
+        // Claims an interrupt / cancelled event inside [this start, the next start]: several take the earliest.
+        let end = next;
+        let interrupted = false;
+        for (const ev of input.events) {
+          if (ev.phase !== "interrupt" || ev.class !== "cancelled") continue;
+          const at = parseIso(ev.at);
+          if (at === null || at < starts[i] || at > next) continue;
+          if (!interrupted || at < end) {
+            end = at;
+            interrupted = true;
+          }
+        }
+        if (interrupted) {
+          seg.end = end;
+          seg.status = "failed";
+          seg.interrupted = true;
+        }
+      }
+      segs.push(seg);
+    }
   }
 
   // 门槛段（精确，log-only）：全部先按 done 画，gate 失败认领时间窗内最近的门槛段把它标 failed（不另立段，
@@ -404,25 +470,59 @@ export const readJsonl = <T>(path: string, check: (v: unknown) => v is T, maxByt
 };
 
 /**
+ * 从 run 日志内容抽各次 `Run started` 的时刻（UTC 毫秒、从旧到新；#1149）：只认整行锚定的头（行内伪造的
+ * 不认），坏 ISO 的丢掉；剩下的必须通过整组校验（严格递增、不晚于 mtime + 90 秒），任一不满足整组不给
+ * （退回起点链，不 fail-open）。超限只读尾部——尾部里最后一个头仍然正确，早期尝试丢掉可以接受。符号链接
+ * 等非普通文件不读内容（只留名字和 mtime）。
+ * Extracts each `Run started` moment from a run log's content (UTC ms, oldest to newest; #1149): only whole-line
+ * anchored headers count (inline forgeries never match), bad ISOs drop; the survivors must pass the whole-group
+ * validation (strictly increasing, no later than mtime + 90s) or the whole group is withheld (back to the start
+ * chain, no fail-open). Over the cap only the tail is read — the last header in the tail stays correct, dropping
+ * early attempts is acceptable. Non-regular files like symlinks never get their content read (name and mtime only).
+ */
+const readRunStarts = (path: string, mtimeMs: number, maxBytes: number): number[] | undefined => {
+  let lines: string[];
+  try {
+    if (!lstatSync(path).isFile()) return undefined;
+    lines = readLinesCapped(path, maxBytes);
+  } catch {
+    return undefined;
+  }
+  const starts: number[] = [];
+  for (const line of lines) {
+    const m = RUN_STARTED_RE.exec(line);
+    if (m === null) continue;
+    const at = parseIso(m[1]);
+    if (at === null) continue;
+    starts.push(at);
+  }
+  return starts.length > 0 && validRunStarts(starts, mtimeMs) ? starts : undefined;
+};
+
+/**
  * 本议题的日志文件名（名字里带议题号才认；stat 不了的跳过），log 名先剥控制字符、再脱敏、最后按码点截断到
  * 120（固定顺序见 redact.ts 的 sanitizeText，和 gateTail 同序：先截再脱敏时，跨在截断处的半截秘密值匹配
- * 不上、会漏出去）。
+ * 不上、会漏出去）。run 日志（会话 / prep，不是门槛）再读一次内容抽 `Run started` 时刻（#1149，读失败不给）。
  * This issue's log file names (only names carrying the issue number; ones that can't be statted are skipped), each
  * name stripped of control characters first, redacted second, clipped by code point to 120 last (the fixed order in
  * redact.ts's sanitizeText, gateTail's order: clipping first would leave half a secret straddling the cut, which no
- * longer matches and leaks).
+ * longer matches and leaks). Run logs (session / prep, not gates) get a second content read for their `Run
+ * started` moments (#1149, withheld on read failure).
  */
-const readIssueLogs = (root: string, issue: string, redact: (s: string) => string): { name: string; mtimeMs: number }[] => {
+const readIssueLogs = (root: string, issue: string, redact: (s: string) => string, maxBytes: number): { name: string; mtimeMs: number; runStarts?: number[] }[] => {
   let names: string[];
   try {
     names = readdirSync(join(root, ".sandcastle/logs")).filter((n) => issueLogRe(issue).test(n));
   } catch {
     return [];
   }
-  const out: { name: string; mtimeMs: number }[] = [];
+  const out: { name: string; mtimeMs: number; runStarts?: number[] }[] = [];
   for (const name of names) {
     try {
-      out.push({ name: clipText(redact(sanitizeText(name)), 120), mtimeMs: statSync(join(root, ".sandcastle/logs", name)).mtimeMs });
+      const path = join(root, ".sandcastle/logs", name);
+      const mtimeMs = statSync(path).mtimeMs;
+      const runStarts = RUN_LOG_RE.test(name) ? readRunStarts(path, mtimeMs, maxBytes) : undefined;
+      out.push({ name: clipText(redact(sanitizeText(name)), 120), mtimeMs, ...(runStarts !== undefined ? { runStarts } : {}) });
     } catch {
       // stat 不了（刚被清掉）跳过。 / Skip one that can't be statted (pruned just now).
     }
@@ -434,14 +534,14 @@ const readIssueLogs = (root: string, issue: string, redact: (s: string) => strin
  * 从盘上收时间线的输入：交付历史、本议题失败事件、本议题 usage 行、本议题合并记录、本议题日志。
  * 议题号不合规（只该是 1–9 位数字）直接回空：上游 decodeIssueNumber 会拦，这里防御再拦一道。
  * redact（可选，server 传控制台脱敏）在序列化前逐个处理日志名；序列化后整串再过一遍兜底由调用方做。
- * maxBytes 是 events.jsonl / usage.jsonl 的单次读取上限（缺省 8MB，两边同一口径；测试注入小值，免得
- * 真写 8MB 文件）。
+ * maxBytes 是 events.jsonl / usage.jsonl 与 run 日志内容的单次读取上限（缺省 8MB，同一口径；测试注入小值，
+ * 免得真写 8MB 文件）。
  * Gathers the timeline's input from disk: the delivery history, this issue's failure events, its usage rows,
  * its merge records and its logs. A malformed issue number (only 1–9 digits should arrive) answers empty:
  * decodeIssueNumber guards upstream, and this defends once more. redact (optional, the server passes the console's
  * redaction) handles each log name before serialization; the whole-string pass after serialization stays with the
- * caller as the backstop. maxBytes is the per-read cap for events.jsonl / usage.jsonl (8MB by default, the same
- * on both sides; tests inject a small value so they never have to write real 8MB files).
+ * caller as the backstop. maxBytes is the per-read cap for events.jsonl / usage.jsonl and run-log content (8MB by
+ * default, one rule for all; tests inject a small value so they never have to write real 8MB files).
  */
 export function readTimelineInput(root: string, issue: string, redact: (s: string) => string = (s) => s, maxBytes: number = MAX_BYTES): TimelineInput {
   if (!/^[0-9]{1,9}$/.test(issue)) return { deliveries: [], events: [], usage: [], merges: [], logs: [] };
@@ -452,5 +552,5 @@ export function readTimelineInput(root: string, issue: string, redact: (s: strin
     .filter((u) => u.issue === issue)
     .map((u) => ({ at: u.at, phase: u.phase, run: u.run }));
   const merges = readJsonl(join(root, MERGES_FILE), isMergeRow).filter((m) => m.issue === issue);
-  return { deliveries, events, usage, merges, logs: readIssueLogs(root, issue, redact) };
+  return { deliveries, events, usage, merges, logs: readIssueLogs(root, issue, redact, maxBytes) };
 }
