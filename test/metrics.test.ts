@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { DELIVERIES_DIR, endedLocal, readDeliveryState, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { appendEvent, type FailureEvent } from "../src/events.ts";
+import type { Lease, LeaseDeps } from "../src/lease.ts";
 import { appendMerge, collectMetrics, MERGES_FILE, METRICS_JSON, METRICS_PROM, promText, readMetricsSnapshot, writeMetrics, type Metrics } from "../src/metrics.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -106,6 +107,93 @@ describe("collectMetrics", () => {
     const quota = [{ resource: "core", remaining: 4990, limit: 5000, reset: 1760000000 }];
     expect(collectMetrics(root, NOW, { queued: ["398"], quota }).quota).toEqual(quota);
     expect(collectMetrics(root, NOW, { queued: ["398"] }).quota).toBeUndefined();
+  });
+
+  it("extra 带 lease 时：owner 不是当前租约持有者的在跑交付不进 running、进 stale；owner 是持有者的照旧在跑；queued 去掉两边的议题号（#1160 验收标准）", () => {
+    const root = tempDir();
+    const base: DeliveryState = {
+      repo: root,
+      issue: "910",
+      delivery: "910-20261130120000",
+      attempt: 1,
+      phase: "implement",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+    };
+    // #910 的 owner 是上一任控制器的（旧 pid / 旧 procStart，租约已在别的进程名下）→ 遗留。
+    // #910's owner belongs to the previous controller (old pid / old procStart, the lease now belongs to another
+    // process) → stale.
+    saveDeliveryState(root, { ...base, resource: { providerId: "podman", owner: "here:444:999", heartbeatAt: "2026-12-01T08:00:00.000Z" } });
+    // #911 的 owner 就是当前租约的持有者（leaseOwner = here:333:111）→ 照旧算在跑。
+    // #911's owner is the current lease's holder itself (leaseOwner = here:333:111) → still running as before.
+    saveDeliveryState(root, { ...base, issue: "911", delivery: "911-20261130120000", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-01T08:00:00.000Z" } });
+    // 没有 resource 的老记录同样按遗留算（#1159 的口径：认不出持有者就当不是自己）。
+    // Older records without a resource also count as stale (#1159's rule: an unrecognized holder is not us).
+    saveDeliveryState(root, { ...base, issue: "912", delivery: "912-20261130120000" });
+    const lease: Lease = { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-01T04:00:00.000Z", heartbeatAt: "2026-12-01T11:59:00.000Z" };
+    const leaseDeps: LeaseDeps = { hostname: () => "here", alive: () => true, procStart: () => "111", machineId: () => undefined };
+    const m = collectMetrics(root, NOW, { queued: ["910", "913"], lease: { lease, deps: leaseDeps } });
+    expect(m.running).toEqual([{ issue: "911", phase: "implement" }]);
+    expect(m.stale).toEqual([
+      { issue: "910", phase: "implement" },
+      { issue: "912", phase: "implement" },
+    ]);
+    // 同一议题只出现一处：#910 在 stale 里，就不再留在 queued；#913 没有本地记录，照旧排队。
+    // One place per ticket: #910 sits in stale and leaves queued; #913 has no local record and stays queued.
+    expect(m.queued).toEqual(["913"]);
+  });
+
+  it("extra 带 lease 但没有遗留时，stale 键整个不写（JSON 里不出现）；queued 原样", () => {
+    const root = tempDir();
+    const base: DeliveryState = {
+      repo: root,
+      issue: "920",
+      delivery: "920-20261130120000",
+      attempt: 1,
+      phase: "implement",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+      resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-01T08:00:00.000Z" },
+    };
+    saveDeliveryState(root, base);
+    const lease: Lease = { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-01T04:00:00.000Z", heartbeatAt: "2026-12-01T11:59:00.000Z" };
+    const leaseDeps: LeaseDeps = { hostname: () => "here", alive: () => true, procStart: () => "111", machineId: () => undefined };
+    // toEqual 整体比对：若实现误写 stale: []，这条会红。 / Whole-object toEqual: a mistaken stale: [] turns this red.
+    expect(collectMetrics(root, NOW, { queued: ["921"], lease: { lease, deps: leaseDeps } })).toEqual({
+      at: NOW.toISOString(),
+      running: [{ issue: "920", phase: "implement" }],
+      queued: ["921"],
+      merged24h: 0,
+      stuck: 0,
+      failuresByClass: {},
+      avgTicketMs: undefined,
+      tokensToday: 0,
+    });
+  });
+
+  it("extra 不带 lease 时照旧：外来 owner 的在跑交付留在 running、不写 stale（没接租约的调用方不受影响）", () => {
+    const root = tempDir();
+    const base: DeliveryState = {
+      repo: root,
+      issue: "930",
+      delivery: "930-20261130120000",
+      attempt: 1,
+      phase: "implement",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+      resource: { providerId: "podman", owner: "here:444:999", heartbeatAt: "2026-12-01T08:00:00.000Z" },
+    };
+    saveDeliveryState(root, base);
+    const m = collectMetrics(root, NOW, { queued: ["931"] });
+    expect(m.running).toEqual([{ issue: "930", phase: "implement" }]);
+    expect(m.stale).toBeUndefined();
+    expect(m.queued).toEqual(["931"]);
   });
 
   it("重启后接着等 → 合并（#851）：phase=gate 的本地状态经 endedLocal 补写成 ended 后不进 running", () => {
