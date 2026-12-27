@@ -180,7 +180,7 @@ try {
 </section>
 <section class="card">
 <div class="card-head"><h2>${label("队列", "Queue")}</h2></div>
-<p class="lease" id="queue-running" hidden></p>
+<p class="lease card-empty" id="queue-running" hidden></p>
 <p class="lease card-empty" id="queue-note" hidden></p>
 <table id="queue">
 <thead><tr><th>${label("议题号", "Issue")}</th><th>${label("状态", "State")}</th><th>${label("没开工的原因", "Why not started")}</th></tr></thead>

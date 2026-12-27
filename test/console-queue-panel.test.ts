@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { consolePage } from "../src/console/page.ts";
+import { consoleStyle } from "../src/console/page-style.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { queuePanel, repoWebBase } from "../src/console/queue-panel.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
@@ -437,6 +438,21 @@ describe("consolePage", () => {
     expect(html).toContain('qEl.className = qp && qp.status === "stale" ? "lease q-dim" : "lease";');
     // 在跑数只认数字、只在 fresh / stale 显示（none / corrupt 没有可信快照）。 / The running count only trusts a number and shows only when fresh / stale (none / corrupt has no trusted snapshot).
     expect(html).toMatch(/typeof q\.running === "number" && listed/);
+  });
+
+  // #1182 浏览器验收：议题页队列卡本来就是 .lease（--muted），只改文字色看不出降灰——stale 时整张卡换
+  // --surface-2 底、链接也退到 --muted（加下划线仍认得出是链接），不靠 opacity（会把对比度压到 4.5:1 以下）；
+  // 总览的在跑数一行带 card-empty，和标题、表格一样留 16px 左右内边距。
+  // / #1182 browser check: the issue page's queue card is already .lease (--muted), so recoloring the text alone
+  // shows no dimming — while stale the card takes a --surface-2 background and its links drop to --muted
+  // (underlined so they still read as links), without opacity (which would push contrast below 4.5:1); the
+  // overview's running-count line carries card-empty for the same 16px side padding as the head and table.
+  it("#1182：议题页队列卡 stale 时看得出降灰，在跑数一行有卡片内边距", () => {
+    const css = consoleStyle();
+    expect(css).toContain("#issue-queue.q-dim { background:var(--surface-2); padding:4px 8px; border-radius:var(--r); }");
+    expect(css).toContain(".q-dim a { color:var(--muted); text-decoration:underline; }");
+    expect(css).not.toMatch(/\.q-dim[^{]*\{[^}]*opacity/);
+    expect(consolePage()).toContain('<p class="lease card-empty" id="queue-running" hidden></p>');
   });
 
   it("#1182：q-ended 与在跑数文案按终端语言出", () => {
