@@ -22,8 +22,7 @@ import { request } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { utimesSync } from "node:fs";
-import { saveDeliveryState } from "../src/delivery-state.ts";
+import { saveDeliveryState, type SlotState } from "../src/delivery-state.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { matchApiRoute } from "../src/console/actions.ts";
 import { backendOf, collectInfraEnv, parseSandboxRows, parseServiceRows, staleWorktrees, type InfraBackend, type PodmanParse } from "../src/console/infra-env.ts";
@@ -271,16 +270,18 @@ describe("staleWorktrees（#1122）", () => {
 });
 
 describe("collectInfraEnv", () => {
-  it("#1155：waiting 里的等门槛交付不算进 running 个数，但仍算在跑议题——它们的沙箱与 worktree 不标遗留", async () => {
+  it("#1155 评审决定：waiting（等 CI）里的交付不算进 running 个数，但仍算在跑议题——它们的沙箱与 worktree 不标遗留", async () => {
     const root = tempDir();
-    const gate = (issue: string) => ({ issue, delivery: `${issue}-1`, phase: "gate", startedAt: null, gateTail: [], gateLogMs: null });
-    const running = [gate("12"), gate("13"), gate("14")];
+    const rec = (issue: string, slotState: SlotState = "working") => ({ issue, delivery: `${issue}-1`, phase: "gate", startedAt: null, gateTail: [], slotState });
+    const running = [rec("12"), rec("13", "ci-waiting"), rec("14", "ci-waiting")];
     const redact = (s: string) => s;
-    // 非 Podman：running 只数真在跑的那个。 / Non-Podman: running counts only the one actually running.
+    // 非 Podman：running 只数占槽位的那个（等 CI 的两个扣掉）。 / Non-Podman: running counts only the slot-holding
+    // one (the two CI-waiting ones subtracted).
     expect(await collectInfraEnv({ root, backend: "daytona", running, redact, leaseValid: true, waiting: new Set(["13-1", "14-1"]) })).toEqual({ backend: "daytona", running: 1 });
     // 不传 waiting：照旧全数。 / Without waiting: counts everything as before.
     expect(await collectInfraEnv({ root, backend: "daytona", running, redact, leaseValid: true })).toEqual({ backend: "daytona", running: 3 });
-    // Podman：等门槛的 #13 沙箱与 worktree 不标遗留。 / Podman: waiting #13's sandbox and worktree stay unmarked.
+    // Podman：等 CI 的 #13 沙箱与 worktree 不标遗留（在跑议题集合仍用全部 running）。 / Podman: CI-waiting #13's
+    // sandbox and worktree stay unmarked (the running-issue set still uses all of running).
     mkdirSync(join(root, ".sandcastle/worktrees/sandcastle-issue-13"), { recursive: true });
     const { podman } = stubPodman({ ids: "a1\n", inspect: `/sandcastle-13-1|running|2026-12-26T01:00:00.000Z|${join(root, ".sandcastle/worktrees/sandcastle-issue-13")},`, services: "[]" });
     const out = await collectInfraEnv({ root, backend: "podman", podman, running, redact, leaseValid: true, waiting: new Set(["13-1", "14-1"]) });
@@ -300,8 +301,8 @@ describe("collectInfraEnv", () => {
       services: JSON.stringify([{ Names: [`sandpipe-svc-${h}-postgres-1123`], State: "running", Labels: { "sandpipe.repo": h, "sandpipe.service": "postgres" } }]),
     });
     const running = [
-      { issue: "1121", delivery: "1121-1", phase: "gate", startedAt: "2026-12-26T01:00:00.000Z", gateTail: [], gateLogMs: null },
-      { issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], gateLogMs: null },
+      { issue: "1121", delivery: "1121-1", phase: "gate", startedAt: "2026-12-26T01:00:00.000Z", gateTail: [], slotState: null },
+      { issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], slotState: null },
     ];
     const out = await collectInfraEnv({ root, backend: "podman", podman, running, redact: consoleRedactor(root), leaseValid: true, now: 1_700_000_000_000 });
     expect(out).toEqual({
@@ -335,7 +336,7 @@ describe("collectInfraEnv", () => {
       ].join("\n"),
       services: "null",
     });
-    const running = [{ issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], gateLogMs: null }];
+    const running = [{ issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], slotState: null }];
     const out = (await collectInfraEnv({ root, backend: "podman", podman, running, redact: consoleRedactor(root), leaseValid: true, now: 1_700_000_000_000 })) as { sandboxes: { issue: number | null; stale: boolean }[] };
     // #1121 没在跑 → 遗留；#7 在跑 → 正常；prep 推不出 → 不标。 / #1121 isn't running → leftover; #7 is →
     // normal; prep derives nothing → unmarked.
@@ -347,7 +348,7 @@ describe("collectInfraEnv", () => {
     const h = repoHash6(root);
     const svcJson = (expires: string): string =>
       JSON.stringify([{ Names: [`sandpipe-svc-${h}-postgres-1123`], State: "running", Labels: { "sandpipe.repo": h, "sandpipe.service": "postgres", "sandpipe.expires": expires } }]);
-    const staleOf = async (o: { expires: string; leaseValid: boolean; running?: { issue: string; delivery: string; phase: string; startedAt: string | null; gateTail: string[]; gateLogMs: number | null }[] }): Promise<boolean> => {
+    const staleOf = async (o: { expires: string; leaseValid: boolean; running?: { issue: string; delivery: string; phase: string; startedAt: string | null; gateTail: string[]; slotState: SlotState | null }[] }): Promise<boolean> => {
       const { podman } = stubPodman({ ids: "", services: svcJson(o.expires) });
       const out = (await collectInfraEnv({ root, backend: "podman", podman, running: o.running ?? [], redact: consoleRedactor(root), leaseValid: o.leaseValid, now: 1_700_000_000_000 })) as { services: { stale: boolean }[] };
       return out.services[0]?.stale === true;
@@ -362,7 +363,7 @@ describe("collectInfraEnv", () => {
     // ADR 0011：该议题在跑交付也救不了无租约的服务——共享服务跨交付存活，判断只看过期与租约。
     // ADR 0011: even a running delivery for the issue can't save an unleased service — shared services outlive
     // a delivery, the judgment reads expiry and the lease alone.
-    expect(await staleOf({ expires: "2099-01-01T00:00:00.000Z", leaseValid: false, running: [{ issue: "1123", delivery: "1123-1", phase: "run", startedAt: null, gateTail: [], gateLogMs: null }] })).toBe(true);
+    expect(await staleOf({ expires: "2099-01-01T00:00:00.000Z", leaseValid: false, running: [{ issue: "1123", delivery: "1123-1", phase: "run", startedAt: null, gateTail: [], slotState: null }] })).toBe(true);
   });
 
   it("#1122 遗留 worktree：collectInfraEnv 带出 staleWorktrees（没在跑的 sandcastle-issue-<n>）；在跑的议题不列；目录不在 → 空数组", async () => {
@@ -371,7 +372,7 @@ describe("collectInfraEnv", () => {
     mkdirSync(join(root, ".sandcastle/worktrees/sandcastle-issue-7"), { recursive: true });
     mkdirSync(join(root, ".sandcastle/worktrees/sandcastle-prep-base"), { recursive: true });
     const { podman } = stubPodman({ ids: "", services: "null" });
-    const running = [{ issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], gateLogMs: null }];
+    const running = [{ issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], slotState: null }];
     const out = (await collectInfraEnv({ root, backend: "podman", podman, running, redact: consoleRedactor(root), leaseValid: true, now: 1_700_000_000_000 })) as { staleWorktrees: number[] };
     // #953 没在跑 → 列；#7 在跑 → 不列；prep-base 名字不认。 / #953 isn't running → listed; #7 is → not;
     // prep-base's name isn't recognized.
@@ -526,16 +527,15 @@ describe("collectInfraEnv", () => {
 });
 
 describe("GET /api/infra 路由", () => {
-  it("#1155：「在跑交付」不数等门槛的交付——3 个停在 gate、只有 1 个有正在写的 gate 日志 → running 1", async () => {
+  it("#1155 评审决定：「在跑交付」只数占槽位的——3 个停在 gate、2 个被标 ci-waiting → running 1", async () => {
     const root = tempDir();
-    for (const [issue, delivery] of [["12", "12-20261223080000"], ["13", "13-20261223080001"], ["14", "14-20261223080002"]] as const) {
-      saveDeliveryState(root, { repo: root, issue, delivery, phase: "gate", attempt: 1, phaseResult: "running", attempts: 1, baseSha: "b".repeat(40), headSha: "a".repeat(40) });
+    for (const [issue, delivery, slotState] of [
+      ["12", "12-20261223080000", "working"],
+      ["13", "13-20261223080001", "ci-waiting"],
+      ["14", "14-20261223080002", "ci-waiting"],
+    ] as const) {
+      saveDeliveryState(root, { repo: root, issue, delivery, phase: "gate", slotState, attempt: 1, phaseResult: "running", attempts: 1, baseSha: "b".repeat(40), headSha: "a".repeat(40) });
     }
-    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
-    const log = join(root, ".sandcastle/logs", "gate-12-20261223-080000.log");
-    writeFileSync(log, "gate running\n");
-    const logAt = new Date("2026-12-23T08:04:00.000Z");
-    utimesSync(log, logAt, logAt);
     const c = await started({ root, now: () => Date.parse("2026-12-23T08:05:00.000Z"), infra: { backend: "daytona" } });
     const r = JSON.parse((await rawApi(c.port, "/api/infra", { cookie: await cookieFor(c) })).body) as Record<string, unknown>;
     expect(r).toEqual({ backend: "daytona", running: 1 });

@@ -1,8 +1,8 @@
-// 控制台运行状态面板：快照带在跑的交付（议题号、交付 ID、阶段、开始时间、门槛日志尾部）、日志尾部脱敏、
-// 坏状态文件跳过、尾部截断与最新一份选取、页面含面板骨架。
+// 控制台运行状态面板：快照带在跑的交付（议题号、交付 ID、阶段、开始时间、门槛日志尾部、控制器写的槽位状态）、
+// 日志尾部脱敏、坏状态文件跳过、尾部截断与最新一份选取、页面含面板骨架。
 // The console's run panel: the snapshot carries running deliveries (issue, delivery, phase, startedAt, gate log
-// tail), the tail is redacted, broken state files are skipped, the tail truncates and the latest log wins, and the
-// page carries the panel skeleton.
+// tail, the controller-written slot state), the tail is redacted, broken state files are skipped, the tail
+// truncates and the latest log wins, and the page carries the panel skeleton.
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,7 +68,7 @@ describe("runningDeliveries", () => {
 
 describe("isStaleRecord", () => {
   // 一条最小在跑记录：只带判定要用的 startedAt。 / One minimal running record: only the startedAt the judgment reads.
-  const rec = (issue: string, startedAt: string | null): RunningDelivery => ({ issue, delivery: `${issue}-20261221070000`, phase: "gate", startedAt, gateTail: [], gateLogMs: null });
+  const rec = (issue: string, startedAt: string | null): RunningDelivery => ({ issue, delivery: `${issue}-20261221070000`, phase: "gate", startedAt, gateTail: [], slotState: null });
   const now = Date.parse("2026-12-23T08:00:00.000Z");
 
   it("控制器不在线且开始时间超过 24 小时：遗留（#1138）", () => {
@@ -92,7 +92,7 @@ describe("isStaleRecord", () => {
 });
 
 describe("latestGateLog", () => {
-  it("取最新一份（按 mtime，不是文件名字典序）gate-<议题号>-*.log，带 mtime；没有日志为 null（#1155）", () => {
+  it("取最新一份（按 mtime，不是文件名字典序）gate-<议题号>-*.log，带 mtime；没有日志为 null", () => {
     const root = tempDir();
     writeGateLog(root, "gate-12-20261222-080000.log", "older name");
     writeGateLog(root, "gate-12-20261223-080000.log", "newer content");
@@ -111,14 +111,15 @@ describe("latestGateLog", () => {
     expect(latestGateLog(root, "12")).toBeNull();
   });
 
-  it("runningDeliveries 把最新 gate 日志的 mtime 填进 gateLogMs，没有日志为 null（#1155）", () => {
+  it("runningDeliveries 把状态文件里控制器写的 slotState 照带出来，没写的记 null（#1155 评审决定）", () => {
     const root = tempDir();
-    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate" }));
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate", slotState: "gate-queued" }));
     saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "implement" }));
-    writeGateLog(root, "gate-12-20261223-080000.log", "gate running");
-    const [twelve, thirteen] = runningDeliveries(root);
-    expect(twelve?.gateLogMs).toBeGreaterThan(0);
-    expect(thirteen?.gateLogMs).toBeNull();
+    saveDeliveryState(root, seeded(root, { issue: "14", delivery: "14-20261223080002", phase: "pr", slotState: "ci-waiting" }));
+    const [twelve, thirteen, fourteen] = runningDeliveries(root);
+    expect(twelve?.slotState).toBe("gate-queued");
+    expect(thirteen?.slotState).toBeNull();
+    expect(fourteen?.slotState).toBe("ci-waiting");
   });
 });
 
@@ -225,21 +226,16 @@ describe("consoleSnapshot.running", () => {
     expect(consoleSnapshot(root).running).toEqual([]);
   });
 
-  it("3 个交付停在 gate、只有 1 个有正在写的 gate 日志：infra.busy 为 1、另 2 个进 infra.waiting 等门槛，顶栏在跑数不含它们（#1155 验收标准 1）", () => {
+  it("快照的占用照控制器写的 slotState 算：working / gate-queued 都占槽位，ci-waiting 不占、单独进 ciWaiting（#1155 评审决定）", () => {
     const root = tempDir();
-    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate" }));
-    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "gate" }));
-    saveDeliveryState(root, seeded(root, { issue: "14", delivery: "14-20261223080002", phase: "gate" }));
-    // 只有 12 的门槛在跑：日志 mtime 摆在注入时刻前 1 分钟（新鲜且晚于 08:00 开工）；13 / 14 连日志都没有。
-    // / Only 12's gate is actually running: its log's mtime sits a minute before the injected moment (fresh and
-    // past the 08:00 start); 13 / 14 have no gate log at all.
-    writeGateLog(root, "gate-12-20261223-080000.log", "gate running");
-    const logMs = Date.parse("2026-12-23T08:04:00.000Z");
-    utimesSync(join(root, ".sandcastle/logs", "gate-12-20261223-080000.log"), new Date(logMs), new Date(logMs));
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate", slotState: "working" }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "gate", slotState: "gate-queued" }));
+    saveDeliveryState(root, seeded(root, { issue: "14", delivery: "14-20261223080002", phase: "gate", slotState: "gate-queued" }));
+    saveDeliveryState(root, seeded(root, { issue: "15", delivery: "15-20261223080003", phase: "pr", slotState: "ci-waiting", pr: { id: "15", state: "open" } }));
     const snap = consoleSnapshot(root, { now: () => new Date("2026-12-23T08:05:00.000Z") });
-    expect(snap.running).toHaveLength(3);
-    expect(snap.infra.busy).toBe(1);
-    expect(snap.infra.waiting).toEqual(["13-20261223080001", "14-20261223080002"]);
+    expect(snap.running).toHaveLength(4);
+    expect(snap.infra.busy).toBe(3);
+    expect(snap.infra.ciWaiting).toEqual(["15-20261223080003"]);
     expect(snap.infra.over).toBe(false);
   });
 

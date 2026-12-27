@@ -146,7 +146,7 @@ describe("consoleSnapshot", () => {
     expect(consoleSnapshot(tempDir(), here(), undefined, undefined, 4).maxParallel).toBe(4);
   });
 
-  it("infra 执行槽位视图随快照带出（#1113，#1155）：控制器离线 reason 是 offline，在线且传了 maxParallel 时 max 照实显示，busy / waiting / over 一并带出", () => {
+  it("infra 执行槽位视图随快照带出（#1113，#1155）：控制器离线 reason 是 offline，在线且传了 maxParallel 时 max 照实显示，busy / ciWaiting / over 一并带出", () => {
     const root = tempDir();
     writeLease(runLockPath(root), { pid: process.pid, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
     // 队列快照带一条 blockers 跳过行：在线无限额时空槽原因取 waiting、n 是行数。 / The queue snapshot carries a
@@ -156,12 +156,12 @@ describe("consoleSnapshot", () => {
       tickets: [{ issue: "12", state: "skipped", reason: { kind: "blockers", issues: ["#11"] } }],
     });
     const off = consoleSnapshot(tempDir(), here());
-    expect(off.infra).toEqual({ max: null, busy: 0, waiting: [], over: false, reason: { kind: "offline" } });
+    expect(off.infra).toEqual({ max: null, busy: 0, ciWaiting: [], over: false, reason: { kind: "offline" } });
     const on = consoleSnapshot(root, here(), undefined, undefined, 3);
     expect(on.controller).toBe("online");
     expect(on.infra.max).toBe(3);
     expect(on.infra.busy).toBe(0);
-    expect(on.infra.waiting).toEqual([]);
+    expect(on.infra.ciWaiting).toEqual([]);
     expect(on.infra.over).toBe(false);
     expect(on.infra.reason).toEqual({ kind: "waiting", n: 1 });
   });

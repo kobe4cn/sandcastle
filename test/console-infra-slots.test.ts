@@ -1,11 +1,13 @@
-// 控制台「运行环境」页的执行槽位判断（#1113）：空槽原因的四种与优先级（离线压过限额、限额压过在等的票）、
-// 「在等」只算四类跳过原因、队列快照不可用不算在等、maxParallel 读不到时格子数兜底，以及页面文案的中英。
-// The infra page's execution-slot judgment (#1113): the four empty-slot reasons and their priority (offline
-// beats a limit, a limit beats waiting tickets), only four skip kinds counting as "waiting", an unusable queue
-// snapshot never claiming waiting tickets, the slot count's fallback when maxParallel is unreadable, and the
-// page copy in both languages.
+// 控制台「运行环境」页的执行槽位判断（#1113，#1155 评审决定）：空槽原因的四种与优先级（离线压过限额、限额
+// 压过在等的票）、「在等」只算四类跳过原因、队列快照不可用不算在等、maxParallel 读不到时格子数兜底、占用
+// 按控制器写的 slotState 算（只有 ci-waiting 不占槽位，缺字段 / 非法值一律算占），以及页面文案的中英。
+// The infra page's execution-slot judgment (#1113; #1155's review decision): the four empty-slot reasons and their
+// priority (offline beats a limit, a limit beats waiting tickets), only four skip kinds counting as "waiting", an
+// unusable queue snapshot never claiming waiting tickets, the slot count's fallback when maxParallel is unreadable,
+// occupancy following the controller-written slotState (only ci-waiting holds no slot; a missing field or a bad
+// value always counts as occupying), and the page copy in both languages.
 import { afterEach, describe, expect, it } from "vitest";
-import { gateWaiting, GATE_FRESH_MS, infraView, slotReason } from "../src/console/infra-slots.ts";
+import { ciWaitingOf, infraView, slotReason } from "../src/console/infra-slots.ts";
 import { consolePage } from "../src/console/page.ts";
 import type { QueuePanel, QueueRow } from "../src/console/queue-panel.ts";
 import type { RunningDelivery } from "../src/console/run-panel.ts";
@@ -33,14 +35,14 @@ const skipped = (issue: string, kind: string): QueueRow => ({
   kind: kind as QueueRow["kind"],
 });
 
-/** 一条 gate 阶段的在跑交付（gateLogMs / startedAt 按用例覆盖）。 / One gate-phase running record (gateLogMs / startedAt overridden per case). */
+/** 一条 gate 阶段的在跑交付（slotState / startedAt 按用例覆盖）。 / One gate-phase running record (slotState / startedAt overridden per case). */
 const gate = (issue: string, over: Partial<RunningDelivery> = {}): RunningDelivery => ({
   issue,
   delivery: `${issue}-20261226090000`,
   phase: "gate",
   startedAt: "2026-12-26T10:00:00.000Z",
   gateTail: [],
-  gateLogMs: null,
+  slotState: "working",
   ...over,
 });
 
@@ -93,14 +95,26 @@ describe("slotReason 的四种空槽原因（#1113）", () => {
   });
 });
 
-describe("infraView 的格子数与超额标记（#1155）", () => {
-  const base = { controller: "online" as const, limits: [], queue: queue("fresh"), nowMs: 0 };
-  // 非 gate 阶段的在跑记录（gateWaiting 不碰它们，busy 照数）。 / Non-gate running records (gateWaiting leaves
-  // them alone, busy still counts them).
-  const impl = (issue: string): RunningDelivery => ({ issue, delivery: `${issue}-d`, phase: "implement", startedAt: null, gateTail: [], gateLogMs: null });
+describe("infraView 的格子数与超额标记（#1155 评审决定）", () => {
+  const base = { controller: "online" as const, limits: [], queue: queue("fresh") };
+  // 非 gate 阶段的在跑记录。 / Non-gate running records.
+  const impl = (issue: string): RunningDelivery => ({ issue, delivery: `${issue}-d`, phase: "implement", startedAt: null, gateTail: [], slotState: "working" });
+  // 等 CI 的记录（不占槽位）。 / A CI-waiting record (holds no slot).
+  const ciw = (issue: string): RunningDelivery => ({ issue, delivery: `${issue}-d`, phase: "pr", startedAt: null, gateTail: [], slotState: "ci-waiting" });
+  it("评审给的口径：2 个 working + 1 个 gate-queued + 3 个 ci-waiting、maxParallel 3 → 运行中 3/3、等 CI 3、没有空格子", () => {
+    const running = [impl("12"), gate("13"), gate("14", { slotState: "gate-queued" }), ciw("15"), ciw("16"), ciw("17")];
+    expect(infraView({ ...base, maxParallel: 3, running })).toEqual({
+      max: 3,
+      busy: 3,
+      ciWaiting: ["15-d", "16-d", "17-d"],
+      over: false,
+      reason: { kind: "idle" },
+    });
+  });
+
   it("max 照 maxParallel 显示，不再与在跑数取大；busy 超过上限时 over 为 true", () => {
     const three = [impl("12"), impl("13"), impl("14")];
-    expect(infraView({ ...base, maxParallel: 2, running: three })).toEqual({ max: 2, busy: 3, waiting: [], over: true, reason: { kind: "idle" } });
+    expect(infraView({ ...base, maxParallel: 2, running: three })).toEqual({ max: 2, busy: 3, ciWaiting: [], over: true, reason: { kind: "idle" } });
     expect(infraView({ ...base, maxParallel: 2, running: three.slice(0, 2) }).over).toBe(false);
     expect(infraView({ ...base, maxParallel: 4, running: [] }).max).toBe(4);
   });
@@ -113,79 +127,70 @@ describe("infraView 的格子数与超额标记（#1155）", () => {
     expect(infraView({ ...base, maxParallel: null, running: [impl("12")] }).over).toBe(false);
   });
 
-  it("等门槛的交付不算进 busy、单独进 waiting（busy 3 个里 1 个在等 → busy 2、over 只看 busy）", () => {
-    const now = Date.parse("2026-12-26T10:05:00.000Z");
-    const running = [impl("12"), gate("13", { gateLogMs: now - 60_000 }), gate("14", { gateLogMs: now - GATE_FRESH_MS - 1 })];
-    expect(infraView({ ...base, maxParallel: 2, running, nowMs: now })).toEqual({
-      max: 2,
-      busy: 2,
-      waiting: ["14-20261226090000"],
-      over: false,
-      reason: { kind: "idle" },
-    });
+  it("等 CI 的交付不占槽位（busy 扣掉它），排队等门槛的照占（busy 不扣它）", () => {
+    const running = [impl("12"), gate("13", { slotState: "gate-queued" }), gate("14", { slotState: "ci-waiting" })];
+    expect(infraView({ ...base, maxParallel: 3, running })).toMatchObject({ busy: 2, over: false });
+    // 同样一格：排门槛队的算占（busy 1），等 CI 的不算（busy 0）。 / The same single slot: gate-queued counts as
+    // occupying (busy 1), ci-waiting doesn't (busy 0).
+    expect(infraView({ ...base, maxParallel: 1, running: [gate("13", { slotState: "gate-queued" })] })).toMatchObject({ busy: 1, over: false });
+    expect(infraView({ ...base, maxParallel: 1, running: [gate("13", { slotState: "ci-waiting" })] })).toMatchObject({ busy: 0, over: false });
+  });
+
+  it("旧快照没有 slotState 字段：全部照占槽位算（不推断、不减），ciWaiting 为空", () => {
+    const old = [
+      { issue: "12", delivery: "12-d", phase: "implement", startedAt: null, gateTail: [], slotState: null },
+      { issue: "13", delivery: "13-d", phase: "gate", startedAt: null, gateTail: [], slotState: null },
+    ] satisfies RunningDelivery[];
+    expect(infraView({ ...base, maxParallel: 1, running: [...old] })).toEqual({ max: 1, busy: 2, ciWaiting: [], over: true, reason: { kind: "idle" } });
+  });
+
+  it("slotState 是非法值（坏记录）：照占槽位算，不进 ciWaiting", () => {
+    const bad = [{ issue: "12", delivery: "12-d", phase: "gate", startedAt: null, gateTail: [], slotState: "paused" }] as unknown as RunningDelivery[];
+    expect(infraView({ ...base, maxParallel: 2, running: bad })).toMatchObject({ busy: 1, ciWaiting: [], over: false });
+  });
+
+  it("ciWaiting 按 running 的顺序带出去（页面按同一顺序画格子）", () => {
+    const running = [ciw("15"), impl("12"), ciw("17")];
+    expect(infraView({ ...base, maxParallel: 1, running }).ciWaiting).toEqual(["15-d", "17-d"]);
   });
 
   it("reason 照 slotReason 的优先级放进视图", () => {
-    expect(infraView({ controller: "offline", limits: [], queue: queue("fresh"), maxParallel: 2, running: [], nowMs: 0 })).toEqual({
+    expect(infraView({ controller: "offline", limits: [], queue: queue("fresh"), maxParallel: 2, running: [] })).toEqual({
       max: 2,
       busy: 0,
-      waiting: [],
+      ciWaiting: [],
       over: false,
       reason: { kind: "offline" },
     });
   });
 });
 
-describe("gateWaiting（#1155）：gate 阶段但门槛没在跑的交付", () => {
-  const now = Date.parse("2026-12-26T10:05:00.000Z");
-  it("3 个 gate、只有 1 个有新鲜 gate 日志（mtime 在阈值内且晚于开始时间）→ 其余 2 个等门槛", () => {
+describe("ciWaitingOf（#1155 评审决定）：slotState 恰为 ci-waiting 的交付", () => {
+  it("只有恰为 ci-waiting 的进集合；working / gate-queued / 缺字段 / 非法值都不进（fail-closed 到「占着」）", () => {
     const running = [
-      gate("12", { gateLogMs: now - 60_000 }),
-      gate("13", { gateLogMs: null }),
-      gate("14", { gateLogMs: now - GATE_FRESH_MS - 1 }),
-    ];
-    expect(gateWaiting(running, now)).toEqual(new Set(["13-20261226090000", "14-20261226090000"]));
+      gate("12", { slotState: "ci-waiting" }),
+      gate("13", { slotState: "working" }),
+      gate("14", { slotState: "gate-queued" }),
+      { issue: "15", delivery: "15-20261226090000", phase: "pr", startedAt: null, gateTail: [], slotState: null },
+    ] satisfies RunningDelivery[];
+    // 非法值走真实链路到不了这里（delivery-state 校验器整条拒收），视图层仍 fail-closed：手造一条坏记录验证。
+    // / An illegal value can't reach here on the real path (the delivery-state validator rejects the whole
+    // record), and the view still fails closed: hand-build one bad record to prove it.
+    const bad = { issue: "16", delivery: "16-20261226090000", phase: "pr", startedAt: null, gateTail: [], slotState: "paused" } as unknown as RunningDelivery;
+    expect(ciWaitingOf([...running, bad])).toEqual(new Set(["12-20261226090000"]));
   });
 
-  it("阈值边界：恰好 10 分钟不算等（超过才等），10 分钟 + 1 毫秒算等", () => {
-    // 开始时间提前到 09:00，免得日志 mtime 早于开始时间、撞上另一条判据。 / The start moves to 09:00 so the log's
-    // mtime never lands before it and trips the other rule.
-    const early = gate("12", { startedAt: "2026-12-26T09:00:00.000Z" });
-    expect(gateWaiting([{ ...early, gateLogMs: now - GATE_FRESH_MS }], now)).toEqual(new Set());
-    expect(gateWaiting([{ ...early, gateLogMs: now - GATE_FRESH_MS - 1 }], now)).toEqual(new Set(["12-20261226090000"]));
+  it("running 不是数组（快照折了）返回空集合", () => {
+    expect(ciWaitingOf(null as unknown as RunningDelivery[])).toEqual(new Set());
+    expect(ciWaitingOf(undefined as unknown as RunningDelivery[])).toEqual(new Set());
   });
 
-  it("日志早于交付开始时间（上一次交付的旧日志）→ 等门槛", () => {
-    expect(gateWaiting([gate("12", { gateLogMs: Date.parse("2026-12-26T09:59:59.999Z") })], now)).toEqual(new Set(["12-20261226090000"]));
-    // 恰好等于开始时间的算这次的。 / One exactly at the start time counts as this delivery's.
-    expect(gateWaiting([gate("12", { gateLogMs: Date.parse("2026-12-26T10:00:00.000Z") })], now)).toEqual(new Set());
-  });
-
-  it("startedAt 缺失（老格式交付 ID）或解析不出 → 等门槛（fail-closed，不算在跑）", () => {
-    expect(gateWaiting([gate("12", { startedAt: null, gateLogMs: now - 60_000 })], now)).toEqual(new Set(["12-20261226090000"]));
-    expect(gateWaiting([gate("12", { startedAt: "不是时刻", gateLogMs: now - 60_000 })], now)).toEqual(new Set(["12-20261226090000"]));
-  });
-
-  it("gateLogMs 为 null（没有日志 / stat 失败 / 非有限数）→ 等门槛", () => {
-    expect(gateWaiting([gate("12")], now)).toEqual(new Set(["12-20261226090000"]));
-    expect(gateWaiting([gate("12", { gateLogMs: Number.NaN })], now)).toEqual(new Set(["12-20261226090000"]));
-  });
-
-  it("两个都新鲜的 gate 日志只算 mtime 最新的那个在跑（门槛一次只跑一个），其余等门槛", () => {
-    const running = [gate("12", { gateLogMs: now - 120_000 }), gate("13", { gateLogMs: now - 60_000 })];
-    expect(gateWaiting(running, now)).toEqual(new Set(["12-20261226090000"]));
-  });
-
-  it("非 gate 阶段不受影响：implement / review 即使没有任何日志也不进集合", () => {
-    const running: RunningDelivery[] = [
-      { issue: "12", delivery: "12-d", phase: "implement", startedAt: null, gateTail: [], gateLogMs: null },
-      { issue: "13", delivery: "13-d", phase: "review", startedAt: null, gateTail: [], gateLogMs: null },
-    ];
-    expect(gateWaiting(running, now)).toEqual(new Set());
+  it("空数组返回空集合", () => {
+    expect(ciWaitingOf([])).toEqual(new Set());
   });
 });
 
-describe("页面文案中英（#1113，#1155 等门槛与超额提示）", () => {
+describe("页面文案中英（#1113，#1155 评审决定：排队等门槛 / 等 CI / 超额提示）", () => {
   it("中文页面带执行槽位与四种空槽原因的文案", () => {
     const page = consolePage();
     expect(page).toContain('id="route-infra"');
@@ -195,8 +200,10 @@ describe("页面文案中英（#1113，#1155 等门槛与超额提示）", () =>
     expect(page).not.toContain("写到 {t}");
     expect(page).toContain("有 {n} 张票在等（冲突 / blocker）");
     expect(page).toContain("没有可开工的票");
-    expect(page).toContain('<span id="if-gate-wait" hidden>等门槛</span>');
-    expect(page).toContain('<span id="if-over" hidden>在跑 {n} 个，超过最大并行数 {max}</span>');
+    expect(page).toContain('<span id="if-gate-queued" hidden>排队等门槛</span>');
+    expect(page).toContain('<span id="if-ci-wait" hidden>等 CI（不占空位）</span>');
+    expect(page).toContain('<span id="if-ci-strip" hidden>等 CI {n}</span>');
+    expect(page).toContain('<span id="if-over" hidden>占槽位 {n} 个，超过最大并行数 {max}</span>');
     expect(page).toContain('id="infra-over"');
   });
 
@@ -215,8 +222,10 @@ describe("页面文案中英（#1113，#1155 等门槛与超额提示）", () =>
       expect(page).toContain("{n} tickets are waiting (conflicts / blockers)");
       expect(page).toContain("No ticket ready to start");
       expect(page).toContain(">Idle<");
-      expect(page).toContain('<span id="if-gate-wait" hidden>Waiting for the gate</span>');
-      expect(page).toContain('<span id="if-over" hidden>{n} running, above max parallelism {max}</span>');
+      expect(page).toContain('<span id="if-gate-queued" hidden>Queued for the gate</span>');
+      expect(page).toContain('<span id="if-ci-wait" hidden>Waiting for CI (no slot)</span>');
+      expect(page).toContain('<span id="if-ci-strip" hidden>Waiting for CI {n}</span>');
+      expect(page).toContain('<span id="if-over" hidden>{n} slots taken, above max parallelism {max}</span>');
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }

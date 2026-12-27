@@ -408,11 +408,13 @@ export function parseServiceRows(out: string, repoHash: string): PodmanParse<Ser
  * clock). Every untrusted text is cleaned by sanitize → redact → clip (fixed order, ADR 0020).
  */
 export async function collectInfraEnv(input: { root: string; backend: InfraBackend; podman?: Podman | undefined; running: RunningDelivery[]; redact: (s: string) => string; leaseValid: boolean; now?: number; waiting?: ReadonlySet<string> }): Promise<InfraEnv> {
-  // 「在跑交付」个数不数等门槛的交付（#1155，waiting 由调用方用 gateWaiting 算好传入，与顶栏 infra.busy 同口径）；
-  // 遗留判断的在跑议题集合仍用全部 running——等门槛的交付还活着，它的沙箱与 worktree 不是遗留。
-  // / The running-delivery count leaves out the gate-waiting ones (#1155; waiting arrives computed by the caller
-  // with gateWaiting, the same rule as the strip's infra.busy); the leftover judgment's running-issue set still
-  // uses all of running — a gate-waiting delivery is alive, so its sandbox and worktree aren't leftovers.
+  // 「在跑交付」个数不数等 CI 的交付（#1155 评审决定，waiting 由调用方用 ciWaitingOf 算好传入——控制器写的
+  // slotState 照读，与顶栏 infra.busy 同口径）；遗留判断的在跑议题集合仍用全部 running——等 CI 的交付还活着，
+  // 它的沙箱与 worktree 不是遗留。
+  // / The running-delivery count leaves out the CI-waiting ones (#1155 review decision; waiting arrives computed by
+  // the caller with ciWaitingOf — the controller-written slotState read verbatim, the same rule as the strip's
+  // infra.busy); the leftover judgment's running-issue set still uses all of running — a CI-waiting delivery is
+  // alive, so its sandbox and worktree aren't leftovers.
   const list = Array.isArray(input.running) ? input.running : [];
   const running = input.waiting === undefined ? list.length : list.filter((r) => !input.waiting?.has(r.delivery)).length;
   const issueSet = runningIssueSet(input.running);
