@@ -137,7 +137,7 @@ describe("buildTodo", () => {
       events: [],
       now: NOW,
       issueUrl: (id) => (id === "5" ? "https://x/issues/5" : undefined),
-      prUrl: (id) => (id === "901" ? "https://x/pull/901" : undefined),
+      prUrl: (prId, issueId) => (prId === "901" && issueId === "5" ? "https://x/pull/901" : undefined),
     });
     const five = items.find((i) => i.issue === "5")!;
     expect(five.url).toBe("https://x/issues/5");
@@ -303,7 +303,7 @@ describe("todo 命令", () => {
     try {
       const items = await todo([], { forge, loadProject: fakeLoad(), root, now: NOW });
       expect(items.map((i) => `${i.kind}#${i.issue}`)).toEqual(["stuck#12", "prOpen#13", "mainBroken#14"]);
-      expect(items.find((i) => i.issue === "13")!.pr).toEqual({ id: "901", url: "https://x/issues/901" });
+      expect(items.find((i) => i.issue === "13")!.pr).toEqual({ id: "901", url: "https://x/pull/901" });
       const text = spy.calls.map((c) => c.join(" ")).join("\n");
       expect(text).toContain("⚠ 超过 24 小时");
       expect(text).toContain("#12 标题 12");
@@ -336,22 +336,37 @@ describe("todo 命令", () => {
     expect(items.find((i) => i.issue === "15")!.pr).toBeUndefined();
   });
 
-  it("GitLab 上 PR 只显示编号、不带链接（MR 和 issue 是两套编号，issueUrl(MR 号) 会指到同号的议题）（验收标准 1、2）", async () => {
+  it("GitLab 上 PR 链接从议题链接改写成 /-/merge_requests/<MR 号>（MR 和 issue 是两套编号，改写只认/-/issues/<本议题号> 结尾）（验收标准 1、2）", async () => {
     printed();
     const forge = fakeForge({
       name: "gitlab",
       issues: { "sandcastle:pr-open": [issue(13, iso(HOUR))] },
       findPr: { "sandcastle/issue-13": "9" },
-      issueUrl: (id) => `https://x/issues/${id}`,
+      issueUrl: (id) => `https://gl/x/-/issues/${id}`,
     });
     const root = mkdtempSync(join(tmpdir(), "todo-"));
     try {
       const items = await todo([], { forge, loadProject: fakeLoad(), root, now: NOW });
       const pr = items.find((i) => i.kind === "prOpen")!;
-      expect(pr.url).toBe("https://x/issues/13");
-      expect(pr.pr).toEqual({ id: "9" });
+      expect(pr.url).toBe("https://gl/x/-/issues/13");
+      expect(pr.pr).toEqual({ id: "9", url: "https://gl/x/-/merge_requests/9" });
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("issueUrl 取不到、或结尾不是本议题号时改写不出 PR 链接，PR 只带编号不带 url（兜底 PR #n 不当 url 塞）（验收标准 2）", async () => {
+    printed();
+    for (const issueUrl of [undefined, () => `https://x/repo/issues/13/files`, () => `https://x/issues/${Number.MAX_SAFE_INTEGER}`]) {
+      const forge = fakeForge({
+        issues: { "sandcastle:pr-open": [issue(13, iso(HOUR))] },
+        findPr: { "sandcastle/issue-13": "901" },
+        ...(issueUrl === undefined ? {} : { issueUrl }),
+      });
+      const items = await todo([], { forge, loadProject: fakeLoad(), root: mkdtempSync(join(tmpdir(), "todo-")), now: NOW });
+      const pr = items.find((i) => i.kind === "prOpen")!;
+      expect(pr.pr).toEqual({ id: "901" });
+      expect(pr.pr!.url).toBeUndefined();
     }
   });
 

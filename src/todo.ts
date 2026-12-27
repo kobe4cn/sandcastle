@@ -21,6 +21,7 @@
 import type { FailureEvent } from "./events.ts";
 import { readEvents } from "./events.ts";
 import type { Forge, ForgeIssue } from "./forge.ts";
+import { prLink } from "./leave-action.ts";
 import { sandcastleEnv } from "./models.ts";
 import { loadProject, type Labels } from "./profile.ts";
 import { redactKnown, redactingForge } from "./redact.ts";
@@ -75,27 +76,27 @@ function lastEventAt(events: readonly FailureEvent[], issue: string, notify: "st
   return at;
 }
 
-/** 按分支 sandcastle/issue-<n> 在 open PR 列表里对上这个议题的 PR；对不上时 undefined（该项不显示 PR，动作文案照给）。PR 链接只取 prUrl，没给时只带编号。 / Match the ticket's PR from the open-PR list by branch sandcastle/issue-<n>; undefined when unmatched (the item shows no PR, the action text still given). The PR link comes only from prUrl; without it the PR carries just its number. */
-function prFor(prs: readonly { id: string; branch: string }[], id: string, prUrl?: (prId: string) => string | undefined): { id: string; url?: string } | undefined {
+/** 按分支 sandcastle/issue-<n> 在 open PR 列表里对上这个议题的 PR；对不上时 undefined（该项不显示 PR，动作文案照给）。PR 链接只取 prUrl（由调用方从议题链接改写，第二参数带议题号），没给或改写不出时只带编号。 / Match the ticket's PR from the open-PR list by branch sandcastle/issue-<n>; undefined when unmatched (the item shows no PR, the action text still given). The PR link comes only from prUrl (rewritten from the ticket link by the caller, the second argument carrying the ticket number); without one, or when nothing rewrites, just the number. */
+function prFor(prs: readonly { id: string; branch: string }[], id: string, prUrl?: (prId: string, issueId: string) => string | undefined): { id: string; url?: string } | undefined {
   const found = prs.find((p) => p.branch === `${ISSUE_BRANCH_PREFIX}${id}`);
   if (found === undefined) return undefined;
-  const url = prUrl?.(found.id);
+  const url = prUrl?.(found.id, id);
   return url === undefined ? { id: found.id } : { id: found.id, url };
 }
 
 /**
  * 生成待办清单（纯函数）：每类每个议题一项（同一个议题同时带 stuck 和 pr-open 时两项都列，要人做的动作不同）；范围经
  * listedInScope 过滤（带仓库级标签的议题豁免）；等待起点取对应通知事件的 at、没有退回 updatedAt；超过 24 小时
- * overdue；排序 overdue 在前、组内等待从长到短。议题的链接用 issueUrl，PR 的链接只用 prUrl（不拿 issueUrl 生成：
- * GitLab 上 MR 和 issue 是两套编号，issueUrl(MR 号) 会指到同号的议题），没给 prUrl 时 PR 只带编号。时间认不出
- * （非 ISO）或时钟回拨时按 0 算——宁可显示「刚发生」，也不显示 NaN / 负数。
+ * overdue；排序 overdue 在前、组内等待从长到短。议题的链接用 issueUrl，PR 的链接由 prUrl 从议题链接改写
+ * （#1186：GitHub /pull/<PR 号>、GitLab /-/merge_requests/<MR 号>），改写不出（没有议题链接、或结尾不是本议题号）
+ * 时 PR 只带编号。时间认不出（非 ISO）或时钟回拨时按 0 算——宁可显示「刚发生」，也不显示 NaN / 负数。
  * Build the to-do list (pure): one item per ticket per kind (a ticket carrying both stuck and pr-open lists twice —
  * the human actions differ); the scope filters through listedInScope (repo-wide-labelled tickets exempt); the waiting
  * start is the matching notification event's at, updatedAt without one; past 24 hours is overdue; sorting puts
- * overdue first, longest-waited first within each group. The ticket's link uses issueUrl; the PR's link uses only
- * prUrl (never issueUrl: on GitLab MRs and issues are numbered separately, so issueUrl(MR number) points at the
- * same-numbered ticket), and without prUrl the PR carries just its number. An unreadable time (not ISO) or a clock
- * set back counts as 0 — better "just happened" than NaN / a negative wait.
+ * overdue first, longest-waited first within each group. The ticket's link uses issueUrl; the PR's link is rewritten
+ * from the ticket link by prUrl (#1186: GitHub /pull/<PR number>, GitLab /-/merge_requests/<MR number>), and when
+ * nothing rewrites (no ticket link, or one not ending in this ticket's number) the PR carries just its number. An
+ * unreadable time (not ISO) or a clock set back counts as 0 — better "just happened" than NaN / a negative wait.
  */
 export function buildTodo(input: {
   issues: Record<TodoKind, ForgeIssue[]>;
@@ -104,7 +105,7 @@ export function buildTodo(input: {
   now: number;
   scope?: Scope;
   issueUrl?: (id: string) => string | undefined;
-  prUrl?: (prId: string) => string | undefined;
+  prUrl?: (prId: string, issueId: string) => string | undefined;
   repoWideLabels?: readonly string[];
 }): TodoItem[] {
   const repoWide = input.repoWideLabels ?? DEFAULT_REPO_WIDE_LABELS;
@@ -196,11 +197,11 @@ const todoParts = (it: TodoItem): string[] => {
   const K = kindText();
   const parts: string[] = [K[it.kind].name, `#${it.issue} ${oneLine(it.title)}`];
   if (it.url !== undefined) parts.push(it.url);
-  // PR 链接是 buildTodo 经 prUrl 生成的（#673 的 decided 评论：只在 GitHub 上给，/issues/<PR 号> 会跳到 PR）；
-  // 没有链接时只写 PR #N（GitLab 上 MR 和 issue 是两套编号，不拿 issueUrl 凑链接）。
-  // The PR link is what buildTodo produced via prUrl (#673's decided comment: given only on GitHub, where
-  // /issues/<PR number> redirects to the PR); without one just PR #N is written (on GitLab MRs and issues are
-  // numbered separately, so no link is cobbled together from issueUrl).
+  // PR 链接是 buildTodo 经 prUrl 生成的（#1186：从议题链接改写，GitHub /pull/<PR 号>、GitLab /-/merge_requests/<MR 号>，
+  // 取代 #673 当年「只在 GitHub 上给、/issues/<PR 号> 会跳转」的 decided 评论）；改写不出时没有链接，只写 PR #N，不猜地址。
+  // The PR link is what buildTodo produced via prUrl (#1186: rewritten from the ticket link — GitHub /pull/<PR number>,
+  // GitLab /-/merge_requests/<MR number> — superseding #673's then-decided "GitHub only, where /issues/<PR number>
+  // redirects"); nothing rewritten means no link, just PR #N, never a guessed address.
   if (it.pr !== undefined) parts.push(`PR #${it.pr.id}${it.pr.url === undefined ? "" : ` ${it.pr.url}`}`);
   parts.push(K[it.kind].action, t(`等了 ${waitedText(it.waitedMs)}`, `waited ${waitedText(it.waitedMs)}`));
   return parts;
@@ -227,14 +228,16 @@ export function renderTodoMrkdwn(items: readonly TodoItem[]): string {
 /**
  * 收集 buildTodo 的输入（#700 从 todo() 抽出，每日汇总 digest.ts 复用）：四类各一次 listOpenIssues；PR 号优先
  * listOpenPrs 一次拿全（只有 GitHub 实现），没有该方法或读失败时逐张 findPr（listOpenPrs / findPr 都包 attempt，
- * 取不到的议题不显示 PR）；事件读 root 下的事件文件；issueUrl / prUrl 按平台给（prUrl 只在 GitHub 上）；仓库级标签
- * 用配置的标签名。只读不写、不调 setTermLanguage / console.log（留在命令层）；forge 的同步读可能抛错（比如限流），
+ * 取不到的议题不显示 PR）；事件读 root 下的事件文件；issueUrl 直接给，prUrl 由 prLink 从议题链接改写（#1186：
+ * GitHub /pull/<PR 号>、GitLab /-/merge_requests/<MR 号>，改写不出时没有 PR 链接）；仓库级标签用配置的标签名。
+ * 只读不写、不调 setTermLanguage / console.log（留在命令层）；forge 的同步读可能抛错（比如限流），
  * 由调用方决定怎么处理。
  * Gathers buildTodo's input (extracted from todo() by #700, reused by the daily digest in digest.ts): one
  * listOpenIssues per kind; PR numbers prefer one listOpenPrs call (GitHub-only) and, without the method or when it
  * fails, findPr per ticket (listOpenPrs / findPr both wrapped in attempt — a ticket whose PR can't be found shows
- * none); events come from the events file under root; issueUrl / prUrl are given per platform (prUrl only on
- * GitHub); the repo-wide labels use the configured names. Read-only, and never calls setTermLanguage /
+ * none); events come from the events file under root; issueUrl is passed through and prUrl is rewritten from the
+ * ticket link via prLink (#1186: GitHub /pull/<PR number>, GitLab /-/merge_requests/<MR number>, no PR link when
+ * nothing rewrites); the repo-wide labels use the configured names. Read-only, and never calls setTermLanguage /
  * console.log (those stay at the command layer); the forge's synchronous reads may throw (a rate limit, say) — the
  * caller decides how to handle that.
  */
@@ -268,10 +271,17 @@ export function gatherTodoInput(forge: Forge, labels: Labels, root: string, now:
     events: readEvents(root),
     now,
     issueUrl: (id) => forge.issueUrl?.(id),
-    // PR 链接只在 GitHub 上给：/issues/<PR 号> 会跳到 PR；GitLab 的 issueUrl(MR 号) 会指到同号的议题，所以不传、只显示编号。
-    // A PR link only on GitHub, where /issues/<PR number> redirects to the PR; GitLab's issueUrl(MR number) would
-    // point at the same-numbered ticket, so nothing is passed and only the number shows.
-    ...(forge.name === "github" ? { prUrl: (id: string) => forge.issueUrl?.(id) } : {}),
+    // PR 链接从议题链接改写（prLink——Forge 接口没有 prUrl，src/forges/* 是受保护路径不能加方法；#1186）：
+    // GitHub /pull/<PR 号>、GitLab /-/merge_requests/<MR 号>；改写不出（没有 issueUrl 或结尾不是本议题号）时
+    // prLink 退回「PR #n」兜底——那不是 URL，剥掉让 PR 只带编号。
+    // The PR link is rewritten from the ticket link (prLink — the Forge interface has no prUrl and src/forges/* is
+    // on the protected paths so no method can be added there; #1186): GitHub /pull/<PR number>, GitLab
+    // /-/merge_requests/<MR number>; when nothing rewrites (no issueUrl, or one not ending in this ticket's number)
+    // prLink falls back to the "PR #n" sentinel — not a URL, so it is stripped and the PR carries just its number.
+    prUrl: (prId, issueId) => {
+      const u = prLink(forge.issueUrl?.(issueId), issueId, prId);
+      return u.startsWith("PR #") ? undefined : u;
+    },
     repoWideLabels: [labels.mainBroken, labels.flaky],
     scope,
   };
