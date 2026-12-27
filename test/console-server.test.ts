@@ -2189,6 +2189,70 @@ describe("startConsole", () => {
     expect(page).not.toContain('qEl.textContent = label("l-none")');
   });
 
+  it("等审 PR 的一句话与队列卡（#1157）：收件箱 / 播报写 PR 号、议题号另注括号里，队列卡写 PR 号不出 only.txt 提示", () => {
+    const page = consolePage();
+    // inboxSentence 抠出来真跑（照 #1109 的常量桩写法，不碰 DOM）。 / inboxSentence lifted out and run for real
+    // (constant stubs like #1109's, no DOM).
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const consts = ["var TODO_LABEL = { stuck: '卡住等人', prOpen: '等审 PR' };", "var IB = { prIssue: '（议题 #{n}）' };"].join("\n");
+    const sentence = new Function(`${consts}\n${grab("inboxSentence")}\nreturn inboxSentence;`)() as (it: Record<string, unknown>) => string;
+    // prOpen 带 PR（labors #3044 / PR #3142 的形状，PR 号 ≠ 议题号）：总览写 PR 号，议题号在括号里另注（中文
+    // 全角括号后不空格）。 / A prOpen item carrying its PR (the labors #3044 / PR #3142 shape, PR number ≠ issue
+    // number): the overview names the PR number and notes the issue number in parentheses (no space after the
+    // full-width zh paren).
+    expect(sentence({ kind: "prOpen", issue: "3044", title: "放行弹窗的演示议题", pr: { id: "3142" } })).toBe("等审 PR #3142（议题 #3044）放行弹窗的演示议题");
+    // 没有 it.pr（待办面板还没拉到数据）退回原写法：# 号后照旧是议题号。 / Without it.pr (the to-do panel hasn't
+    // pulled yet) the original wording stays: the issue number keeps the # position.
+    expect(sentence({ kind: "prOpen", issue: "3044", title: "放行弹窗的演示议题" })).toBe("等审 PR #3044 放行弹窗的演示议题");
+    expect(sentence({ kind: "stuck", issue: "3044", title: "放行弹窗的演示议题", pr: undefined })).toBe("卡住等人 #3044 放行弹窗的演示议题");
+    // 收件箱行与 aria-live 播报共用这一句，不再各拼一遍。 / The inbox row and the aria-live announcement share the
+    // sentence, no longer each concatenating its own.
+    expect(page).toContain("main.textContent = inboxSentence(it);");
+    expect(page).toContain("announce.push(IB.livePre + inboxSentence(it)");
+    // 队列卡 pr-open 分支源码锁：分支体只写 PR 号一句话，不出现 QUEUE_EMPTY.act——only.txt 提示只属于没排上的
+    // 议题，对等审的 PR 是误导（#1157 验收标准 1）。 / Source lock on the queue card's pr-open branch: the body
+    // only writes the PR-number sentence and never QUEUE_EMPTY.act — the only.txt advice belongs to tickets that
+    // never got scheduled and misleads on a PR under review (acceptance 1 on #1157).
+    const branchStart = page.indexOf("if (prOpenIt) {");
+    const branchEnd = page.indexOf("var st = snap.queue");
+    expect(branchStart, "pr-open 分支").toBeGreaterThan(0);
+    expect(branchEnd).toBeGreaterThan(branchStart);
+    const prBranch = page.slice(branchStart, branchEnd);
+    expect(prBranch).toContain("QUEUE_EMPTY.prOpenPre");
+    expect(prBranch).toContain("QUEUE_EMPTY.prOpenPost");
+    expect(prBranch).not.toContain("QUEUE_EMPTY.act");
+    // 行键 kind:issue:pr 不动：toast 从中间段还原议题号。 / The row key kind:issue:pr stays: the toast rebuilds the
+    // issue number from the middle segment.
+    expect(page).toContain('return it.kind + ":" + it.issue + ":" + (it.pr ? it.pr.id : "");');
+  });
+
+  it("等审 PR 英文文案（#1157）：依赖图五态、图例、队列卡与括号注记都是英文", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain('<span id="dp-st-review" hidden>PR awaiting review</span>');
+      expect(page).toContain('<span id="q-pr-open-pre" hidden>PR </span>');
+      expect(page).toContain('<span id="q-pr-open-post" hidden> is open, awaiting review</span>');
+      expect(page).toContain('<span id="ib-pr-issue" hidden> (issue #{n}) </span>');
+      // 整句英文（#1157 验收标准 3）：PR 号在前、议题号括号注记、标题前空一格。 / The whole English sentence
+      // (acceptance 3 on #1157): the PR number first, the issue number noted in parentheses, one space before the
+      // title.
+      const grab = (name: string) => {
+        const s = page.indexOf("function " + name + "(");
+        expect(s, name).toBeGreaterThan(0);
+        return page.slice(s, page.indexOf("\n}", s) + 3);
+      };
+      const sentence = new Function("var TODO_LABEL = { prOpen: 'PR awaiting review' };\nvar IB = { prIssue: ' (issue #{n}) ' };\n" + grab("inboxSentence") + "\nreturn inboxSentence;")() as (it: Record<string, unknown>) => string;
+      expect(sentence({ kind: "prOpen", issue: "3044", title: "Demo", pr: { id: "3142" } })).toBe("PR awaiting review #3142 (issue #3044) Demo");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   // 议题页标题的三级回退（#1109）：待办 → 队列行（快照带标题）→ 依赖图同号议题 →「—」；跳过行的没开工的
   // 原因只在显示状态取自队列时记进行对象（待办 / 在跑已占了状态的行不显示）。把常量桩和 issueIndex 抠出来
   // 执行（不碰 DOM），畸形输入都走兜底。
@@ -2662,10 +2726,10 @@ describe("startConsole", () => {
     // 新图标 i-blocked（§4：被挡住 = idle 色 + 圆内斜杠）。 / The new icon i-blocked (§4: blocked = the idle color
     // plus a slash inside the circle).
     expect(page).toContain('<symbol id="i-blocked" viewBox="0 0 24 24">');
-    // 动态文案走服务端隐藏 span（§6）：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、四态文字。
+    // 动态文案走服务端隐藏 span（§6）：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、五态文字。
     // / Dynamic copy rides the server's hidden spans (§6): the dropdown's "all", the whole-figure aria ({n}/{m}
-    // swapped whole), the four column headers, the two empty-state reasons and the four state names.
-    for (const id of ["dp-all", "dp-aria", "dp-h-issue", "dp-h-state", "dp-h-blocked", "dp-h-parent", "dp-empty-pending", "dp-empty-open", "dp-st-action", "dp-st-running", "dp-st-blocked", "dp-st-queued", "dp-fetched", "dp-fetched-fail"]) {
+    // swapped whole), the four column headers, the two empty-state reasons and the five state names.
+    for (const id of ["dp-all", "dp-aria", "dp-h-issue", "dp-h-state", "dp-h-blocked", "dp-h-parent", "dp-empty-pending", "dp-empty-open", "dp-st-action", "dp-st-review", "dp-st-running", "dp-st-blocked", "dp-st-queued", "dp-fetched", "dp-fetched-fail"]) {
       expect(page).toContain(`id="${id}"`);
     }
     // 判空顺序：deps.error 有值 → 拉取失败块、不画图（不能按 fetchedAt 判断——失败时它保留上次成功时刻）；
@@ -2679,6 +2743,31 @@ describe("startConsole", () => {
     // nodes 176×56, column gap 64, row gap 24; a filter never recomputes the layout — it picks the matching view
     // and redraws.
     expect(page).toContain("var DN_W = 176, DN_H = 56, DGAP_X = 64, DGAP_Y = 24, DPAD = 24;");
+    // 节点头部的状态文字放不下时压到议题号右边（#1157 浏览器验收：英文「PR awaiting review」右对齐到 x=166 时
+    // 起点 64.0 压到「#1102」右边缘 65.7）。depsStateFit 抠出来真跑：放得下返回 0（不动），放不下返回可用宽度，
+    // 交给 textLength + lengthAdjust 压缩。 / The node header's state text squeezes right of the issue number when
+    // it doesn't fit (#1157 browser check: English "PR awaiting review" end-anchored at x=166 started at 64.0, over
+    // "#1102"'s right edge at 65.7). depsStateFit lifted out and run: 0 when it fits (untouched), else the room left,
+    // handed to textLength + lengthAdjust.
+    {
+      const s = page.indexOf("function depsStateFit(");
+      expect(s).toBeGreaterThan(0);
+      const fit = new Function(`var DN_W = 176;\n${page.slice(s, page.indexOf("\n}", s) + 3)}\nreturn depsStateFit;`)() as (idRight: number, stWidth: number) => number;
+      // 中文「等审 PR」很短：放得下。 / Chinese "等审 PR" is short: fits.
+      expect(fit(65.7, 48)).toBe(0);
+      // 验收里的形状：#1102 右边缘 65.7、英文状态约 102 宽 → 压到 166 - (65.7 + 6)。 / The check's shape.
+      const w = fit(65.7, 102);
+      expect(w).toBeCloseTo(166 - 71.7, 5);
+      expect(166 - w).toBeGreaterThanOrEqual(65.7 + 6);
+      // 刚好放得下不压。 / Exactly fitting is left alone.
+      expect(fit(60, 100)).toBe(0);
+      // 测不出宽度（节点未渲染、getComputedTextLength 回 0）不动。 / Unmeasurable widths leave it untouched.
+      expect(fit(32, 0)).toBe(0);
+    }
+    expect(page).toContain('stx.setAttribute("lengthAdjust", "spacingAndGlyphs");');
+    // 进依赖图页立刻重画一次：隐藏时画的节点量不出宽度。 / Entering the deps route redraws at once: nodes drawn
+    // while hidden can't be measured.
+    expect(page).toContain('if (key === "deps" && last !== null) renderDeps(last);');
     // SVG 手绘：role="img"、整图 aria-label 用 dp-aria 换 {n}/{m}、createElementNS 画 path、Blocked by 实线带箭头
     // marker、Parent 虚线。 / Hand-drawn SVG: role="img", the whole-figure aria-label off dp-aria swapping {n}/{m},
     // paths via createElementNS, Blocked by solid with the arrow marker, Parent dashed.

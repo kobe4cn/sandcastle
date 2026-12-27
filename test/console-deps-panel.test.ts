@@ -3,17 +3,18 @@
 // issues / views、标题先脱敏再截 200 并清掉 error；失败与待办面板相反：issues / views 清空（不拿旧图冒充新
 // 数据）、原因脱敏并截到 300 写进 error、不往外抛；返回值不是数组 / 议题号不是正整数 / state 不在四态里都走
 // error（fail-closed）；state() 只读缓存；close() 清掉定时器。depsPanelFor 带假 forge：范围懒解析、picked
-// 标签列议题、Blocked by / Parent 解析、stuck / ready-for-human → action、列表内 blocker → blocked。
-// 时钟全部注入，用假定时器推进。
+// 标签列议题、Blocked by / Parent 解析、stuck / ready-for-human → action、pr-open → review（压过 blocked、被
+// stuck 压）、列表内 blocker → blocked。时钟全部注入，用假定时器推进。
 // The deps panel (console phase 2 C4b, #1066): depsPanel calls gather once every 2 minutes (injectable) and folds
 // the rows through depsLayout into the whole graph plus one subgraph per parent, cached in state — no first pull at
 // construction (ui triggers it with setImmediate after printing the link); a successful refresh replaces issues /
 // views wholesale, redacts then caps titles at 200 and clears the error; a failed one — opposite to the to-do panel —
 // empties issues / views (the old graph never poses as fresh data), redacts the reason, caps it at 300 into error and
-// never rethrows; a non-array return, a non-positive-integer issue number or a state outside the four all land in
+// never rethrows; a non-array return, a non-positive-integer issue number or a state outside the five all land in
 // error (fail-closed); state() only reads the cache; close() clears the timer. depsPanelFor with a fake forge: lazy
 // scope resolution, listing on the picked label, Blocked by / Parent parsing, stuck / ready-for-human → action,
-// an in-list blocker → blocked. The clock is injected and fake timers drive the interval.
+// pr-open → review (over blocked, under stuck), an in-list blocker → blocked. The clock is injected and fake timers
+// drive the interval.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { depsPanel, depsPanelFor } from "../src/console/deps-panel.ts";
 import type { DepsIssue } from "../src/console/deps-graph.ts";
@@ -150,7 +151,7 @@ describe("depsPanel", () => {
     panel.close();
   });
 
-  it("返回值不是数组、议题号不是正整数、blockers 不是列表、state 不在四态里：都走 error 不进快照（fail-closed）", () => {
+  it("返回值不是数组、议题号不是正整数、blockers 不是列表、state 不在五态里：都走 error 不进快照（fail-closed）", () => {
     for (const bad of ["nope", [dep(1, { number: 0 })], [dep(1, { number: -3 })], [dep(1, { number: 1.5 })], [{ ...dep(1), blockers: 1 }], [{ ...dep(1), state: "unknown" }]] as unknown[]) {
       const panel = depsPanel({ gather: () => bad as DepsIssue[], redact: (s) => s, now: () => NOW });
       panel.refresh();
@@ -159,6 +160,14 @@ describe("depsPanel", () => {
       expect(panel.state().views).toEqual([]);
       panel.close();
     }
+  });
+
+  it("state review 在白名单里：PR 已开等审的议题不再被当畸形数据、整图报「拉取失败」（#1157）", () => {
+    const panel = depsPanel({ gather: () => [dep(1, { state: "review" })], redact: (s) => s, now: () => NOW });
+    panel.refresh();
+    expect(panel.state().error).toBeUndefined();
+    expect(panel.state().issues).toEqual([dep(1, { state: "review" })]);
+    panel.close();
   });
 
   it("error 截到 300 字符，超长原因不会整段进页面", () => {
@@ -262,7 +271,7 @@ describe("depsPanelFor", () => {
     }
   });
 
-  it("Blocked by / Parent 解析与状态：stuck / ready-for-human → action（压过 blocked），列表内 blocker → blocked，列表外不算，其余 queued", async () => {
+  it("Blocked by / Parent 解析与状态：stuck / ready-for-human → action（压过 blocked），pr-open → review（压过 blocked、被 stuck 压），列表内 blocker → blocked，列表外不算，其余 queued", async () => {
     const prev = process.env.SANDCASTLE_SCOPE;
     // 显式给空串：进程环境或 .sandcastle/.env 里恰好设了范围时也不误伤这条用例（rawScope 先认进程环境）。
     // An explicit empty string: the case stays intact even when the process env or .sandcastle/.env happens to set
@@ -279,6 +288,12 @@ describe("depsPanelFor", () => {
               issue(4, "", [DEFAULT_LABELS.readyForHuman]),
               issue(5, "## Blocked by\n- #999", []),
               issue(6, "", []),
+              // pr-open（#1157）：只带 pr-open → review；stuck + pr-open 仍 action；pr-open + 列表内 blocker 仍 review。
+              // pr-open (#1157): pr-open alone → review; stuck + pr-open stays action; pr-open with an in-list
+              // blocker stays review.
+              issue(7, "", [DEFAULT_LABELS.prOpen]),
+              issue(8, "", [DEFAULT_LABELS.stuck, DEFAULT_LABELS.prOpen]),
+              issue(9, "## Blocked by\n- #2", [DEFAULT_LABELS.prOpen]),
             ]
           : [],
       findPr: () => undefined,
@@ -290,13 +305,16 @@ describe("depsPanelFor", () => {
       panel.refresh();
       expect(panel.state().error).toBeUndefined();
       const rows = new Map(panel.state().issues.map((i) => [i.number, i]));
-      expect(panel.state().issues).toHaveLength(6);
+      expect(panel.state().issues).toHaveLength(9);
       expect(rows.get(1)?.state).toBe("action");
       expect(rows.get(2)).toMatchObject({ state: "blocked", blockers: [1], parent: 3 });
       expect(rows.get(3)?.state).toBe("queued");
       expect(rows.get(4)?.state).toBe("action");
       expect(rows.get(5)).toMatchObject({ state: "queued", blockers: [999] });
       expect(rows.get(6)?.state).toBe("queued");
+      expect(rows.get(7)?.state).toBe("review");
+      expect(rows.get(8)?.state).toBe("action");
+      expect(rows.get(9)).toMatchObject({ state: "review", blockers: [2] });
       // views：整图加父议题 3 的子图。 / views: the whole graph plus parent 3's subgraph.
       expect(panel.state().views.map((v) => v.parent)).toEqual([null, 3]);
       panel.close();

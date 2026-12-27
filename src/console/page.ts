@@ -268,10 +268,10 @@ back to "Pause issue" — the dialog's consequence copy says the state comes fro
 </section>
 <section data-route="deps" id="route-deps" hidden>
 <h1>${label("依赖图", "Dependencies")}</h1>
-<!-- 图上方一行（评审 #1084，§5「图例写在图上方右侧」）：左边「按父议题筛选」下拉与拉取时刻，右边图例——四态
+<!-- 图上方一行（评审 #1084，§5「图例写在图上方右侧」）：左边「按父议题筛选」下拉与拉取时刻，右边图例——五态
 各配色条 + 图标 + 文字，两种连线各一小段样线，环描边与跨层角标各带一句说明。 / One row above the figure
 (review #1084, §5 "the legend sits top right of the figure"): the filter-by-parent dropdown and the fetch moment
-on the left, the legend on the right — four states each with bar + icon + text, one sample line per edge kind, and
+on the left, the legend on the right — five states each with bar + icon + text, one sample line per edge kind, and
 one sentence each for the cycle stroke and the cross-layer badge. -->
 <div class="deps-top" id="deps-top" hidden>
 <div class="deps-side" id="deps-side">
@@ -280,6 +280,7 @@ one sentence each for the cycle stroke and the cross-layer badge. -->
 </div>
 <div class="deps-legend" id="deps-legend" hidden>
 <span class="dl-item t-action"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-action"/></svg><span>${label("需要动作", "Needs action")}</span></span>
+<span class="dl-item t-action"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-action"/></svg><span>${label("等审 PR", "PR awaiting review")}</span></span>
 <span class="dl-item t-running"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-running"/></svg><span>${label("运行中", "Running")}</span></span>
 <span class="dl-item t-idle"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-blocked"/></svg><span>${label("被挡住", "Blocked")}</span></span>
 <span class="dl-item t-idle"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-idle"/></svg><span>${label("排队", "Queued")}</span></span>
@@ -517,6 +518,7 @@ from /api/settings's notify. -->
 <span id="ib-wait" hidden>${label("已等", "waited")}</span>
 <span id="ib-live-pre" hidden>${label("新事项：", "New item: ")}</span>
 <span id="ib-live-wait" hidden>${label("，已等", ", waited")}</span>
+<span id="ib-pr-issue" hidden>${label("（议题 #{n}）", " (issue #{n}) ")}</span>
 <span id="ib-empty-none" hidden>${label("现在没有等人处理的事：议题卡住、PR 等审或 main 坏了时会出现在这里。", "Nothing is waiting on you: stuck tickets, PRs awaiting review or a broken main will show up here.")}</span>
 <span id="ib-empty-pending" hidden>${label("待办还没拉取过：等下一次拉取（每 2 分钟），或刷新页面。", "The to-do hasn't been fetched yet: wait for the next pull (every 2 minutes) or reload the page.")}</span>
 <span id="ib-empty-nodata" hidden>${label("还没有待办数据：控制台没带待办面板，用 sandpipe ui 启动后再看。", "No to-do data yet: the console runs without a to-do panel; start it with sandpipe ui and come back.")}</span>
@@ -604,10 +606,10 @@ signing-secret note ({e} swapped whole). -->
 <span id="nt-unset" hidden>${label("未设置", "unset")}</span>
 <span id="nt-secret-set" hidden>${label("；签名密钥 {e}：已设置", "; signing secret {e}: set")}</span>
 <span id="nt-secret-unset" hidden>${label("；签名密钥 {e}：未设置", "; signing secret {e}: unset")}</span>
-<!-- 依赖图页（#1067）的文案：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、四态文字、
+<!-- 依赖图页（#1067）的文案：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、五态文字、
 拉取时刻两态（评审 #1084：成功「拉取于」、失败「上次成功」——失败时 fetchedAt 保留上次成功时刻）。
 / The deps page's (#1067) copy: the dropdown's "all", the whole-figure aria ({n}/{m} swapped whole), the four
-column headers, the two empty-state reasons, the four state names, and both fetchedAt states (review #1084:
+column headers, the two empty-state reasons, the five state names, and both fetchedAt states (review #1084:
 "Fetched at" on success, "Last succeeded at" on failure — fetchedAt keeps the last success's moment through one). -->
 <span id="dp-all" hidden>${label("全部", "All")}</span>
 <span id="dp-aria" hidden>${label("依赖图：{n} 个议题，{m} 条依赖", "Dependency graph: {n} issues, {m} dependencies")}</span>
@@ -618,6 +620,7 @@ column headers, the two empty-state reasons, the four state names, and both fetc
 <span id="dp-empty-pending" hidden>${label("尚未拉取：依赖面板还没完成第一次拉取（每 2 分钟一次），稍等或刷新页面。", "Not fetched yet: the deps panel hasn't finished its first pull (every 2 minutes) — wait a moment or reload.")}</span>
 <span id="dp-empty-open" hidden>${label("范围内没有开着的议题：检查 SANDCASTLE_SCOPE 与议题上的 Sandcastle 标签，等下一轮拉取。", "No open issues in scope: check SANDCASTLE_SCOPE and the Sandcastle label on the issues, then wait for the next pull.")}</span>
 <span id="dp-st-action" hidden>${label("需要动作", "Needs action")}</span>
+<span id="dp-st-review" hidden>${label("等审 PR", "PR awaiting review")}</span>
 <span id="dp-st-running" hidden>${label("运行中", "Running")}</span>
 <span id="dp-st-blocked" hidden>${label("被挡住", "Blocked")}</span>
 <span id="dp-st-queued" hidden>${label("排队", "Queued")}</span>
@@ -671,6 +674,8 @@ gate / review / limit / transient / other (§5). -->
 <span id="q-empty-none" hidden>${label("还没有队列快照，或队列文件读不了", "No queue snapshot yet, or the queue file is unreadable")}</span>
 <span id="q-empty-notin" hidden>${label("这个议题不在当前队列里", "This issue isn't in the current queue")}</span>
 <span id="q-empty-act" hidden>${label("可以：检查范围 .sandcastle/only.txt、标签是否齐，或等下一轮调度。", "Try: check the scope in .sandcastle/only.txt and whether labels are set, or wait for the next scheduling round.")}</span>
+<span id="q-pr-open-pre" hidden>${label("已开 PR ", "PR ")}</span>
+<span id="q-pr-open-post" hidden>${label("，等人审", " is open, awaiting review")}</span>
 <span id="l-issue" hidden>${label("议题", "Issue")}</span>
 <span id="u-h" hidden>${label("小时", "h")}</span>
 <span id="u-m" hidden>${label("分", "m")}</span>
@@ -1062,7 +1067,12 @@ var INFRA = {
 var QUEUE_EMPTY = {
   none: label("q-empty-none"),
   notIn: label("q-empty-notin"),
-  act: label("q-empty-act")
+  act: label("q-empty-act"),
+  // 已开 PR 的议题队列卡（#1157）：一句话前半 + 后半，PR 号夹在中间做链接（safeUrl 不过就写纯文本号）。
+  // The queue card of an issue with an open PR (#1157): the sentence's two halves with the PR number between them
+  // as the link (a bare-text number when safeUrl passes nothing).
+  prOpenPre: label("q-pr-open-pre"),
+  prOpenPost: label("q-pr-open-post")
 };
 var LOC = {
   run: label("loc-run"),
@@ -1395,6 +1405,7 @@ var IB = {
   markUnread: label("ib-markunread"),
   more: label("ib-more"),
   wait: label("ib-wait"),
+  prIssue: label("ib-pr-issue"),
   livePre: label("ib-live-pre"),
   liveWait: label("ib-live-wait"),
   emptyNone: label("ib-empty-none"),
@@ -1642,6 +1653,24 @@ function inboxMenuItem(text, fn, disabled) {
   else b.onclick = fn;
   return b;
 }
+// 收件箱行与 aria-live 播报共用的一句话（纯函数，#1157）：prOpen 且带 PR 时写「等审 PR #PR号（议题 #议题号）
+// 标题」——总览写 PR 号、议题号另注，不把议题号冒充 PR 号；其余照旧「类别 #议题号 标题」。it 来自快照
+// （不可信）：这里只拼文本，写入走 textContent，标题里的 $ 序列不会被当成替换模式（IB.prIssue 的占位整串
+// split/join）。
+// The sentence shared by the inbox row and the aria-live announcement (pure, #1157): a prOpen item carrying a PR
+// reads "PR awaiting review #PR (issue #issue) title" — the overview names the PR number and notes the issue
+// number separately, never passing the issue number off as the PR's; the rest stay "kind #issue title". it comes
+// from the snapshot (untrusted): this only builds text, written through textContent, so a $ sequence in a title
+// never reads as a replacement pattern (IB.prIssue's placeholder is swapped whole via split/join).
+function inboxSentence(it) {
+  if (it && it.kind === "prOpen" && it.pr && typeof it.pr.id === "string" && it.pr.id !== "") {
+    // 中文全角括号后不空格、英文的空格在模板里（「 (issue #n) 」尾带一格），标题直接接上。
+    // No space after the full-width zh paren; the en template carries its own trailing space, so the title joins
+    // straight on.
+    return (TODO_LABEL.prOpen || it.kind) + " #" + it.pr.id + IB.prIssue.split("{n}").join(String(it.issue)) + (it.title || "");
+  }
+  return (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + " " + (it.title || "");
+}
 function inboxRow(it, key) {
   var act = LEVEL[it.kind] === "act";
   var issueUrl = safeUrl(it.url);
@@ -1666,7 +1695,7 @@ function inboxRow(it, key) {
   // only ever writes.
   var main = document.createElement("span");
   main.className = "ib-main";
-  main.textContent = (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + " " + (it.title || "");
+  main.textContent = inboxSentence(it);
   li.appendChild(main);
   var wait = document.createElement("span");
   wait.className = "ib-wait";
@@ -1850,7 +1879,7 @@ function renderInbox(snap) {
       if (!firstFrame && LEVEL[it.kind] === "act") {
         inboxNewAt[key] = Date.now();
         inboxTimers[key] = setTimeout(function () { fadeNewInbox(key); }, 3000);
-        announce.push(IB.livePre + (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + " " + (it.title || "") + IB.liveWait + " " + dur(Number(it.waitedMs) || 0));
+        announce.push(IB.livePre + inboxSentence(it) + IB.liveWait + " " + dur(Number(it.waitedMs) || 0));
       }
     }
     list.appendChild(inboxRow(it, key));
@@ -3313,18 +3342,51 @@ function renderIssue(num) {
       qEl.appendChild(a);
     });
   } else {
-    // 空状态写 §6 的三件事：现状、为什么、可以做什么（不只写「无」）。为什么按快照的队列状态分两种：
-    // fresh / stale 是「不在这个队列里」，none / corrupt / 没收到快照是「还没有队列快照」。全部走
-    // createElement + textContent，不拼 HTML。 / The empty state names the three §6 things: the state now, why,
-    // and what to do (never a bare "none"). The why splits on the snapshot's queue status: fresh / stale is "not
-    // in this queue", none / corrupt / no snapshot yet is "no queue snapshot". Everything goes through
-    // createElement + textContent, never spliced HTML.
-    var st = snap.queue ? snap.queue.status : "none";
-    var b = document.createElement("b");
-    b.textContent = st === "fresh" || st === "stale" ? QUEUE_EMPTY.notIn : QUEUE_EMPTY.none;
-    qEl.appendChild(b);
-    qEl.appendChild(document.createElement("br"));
-    qEl.appendChild(document.createTextNode(QUEUE_EMPTY.act));
+    // 已开 PR 的等审议题（#1157）：交付已落地、PR 在等人审，本来就不在本轮队列里——队列卡写「已开 PR #号，
+    // 等人审」，safeUrl 过的 PR 链接有就做 <a>、没有只写号码，不出「检查 only.txt」的提示（那是对没排上的
+    // 议题说的，对等审的 PR 是误导）。待办面板还没拉到数据（没有 it.pr）时退回原文案。判断只看待办的
+    // kind 与 pr 字段，不读标签。全部走 createElement + textContent，不拼 HTML。
+    // / An awaiting-review issue whose PR is open (#1157): the delivery has landed and the PR waits for human
+    // review, so being out of this round's queue is expected — the queue card says "PR #n is open, awaiting
+    // review" with the safeUrl-screened PR link as an <a> when there is one, the bare number when not, and never
+    // the "check only.txt" advice (that speaks to tickets that never got scheduled — misleading for a PR under
+    // review). Falls back to the original copy before the to-do panel has data (no it.pr). The check reads only
+    // the to-do's kind and pr fields, never labels. Everything goes through createElement + textContent, never
+    // spliced HTML.
+    var prOpenIt = null;
+    for (var pi = 0; pi < todos.length; pi++) {
+      var pit = todos[pi];
+      if (pit && pit.kind === "prOpen" && pit.pr && pit.pr.id) { prOpenIt = pit; break; }
+    }
+    if (prOpenIt) {
+      var prUrlQ = safeUrl(prOpenIt.pr.url);
+      qEl.appendChild(document.createTextNode(QUEUE_EMPTY.prOpenPre));
+      var prNumQ = "#" + String(prOpenIt.pr.id);
+      if (prUrlQ) {
+        var prA = document.createElement("a");
+        prA.href = prUrlQ;
+        prA.target = "_blank";
+        prA.rel = "noopener noreferrer";
+        prA.textContent = prNumQ;
+        qEl.appendChild(prA);
+      } else {
+        qEl.appendChild(document.createTextNode(prNumQ));
+      }
+      qEl.appendChild(document.createTextNode(QUEUE_EMPTY.prOpenPost));
+    } else {
+      // 空状态写 §6 的三件事：现状、为什么、可以做什么（不只写「无」）。为什么按快照的队列状态分两种：
+      // fresh / stale 是「不在这个队列里」，none / corrupt / 没收到快照是「还没有队列快照」。全部走
+      // createElement + textContent，不拼 HTML。 / The empty state names the three §6 things: the state now, why,
+      // and what to do (never a bare "none"). The why splits on the snapshot's queue status: fresh / stale is "not
+      // in this queue", none / corrupt / no snapshot yet is "no queue snapshot". Everything goes through
+      // createElement + textContent, never spliced HTML.
+      var st = snap.queue ? snap.queue.status : "none";
+      var b = document.createElement("b");
+      b.textContent = st === "fresh" || st === "stale" ? QUEUE_EMPTY.notIn : QUEUE_EMPTY.none;
+      qEl.appendChild(b);
+      qEl.appendChild(document.createElement("br"));
+      qEl.appendChild(document.createTextNode(QUEUE_EMPTY.act));
+    }
   }
   var tEl = document.getElementById("issue-todos");
   tEl.textContent = "";
@@ -4346,25 +4408,43 @@ var depsSel = "";
 // dropdown). null means never built.
 var depsParentsKey = null;
 var DN_W = 176, DN_H = 56, DGAP_X = 64, DGAP_Y = 24, DPAD = 24;
+// 节点头部：议题号从 x=32 起左对齐，状态文字右对齐到 DN_W - 10。状态文字比剩下的地方长（英文「PR awaiting
+// review」、或议题号位数多）会压到议题号上（#1157 浏览器验收：「#1102PR awaiting review」重叠约 1.7px）。
+// depsStateFit 给出状态文字可用的宽度：放得下（或测不出宽度、节点没渲染时 getComputedTextLength 回 0）返回 0
+// 不动，放不下返回议题号右边缘 + 6px 到右边距之间的宽度，交给 textLength + lengthAdjust 压缩，文字不截断。
+// / The node header: the issue number left-aligned from x=32, the state text end-anchored at DN_W - 10. A state
+// text longer than the room left (English "PR awaiting review", or a many-digit issue number) runs over the number
+// (#1157 browser check: "#1102PR awaiting review", ~1.7px overlap). depsStateFit gives the state text's room: 0
+// (untouched) when it fits or can't be measured (getComputedTextLength returns 0 on an unrendered node), else the
+// width between the number's right edge + 6px and the right margin, handed to textLength + lengthAdjust to squeeze
+// it without truncating.
+function depsStateFit(idRight, stWidth) {
+  var room = DN_W - 10 - (idRight + 6);
+  if (!(stWidth > 0) || stWidth <= room || room <= 0) return 0;
+  return room;
+}
 var DL = null;
 function depsLabels() {
   if (DL === null) {
     DL = {
       all: label("dp-all"), aria: label("dp-aria"), none: label("l-none"),
       why: { pending: label("dp-empty-pending"), open: label("dp-empty-open") },
-      state: { action: label("dp-st-action"), running: label("dp-st-running"), blocked: label("dp-st-blocked"), queued: label("dp-st-queued") },
+      state: { action: label("dp-st-action"), review: label("dp-st-review"), running: label("dp-st-running"), blocked: label("dp-st-blocked"), queued: label("dp-st-queued") },
       fetched: label("dp-fetched"), fetchedFail: label("dp-fetched-fail"),
     };
   }
   return DL;
 }
 // 状态映射（照 QUEUE_STATE 的映射表写法）：图标 + 文字色类；被挡住的色是 idle（§4：被挡住 = idle 色 + 圆内斜杠
-// i-blocked）。认不出的状态退回排队（面板自己有四态白名单，这里是页面侧的兜底）。 / The state map (written like
+// i-blocked）。等审 PR 用 i-action + t-action（sprite 里没有专门的 PR 图标，不新增；等审也是要人动手的状态）。
+// 认不出的状态退回排队（面板自己有五态白名单，这里是页面侧的兜底）。 / The state map (written like
 // QUEUE_STATE's): icon + text color class; blocked rides the idle color (§4: blocked = the idle color plus the
-// in-circle slash i-blocked). An unknown state falls back to queued (the panel itself whitelists the four states —
-// this is the page-side stopgap).
+// in-circle slash i-blocked). PR awaiting review takes i-action + t-action (the sprite has no dedicated PR icon and
+// none is added; awaiting review is a needs-a-human state all the same). An unknown state falls back to queued (the
+// panel itself whitelists the five states — this is the page-side stopgap).
 var DEPS_STATE = {
   action: { icon: "i-action", cls: "t-action" },
+  review: { icon: "i-action", cls: "t-action" },
   running: { icon: "i-running", cls: "t-running" },
   blocked: { icon: "i-blocked", cls: "t-idle" },
   queued: { icon: "i-idle", cls: "t-idle" },
@@ -4638,6 +4718,7 @@ function renderDeps(snap) {
     svg.appendChild(p);
     edgeDrawn++;
   }
+  var fitPairs = [];
   for (i = 0; i < nodes.length; i++) {
     var nd = nodes[i];
     if (nd === null || typeof nd !== "object" || !isIssueNum(nd.number)) continue;
@@ -4691,6 +4772,7 @@ function renderDeps(snap) {
     stx.setAttribute("text-anchor", "end");
     stx.textContent = stText;
     g.appendChild(stx);
+    fitPairs.push([idt, stx]);
     // 第二行截断标题：带角标时缩到 7 字（右下角要放 ↖ #n），其余 12 字；全称在 <title> 与 aria-label 里。
     // / The second line's truncated title: 7 chars with the badge (↖ #n sits bottom right), 12 otherwise; the
     // full one lives in <title> and the aria-label.
@@ -4756,6 +4838,20 @@ function renderDeps(snap) {
   depsFetched(fetched, d.fetchedAt, false, L);
   top.hidden = false;
   empty.hidden = true;
+  // 挂进页面、取消 hidden 后才量得出文字宽度：状态文字放不下就压到议题号右边（depsStateFit）；视图没显示时
+  // 量出 0、不动，下一帧 show() 重画再量。 / Text widths are measurable only once attached and unhidden: a state
+  // text that doesn't fit squeezes right of the issue number (depsStateFit); a hidden view measures 0 and is left
+  // alone until show() redraws on a later frame.
+  for (i = 0; i < fitPairs.length; i++) {
+    var fp = fitPairs[i];
+    if (typeof fp[0].getComputedTextLength !== "function") continue;
+    var room = depsStateFit(32 + fp[0].getComputedTextLength(), fp[1].getComputedTextLength());
+    if (room > 0) {
+      stx = fp[1];
+      stx.setAttribute("textLength", room.toFixed(1));
+      stx.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    }
+  }
   // 表格与图同一份 view：被挡 / 父议题从边收（筛选后表格跟着只剩子图），跨层父议题从 badge 收。 / The table
   // shares the view with the figure: blockers and parents fold off the edges (after a filter the table keeps only
   // the subgraph too), a cross-layer parent comes off the badge.
@@ -5502,6 +5598,12 @@ function route() {
   // the 2-second SSE (the server caches 60 seconds), refetching on leave-and-return; the refresh button carries
   // its own ?refresh=1.
   if (key === "infra") loadInfraCi(false);
+  // 进依赖图页用上一帧快照重画一次（#1157）：区块隐藏时画的节点量不出文字宽度（depsStateFit 不动），显出来后
+  // 立刻重画才能把放不下的状态文字压到议题号右边，不用等下一帧 SSE。 / Entering the deps route redraws once off
+  // the last snapshot (#1157): nodes drawn while the section was hidden can't measure text (depsStateFit leaves
+  // them alone), so redrawing once visible squeezes an overlong state text right of the issue number without
+  // waiting for the next SSE frame.
+  if (key === "deps" && last !== null) renderDeps(last);
   document.getElementById("route-issue").hidden = seg === null;
   if (seg !== null) {
     renderIssue(num);

@@ -19,8 +19,8 @@
 // wires the entry (the deps panel calls this in the console process, results go into the snapshot), #1067 draws
 // the page (x = layer × node width + gap, y = row × node height + gap).
 
-/** 节点四态：待动作 / 在跑 / 被挡 / 排队。 / The four node states: needs action, running, blocked, queued. */
-export type DepsState4 = "action" | "running" | "blocked" | "queued";
+/** 节点五态：待动作 / 等审 PR / 在跑 / 被挡 / 排队（「4」是历史名，留着不改、免得改动面变大）。 / The five node states: needs action, PR awaiting review, running, blocked, queued ("4" is a historical name, kept as is to keep the change surface small). */
+export type DepsState4 = "action" | "review" | "running" | "blocked" | "queued";
 
 /** 输入议题：议题号、标题、四态、挡它的议题号列表、父议题号（可选）。 / An input ticket: number, title, state, blocker numbers, optional parent number. */
 export type DepsIssue = {
