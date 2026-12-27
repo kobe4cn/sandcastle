@@ -2714,7 +2714,7 @@ describe("startConsole", () => {
     expect(page).toContain("展开数据表");
     // 动态文案走服务端隐藏 span（§6）：泳道名、段状态、重试、合计与表头。 / Dynamic copy goes through the
     // server's hidden spans (§6): lane names, segment states, retries, totals, and the table headers.
-    for (const id of ["tl-aria", "tl-none", "tl-att", "tl-times", "tl-approx", "tl-at",
+    for (const id of ["tl-aria", "tl-none", "tl-resumed", "tl-times", "tl-approx", "tl-at",
       "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
       "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted", "tl-seg-unknown",
       "tl-kind-implement", "tl-kind-verify", "tl-kind-revise",
@@ -2840,16 +2840,16 @@ describe("startConsole", () => {
     expect(page).toContain('id="tl-kind-revise" hidden>修改 #{n}</span>');
     // tlLabels 读进 L.kind。 / tlLabels reads them into L.kind.
     expect(page).toContain('kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise") }');
-    // tlSegs 按白名单透传 kind、只收正整数 seq（响应按不可信校验，其余值折叠成 null、退回「第 N 次」）。
+    // tlSegs 按白名单透传 kind、只收正整数 seq（响应按不可信校验，其余值折叠成 null、退回「泳道名 #N」）。
     // / tlSegs passes kind through a whitelist and only accepts positive-integer seq (the response is
-    // validated as untrusted; anything else folds to null and falls back to "attempt N").
+    // validated as untrusted; anything else folds to null and falls back to "lane name #N").
     expect(page).toContain('s.kind === "implement" || s.kind === "verify" || s.kind === "revise"');
     expect(page).toContain("sq !== null && sq > 0 && sq % 1 === 0 ? sq : null");
-    // segName：两种都合法才查表，否则「泳道 第 N 次」；数据表第 2 列、drawSeg 的 title/aria、日志标题都走它。
-    // / segName: only both-valid fields reach the lookup, otherwise "lane attempt N"; the table's second
+    // segName：两种都合法才查表，否则「泳道名 #N」；数据表第 2 列、drawSeg 的 title/aria、日志标题都走它。
+    // / segName: only both-valid fields reach the lookup, otherwise "lane name #N"; the table's second
     // column, drawSeg's title/aria and the log title all go through it.
     expect(page).toContain("function segName(L, s)");
-    expect(page).toContain("var att2 = s.kind !== null && s.seq !== null ? segName(L, s) : L.att.replace(\"{n}\", String(s.attempt))");
+    expect(page).toContain("var att2 = segName(L, s)");
     expect(page).toContain('var line = segName(L, s) + " · "');
     expect(page).toContain('segName(L, seg) + " · " + L.logCap');
   });
@@ -2861,6 +2861,48 @@ describe("startConsole", () => {
       expect(page).toContain('id="tl-kind-implement" hidden>Implement #{n}</span>');
       expect(page).toContain('id="tl-kind-verify" hidden>Verify #{n}</span>');
       expect(page).toContain('id="tl-kind-revise" hidden>Revise #{n}</span>');
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("议题时间线段名统一、恢复段拼后缀、块外标签与表时刻带秒（#1178）", () => {
+    const page = consolePage();
+    // 「第 {n} 次」退场（#1178 验收标准 2）：tl-att span 删掉，页面与脚本都不再引用。 / "attempt {n}" is
+    // gone (acceptance 2 on #1178): the tl-att span is deleted, nothing on the page or in the script cites it.
+    expect(page).not.toContain('id="tl-att"');
+    expect(page).not.toContain("第 {n} 次");
+    expect(page).not.toContain("L.att");
+    // 恢复后缀的中文隐藏 span；表头「第几次」改「段」。 / The Chinese hidden span for the resumed suffix; the
+    // table header renames "attempt index" to "segment".
+    expect(page).toContain('id="tl-resumed" hidden>（恢复）</span>');
+    expect(page).toContain('id="h-tl-att" hidden>段</span>');
+    // tlLabels 读 L.resumed。 / tlLabels reads L.resumed.
+    expect(page).toContain('resumed: label("tl-resumed")');
+    // 无 kind / seq 的段写「泳道名 #N」（不再「第 N 次」）。 / Segments without kind / seq read "lane name #N"
+    // (no more "attempt N").
+    expect(page).toContain("function segShortName(L, s)");
+    expect(page).toContain('return tlLaneName(L, s.lane) + " #" + String(s.attempt)');
+    // 完整段名 = 短名 + 恢复后缀。 / The full name = the short name + the resumed suffix.
+    expect(page).toContain('return segShortName(L, s) + (s.resumed === true ? L.resumed : "")');
+    // tlSegs 透传 resumed。 / tlSegs passes resumed through.
+    expect(page).toContain("resumed: s.resumed === true");
+    // 数据表第 2 列一律走完整段名；起止时刻强制带秒。 / The table's second column always takes the full name;
+    // the start–end times always carry seconds.
+    expect(page).toContain("var att2 = segName(L, s)");
+    expect(page).toContain("fmtShort(s.end, Date.now(), true)");
+    // 块外标签不再写裸「#N」，改短段名。 / The outside-block label drops the bare "#N" for the short name.
+    expect(page).not.toContain('"#" + s.attempt');
+    expect(page).toContain("rn.textContent = segShortName(L, s)");
+  });
+
+  it("议题时间线段名统一英文文案（#1178）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain('id="tl-resumed" hidden> (resumed)</span>');
+      expect(page).toContain('id="h-tl-att" hidden>Segment</span>');
+      expect(page).not.toContain("attempt {n}");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
@@ -3842,7 +3884,11 @@ describe("startConsole", () => {
       expect(page).toContain("Issue timeline: seven lanes, earliest to latest across");
       expect(page).toContain(">Implement</span>");
       expect(page).toContain(">PR acceptance</span>");
-      expect(page).toContain(">attempt {n}</span>");
+      // #1178：「第 {n} 次」退场，恢复后缀与表头「段」的英文文案顶上。 / From #1178 "attempt {n}" is gone,
+      // replaced by the resumed suffix and the "Segment" header in English.
+      expect(page).toContain('id="tl-resumed" hidden> (resumed)</span>');
+      expect(page).toContain('id="h-tl-att" hidden>Segment</span>');
+      expect(page).not.toContain("attempt {n}");
       expect(page).toContain(">{n} runs</span>");
       // 时间线 #1046：刻度单位「天」的英文隐藏 span。 / Timeline #1046: the English hidden span for the
       // "day" tick unit.

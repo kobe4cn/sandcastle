@@ -287,6 +287,12 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(second.attempt).toBe(2);
     expect(second).toMatchObject({ start: att2, end: mtime, status: "running", approx: true });
     expect(second.interrupted).toBeUndefined();
+    // 同一 run 拆出的两段 seq 同号（#1178：恢复不 +1）；恢复段标 resumed。 / Both segments split from one
+    // run share seq (#1178: resuming never increments); the resumed one carries resumed.
+    expect(first.seq).toBe(1);
+    expect(second.seq).toBe(1);
+    expect(second.resumed).toBe(true);
+    expect(first.resumed).toBeUndefined();
     // 两段各约 5 分（4 分 58 秒）与 10 分（9 分 23 秒）；合计是两段之和（约 15 分），没有任何段的起点是
     // prep 终点。 / Roughly 5 min (4m58s) and 10 min (9m23s) per segment; the total is their sum (about
     // 15 min) and no segment's start is prep's end.
@@ -321,8 +327,82 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(first).toMatchObject({ start: att1, end: att2, status: "unknown", approx: true, log: "sandcastle-issue-3032-implement-3032-1.log" });
     expect(first.interrupted).toBeUndefined();
     expect(second).toMatchObject({ start: att2, end: mtime, status: "running", approx: true });
+    // seq 同号与 resumed 在认领不上中断事件时同样成立（#1178）。 / The shared seq and resumed hold without a
+    // claimable interrupt event too (#1178).
+    expect(first.seq).toBe(1);
+    expect(second.seq).toBe(1);
+    expect(second.resumed).toBe(true);
     // 耗时合计仍是两段之和（结果未知不丢时长）。 / The total still sums both spans (unknown keeps its duration).
     expect(impl.totalMs).toBe((att2 - att1) + (mtime - att2));
+  });
+
+  it("usage 收尾的会话也按开工头拆段：中断切开两段、中间留空、恢复段标 resumed、同 run 同 seq（#1178）", () => {
+    // #3032 的真实形状（#1178）：一次实现中途收到 SIGTERM（有 interrupt / cancelled 事件），几小时后才
+    // 恢复（换了新控制器、日志追加第二个 Run started 头），恢复后跑完写了 usage。以前 runs.has(run) 的
+    // continue 让 usage 收尾的会话完全不走 #1149 拆段，整段起点链到交付开工，中断到恢复的空档全被算进
+    // 实现（labors #3032 画成 9 小时 54 分）。现在同样拆成两段：中断段在事件时刻收尾、标 interrupted，
+    // 恢复段标 resumed，两段 seq 同号（同一 run），totalMs 不含空档。
+    // / #3032's real shape (#1178): one implement run hit SIGTERM mid-way (an interrupt / cancelled event)
+    // and only resumed hours later (a new controller, a second Run started header appended to the log), then
+    // finished with a usage row. The runs.has(run) continue used to skip #1149's split entirely for
+    // usage-closed sessions, chaining the whole span to the delivery's start and billing the interrupt-to-resume
+    // gap to the lane (labors #3032 drew 9h54m). Now it splits into two: the interrupted one ends at the
+    // event, marked interrupted; the resumed one carries resumed; both share seq (one run); totalMs excludes
+    // the gap.
+    const att1 = T(6), intAt = T(6, 30), att2 = T(23), used = Date.UTC(2026, 0, 16, 0, 22);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(T(6), "3032"), phase: "implement", pr: false }],
+      usage: [{ at: iso(used), phase: "implement", run: "implement-3032-1" }],
+      logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: used, runStarts: [att1, att2] }],
+      events: [fail(intAt, "interrupt", { class: "cancelled" })],
+    }, Date.UTC(2026, 0, 16, 1));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(2);
+    const [second, first] = impl.segments;
+    // 第 1 段：起点取第一个开工头（不链到更早的东西）、终点取 interrupt 事件的 at，标 failed + interrupted。
+    // / Segment 1: starts at the first header (nothing earlier is chained), ends at the interrupt event's at,
+    // failed + interrupted.
+    expect(first).toMatchObject({ start: att1, end: intAt, status: "failed", interrupted: true, approx: true, seq: 1, log: "sandcastle-issue-3032-implement-3032-1.log" });
+    expect(first.resumed).toBeUndefined();
+    // 内部锚点 run 不进响应（服务端直接 JSON.stringify 输出）。 / The internal run anchor never enters the
+    // response (the server JSON.stringifies it straight out).
+    expect("run" in first).toBe(false);
+    expect("run" in second).toBe(false);
+    // 第 2 段（恢复）：起点取第二个开工头、终点取 usage 的 at（不是 mtime），标 done + resumed，seq 同号。
+    // / Segment 2 (resumed): starts at the second header, ends at usage's at (not the mtime), done + resumed,
+    // the same seq.
+    expect(second).toMatchObject({ start: att2, end: used, status: "done", resumed: true, approx: true, seq: 1 });
+    expect(second.interrupted).toBeUndefined();
+    // 中断到恢复之间不画段：两段之间留空。 / Nothing draws between the interrupt and the resume: a gap.
+    expect(first.end!).toBeLessThan(second.start!);
+    // totalMs 只含两段之和，中断到恢复的空档不进任何泳道。 / totalMs sums the two spans only; the gap enters
+    // no lane.
+    expect(impl.totalMs).toBe((intAt - att1) + (used - att2));
+    // usage 收尾的末段不算进行中，哪怕交付还停在该泳道。 / A usage-closed tail never reads running, even with
+    // the delivery still sitting in the lane.
+    expect(second.status).toBe("done");
+  });
+
+  it("usage 收尾但最后一个开工头晚于 usage 终点：整组作废退回单段起点链，不画倒挂段（#1178）", () => {
+    // usage 只保证「终点」可信：最后一个开工头晚于它时数据矛盾，照 runStarts 整组校验的口径整组作废，
+    // 退回单段起点链（不设起点、钳到所属交付开工），不画起点晚于终点的倒挂段——fail-closed 不放行。
+    // / Usage vouches only for the end: a last start after it contradicts the data, and per runStarts'
+    // whole-group rule the group voids back to one chain segment (no start, clamped to the owning delivery's
+    // start) instead of a start-after-end one — fail-closed, never a pass-through.
+    const att1 = T(11), used = T(10);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(T(9), "7"), phase: "ended", pr: false }],
+      usage: [{ at: iso(used), phase: "implement", run: "implement-7-1" }],
+      logs: [{ name: "sandcastle-issue-7-implement-7-1.log", mtimeMs: T(12), runStarts: [att1] }],
+    }, NOW);
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(1);
+    const seg = impl.segments[0];
+    expect(seg).toMatchObject({ start: T(9), end: used, status: "done", approx: true });
+    expect(seg.resumed).toBeUndefined();
+    expect(seg.interrupted).toBeUndefined();
   });
 
   it("#3073 形状：实现第 1 段起点钳到交付开工、verify / revise 归实现泳道带 kind / seq、在跑的验收标 running（#1150）", () => {
