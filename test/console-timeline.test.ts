@@ -299,6 +299,32 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(laneOf(tl, "prep").segments[0]).toMatchObject({ end: prepEnd, status: "done" });
   });
 
+  it("多次开工认领不上中断事件的前几次不标完成：以下一次开工收尾、标 unknown（已结束结果未知，评审 1）", () => {
+    // 同一日志多个 Run started 不只是控制器重启：撞限额换模型档案（runWithProfile）、#863 的原地重试也往
+    // 同名日志追加头，这类前一次并没有正常完成——认领不上 interrupt / cancelled 事件时不标 done，标
+    // unknown（已结束、结果未知，页面文案「已结束（结果未知）」、样式与完成区分）。
+    // / Several Run started headers in one log aren't only controller restarts: quota profile switches
+    // (runWithProfile) and #863's in-place retries append headers to the same file too, and those earlier
+    // attempts never finished normally — without a claimable interrupt / cancelled event the segment is not
+    // done but unknown ("ended, result unknown"; page copy "已结束（结果未知）", styled apart from done).
+    const att1 = T(14, 27, 23), att2 = T(14, 47, 37), mtime = T(14, 57);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(att1, "3032"), phase: "implement", pr: false }],
+      logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: mtime, runStarts: [att1, att2] }],
+    }, T(15));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(2);
+    const [second, first] = impl.segments;
+    expect(first.attempt).toBe(1);
+    // 前一次以下一次开工收尾，但绝不标完成。 / The earlier attempt ends at the next start, but never reads done.
+    expect(first).toMatchObject({ start: att1, end: att2, status: "unknown", approx: true, log: "sandcastle-issue-3032-implement-3032-1.log" });
+    expect(first.interrupted).toBeUndefined();
+    expect(second).toMatchObject({ start: att2, end: mtime, status: "running", approx: true });
+    // 耗时合计仍是两段之和（结果未知不丢时长）。 / The total still sums both spans (unknown keeps its duration).
+    expect(impl.totalMs).toBe((att2 - att1) + (mtime - att2));
+  });
+
   it("没有 runStarts 的老日志照旧走起点链：一段、起点链到 prep 终点（#1149 验收标准 2）", () => {
     const prepEnd = T(10, 12, 51), mtime = T(14, 57);
     const tl = timelineFor({
@@ -527,6 +553,32 @@ describe("readTimelineInput", () => {
     expect(byName.get("sandcastle-issue-42-implement-42-1.log")?.runStarts).toEqual([T(14, 27, 23), T(14, 47, 37)]);
     expect(byName.get("sandcastle-issue-42-implement-42-2.log")?.runStarts).toBeUndefined();
     expect(byName.get("gate-42-20260115-120000.log")?.runStarts).toBeUndefined();
+  });
+
+  it("Run started 头不带 Z 一律不认（Date.parse 会按宿主时区解析），组里只剩带 Z 的，全不带退回起点链（评审 2）", () => {
+    const root = tempDir();
+    const dir = join(root, ".sandcastle/logs");
+    mkdirSync(dir, { recursive: true });
+    // 头必须是 UTC ISO（…Z 结尾，toISOString 的形状）：不带 Z 或带时区偏移的整行不认——没有时区的串
+    // Date.parse 会按宿主时区解析，开工时刻就漂了。 / A header must be a UTC ISO (ending in Z, toISOString's
+    // shape): a line without Z, or with a zone offset, never counts — Date.parse would read a zone-less string
+    // in the host's zone and drift the start moment.
+    writeFileSync(join(dir, "sandcastle-issue-42-implement-42-1.log"), [
+      "--- Run started: 2026-01-15T14:27:23 ---",
+      "--- Run started: 2026-01-15T14:47:37 +00:00 ---",
+      "",
+    ].join("\n"));
+    // 夹着不带 Z 的头时只留带 Z 的那行，其余照旧整组校验。 / A mixed log keeps only the Z line; the rest of
+    // the group validation carries on as usual.
+    writeFileSync(join(dir, "sandcastle-issue-42-implement-42-2.log"), [
+      "--- Run started: 2026-01-15T14:27:23 ---",
+      "--- Run started: 2026-01-15T14:47:37Z ---",
+      "",
+    ].join("\n"));
+    const input = readTimelineInput(root, "42");
+    const byName = new Map(input.logs.map((l) => [l.name, l]));
+    expect(byName.get("sandcastle-issue-42-implement-42-1.log")?.runStarts).toBeUndefined();
+    expect(byName.get("sandcastle-issue-42-implement-42-2.log")?.runStarts).toEqual([T(14, 47, 37)]);
   });
 
   it("缺盘、议题号不合规都回全空，不抛错", () => {

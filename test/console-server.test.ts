@@ -2284,7 +2284,7 @@ describe("startConsole", () => {
     // server's hidden spans (§6): lane names, segment states, retries, totals, and the table headers.
     for (const id of ["tl-aria", "tl-none", "tl-att", "tl-times", "tl-approx", "tl-at",
       "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
-      "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted",
+      "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted", "tl-seg-unknown",
       "h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]) {
       expect(page).toContain(`id="${id}"`);
     }
@@ -2390,6 +2390,32 @@ describe("startConsole", () => {
     try {
       expect(consolePage()).toContain('id="tl-seg-interrupted"');
       expect(consolePage()).toContain("Interrupted");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("议题时间线「已结束（结果未知）」段：unknown 透传、独立文案与样式，与完成区分（#1149 评审 1）", () => {
+    const page = consolePage();
+    // 隐藏文案 span 在页面里；vitest 固定中文：中文「已结束（结果未知）」（英文另测）。 / The hidden span sits
+    // in the page; vitest pins Chinese: "已结束（结果未知）" (English tested separately).
+    expect(page).toContain('id="tl-seg-unknown"');
+    expect(page).toContain("已结束（结果未知）");
+    // tlSegs 把 unknown 与 failed / running 一起透传（其余值仍折叠成 done）。 / tlSegs passes unknown through
+    // alongside failed / running (other values still fold to done).
+    expect(page).toContain('s.status === "failed" || s.status === "running" || s.status === "unknown"');
+    // SEG_CLS / SEG_FILL 有独立条目，样式类与完成区分。 / SEG_CLS / SEG_FILL carry standalone entries, the
+    // style class stays apart from done.
+    expect(page).toContain('unknown: "unknown"');
+    expect(page).toContain('unknown: "var(--idle)"');
+    expect(page).toContain(".seg.unknown");
+  });
+
+  it("议题时间线「已结束（结果未知）」英文文案（#1149 评审 1）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      expect(consolePage()).toContain('id="tl-seg-unknown"');
+      expect(consolePage()).toContain("Ended (result unknown)");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }

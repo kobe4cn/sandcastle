@@ -7,7 +7,8 @@
  *   起点取同一议题里这段终点之前最近一段的终点，第一段取交付开工时间（交付 ID 尾部时间戳），
  *   都取不到画成点；这类段一律标 `approx`。带 `--- Run started:` 头的 log-only 会话段（#1149）按头拆段：
  *   每段起点直接取各自的开工时刻（排队等待不进任何泳道），中断的尝试以两次开工之间 interrupt / cancelled
- *   事件的时刻收尾、标 failed + interrupted；没有这种头的老日志照旧一段、走起点链。
+ *   事件的时刻收尾、标 failed + interrupted；认领不上中断事件的非末次尝试标 unknown（已结束、结果未知
+ *   ——多个头也可能是撞限额换档案或原地重试，前一次未必正常完成）；没有这种头的老日志照旧一段、走起点链。
  * - 门槛段：起点取门槛日志文件名里的本地时间，终点取 mtime，精确不标 `approx`；门槛失败事件若
  *   `at` 落在某个门槛段的时间窗附近则给那段标 failed（不另立段、多条只标一次），否则独立画
  *   `at - durationMs` 到 `at`。
@@ -31,7 +32,9 @@
  *   it draws as a point — such segments always carry `approx`. Log-only session segments carrying `--- Run
  *   started:` headers (#1149) split per header: each segment starts at its own start time (queueing enters no
  *   lane), an interrupted attempt ends at the interrupt / cancelled event between two starts, marked
- *   failed + interrupted; old logs without the headers keep one segment on the start chain.
+ *   failed + interrupted; a non-final attempt that claims no interrupt event is `unknown` ("ended, result
+ *   unknown" — several headers can also come from quota profile switches or in-place retries, where the
+ *   earlier attempt never finished normally); old logs without the headers keep one segment on the start chain.
  * - Gate segments: the start is the local time inside the gate log's file name, the end its mtime, exact with
  *   no `approx`; a gate failure whose `at` falls near a gate segment's window marks that segment failed (no
  *   extra segment, many failures still mark it once), otherwise it draws standalone from `at - durationMs` to
@@ -61,13 +64,13 @@ import { clipText, sanitizeText } from "./redact.ts";
 export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
 export type Lane = (typeof LANES)[number];
 
-/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy). */
+/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling). */
 export type Segment = {
   lane: Lane;
   attempt: number;
   start?: number;
   end?: number;
-  status: "done" | "running" | "failed";
+  status: "done" | "running" | "failed" | "unknown";
   approx?: boolean;
   log?: string;
   interrupted?: true;
@@ -124,8 +127,12 @@ const RUN_PREFIX_LANE = new Map<string, Lane>(
 /** 门槛失败事件认领门槛段的窗口：事件 at 比日志 mtime 晚几秒很正常（日志写完才记事件），再大就会误认下一轮。 / Window for a gate failure to claim a gate segment: the event's at lands a few seconds after the log's mtime (the log closes before the event is written), much wider would swallow the next round. */
 const GATE_MATCH_SLACK_MS = 90_000;
 
-/** 会话日志里的开工头（sandcastle 写的整行，同一 run 重启后往同一文件追加）。 / The run-start header inside a session log (a whole line written by sandcastle, appended to the same file on restarts of one run). */
-const RUN_STARTED_RE = /^--- Run started: (\S+) ---$/;
+/** 会话日志里的开工头（sandcastle 写的整行，同一 run 重启后往同一文件追加）。捕获组只收 UTC ISO（…Z 结尾，
+ * toISOString 的形状）——不带 Z 的整行不认：Date.parse 会把没有时区的串按宿主时区解析，开工时刻就漂了。
+ * The run-start header inside a session log (a whole line written by sandcastle, appended to the same file on
+ * restarts of one run). The capture only takes a UTC ISO (ending in Z, toISOString's shape) — a line without Z
+ * never counts: Date.parse would read a zone-less string in the host's zone and drift the start moment. */
+const RUN_STARTED_RE = /^--- Run started: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) ---$/;
 
 /**
  * runStarts 整组校验：非空、全为有限正数、严格递增、最后一个不晚于日志 mtime + 90 秒（日志写完才停，
@@ -264,7 +271,15 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     for (let i = 0; i < starts.length; i++) {
       const last = i === starts.length - 1;
       const next = last ? agg.mtimeMs : starts[i + 1];
-      const seg: RawSeg = { lane, start: starts[i], end: next, status: "done", approx: true, log: agg.log };
+      // 非末次尝试默认「已结束（结果未知）」而不是完成：多个头不只是控制器重启，撞限额换模型档案
+      // （main.ts 的 runWithProfile）、#863 的原地重试也往同名日志追加头，这类前一次并没有正常完成，
+      // 标 done 是误导；只有认领到中断事件才改判 failed + interrupted，末次交给下面的进行中判定。
+      // A non-final attempt defaults to "unknown" ("ended, result unknown") instead of done: several headers
+      // aren't only controller restarts — quota profile switches (main.ts's runWithProfile) and #863's
+      // in-place retries append headers to the same file too, and those earlier attempts never finished
+      // normally, so done would mislead; only a claimed interrupt event upgrades it to failed + interrupted,
+      // and the last attempt goes to the running pass below.
+      const seg: RawSeg = { lane, start: starts[i], end: next, status: last ? "done" : "unknown", approx: true, log: agg.log };
       if (last) {
         liveCandidates.push(seg);
       } else {
