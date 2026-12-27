@@ -704,6 +704,18 @@ describe("leftForHuman 的等人段（#1187 验收标准 1）", () => {
     expect(merge.segments[0].start).toBeUndefined();
   });
 
+  it("land 的 prAwaitingMerge（autoMerge 关闭时等人合并）：merge 泳道单独画 awaiting 点段，不是 ✕", () => {
+    // 与趋势页共用 isAwaitingHuman：prAwaitingMerge 是等人合并、不是失败（src/main.ts autoMerge 关闭时写）。
+    // / Shares isAwaitingHuman with the trends page: prAwaitingMerge is awaiting a merge, not a failure
+    // (src/main.ts writes it when autoMerge is off).
+    const at = T(10);
+    const tl = timelineFor({ ...base(), events: [lfH(at, "land", { notify: "prAwaitingMerge" })] }, NOW);
+    const merge = laneOf(tl, "merge");
+    expect(merge.count).toBe(1);
+    expect(merge.segments[0]).toMatchObject({ end: at, status: "awaiting", approx: true });
+    expect(merge.segments[0].start).toBeUndefined();
+  });
+
   it("gate 阶段 policy 的 leftForHuman：认领时间窗内的门槛段标 awaiting（不是 failed）", () => {
     // 门槛段 [T(10), T(10, 40)]（文件名本地时间，用 UTC 时刻构造 Date）；policy 的 leftForHuman 落在窗内
     // （±90s 认领窗同门槛失败）。policy 的 leftForHuman 可能出现在 gate 阶段，所以 gate 循环也要认 awaiting。
