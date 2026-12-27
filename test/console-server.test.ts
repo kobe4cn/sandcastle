@@ -3092,7 +3092,7 @@ describe("startConsole", () => {
     expect(page).toContain("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）");
     // 异常事件图例写明等人的事件不计（#1156）；「无前期数据」的隐藏 span 在。 / The anomalies legend says
     // awaiting-a-human events don't count (#1156); the "no prior data" hidden span is in.
-    expect(page).toContain("留给人审、等人合并的不算");
+    expect(page).toContain("落地留给人审、policy 阻断、等人合并的不算（rebase / 合并失败留给人的照算）");
     expect(page).toContain('<span id="tr-noprev" hidden>无前期数据</span>');
     // 图例与数据表表头都改名「异常事件」，整图 aria 同步；旧名不再出现在趋势页这几处。
     // / The legend and the table header rename to "anomalies" and the whole-figure aria follows; the old name
@@ -3504,7 +3504,7 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="tr-h-failures" hidden>Anomalies</span>');
       expect(page).toContain("Anomalies (dashed)");
       expect(page).toContain("Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)");
-      expect(page).toContain("One record per gate rejection, review send-back, transient retry, or limit hit; awaiting human review or merge does not count, and retries of the same issue count separately");
+      expect(page).toContain("One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately");
       expect(page).toContain('<span id="tr-dir-up" hidden>up</span>');
       expect(page).toContain('<span id="tr-dir-down" hidden>down</span>');
       expect(page).toContain('<span id="tr-dir-flat" hidden>unchanged</span>');
