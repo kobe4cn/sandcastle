@@ -135,7 +135,7 @@ import { redactKnown, redactingForge, redactingNotifier, registerSecret, setReda
 import { knownSecrets } from "./report-scan.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  abandonClosedDeliveries, applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, newDeliveryId,
+  abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
@@ -1689,16 +1689,20 @@ async function cleanupClosedIssues(sweepLabels: boolean) {
 
 /**
  * 这个议题的本地状态是不是「当前交付已被 cancel 命令取消」（S10c，#280）：plan 用它跳过，直到 retry / resume（#213
- * 的后续子议题）把状态换掉。phase 已是 ended 的不算（交付走完了）；本地状态读不回按没取消——本地状态可丢，丢了只会
- * 导向多跑、不会导向放行合并（ADR 0009）。
+ * 的后续子议题）把状态换掉。判定在 src/delivery-state.ts 的 cancelledLocal：phaseResult 为 cancelled 就算，phase
+ * 不再看——#1159 起启动收尾会把遗留记录标成 ended / interrupted，之后恢复合并途中被取消时取消路径只改
+ * phaseResult，记录落在 {ended, cancelled}，一样要跳过。本地状态读不回按没取消——本地状态可丢，丢了只会导向多跑、
+ * 不会导向放行合并（ADR 0009）。
  * Whether this ticket's local state says "its current delivery was cancelled by the cancel command" (S10c, #280):
- * plan skips on it until retry / resume (a follow-up of #213) replaces the state. A phase already ended doesn't count
- * (that delivery finished); an unreadable local state counts as not cancelled — local state is disposable, and losing
- * it can only lead to an extra run, never to a merged gate bypass (ADR 0009).
+ * plan skips on it until retry / resume (a follow-up of #213) replaces the state. The judgment lives in
+ * cancelledLocal (src/delivery-state.ts): phaseResult cancelled counts, regardless of phase — since #1159 the startup
+ * close-out marks leftover records ended / interrupted, and a cancel during the resumed merge only rewrites
+ * phaseResult, leaving the record {ended, cancelled}, which must still be skipped. An unreadable local state counts as
+ * not cancelled — local state is disposable, and losing it can only lead to an extra run, never to a merged gate
+ * bypass (ADR 0009).
  */
 function cancelledLocally(n: number): boolean {
-  const local = readDeliveryState(process.cwd(), String(n));
-  return local !== null && local.phaseResult === "cancelled" && local.phase !== "ended";
+  return cancelledLocal(readDeliveryState(process.cwd(), String(n)));
 }
 
 /**
@@ -4171,12 +4175,17 @@ function clearReviewed(issue: Issue) {
  * 交付结束（S08a，#258）：读议题上最后一条交付标记，有开始没结束才写结束标记（没有标记就跳过；已结束不再重复写，
  * 落地重试不会重复发评论），本地状态匹配同一交付且还没标 ended 时经 `endedLocal` 补成 ended（#851）——标记已结束
  * 而本地停在半路（重启前的 resume 路径没经过 land）也要补上，metrics 的 running 才不会一直留着这个议题。
+ * 本地已是 ended 但结果是 interrupted（#1159 启动收尾标的）的记录同样补写：resumeMerging / resumeLand 接着做完
+ * 后以最终结果为准，forge 记合并成功、本地却停在「中断」就错了。
  * 读不到评论、写不上标记都只跳过 / 警告：结束标记丢了最多让下次重启续用同一交付 ID，不产生任何「已通过」结论（ADR 0009）。
  * Delivery end (S08a, #258): reads the ticket's last delivery mark and posts the end mark only when it started and
  * hasn't ended (no marks → skip; an ended mark isn't reposted, so a landing retry never double-posts), patching the
  * local state to ended through `endedLocal` when it matches the same delivery and isn't ended yet (#851) — a mark
  * already ended with the local state stuck halfway (a resume path before the restart that never went through land)
- * is patched too, so the ticket leaves the running metrics. Unreadable comments or an unpostable mark just skip /
+ * is patched too, so the ticket leaves the running metrics. A local record already ended with phaseResult
+ * interrupted (left by #1159's startup close-out) is patched as well: after resumeMerging / resumeLand finishes the
+ * delivery, the final result wins — forge recording a merged PR while the local record stays "interrupted" would be
+ * wrong. Unreadable comments or an unpostable mark just skip /
  * warn: a lost end mark at worst makes the next restart continue the same delivery id — it never produces any
  * "passed" conclusion (ADR 0009).
  */
@@ -7537,16 +7546,17 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 }
 // 旧控制器名下的遗留交付记录收尾（#1159，ADR 0009 / 0014）：拿到运行锁后启动时一次，owner 不是本控制器（含没有
 // resource 字段的老记录）的未结束记录标成 ended / interrupted——不用 cancelled，cancelledLocally 会把议题一直
-// 跳过、回不了队列；议题下一轮排期照现有规则重新排上。本进程 running 表里的（重连的交付）和已 ended 的不动；
-// 本地已取消（phaseResult 为 cancelled）的记录不收尾，留给 retry / resume，用户的取消不因重启丢失；
-// 不删文件、不写 events。位置在服务可达检查之后：连不上服务的启动直接退出，不收尾任何东西。
+// 跳过、回不了队列；议题下一轮排期照现有规则重新排上。已 ended 的不动；running 集合此刻必为空（进程刚拿到锁、
+// 还没接手任何交付），照函数签名传入。本地已取消（phaseResult 为 cancelled）的记录不收尾，留给 retry / resume，
+// 用户的取消不因重启丢失；不删文件、不写 events。位置在服务可达检查之后：连不上服务的启动直接退出，不收尾任何东西。
 // Close-out of leftover delivery records under an old controller (#1159, ADR 0009 / 0014): once at startup after
 // taking the run lock, unfinished records owned by someone other than this controller (including old records
 // without a resource field) become ended / interrupted — never cancelled, which would keep cancelledLocally
-// skipping the ticket forever; the ticket re-enters the next scheduling pass under the existing rules. Records in
-// this process's running table (reconnected deliveries) and already-ended ones are untouched; locally cancelled
-// records (phaseResult cancelled) are not closed out but left for retry / resume, so a restart never drops the
-// user's cancellation; no files deleted, no events written. It sits after the service reachability check: a startup that can't reach its services exits
+// skipping the ticket forever; the ticket re-enters the next scheduling pass under the existing rules. Already-ended
+// ones are untouched; the running set is necessarily empty here (the process just took the lock and hasn't picked up
+// any delivery yet), passed to match the function's signature. Locally cancelled records (phaseResult cancelled) are
+// not closed out but left for retry / resume, so a restart never drops the user's cancellation; no files deleted, no
+// events written. It sits after the service reachability check: a startup that can't reach its services exits
 // without closing anything out.
 for (const n of interruptForeignDeliveries(process.cwd(), leaseOwner(currentLease()), new Set(running.keys()))) {
   console.log(t(`🧹 #${n} 的交付记录属于已退出的控制器，标为中断`, `🧹 #${n}'s delivery record belongs to an exited controller, marked interrupted`));

@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { judgeQueue, markLimit, QUEUE_JSON, queueRecorder, readQueueSnapshot, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueCtx, type QueueDeps, type QueueReason, type QueueSnapshot } from "../src/queue-snapshot.ts";
+import { cancelledLocal } from "../src/delivery-state.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -194,20 +195,25 @@ describe("judgeQueue", () => {
   });
 
   it("启动收尾成 interrupted 的遗留交付重新排进 scheduled，不被 cancelledLocally 跳过、也不当成在跑或文件冲突的占用方（#1159）", () => {
-    // 收尾后的记录：phase ended、phaseResult interrupted。cancelledLocally（src/main.ts）只认
-    // phaseResult === "cancelled" 且 phase 不是 ended，两者都不满足——这就是收尾不用 cancelled 的原因。
-    // A closed-out record: phase ended, phaseResult interrupted. cancelledLocally (src/main.ts) only matches
-    // phaseResult === "cancelled" with a phase that isn't ended — neither holds, which is why the close-out
-    // never uses cancelled.
+    // 收尾后的记录：phase ended、phaseResult interrupted。真正的 cancelledLocal（src/delivery-state.ts，
+    // main.ts 的 cancelledLocally 委托它）按 phaseResult 判，interrupted 不命中——这就是收尾不用 cancelled 的原因。
+    // A closed-out record: phase ended, phaseResult interrupted. The real cancelledLocal (src/delivery-state.ts,
+    // which main.ts's cancelledLocally delegates to) judges by phaseResult, and interrupted doesn't match — which is
+    // why the close-out never uses cancelled.
     const records: Record<number, { phase: string; phaseResult: string }> = {
       801: { phase: "ended", phaseResult: "interrupted" },
       // 对照：仍是 cancelled 的记录照旧被跳过。 / Contrast: a record still cancelled is skipped as usual.
       802: { phase: "gate", phaseResult: "cancelled" },
+      // 对照（#1159 评审）：收尾成 interrupted 后恢复合并途中被取消，取消路径只改 phaseResult、记录落在
+      // {ended, cancelled}，真正的判定照样认出跳过。
+      // Contrast (#1159 review): cancelled during a resumed merge after the close-out left interrupted — the cancel
+      // path only rewrites phaseResult, the record lands as {ended, cancelled}, and the real judgment still skips it.
+      803: { phase: "ended", phaseResult: "cancelled" },
     };
     const verdicts = judgeQueue(
-      [801, 802].map(issue),
+      [801, 802, 803].map(issue),
       2,
-      { ...baseDeps(), isCancelled: (c) => records[c.number]?.phaseResult === "cancelled" && records[c.number]?.phase !== "ended" },
+      { ...baseDeps(), isCancelled: (c) => cancelledLocal(records[c.number] ?? null) },
       // 新进程内存 running 是空的、没人审 PR 占文件：收尾的议题不是在跑或文件冲突的占用方。
       // A new process's in-memory running is empty and no PR is under review: a closed-out ticket is neither a
       // running nor a file-conflict occupier.
@@ -215,6 +221,7 @@ describe("judgeQueue", () => {
     );
     expect(verdicts).toEqual([
       { issue: issue(802), state: "skipped", reason: { kind: "cancelledLocally" } },
+      { issue: issue(803), state: "skipped", reason: { kind: "cancelledLocally" } },
       { issue: issue(801), state: "scheduled" },
     ]);
   });

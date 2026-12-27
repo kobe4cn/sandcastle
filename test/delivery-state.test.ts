@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  abandonClosedDeliveries, applyRequest, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal,
+  abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal,
   interruptForeignDeliveries,
   listCurrentDeliveries, listDeliveryHistory, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
   type CrashPoint, type DeliveryState,
@@ -126,6 +126,48 @@ describe("delivery-state", () => {
     // 没有标记、或没有本地状态（状态丢了按没有，fail-closed）/ No marks, or no local state (a lost state counts as none, fail-closed)
     expect(endedLocal(null, full(dir), "ok")).toBeNull();
     expect(endedLocal(marks, null, "ok")).toBeNull();
+  });
+
+  it("endedLocal（#1159 评审）：启动收尾成 interrupted 的已结束记录可以覆盖，endDeliveryMark 用最终结果补写（ok / failed）", () => {
+    const marks = { id: "258-20261129040735", ended: false };
+    // 启动收尾后的记录：phase ended、phaseResult interrupted、交付 ID 保留。带 merging 标签的议题重启后由
+    // resumeMerging / resumeLand 接着做完，endDeliveryMark 拿最终结果来补，以最终结果为准。
+    // A record after the startup close-out: phase ended, phaseResult interrupted, delivery id kept. A merging-labelled
+    // ticket resumes through resumeMerging / resumeLand after a restart, and endDeliveryMark patches it with the final
+    // result — the final outcome wins.
+    const interrupted = { ...full(dir), delivery: "258-20261129040735", phase: "ended", phaseResult: "interrupted" };
+    expect(endedLocal(marks, interrupted, "ok")).toEqual({ ...interrupted, phase: "ended", phaseResult: "ok" });
+    expect(endedLocal(marks, interrupted, "failed")).toEqual({ ...interrupted, phase: "ended", phaseResult: "failed" });
+    // 结束标记已在议题上的幂等补写（重启前写过、resume 路径没经过 land）同样能覆盖。
+    // The idempotent rewrite (an end mark already on the ticket from before the restart) covers it the same way.
+    expect(endedLocal({ ...marks, ended: true }, interrupted, "ok")).toEqual({ ...interrupted, phase: "ended", phaseResult: "ok" });
+  });
+
+  it("endedLocal（#1159 评审）：其余已结束记录照旧不覆盖（ok / failed / abandoned），只 interrupted 能盖", () => {
+    const marks = { id: "258-20261129040735", ended: true };
+    // 交付正常走完或已标放弃的记录是终点，任何 outcome 都不改写。 / A delivery that ran to its end or was abandoned is final; no outcome rewrites it.
+    for (const result of ["ok", "failed", "abandoned"]) {
+      const ended = { ...full(dir), delivery: "258-20261129040735", phase: "ended", phaseResult: result };
+      expect(endedLocal(marks, ended, "ok")).toBeNull();
+      expect(endedLocal(marks, ended, "failed")).toBeNull();
+    }
+  });
+
+  it("cancelledLocal（#1159 评审）：phaseResult 为 cancelled 就算取消，phase 不再看——{ended, cancelled} 也认出", () => {
+    /** 造一条带指定阶段 / 结果的完整记录（真实记录的形状）。 / A full record with the given phase and result (a real record's shape). */
+    const rec = (phase: string, phaseResult: string): DeliveryState => ({ ...full(dir), phase, phaseResult });
+    // 启动收尾成 {ended, interrupted} 之后恢复合并途中被取消：取消路径只改 phaseResult，记录落在
+    // {ended, cancelled}，一样要被 plan 跳过、等 retry / resume。
+    // Cancelled during a resumed merge after the startup close-out left {ended, interrupted}: the cancel path only
+    // rewrites phaseResult, the record lands as {ended, cancelled}, and plan must still skip it until retry / resume.
+    expect(cancelledLocal(rec("ended", "cancelled"))).toBe(true);
+    expect(cancelledLocal(rec("gate", "cancelled"))).toBe(true);
+    // 正常走完（ok / failed）和启动收尾（interrupted）不是取消。 / A delivery that ran to its end (ok / failed) and the startup close-out (interrupted) are not cancellations.
+    expect(cancelledLocal(rec("ended", "ok"))).toBe(false);
+    expect(cancelledLocal(rec("ended", "failed"))).toBe(false);
+    expect(cancelledLocal(rec("ended", "interrupted"))).toBe(false);
+    // 本地状态读不回按没取消（fail-closed 不放行，只会多跑）。 / An unreadable local state counts as not cancelled (fail-closed towards an extra run, never a gate bypass).
+    expect(cancelledLocal(null)).toBe(false);
   });
 
   describe("prDecision（S08b：建 PR 前对账，forge 优先）", () => {
