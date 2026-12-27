@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 发版流水线在源码仓库也建 GitHub release：`.github/workflows/release.yml` 最后加一步，用自带的 `GITHUB_TOKEN` 在源码仓库建同名 release（同一份 CHANGELOG 说明、同样附 tgz 与 `ecs-sandbox.yaml`），放在 npm 发布之后、重跑时已建过就跳过；工作流权限 `contents` 由 read 改 write。releases 仓库的 release 与文档同步照旧。v1.9.1～v1.10.1 已在源码仓库补建。
+
 ## 1.10.1
 
 - 本版要点：控制台时间与时长写法统一——限额恢复 / 记录时间、待办拉取时间不再显示原始 ISO（改本地短时间，悬停看完整时间），各卡片时长统一成「47 分 12 秒」「3 小时 4 分」（英文 `47m 12s` / `3h 4m`）；README 控制台截图更新到当前界面并补上运行环境页。
