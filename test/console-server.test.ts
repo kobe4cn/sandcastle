@@ -2951,7 +2951,9 @@ describe("startConsole", () => {
     expect(page).toContain("合并的 PR");
     expect(page).toContain("中位周期");
     expect(page).toContain("首次过门槛率");
-    expect(page).toContain("人工介入次数");
+    expect(page).toContain("需人工介入的议题");
+    expect(page).not.toContain("人工介入次数");
+    expect(page).toContain('<span id="tr-u-issues" hidden>个</span>');
     // 7/30/90 分段控件：role=radiogroup、默认选中 30。 / The 7/30/90 segmented control: role=radiogroup with 30
     // preselected.
     expect(page).toContain('id="tr-range"');
@@ -3263,12 +3265,12 @@ describe("startConsole", () => {
       return { trCard, el };
     };
     const L = {
-      ctx: "较前 {n} 天", pct: "%", count: "个", times: "次", pt: "个百分点",
+      ctx: "较前 {n} 天", pct: "%", count: "个", issues: "个", pt: "个百分点",
       better: "变好", worse: "变差", noprev: "无前期数据", dirUp: "增加", dirDown: "减少", dirFlat: "持平",
       full: "较前 {n} 天{dir} {v}", fullVerdict: "，{verdict}",
     };
     // 越低越好的指标（人工介入）数值下降：↓ 绿——i-down + trend-up，sr-only 变好，
-    // 完整句「较前 7 天减少 347 次，变好」。 / A lower-is-better metric (interventions) falling: down in
+    // 完整句「较前 7 天减少 347 个，变好」。 / A lower-is-better metric (interventions) falling: down in
     // green — i-down + trend-up, the sr-only "better", the full sentence reading "fewer … , better".
     const a = make();
     a.trCard(L, { key: "interventions", value: 180, prev: 527, better: true, spark: [] }, 7);
@@ -3276,9 +3278,9 @@ describe("startConsole", () => {
     expect(fewer.className).toBe("kpi-delta trend-up");
     expect(fewer.kids[0]).toEqual({ icon: "i-down" });
     expect(fewer.kids[1]).toEqual({ className: "sr-only", textContent: "变好" });
-    expect(fewer.kids[2].textContent).toContain("−347 次");
-    expect(fewer.attrs["title"]).toBe("较前 7 天减少 347 次，变好");
-    expect(fewer.attrs["aria-label"]).toBe("较前 7 天减少 347 次，变好");
+    expect(fewer.kids[2].textContent).toContain("−347 个");
+    expect(fewer.attrs["title"]).toBe("较前 7 天减少 347 个，变好");
+    expect(fewer.attrs["aria-label"]).toBe("较前 7 天减少 347 个，变好");
     // 越高越好的指标（合并的 PR）数值下降：↓ 红——i-down + trend-down，sr-only 变差。 / A higher-is-better
     // metric (merged PRs) falling: down in red — i-down + trend-down, the sr-only "worse".
     const b = make();
@@ -3310,7 +3312,7 @@ describe("startConsole", () => {
     // 英文模板同一条路径：完整句「vs previous 7 days: down 347, better」。 / The English template rides the
     // same path: the full sentence "vs previous 7 days: down 347, better".
     const en = make();
-    en.trCard({ ...L, ctx: "vs previous {n} days", times: "", better: "Better", worse: "Worse", dirUp: "up", dirDown: "down", dirFlat: "unchanged", full: "vs previous {n} days: {dir} {v}", fullVerdict: ", {verdict}" }, { key: "interventions", value: 180, prev: 527, better: true, spark: [] }, 7);
+    en.trCard({ ...L, ctx: "vs previous {n} days", issues: "", better: "Better", worse: "Worse", dirUp: "up", dirDown: "down", dirFlat: "unchanged", full: "vs previous {n} days: {dir} {v}", fullVerdict: ", {verdict}" }, { key: "interventions", value: 180, prev: 527, better: true, spark: [] }, 7);
     expect(en.el("tr-delta-interventions").attrs["title"]).toBe("vs previous 7 days: down 347, Better");
     // 同一元素重画成「前窗没有可比数据」（value 是数、prev null，#1156）：环比行只写「无前期数据」——
     // 没有箭头与好坏色（class 保持中性 kpi-delta）、没有 sr-only 方向，title 与 aria-label 同写这句，
@@ -3474,7 +3476,9 @@ describe("startConsole", () => {
       expect(page).toContain("Merged PRs");
       expect(page).toContain("Median cycle");
       expect(page).toContain("First-pass rate");
-      expect(page).toContain("Human interventions");
+      expect(page).toContain("Issues needing a human");
+      expect(page).not.toContain("Human interventions");
+      expect(page).toContain('<span id="tr-u-issues" hidden></span>');
       expect(page).toContain("Daily output");
       expect(page).toContain("Failure causes");
       expect(page).toContain('<span id="tr-ctx" hidden>vs previous {n} days</span>');

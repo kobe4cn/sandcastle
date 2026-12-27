@@ -321,7 +321,7 @@ an aria-label and their own data table. -->
 <div class="card kpi" id="tr-card-merged"><span class="kpi-label">${label("合并的 PR", "Merged PRs")}<span class="kpi-help" tabindex="0" title="${label("窗口内 merges.jsonl 的合并条数；同一张票重开后再合并，每条都算一次", "Merges recorded in merges.jsonl within the window; a reopened issue re-merging counts again")}" aria-label="${label("窗口内 merges.jsonl 的合并条数；同一张票重开后再合并，每条都算一次", "Merges recorded in merges.jsonl within the window; a reopened issue re-merging counts again")}">?</span></span><span class="kpi-value"><b id="tr-val-merged">—</b><span class="kpi-unit" id="tr-unit-merged"></span></span><span class="kpi-delta" id="tr-delta-merged"></span><span class="spark" id="tr-spark-merged"></span></div>
 <div class="card kpi" id="tr-card-cycle"><span class="kpi-label">${label("中位周期", "Median cycle")}<span class="kpi-help" tabindex="0" title="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}" aria-label="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}">?</span></span><span class="kpi-value"><b id="tr-val-cycle">—</b><span class="kpi-unit" id="tr-unit-cycle"></span></span><span class="kpi-delta" id="tr-delta-cycle"></span><span class="spark" id="tr-spark-cycle"></span></div>
 <div class="card kpi" id="tr-card-firstPass"><span class="kpi-label">${label("首次过门槛率", "First-pass rate")}<span class="kpi-help" tabindex="0" title="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}" aria-label="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}">?</span></span><span class="kpi-value"><b id="tr-val-firstPass">—</b><span class="kpi-unit" id="tr-unit-firstPass"></span></span><span class="kpi-delta" id="tr-delta-firstPass"></span><span class="spark" id="tr-spark-firstPass"></span></div>
-<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("人工介入次数", "Human interventions")}<span class="kpi-help" tabindex="0" title="${label("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）", "Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)")}" aria-label="${label("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）", "Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)")}">?</span></span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
+<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("需人工介入的议题", "Issues needing a human")}<span class="kpi-help" tabindex="0" title="${label("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）", "Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)")}" aria-label="${label("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）", "Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)")}">?</span></span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
 </div>
 <p class="tr-loading" id="tr-loading-note" role="status" hidden></p>
 <section class="card" id="tr-daily-card">
@@ -635,7 +635,7 @@ sr-only better / worse, the delta's three direction words and the full-sentence 
 word (#1156), the partial-week note (parentheses follow the language) and the tables' four headers. The --chart-1…5 color order is fixed as
 gate / review / limit / transient / other (§5). -->
 <span id="tr-u-count" hidden>${label("个", "")}</span>
-<span id="tr-u-times" hidden>${label("次", "")}</span>
+<span id="tr-u-issues" hidden>${label("个", "")}</span>
 <span id="tr-u-pct" hidden>${label("%", "%")}</span>
 <span id="tr-u-pt" hidden>${label("个百分点", "pt")}</span>
 <span id="tr-ctx" hidden>${label("较前 {n} 天", "vs previous {n} days")}</span>
@@ -4811,7 +4811,7 @@ var TR = null;
 function trLabels() {
   if (TR === null) {
     TR = {
-      ctx: label("tr-ctx"), pct: label("tr-u-pct"), count: label("tr-u-count"), times: label("tr-u-times"), pt: label("tr-u-pt"),
+      ctx: label("tr-ctx"), pct: label("tr-u-pct"), count: label("tr-u-count"), issues: label("tr-u-issues"), pt: label("tr-u-pt"),
       cats: { gate: label("tr-cat-gate"), review: label("tr-cat-review"), limit: label("tr-cat-limit"), transient: label("tr-cat-transient"), other: label("tr-cat-other") },
       dailyAria: label("tr-daily-aria"), failAria: label("tr-fail-aria"),
       verdict: label("tr-verdict"), emptyNone: label("tr-empty-none"), emptyFail: label("tr-empty-fail"),
@@ -4902,7 +4902,7 @@ function trValue(L, key, v) {
     return { text: String(Math.round(v / 1000)), unit: UNITS.s };
   }
   if (key === "firstPass") return { text: String(Math.round(v * 100)), unit: L.pct };
-  if (key === "interventions") return { text: String(Math.round(v)), unit: L.times };
+  if (key === "interventions") return { text: String(Math.round(v)), unit: L.issues };
   return { text: String(Math.round(v)), unit: L.count };
 }
 // 差值的绝对值按卡片自己的单位格式化（计数差 / 比率百分点差 / 时长差），不带符号——完整句的 {v} 也用它。
@@ -4926,7 +4926,7 @@ function trDeltaText(L, key, v, prev) {
   if (d === 0) return "—";
   return (d > 0 ? "+" : "−") + trAmount(L, key, d);
 }
-// 环比的完整句：较前 N 天 方向 数值，再接好坏（如「较前 7 天减少 347 次，变好」）；持平无数值（模板里的
+// 环比的完整句：较前 N 天 方向 数值，再接好坏（如「较前 7 天减少 347 个，变好」）；持平无数值（模板里的
 // 尾空格剪掉），好坏取不到就只说到方向。 / The delta's full sentence: vs previous N days direction amount,
 // then the verdict (e.g. "down 347, better"); tied carries no amount (the template's trailing space is cut),
 // and with no verdict the sentence stops at the direction.

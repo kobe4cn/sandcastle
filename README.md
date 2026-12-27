@@ -128,7 +128,7 @@ Drafts and PRs labelled `sandcastle:no-accept` are skipped. The fields are in th
 
 ![Dependencies](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/deps.en.png)
 
-**Trends**: merged PRs, median cycle time, first-pass rate and human interventions over 7 / 30 / 90 days (the arrow follows the change, the color says better or worse), daily lines of merged PRs and anomalies, plus failure causes by week.
+**Trends**: merged PRs, median cycle time, first-pass rate and issues needing a human over 7 / 30 / 90 days (the arrow follows the change, the color says better or worse), daily lines of merged PRs and anomalies, plus failure causes by week.
 
 ![Trends](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/trends.en.png)
 
