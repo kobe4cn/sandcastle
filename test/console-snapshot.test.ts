@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
 import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
@@ -14,6 +14,20 @@ import { runLockPath } from "../src/lifecycle.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
 import { redactKnown, redactSecrets, registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
+
+// statSync 的部分 mock（#1196 之一）：路径以 statFails 里某个后缀结尾时抛错，模拟「读记录之后、stat 之前文件
+// 被挪走」——真文件系统上造不稳；其余路径原样透传。 / A partial statSync mock (#1196's part one): it throws
+// for a path ending in one of statFails' suffixes, simulating "the file moved between reading the record and the
+// stat" — not reproducible reliably on a real filesystem; every other path passes straight through.
+const statFails = new Set<string>();
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((path: Parameters<typeof real.statSync>[0], ...rest: unknown[]) => {
+    for (const suffix of statFails) if (String(path).endsWith(suffix)) throw Object.assign(new Error("ENOENT (mocked)"), { code: "ENOENT" });
+    return (real.statSync as (...a: unknown[]) => unknown)(path, ...rest);
+  }) as typeof real.statSync;
+  return { ...real, default: { ...real, statSync }, statSync };
+});
 
 const dirs: string[] = [];
 const tempDir = (): string => {
@@ -24,6 +38,7 @@ const tempDir = (): string => {
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   resetSecretsForTest();
+  statFails.clear();
 });
 
 /** 注入的探测：host 是 here、pid 活着、procStart 对得上。 / Injected probes: host "here", a live pid, a matching procStart. */
@@ -244,6 +259,32 @@ describe("consoleSnapshot", () => {
     expect(states.get("22")).toBe("ended");
     expect(states.get("23")).toBe("running");
     expect(states.get("24")).toBe("ended");
+    expect(s.queue.running).toBe(2);
+  });
+
+  // #1196 之一：交付记录读得出、stat 却抛错（读记录之后文件被挪走等）时不放进 ended 映射——读不到 mtime 照旧
+  // 在跑（fail-closed）；同一快照里 stat 正常的记录照旧判已结束。
+  // / #1196's part one: a delivery record that reads fine but whose stat throws (the file moved after the read
+  // and the like) stays out of the ended map — an unreadable mtime keeps the row running (fail-closed); a record
+  // in the same snapshot whose stat works still judges ended.
+  it("stat 抛错读不到 mtime：照旧在跑，stat 正常的照旧判已结束", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    saveDeliveryState(root, seeded(root, { issue: "31", delivery: "31-20261223070000", phase: "ended", phaseResult: "ok", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "32", delivery: "32-20261223070000", phase: "land", pr: { id: "3102", state: "merged" }, resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "33", delivery: "33-20261223070000", phase: "ended", phaseResult: "ok", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    for (const i of ["31", "32", "33"]) touchDelivery(root, i, "2026-12-23T07:50:00.000Z");
+    writeQueueSnapshot(root, {
+      at: "2026-12-23T08:00:00.000Z",
+      tickets: ["31", "32", "33"].map((issue) => ({ issue, state: "running" as const, runningSince: "2026-12-23T07:40:00.000Z" })),
+    });
+    statFails.add(join("deliveries", "31.json"));
+    statFails.add(join("deliveries", "32.json"));
+    const s = consoleSnapshot(root, here());
+    const states = new Map(s.queue.rows.map((r) => [r.issue, r.state]));
+    expect(states.get("31")).toBe("running");
+    expect(states.get("32")).toBe("running");
+    expect(states.get("33")).toBe("ended");
     expect(s.queue.running).toBe(2);
   });
 
