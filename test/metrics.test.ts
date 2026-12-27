@@ -196,6 +196,40 @@ describe("collectMetrics", () => {
     expect(m.queued).toEqual(["931"]);
   });
 
+  it("租约过期或没有租约时不拆 stale：外来 owner 的在跑交付留在 running（#1165 验收标准）", () => {
+    const root = tempDir();
+    const base: DeliveryState = {
+      repo: root,
+      issue: "940",
+      delivery: "940-20261130120000",
+      attempt: 1,
+      phase: "implement",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+      // owner 记着旧控制器（here:444:999 ≠ 当前租约的 here:333:111），单看 owner 会判遗留。
+      // The owner records the old controller (here:444:999 ≠ the current lease's here:333:111); owner alone would
+      // read stale.
+      resource: { providerId: "podman", owner: "here:444:999", heartbeatAt: "2026-12-01T08:00:00.000Z" },
+    };
+    saveDeliveryState(root, base);
+    const lease: Lease = { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-01T04:00:00.000Z", heartbeatAt: "2026-12-01T11:59:00.000Z" };
+    // 租约过期（pid 死了）：ownerStale 在 leaseValid 判 false 时返回 false，940 留在 running、不写 stale、不去排队。
+    // / An expired lease (dead pid): ownerStale returns false when leaseValid says invalid — 940 stays in running,
+    // no stale key, nothing leaves the queue.
+    const dead: LeaseDeps = { hostname: () => "here", alive: () => false, procStart: () => "111", machineId: () => undefined };
+    const m = collectMetrics(root, NOW, { queued: ["941"], lease: { lease, deps: dead } });
+    expect(m.running).toEqual([{ issue: "940", phase: "implement" }]);
+    expect(m.stale).toBeUndefined();
+    expect(m.queued).toEqual(["941"]);
+    // 没有租约文件（lease 为 null）：同样不拆、不猜。 / No lease file (lease null): likewise no split, no guessing.
+    const m2 = collectMetrics(root, NOW, { queued: ["941"], lease: { lease: null, deps: dead } });
+    expect(m2.running).toEqual([{ issue: "940", phase: "implement" }]);
+    expect(m2.stale).toBeUndefined();
+    expect(m2.queued).toEqual(["941"]);
+  });
+
   it("重启后接着等 → 合并（#851）：phase=gate 的本地状态经 endedLocal 补写成 ended 后不进 running", () => {
     const root = tempDir();
     // 模拟「重启后接着等」：上一轮已开工到 gate（议题上有没结束的交付标记），控制进程重启后 resumeMerging
