@@ -137,7 +137,13 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
       return { state, events: mine, lastFailureClass: mine.at(-1)?.class };
     }),
     events,
-    metrics: collectMetrics(root, deps.now?.() ?? new Date(), { queued: snap?.queued ?? [], quota: snap?.quota }),
+    // 租约一起传给 collectMetrics（#1160）：status 的本地读有可靠的当前持有者，owner 不是它的在跑交付拆进
+    // metrics.stale（上一任控制器留下的，ADR 0014），不再冒充在跑。没租约时 lease 为 null，ownerStale 判 false，
+    // 拆分自然不发生。
+    // The lease goes to collectMetrics too (#1160): the status read has a reliable current holder, so running
+    // deliveries owned by someone else split into metrics.stale (left by the previous controller, ADR 0014) instead
+    // of passing for running. With no lease, lease is null, ownerStale judges false, and the split never happens.
+    metrics: collectMetrics(root, deps.now?.() ?? new Date(), { queued: snap?.queued ?? [], quota: snap?.quota, lease: { lease, deps: leaseDeps } }),
     snapshotAt: snap?.at ?? null,
     // 其他机器不再只比 hostname（#483）：macOS 的 hostname 会变，sameMachine 先比租约的本机标识、缺了才比 hostname。 / "Another machine" no longer compares hostname alone (#483): macOS hostnames change, and sameMachine compares the lease's machine identity first, hostname only when it's missing.
     otherHost: lease !== null && !sameMachine(lease, leaseDeps),
@@ -224,6 +230,18 @@ function runningLine(running: Metrics["running"]): string {
 }
 
 /**
+ * 遗留的一行（#1160，#1154 之二）：owner 记着旧控制器（租约已易主）的在跑交付单独列出，不混进在跑数；没有
+ * 遗留时整行不出现。
+ * The stale line (#1160, #1154's part 2): running deliveries whose owner records an old controller (the lease has
+ * moved on) are listed separately instead of swelling the running count; the whole line is absent when there are none.
+ */
+function staleLine(stale: Metrics["stale"]): string | undefined {
+  if (stale === undefined || stale.length === 0) return undefined;
+  const xs = stale.map((r) => `#${r.issue} ${r.phase}`);
+  return t(`  遗留（控制器已重启）：${xs.join("、")}`, `  Stale (controller restarted): ${xs.join(", ")}`);
+}
+
+/**
  * 排队的一行：有快照时列议题号并注明「截至 <快照时刻>」（快照里没排队的写「没有」）；没有快照写「不知道」——
  * 队列只有控制进程知道，快照读不回时不显示成空队列，那会是谎话。
  * The queue line: with a snapshot, the ticket numbers noted "as of <snapshot moment>" ("none" when the snapshot's queue
@@ -238,11 +256,14 @@ function queueLine(queued: string[], snapshotAt: string | null): string {
 }
 
 /**
- * 全局视图一段（#396，#374 子议题 3）：在跑 / 排队 / 最近 24 小时的合并与 stuck / 按类别的失败分布（类别经
+ * 全局视图一段（#396，#374 子议题 3）：在跑 / 遗留（#1160，owner 记着旧控制器的在跑交付单独一行，没有就不出）/
+ * 排队 / 最近 24 小时的合并与 stuck / 按类别的失败分布（类别经
  * classText 按界面语言显示）/ 平均耗时（gate-progress 的 duration：不到一分钟秒、否则分钟）/ 当天 token /
  * forge 额度（#870：逐项 remaining/limit，最早重置时刻取全部项里最小的 reset；快照没有 quota 或为空数组时
  * 不出这一行）。数据全来自 summarize 的 metrics（collectMetrics 只读本地），没有的项写「没有」。
- * The global-view section (#396, #374's sub-ticket 3): running / queued / the last 24 hours' merges and stuck / the
+ * The global-view section (#396, #374's sub-ticket 3): running / stale (#1160 — running deliveries whose owner
+ * records an old controller on their own line, absent when there are none) /
+ * queued / the last 24 hours' merges and stuck / the
  * per-class failure distribution (classes shown in the interface language via classText) / the average duration
  * (gate-progress's duration: seconds under a minute, minutes otherwise) / today's tokens / the forge quotas (#870:
  * per-entry remaining/limit, the earliest reset the smallest across all entries; no line when the snapshot carries
@@ -262,9 +283,13 @@ function globalLines(m: Metrics, snapshotAt: string | null): string[] {
       `  forge 额度：${m.quota.map((q) => `${q.resource} ${q.remaining}/${q.limit}`).join("、")}（最早 ${clockHHMM(Math.min(...m.quota.map((q) => q.reset)))} 重置）`,
       `  Forge quota: ${m.quota.map((q) => `${q.resource} ${q.remaining}/${q.limit}`).join(", ")} (earliest resets at ${clockHHMM(Math.min(...m.quota.map((q) => q.reset)))})`,
     );
+  const stale = staleLine(m.stale);
   return [
     t("全局视图：", "Global view:"),
     runningLine(m.running),
+    // 遗留一行紧跟在跑（#1160）：上一任控制器的遗留单独列，不混进在跑数。 / The stale line follows running (#1160):
+    // the previous controller's leftovers are listed apart, never swelling the running count.
+    ...(stale === undefined ? [] : [stale]),
     queueLine(m.queued, snapshotAt),
     t(`  最近 24 小时：合并 ${m.merged24h} 张、stuck ${m.stuck} 张`, `  Last 24 hours: ${m.merged24h} merged, ${m.stuck} stuck`),
     failures,
@@ -276,14 +301,16 @@ function globalLines(m: Metrics, snapshotAt: string | null): string[] {
 
 /**
  * `sandpipe status`：控制进程租约（有没有有效的控制进程、pid、host、最后心跳，本机还是其他机器）+ 每个议题当前的
- * 交付 / 尝试 / 阶段 / 结果 + 全局视图一段（在跑 / 排队 / 24 小时合并 / stuck / 失败分布 / 平均耗时 / 当天 token，
- * #396）。`--json` 把这些收成一个 JSON 对象（collectMetrics 的字段——avgTicketMs 没有时写 null、quota 没有
- * 时写 null，键一直在——加 lease / otherHost / snapshotAt）一口气输出，前面不打任何行；两种输出都只调一次
+ * 交付 / 尝试 / 阶段 / 结果 + 全局视图一段（在跑 / 遗留（#1160）/ 排队 / 24 小时合并 / stuck / 失败分布 / 平均耗时 /
+ * 当天 token，#396）。`--json` 把这些收成一个 JSON 对象（collectMetrics 的字段——avgTicketMs 没有时写 null、quota 没有
+ * 时写 null、stale 没有时写空数组，键一直在——加 lease / otherHost / snapshotAt）一口气输出，前面不打任何行；两种输出都只调一次
  * console.log，照旧不连 forge、不写文件、退出码 0（ADR 0009）。
  * `sandpipe status`: the control-process lease (whether one holds, its pid, host, last heartbeat, this or another
- * machine) + each ticket's current delivery / attempt / phase / result + one global-view section (running / queued /
+ * machine) + each ticket's current delivery / attempt / phase / result + one global-view section (running / stale
+ * (#1160) / queued /
  * 24-hour merges / stuck / failure distribution / average duration / today's tokens, #396). `--json` folds it all into
- * one JSON object (collectMetrics' fields — avgTicketMs null when absent and quota null when absent, the key always
+ * one JSON object (collectMetrics' fields — avgTicketMs null when absent, quota null when absent, and stale an empty
+ * array when empty, the key always
  * there — plus lease / otherHost / snapshotAt) printed in one go with no line before it; either output makes exactly
  * one console.log call
  * and still contacts no forge, writes nothing, exits 0 (ADR 0009).
@@ -291,7 +318,10 @@ function globalLines(m: Metrics, snapshotAt: string | null): string[] {
 export function status(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
   const s = summarize(root, deps);
   if (args.includes("--json")) {
-    console.log(JSON.stringify({ ...s.metrics, avgTicketMs: s.metrics.avgTicketMs ?? null, quota: s.metrics.quota ?? null, lease: s.lease, otherHost: s.otherHost, snapshotAt: s.snapshotAt }, null, 2));
+    // stale 键一直在（没有遗留时是空数组）：消费方不用猜（#1160，同 quota 写 null 的道理）。
+    // The stale key always exists (an empty array with no stale deliveries): consumers need not guess (#1160, same
+    // reasoning as quota's null).
+    console.log(JSON.stringify({ ...s.metrics, avgTicketMs: s.metrics.avgTicketMs ?? null, quota: s.metrics.quota ?? null, stale: s.metrics.stale ?? [], lease: s.lease, otherHost: s.otherHost, snapshotAt: s.snapshotAt }, null, 2));
     return;
   }
   const lines = [
@@ -429,7 +459,9 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
   lines.push(`  ${t("日志", "logs")}: .sandcastle/logs/sandcastle-issue-${issue}-*.log, .sandcastle/logs/gate-${issue}-*.log`);
   const current = readDeliveryState(root, issue);
   const has = (kind: string) => existsSync(join(root, CANCEL_REQUESTS_DIR, `${kind}-${id}`));
-  lines.push(`  ${t("下一步可执行", "next actions")}: ${nextActions(current, id, s.lease.valid, has)}`);
+  // 遗留交付不算「不能动」（#1160）：retry / resume 的判定带 metrics.stale，下一步列得上。 / A stale delivery
+  // isn't "off limits" (#1160): the retry / resume decisions carry metrics.stale, so the next actions list them.
+  lines.push(`  ${t("下一步可执行", "next actions")}: ${nextActions(current, id, leaseOk(s, current), has)}`);
   console.log(lines.join("\n"));
 }
 
@@ -440,6 +472,21 @@ export function envLine(state: DeliveryState): string | undefined {
   const short = (v: string | undefined) => (v ? v.replace(/^sha256:/, "").slice(0, 12) : "?");
   return `${t("环境", "environment")}: ${e.arch ?? "?"} image ${short(e.imageId)} toolchain ${short(e.toolchain)} config ${short(e.config)}${e.lockHash ? ` lock ${short(e.lockHash)}` : ""}`;
 }
+
+/**
+ * 这张议题的交付算不算「不能动」（#1160）：租约有效，且它不在 metrics.stale 里（owner 记着旧控制器、租约已易主
+ * 的遗留交付，ADR 0014）。retry / resume 的 requestDecision 与 inspect 的下一步用它当 leaseValid 传入——遗留
+ * 交付 phaseResult 停在 running 但已经没人跑，不再把 retry / resume 拒成「正在跑」；cancel 的判定不走这里，
+ * 仍用原始租约有效性（对遗留交付取消同样只需控制进程在跑）。
+ * Whether this ticket's delivery counts as "off limits" (#1160): the lease is valid AND the delivery isn't in
+ * metrics.stale (a leftover whose owner records an old controller with the lease moved on, ADR 0014). requestDecision
+ * for retry / resume and inspect's next actions take it as leaseValid — a stale delivery's phaseResult still reads
+ * running but nobody is running it, so retry / resume are no longer refused as "running"; cancel's decision doesn't
+ * come through here and keeps the raw lease validity (cancelling a stale delivery likewise only needs a live control
+ * process).
+ */
+const leaseOk = (s: OpsSummary, current: DeliveryState | null): boolean =>
+  s.lease.valid && !(s.metrics.stale ?? []).some((x) => x.issue === current?.issue);
 
 /**
  * inspect 的「下一步可执行」（纯函数，M3 出口，#225）：和 cancel / retry / resume 用同一套判定，只列此刻会写请求文件的命令；
@@ -624,7 +671,9 @@ export function requestRetryResume(kind: RequestKind, root: string, id: string, 
   const issue = rows[0]?.state.issue ?? s.current.find((c) => c.delivery === id)?.issue ?? "";
   const current = issue === "" ? null : readDeliveryState(root, issue);
   const requestFile = join(root, CANCEL_REQUESTS_DIR, `${kind}-${id}`);
-  switch (requestDecision(kind, current, id, issue !== "", s.lease.valid, existsSync(requestFile))) {
+  // 遗留交付不算「正在跑」（#1160）：leaseValid 的位置传 leaseOk（租约有效且不在 metrics.stale）。 / A stale
+  // delivery doesn't count as "running" (#1160): leaseValid's slot takes leaseOk (a valid lease and not in metrics.stale).
+  switch (requestDecision(kind, current, id, issue !== "", leaseOk(s, current), existsSync(requestFile))) {
     case "absent":
       return { ok: false, message: t(`找不到交付 ${id} 的本地记录（本地视角，读不回就当没有）。`, `No local record of delivery ${id} (local view: unreadable counts as none).`) };
     case "notCurrent":

@@ -75,6 +75,12 @@ const seeded = (): string => {
     attempts: 2,
     baseSha: "b".repeat(40),
     headSha: "a".repeat(40),
+    // owner 写成当前租约的持有者（leaseOwner = here:333:111）：#1160 起 status 会拿租约判遗留，没写 owner 的
+    // 记录会被当成上一任控制器留下的（#1159 同一口径），种子里这张要照旧算在跑就得写上。
+    // owner records the current lease's holder (leaseOwner = here:333:111): since #1160 status judges staleness with
+    // the lease, and a record without an owner reads as left by the previous controller (same rule as #1159), this
+    // seed's ticket must carry it to keep counting as running.
+    resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-11-29T08:00:30.000Z" },
     artifacts: [{ manifestPath: join(dir, "manifest.json"), sha: "f".repeat(64) }],
   };
   saveDeliveryState(root, { ...base, attempt: 1, attempts: 1, phaseResult: "failed", artifacts: undefined });
@@ -125,6 +131,39 @@ const signedRoot = (): string => {
   saveDeliveryState(root, {
     ...state,
     artifacts: [{ manifestPath, sha: state.artifacts![0].sha, sig: signBytes(readFileSync(manifestPath), privateKey), publicKey: publicKeyPem }],
+  });
+  return root;
+};
+
+/**
+ * #1160 的遗留夹具：往 root 加一张 owner 记着上一任控制器（旧 pid / 旧 procStart）、phaseResult 还是 running 的
+ * 交付 #261，外加一条旧控制器死时留下的 interrupt 事件；快照的排队里也排上 #261（新控制器不知道旧记录）。
+ * The #1160 stale fixture: adds to root a delivery #261 whose owner records the previous controller (old pid / old
+ * procStart) with phaseResult still running, plus the interrupt event left when that controller died; the snapshot's
+ * queue lists #261 too (the new controller doesn't know the old record).
+ */
+const withStale261 = (root: string): string => {
+  saveDeliveryState(root, {
+    repo: root,
+    issue: "261",
+    delivery: "261-20261129040700",
+    attempt: 1,
+    attempts: 1,
+    phase: "gate",
+    phaseResult: "running",
+    baseSha: "b".repeat(40),
+    headSha: "a".repeat(40),
+    resource: { providerId: "podman", owner: "here:444:999", heartbeatAt: "2026-11-29T04:06:00.000Z" },
+  });
+  appendEvent({ at: "2026-11-29T04:07:00.000Z", issue: "261", delivery: "261-20261129040700", phase: "interrupt", class: "cancelled", reason: "interrupt signal", evidence: "SIGTERM" }, root);
+  writeMetrics(root, {
+    at: "2026-11-29T11:00:00.000Z",
+    running: [{ issue: "258", phase: "gate" }],
+    queued: ["261", "300", "301"],
+    merged24h: 1,
+    stuck: 1,
+    failuresByClass: { code: 2 },
+    tokensToday: 5350,
   });
   return root;
 };
@@ -408,9 +447,30 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(v.avgTicketMs).toBeNull();
     expect(v.snapshotAt).toBeNull();
     expect(v.quota).toBeNull();
+    // stale 键一直在（没有遗留时是空数组）：消费方不用猜（#1160）。 / The stale key always exists (an empty array with
+    // no stale deliveries): consumers need not guess (#1160).
+    expect(v.stale).toEqual([]);
     expect(v.otherHost).toBe(false);
     expect(v.lease).toEqual({ lease: null, valid: false });
     expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  it("status：owner 是旧控制器的在跑交付不进在跑、单独列「遗留（控制器已重启）」、从排队去掉；owner 是当前持有者的照旧在跑（#1160 验收标准）", () => {
+    const root = withStale261(seeded());
+    const json = run((a) => status(a, root, { ...deps(), now: () => NOW }), ["--json"]);
+    const v = JSON.parse(json) as { running: { issue: string }[]; stale: { issue: string; phase: string }[]; queued: string[] };
+    // 在跑列表与在跑数不含 #261；#258 的 owner 就是当前租约持有者（here:333:111），照旧在跑。
+    // The running list and count exclude #261; #258's owner IS the current lease holder (here:333:111) and still runs.
+    expect(v.running).toEqual([{ issue: "258", phase: "gate" }]);
+    // #261 单独列进 stale。 / #261 is listed separately in stale.
+    expect(v.stale).toEqual([{ issue: "261", phase: "gate" }]);
+    // 同一议题只出现一处：#261 在 stale 里，就不再留在排队。 / One place per ticket: #261 sits in stale, out of the queue.
+    expect(v.queued).toEqual(["300", "301"]);
+    // 文本视图单独一行，跟在在跑那行后面。 / The text view gets its own line, right after the running one.
+    const text = run((a) => status(a, root, { ...deps(), now: () => NOW }), []);
+    expect(text).toContain("在跑 1 张：#258 gate");
+    expect(text).toContain("遗留（控制器已重启）：#261 gate");
+    expect(text.indexOf("遗留（控制器已重启）：#261 gate")).toBeGreaterThan(text.indexOf("在跑 1 张：#258 gate"));
   });
 
   it("status --json 不写任何文件（验收标准 3）", () => {
@@ -891,6 +951,29 @@ describe("requestCancel / requestRetryResume（#685：控制台与 CLI 共用的
     expect(already.ok).toBe(true);
     expect(already.message).toContain("已经请求过重试");
   });
+
+  it("requestRetryResume：owner 是旧控制器的遗留记录不算「正在跑」，resume / retry 能写请求，inspect 的下一步也列得上（#1160 验收标准）", async () => {
+    // #261 的 phaseResult 还是 running，但 owner 是上一任控制器（旧 pid / 旧 procStart）：只看租约有效会把
+    // resume 拒成 running；带上 metrics.stale 后认遗留、放行。 / #261's phaseResult still reads running, but its
+    // owner is the previous controller (old pid / old procStart): judging on a valid lease alone refused resume as
+    // "running"; with metrics.stale in the picture it reads stale and goes through.
+    const root = withStale261(seeded());
+    const r = requestRetryResume("resume", root, "261-20261129040700", { deps: deps() });
+    expect(r.ok).toBe(true);
+    expect(r.message).toContain("已请求恢复交付 261-20261129040700");
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR, "resume-261-20261129040700"))).toBe(true);
+    // retry 同判。 / retry decides the same.
+    const root2 = withStale261(seeded());
+    const r2 = requestRetryResume("retry", root2, "261-20261129040700", { deps: deps() });
+    expect(r2.ok).toBe(true);
+    expect(existsSync(join(root2, CANCEL_REQUESTS_DIR, "retry-261-20261129040700"))).toBe(true);
+    // inspect 的下一步可执行列得上 retry / resume（同一套判定，遗留不算在跑）。 / inspect's next actions list
+    // retry / resume (the same decisions — stale doesn't count as running).
+    const root3 = withStale261(seeded());
+    const ins = await runA((a) => inspect(a, root3, { loadProject: noConfig }), ["261-20261129040700"]);
+    expect(ins).toContain("sandpipe retry 261-20261129040700");
+    expect(ins).toContain("sandpipe resume 261-20261129040700");
+  });
 });
 
 describe("英文文案", () => {
@@ -944,6 +1027,14 @@ describe("英文文案", () => {
     expect(out).toContain("Tokens today: 5350");
     expect(out).toContain("other machine here");
     expect(out).not.toContain("this machine");
+  });
+
+  it("status 的遗留一行有英文（#1160）：Stale (controller restarted)", () => {
+    setTermLanguage("en", {});
+    const root = withStale261(seeded());
+    const out = run((a) => status(a, root, { ...deps(), now: () => NOW }), []);
+    expect(out).toContain("Running 1: #258 gate");
+    expect(out).toContain("Stale (controller restarted): #261 gate");
   });
 
   it("status 的 forge 额度行有英文（#870）：逐项 remaining/limit、最早重置时刻（验收标准 1）", () => {

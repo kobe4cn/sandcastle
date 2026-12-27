@@ -18,6 +18,7 @@ import { daySpend } from "./budget.ts";
 import { DELIVERIES_DIR, listCurrentDeliveries, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import { deliveryAgeMs, EVENTS_FILE, FAILURE_CLASSES, readEvents, readLinesCapped, type FailureClass } from "./events.ts";
 import type { ForgeQuota } from "./forge.ts";
+import { ownerStale, type Lease, type LeaseDeps } from "./lease.ts";
 import type { UsageRecord } from "./models.ts";
 import { t } from "./term.ts";
 
@@ -41,6 +42,8 @@ export type Metrics = {
   at: string;
   /** 在跑的交付：议题号和当前阶段（deliveries/ 里 phase 不是 ended、也没落在已落地兜底里的，见 collectMetrics）。 / Deliveries running: issue and current phase (those under deliveries/ whose phase isn't ended and isn't caught by the landed fallback — see collectMetrics). */
   running: { issue: string; phase: string }[];
+  /** 遗留交付（#1160，#1154 之二）：调用方传了租约时，owner 不是当前租约持有者的在跑交付单独列在这里、不进 running（ADR 0014：拿到 run.lock 后一个目录只有一个控制器）；一张都没有、或调用方没传租约时整个键不写，老快照也没有。 / Stale deliveries (#1160, #1154's part 2): when the caller passes a lease, running deliveries whose owner isn't the current lease holder are listed here and left out of running (ADR 0014: one controller per directory while run.lock is held); the whole key is omitted when there is none — and when the caller passed no lease — absent in older snapshots too. */
+  stale?: { issue: string; phase: string }[];
   /** 队列：带 picked / prepped 标签、本轮没在跑也没开工的候选议题，由控制进程经 extra 传入。 / The queue: picked / prepped-labelled candidates neither running nor started this pass, passed in by the control process through extra. */
   queued: string[];
   /** 最近 24 小时合并的议题数（merges.jsonl）。 / Tickets merged in the last 24 hours (merges.jsonl). */
@@ -185,8 +188,17 @@ function readUsage(root: string): UsageRecord[] {
  * of the average. Fallback (#854): a delivery whose phase isn't ended but whose PR has merged (the state's pr.state,
  * or a merges.jsonl record for this ticket no earlier than this delivery's start) leaves running too — after #851
  * fixed the normal path, this only guards other paths that miss the write.
+ * Stale split (#1160, #1154's part 2): with extra.lease, a running delivery whose resource.owner isn't the current
+ * lease holder is a leftover from the previous controller — it leaves running and is listed in stale instead (ADR
+ * 0014: one controller per directory while run.lock is held), and the same ticket leaves queued (one place per
+ * ticket; stale wins per #1160's decided comment). Without extra.lease the split never runs: the controller's own
+ * snapshot pass has no lease and no reliable current holder, so everything stays exactly as before.
  */
-export function collectMetrics(root: string, now: Date, extra?: { queued?: string[]; quota?: ForgeQuota[] }): Metrics {
+export function collectMetrics(
+  root: string,
+  now: Date,
+  extra?: { queued?: string[]; quota?: ForgeQuota[]; lease?: { lease: Lease | null; deps?: LeaseDeps } },
+): Metrics {
   const cutoff = now.getTime() - DAY_MS;
   const current = listCurrentDeliveries(root);
   const merges = readMerges(root);
@@ -207,9 +219,26 @@ export function collectMetrics(root: string, now: Date, extra?: { queued?: strin
     const startedAt = age === undefined ? undefined : now.getTime() - age;
     return merges.some((r) => r.issue === d.issue && (startedAt === undefined || Date.parse(r.at) >= startedAt));
   };
-  const running = current
-    .filter((d) => d.phase !== "ended" && !landed(d))
-    .map((d) => ({ issue: d.issue, phase: d.phase }));
+  // 遗留拆分（#1160，#1154 之二）：调用方带租约进来时，在跑交付里 owner 不是当前租约持有者的（含没有 resource
+  // 字段、认不出持有者的老记录，#1159 同一口径）是上一任控制器留下的，不进 running、单独列进 stale；owner 就是
+  // 当前持有者的照旧算在跑。没带租约的调用方（控制器写快照那条路，拿不到可靠的当前持有者）不做拆分、不猜。
+  // queued 同一议题只出现一处：进了 stale 的从 queued 去掉（遗留优先，#1160 拍板评论第 1 条）。
+  // Stale split (#1160, #1154's part 2): when the caller passes a lease, running deliveries whose resource.owner
+  // isn't the current lease holder (including old records without a resource field, same rule as #1159) were left by
+  // the previous controller — out of running, listed separately in stale; an owner that IS the current holder still
+  // counts as running. Callers without a lease (the controller's snapshot pass, which has no reliable current holder)
+  // never split and never guess. queued keeps one place per ticket: tickets in stale leave queued (stale wins,
+  // #1160's decided comment 1).
+  const extraLease = extra?.lease;
+  const isStale = (d: DeliveryState): boolean =>
+    extraLease !== undefined && ownerStale(d.resource?.owner, extraLease.lease, extraLease.deps);
+  const running: { issue: string; phase: string }[] = [];
+  const stale: { issue: string; phase: string }[] = [];
+  for (const d of current) {
+    if (d.phase === "ended" || landed(d)) continue;
+    (isStale(d) ? stale : running).push({ issue: d.issue, phase: d.phase });
+  }
+  const staleIds = new Set(stale.map((x) => x.issue));
   const ages: number[] = [];
   for (const d of current) {
     if (d.phase !== "ended") continue;
@@ -233,7 +262,9 @@ export function collectMetrics(root: string, now: Date, extra?: { queued?: strin
   return {
     at: now.toISOString(),
     running,
-    queued: extra?.queued ?? [],
+    // 空时整个键不写（undefined），JSON.stringify 落盘的快照回到老格式。 / The key is omitted when empty (undefined), so the written snapshot falls back to the old shape.
+    stale: stale.length > 0 ? stale : undefined,
+    queued: (extra?.queued ?? []).filter((q) => !staleIds.has(q)),
     merged24h: merges.filter((r) => inWindow(r.at, cutoff)).length,
     stuck,
     failuresByClass,
