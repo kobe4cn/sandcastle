@@ -4,7 +4,9 @@
  * 的优先级与按周汇总、同一交付重试多次首次过门槛率只算一次；再加 readTrendsInput 的读盘口径（缺文件、
  * 坏行、maxBytes）。评审修复（#1033 复验）也在这里：中位周期从上一次合并之后最早一次开工算起（重开不跨
  * 前次合并）、spark 里周期与首次过门槛率当天没有样本写 null、周汇总行带 partial、周期起点全用本地钟点
- * 夹具锁住。全部用直构的窄输入与 tempDir 夹具，不依赖网络与真实仓库。
+ * 夹具锁住。#1156 的新口径也锁在这里：等人类事件（leftForHuman / prAwaitingMerge）不进失败原因与异常
+ * 事件、人工介入按议题去重、前窗没有可比数据时四张卡的 prev 全为 null。全部用直构的窄输入与 tempDir
+ * 夹具，不依赖网络与真实仓库。
  * Unit tests for src/console/trends.ts (#1033 acceptance 1): the pure trendsFor computes the four kinds of
  * observational data into the four metric cards, the daily polyline and the weekly failure causes — empty data
  * padded with 0 or "—", a window edge counting as inside the current window, the period-over-period direction
@@ -13,7 +15,10 @@
  * maxBytes). The rework findings (#1033 re-review) are locked here too: the median cycle starts at the earliest
  * delivery begun after the previous merge (a reopen never reaches past it), the cycle and first-pass sparks read
  * null on days without samples, the weekly rows carry partial, the cycle-start fixtures built fully in local
- * clock time. Everything uses directly constructed narrow inputs and tempDir fixtures, no network and no real repo.
+ * clock time. #1156's new rules lock here as well: awaiting-a-human events (leftForHuman / prAwaitingMerge) stay
+ * out of the failure causes and the anomalies, interventions dedupe by issue, and a previous window with nothing
+ * comparable reads null prev on every card. Everything uses directly constructed narrow inputs and tempDir
+ * fixtures, no network and no real repo.
  */
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -51,7 +56,8 @@ const delId = (ms: number, issue = "7"): string => `${issue}-${new Date(ms).toIS
 const merge = (issue: string, pr: string, at: number): MergeRecord => ({ issue, pr, at: iso(at) });
 const fail = (at: number, phase: string, extra: Partial<FailureEvent> = {}): FailureEvent =>
   ({ at: iso(at), issue: "7", phase, class: "code", reason: "测试失败", ...extra });
-const act = (at: number, action = "decide", ok = true): TrendActionRow => ({ at: iso(at), action, ok });
+const act = (at: number, action = "decide", ok = true, target?: string): TrendActionRow =>
+  ({ at: iso(at), action, ok, ...(target === undefined ? {} : { target }) });
 const state = (issue: string, delivery: string, extra: Partial<DeliveryState> = {}): DeliveryState => ({
   repo: "example/demo", issue, delivery, attempt: 1, attempts: 1, phase: "gate", phaseResult: "running",
   baseSha: "b".repeat(40), headSha: "a".repeat(40), ...extra,
@@ -71,14 +77,17 @@ const dayOf = (t: Trends, date: string): TrendDay => {
 const emptyInput = (): TrendsInput => ({ merges: [], events: [], deliveries: [], actions: [] });
 
 describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
-  it("空数据：合并与人工介入是 0、中位周期与首次过门槛率是「—」，折线按天补满 0、空周补 0", () => {
+  it("空数据：合并与人工介入是 0、中位周期与首次过门槛率是「—」，前窗没有可比数据 prev 全为 null，折线按天补满 0、空周补 0", () => {
     const t = trendsFor(emptyInput(), 7, NOW);
     expect(t.days).toBe(7);
     expect(t.cards.map((c) => c.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
-    expect(card(t, "merged")).toMatchObject({ value: 0, prev: 0, better: null });
+    // 前窗没有任何记录（#1156）：prev 全 null，页面写「无前期数据」，0 对 0 不编造变好 / 变差。
+    // / The previous window holds nothing (#1156): prev reads null across the cards, the page writes "no prior
+    // data", and 0 vs 0 never invents better / worse.
+    expect(card(t, "merged")).toMatchObject({ value: 0, prev: null, better: null });
     expect(card(t, "cycle")).toMatchObject({ value: null, prev: null, better: null });
     expect(card(t, "firstPass")).toMatchObject({ value: null, prev: null, better: null });
-    expect(card(t, "interventions")).toMatchObject({ value: 0, prev: 0, better: null });
+    expect(card(t, "interventions")).toMatchObject({ value: 0, prev: null, better: null });
     // 每日折线恰好 7 个点、从今天的本地日期往回数，全 0。 / The daily polyline: exactly 7 points counting back from today's local date, all 0.
     const today = new Date(NOW);
     const p2 = (n: number): string => String(n).padStart(2, "0");
@@ -116,36 +125,40 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
 
   it("环比按好坏定方向：合并越多、周期越短越好；持平与取不到都是 null", () => {
     const h = 3_600_000;
-    // 当前窗：议题 7 合并两次（每次的起点取上一次合并之后最早一次开工，两次都是 3h）+ 一次 stuck；前一窗：
-    // 议题 8 合并一次（周期 5h）、交付挂过门槛（首次过门槛率 0）+ 两次 leftForHuman。合并 / 周期 / 首次过门槛
-    // 三张卡「当前更好」→ better true；介入 2 对 2 持平 → null。
+    // 当前窗：议题 7 合并两次（每次的起点取上一次合并之后最早一次开工，两次都是 3h）+ 一次 stuck + 一次
+    // decide（target 8）；前一窗：议题 8 合并一次（周期 5h）、交付挂过门槛（首次过门槛率 0）+ 议题 8 / 9 各
+    // 一次 leftForHuman（等人事件，同议题去重后各算 1）。合并 / 周期 / 首次过门槛三张卡「当前更好」→
+    // better true；介入当前 {7,8} 对前窗 {8,9} 2 对 2 持平 → null（同议题多条去重见下面的验收夹具用例）。
     // Current window: issue 7 merges twice (each start taken at the earliest one after the previous merge, 3h
-    // both times) plus one stuck; previous window: issue 8 merges once (cycle 5h) with a gate-failed delivery
-    // (first-pass rate 0) plus two leftForHuman. Merged / cycle / first-pass read "current is better" → better
-    // true; interventions tie 2 to 2 → null.
+    // both times) plus one stuck and one decide (target 8); previous window: issue 8 merges once (cycle 5h) with
+    // a gate-failed delivery (first-pass rate 0) plus one leftForHuman each on issues 8 / 9 (awaiting-a-human
+    // events, deduped to 1 per issue). Merged / cycle / first-pass read "current is better" → better true;
+    // interventions tie {7,8} vs {8,9} at 2 to 2 → null (same-issue dedup is the acceptance fixture below).
     const t = trendsFor({
       merges: [merge("7", "12", T(12)), merge("7", "13", T(16)), merge("8", "20", P(5, 12))],
       events: [
         fail(P(5, 8), "gate", { issue: "8", delivery: delId(P(5, 7)) }),
         fail(P(3, 9), "gate", { issue: "8", notify: "leftForHuman" }),
-        fail(P(4, 9), "gate", { issue: "8", notify: "leftForHuman" }),
+        fail(P(4, 9), "gate", { issue: "9", notify: "leftForHuman" }),
         fail(T(11), "gate", { notify: "stuck" }),
       ],
       deliveries: [state("7", delId(T(9))), state("7", delId(T(13))), state("8", delId(P(5, 7)))],
-      actions: [act(T(14))],
+      actions: [act(T(14), "decide", true, "8")],
     }, 7, NOW);
     expect(card(t, "merged")).toMatchObject({ value: 2, prev: 1, better: true });
     expect(card(t, "cycle")).toMatchObject({ value: 3 * h, prev: 5 * h, better: true });
     expect(card(t, "firstPass")).toMatchObject({ value: 1, prev: 0, better: true });
-    expect(card(t, "interventions")).toMatchObject({ value: 2, prev: 2 });
-    // 反过来当前更差 → false：合并少一半、介入多一倍。 / The mirror, current worse → false: half the merges, double the interventions.
+    expect(card(t, "interventions")).toMatchObject({ value: 2, prev: 2, better: null });
+    // 反过来当前更差 → false：合并少一半；介入当前两条 stuck 同议题去重成 1、对前窗的 0 也算变差。
+    // / The mirror, current worse → false: half the merges; interventions dedupe the two same-issue stuck rows
+    // to 1, worse against the previous window's 0.
     const bad = trendsFor({
       ...emptyInput(),
       merges: [merge("7", "12", P(5, 12)), merge("8", "20", P(4, 12))],
       events: [fail(T(11), "gate", { notify: "stuck" }), fail(T(12), "gate", { notify: "stuck" })],
     }, 7, NOW);
     expect(card(bad, "merged")).toMatchObject({ value: 0, prev: 2, better: false });
-    expect(card(bad, "interventions")).toMatchObject({ value: 2, prev: 0, better: false });
+    expect(card(bad, "interventions")).toMatchObject({ value: 1, prev: 0, better: false });
     // 持平 → null：两窗各合并一次、介入都为 0；两边都没有交付历史，首次过门槛率按 fail-closed 双双为 0
     // （0 对 0 也是持平）。 / A tie → null: one merge per window, interventions 0 both; neither side has any
     // delivery history, so both first-pass rates land at 0 by fail-closed (0 vs 0 is a tie too).
@@ -311,16 +324,19 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     expect(short.failures.map((w) => w.partial)).toEqual([true, true]);
   });
 
-  it("人工介入次数：stuck 与 leftForHuman 的事件加 decide 且成功的动作，别的 notify、别的 action、ok=false 不算", () => {
+  it("人工介入按议题去重：stuck 与 leftForHuman 事件的议题加 decide 成功行的 target，别的 notify、ok=false、别的 action、没有 target 的 decide 不算", () => {
+    // 议题 7 / 8 / 9 各只出现一次，逐天 Set 的合计才不随时区漂移（同议题跨天会重复计数，见下一用例的口径）。
+    // / Issues 7 / 8 / 9 each appear once, so the per-day sets' sum never drifts with the machine's zone (the
+    // same issue across two days would double-count, see the acceptance fixture's rules).
     const t = trendsFor({
       ...emptyInput(),
       events: [
         fail(T(9), "gate", { notify: "stuck" }),
-        fail(T(10), "gate", { notify: "leftForHuman" }),
+        fail(T(10), "gate", { issue: "8", notify: "leftForHuman" }),
         fail(T(11), "gate", { notify: "limited" }),
         fail(P(4, 9), "gate", { notify: "stuck" }),
       ],
-      actions: [act(T(12)), act(T(12, 30), "decide", false), act(T(13), "settings")],
+      actions: [act(T(12), "decide", true, "9"), act(T(12, 30), "decide", false), act(T(13), "settings"), act(T(15))],
     }, 7, NOW);
     expect(card(t, "interventions")).toMatchObject({ value: 3, prev: 1, better: false });
     // 当前窗的介入都能落到某一天的点上（机时区再偏也在 7 天折线内）。 / Every current-window intervention
@@ -329,14 +345,68 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     expect(card(t, "interventions").spark.reduce<number>((a, b) => a + (b ?? 0), 0)).toBe(card(t, "interventions").value);
   });
 
+  it("验收 #1156：同一议题 3 条 leftForHuman 加 1 条 gate 失败——失败原因与异常事件只计 1 条 gate，人工介入按议题计 1；prAwaitingMerge 两者都不算", () => {
+    const t = trendsFor({
+      ...emptyInput(),
+      events: [
+        fail(T(9), "land", { notify: "leftForHuman" }),
+        fail(T(10), "land", { notify: "leftForHuman" }),
+        fail(T(11), "land", { notify: "leftForHuman" }),
+        fail(T(12), "gate"),
+        fail(T(13), "land", { notify: "prAwaitingMerge" }),
+      ],
+    }, 7, NOW);
+    // 失败原因只计 gate：五类合计里 gate 1、其余全 0（leftForHuman / prAwaitingMerge 是等人，不是失败）。
+    // / The failure causes count only the gate: gate 1 across the weeks, every other bucket 0 (leftForHuman /
+    // prAwaitingMerge await a human, they don't fail).
+    expect(t.failures.reduce((a, w) => a + w.gate, 0)).toBe(1);
+    expect(t.failures.reduce((a, w) => a + w.review + w.limit + w.transient + w.other, 0)).toBe(0);
+    // 异常事件（每日折线的失败数）同样只 1 条。 / The anomalies (the polyline's daily failures) likewise count 1.
+    expect(t.daily.reduce((a, d) => a + d.failures, 0)).toBe(1);
+    // 人工介入按议题去重：3 条 leftForHuman 都是议题 7 → 1（prAwaitingMerge 不算介入）；前窗没有记录
+    // → prev null。 / Interventions dedupe by issue: the three leftForHuman rows are all issue 7 → 1
+    // (prAwaitingMerge is no intervention); the previous window holds nothing → prev null.
+    expect(card(t, "interventions")).toMatchObject({ value: 1, prev: null, better: null });
+  });
+
+  it("验收 #1156：前一窗口没有可比数据时四张卡的 prev 与 better 都是 null；前窗只有 prAwaitingMerge 也算没有，前窗有活动但介入为 0 仍按数字比较", () => {
+    // 当前窗有合并与失败、前窗全空：四张卡 prev / better 全 null（页面写「无前期数据」）。 / The current window
+    // merges and fails while the previous one sits empty: every card's prev / better reads null (the page writes
+    // "no prior data").
+    const active = trendsFor({
+      merges: [merge("7", "12", T(12))],
+      events: [fail(T(13), "gate")],
+      deliveries: [state("7", delId(T(11)))],
+      actions: [],
+    }, 7, NOW);
+    for (const key of ["merged", "cycle", "firstPass", "interventions"] as const) {
+      expect(card(active, key)).toMatchObject({ prev: null, better: null });
+    }
+    expect(card(active, "merged")).toMatchObject({ value: 1 });
+    expect(card(active, "interventions")).toMatchObject({ value: 0 });
+    // 前窗只有 prAwaitingMerge（既非失败、也非介入来源）→ 仍算没有可比数据。 / A previous window holding only
+    // prAwaitingMerge (neither a failure nor an intervention source) still counts as nothing comparable.
+    const awaitingOnly = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", T(12))],
+      events: [fail(P(3, 9), "land", { notify: "prAwaitingMerge" }), fail(T(13), "gate")],
+    }, 7, NOW);
+    expect(card(awaitingOnly, "merged")).toMatchObject({ value: 1, prev: null, better: null });
+    expect(card(awaitingOnly, "interventions")).toMatchObject({ value: 0, prev: null, better: null });
+    // 对照：前窗有合并（有活动）但介入为 0 → prev 是真实的 0，不写无前期数据。 / The contrast: a previous
+    // window with merges (activity) but 0 interventions → prev is a real 0, not "no prior data".
+    const quiet = trendsFor({ ...emptyInput(), merges: [merge("7", "12", T(12)), merge("8", "20", P(5, 12))] }, 7, NOW);
+    expect(card(quiet, "interventions")).toMatchObject({ value: 0, prev: 0, better: null });
+  });
+
   it("坏时间戳的行按没有处理：不抛错、不计数、不进折线与周汇总", () => {
     const t = trendsFor({
       merges: [{ issue: "7", pr: "12", at: "不是时间" }, merge("7", "13", T(12))],
       events: [{ ...fail(T(10), "gate"), at: "坏" }, fail(T(11), "gate")],
       deliveries: [],
-      actions: [{ at: "坏", action: "decide", ok: true }, act(T(12))],
+      actions: [{ at: "坏", action: "decide", ok: true }, act(T(12), "decide", true, "7")],
     }, 7, NOW);
-    expect(card(t, "merged")).toMatchObject({ value: 1, prev: 0 });
+    expect(card(t, "merged")).toMatchObject({ value: 1, prev: null });
     expect(card(t, "interventions")).toMatchObject({ value: 1 });
     expect(t.failures.reduce((a, w) => a + w.gate, 0)).toBe(1);
     expect(t.daily.reduce((a, d) => a + d.failures, 0)).toBe(1);
@@ -391,7 +461,9 @@ describe("readTrendsInput", () => {
     ].join("\n"));
     writeFileSync(join(dir, "console-actions.jsonl"), [
       JSON.stringify(act(T(12))),
+      JSON.stringify(act(T(13), "decide", true, "9")),
       JSON.stringify({ at: iso(T(12, 30)), action: "decide" }),
+      JSON.stringify({ at: iso(T(14)), action: "decide", ok: true, target: 9 }),
       "not json",
       "",
     ].join("\n"));
@@ -400,7 +472,10 @@ describe("readTrendsInput", () => {
     expect(input.merges).toEqual([merge("7", "12", T(11))]);
     expect(input.events).toHaveLength(1);
     expect(input.events[0]?.delivery).toBe(delId(T(9)));
-    expect(input.actions).toEqual([act(T(12))]);
+    // target 可缺、是字符串的照读；缺失 ok 的行与 target 不是字符串的行按坏行跳过（#1156）。
+    // / target is optional and a string one reads through; a row missing ok and one whose target isn't a string
+    // both skip as broken (#1156).
+    expect(input.actions).toEqual([act(T(12)), act(T(13), "decide", true, "9")]);
     expect(input.deliveries).toHaveLength(1);
     expect(input.deliveries[0]?.delivery).toBe(delId(T(9)));
     expect(input.deliveries[0]?.attempt).toBe(2);

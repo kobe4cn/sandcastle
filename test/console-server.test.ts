@@ -3087,8 +3087,13 @@ describe("startConsole", () => {
     const helps = [...page.matchAll(/class="kpi-help"[^>]*?title="([^"]*)"/g)].map((m) => m[1]);
     expect(helps).toHaveLength(5);
     for (const t of helps) expect(t.length).toBeGreaterThan(0);
-    // 人工介入的口径用议题「决定」里给的那句。 / Interventions carries the sentence the issue decided on.
-    expect(page).toContain("卡住等人决定 + PR 留给人合并 + 在控制台做的决定");
+    // 人工介入的口径用议题「决定」里给的那句（#1156：按议题去重）。 / Interventions carries the sentence the
+    // issue decided on (#1156: deduplicated by issue).
+    expect(page).toContain("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）");
+    // 异常事件图例写明等人的事件不计（#1156）；「无前期数据」的隐藏 span 在。 / The anomalies legend says
+    // awaiting-a-human events don't count (#1156); the "no prior data" hidden span is in.
+    expect(page).toContain("留给人审、等人合并的不算");
+    expect(page).toContain('<span id="tr-noprev" hidden>无前期数据</span>');
     // 图例与数据表表头都改名「异常事件」，整图 aria 同步；旧名不再出现在趋势页这几处。
     // / The legend and the table header rename to "anomalies" and the whole-figure aria follows; the old name
     // is gone from these spots on the trends page.
@@ -3208,15 +3213,17 @@ describe("startConsole", () => {
     expect(prevented).toBe(4);
   });
 
-  it("趋势页环比：箭头跟数值正负、颜色跟好坏、完整句进 title 与 aria-label（#1112 验收标准 1）", () => {
+  it("趋势页环比：箭头跟数值正负、颜色跟好坏、完整句进 title 与 aria-label（#1112 验收标准 1），前窗没有可比数据写无前期数据（#1156）", () => {
     const page = consolePage();
     // trCard 连同真的 trValue / trDeltaText / trAmount / trSentence 一起抠出来真跑（document 打桩）：
     // 箭头跟 value − prev 的正负（涨 i-up、跌 i-down、持平写「—」），class 跟 better（变好 trend-up 绿、
     // 变差 trend-down 红、持平或取不到 trend-flat 中性），完整句（较前 N 天 方向 数值，好坏）进 title 与
-    // aria-label。 / trCard lifted out with the real trValue / trDeltaText / trAmount / trSentence and run
-    // (document stubbed): the arrow follows value − prev's sign (up i-up, down i-down, tied reads "—"), the
-    // class follows better (better trend-up green, worse trend-down red, tied or unknown trend-flat neutral),
-    // and the full sentence (vs-previous-N-days direction amount, verdict) goes into title and aria-label.
+    // aria-label；value 是数而 prev 取不到（前窗没有可比数据）时只写「无前期数据」。 / trCard lifted out with
+    // the real trValue / trDeltaText / trAmount / trSentence and run (document stubbed): the arrow follows
+    // value − prev's sign (up i-up, down i-down, tied reads "—"), the class follows better (better trend-up
+    // green, worse trend-down red, tied or unknown trend-flat neutral), the full sentence (vs-previous-N-days
+    // direction amount, verdict) goes into title and aria-label, and a numeric value with an unknown prev
+    // (nothing comparable in the previous window) reads only "no prior data".
     const lift = (name: string) => {
       const at = page.indexOf("function " + name + "(");
       expect(at).toBeGreaterThan(0);
@@ -3257,7 +3264,7 @@ describe("startConsole", () => {
     };
     const L = {
       ctx: "较前 {n} 天", pct: "%", count: "个", times: "次", pt: "个百分点",
-      better: "变好", worse: "变差", dirUp: "增加", dirDown: "减少", dirFlat: "持平",
+      better: "变好", worse: "变差", noprev: "无前期数据", dirUp: "增加", dirDown: "减少", dirFlat: "持平",
       full: "较前 {n} 天{dir} {v}", fullVerdict: "，{verdict}",
     };
     // 越低越好的指标（人工介入）数值下降：↓ 绿——i-down + trend-up，sr-only 变好，
@@ -3305,12 +3312,28 @@ describe("startConsole", () => {
     const en = make();
     en.trCard({ ...L, ctx: "vs previous {n} days", times: "", better: "Better", worse: "Worse", dirUp: "up", dirDown: "down", dirFlat: "unchanged", full: "vs previous {n} days: {dir} {v}", fullVerdict: ", {verdict}" }, { key: "interventions", value: 180, prev: 527, better: true, spark: [] }, 7);
     expect(en.el("tr-delta-interventions").attrs["title"]).toBe("vs previous 7 days: down 347, Better");
-    // 同一元素重画成「一边取不到」：整行留空，上次的 title / aria-label 也要清掉。 / The same element redrawn
-    // with one side unknown: the row empties and the previous title / aria-label are cleared too.
+    // 同一元素重画成「前窗没有可比数据」（value 是数、prev null，#1156）：环比行只写「无前期数据」——
+    // 没有箭头与好坏色（class 保持中性 kpi-delta）、没有 sr-only 方向，title 与 aria-label 同写这句，
+    // 上次的环比子节点一并清掉。 / The same element redrawn with nothing comparable in the previous window
+    // (a numeric value, null prev, #1156): the delta row reads only "no prior data" — no arrow or good/bad
+    // color (the class stays the neutral kpi-delta), no sr-only direction, the same words in title and
+    // aria-label, and the previous delta's children are cleared along the way.
     b.trCard(L, { key: "merged", value: 5, prev: null, better: null, spark: [] }, 30);
     expect(down.className).toBe("kpi-delta");
     expect(down.kids).toHaveLength(0);
-    expect(Object.keys(down.attrs)).toHaveLength(0);
+    expect(down.textContent).toBe("无前期数据");
+    expect(down.attrs["title"]).toBe("无前期数据");
+    expect(down.attrs["aria-label"]).toBe("无前期数据");
+    expect(Object.keys(down.attrs)).toHaveLength(2);
+    // value 也取不到（如中位周期两边都没有样本）：整行照旧留空，title / aria-label 清掉。
+    // / With the value unknown too (say a median cycle without samples on either side): the row empties as
+    // before and the title / aria-label are cleared.
+    b.trCard(L, { key: "cycle", value: null, prev: null, better: null, spark: [] }, 30);
+    const empty = b.el("tr-delta-cycle");
+    expect(empty.className).toBe("kpi-delta");
+    expect(empty.kids).toHaveLength(0);
+    expect(empty.textContent).toBe("");
+    expect(Object.keys(empty.attrs)).toHaveLength(0);
   });
 
   it("趋势页失败原因图上方右侧有五类图例，trSpark 的孤立单点画成 r=1.5 的圆点（#1095 验收标准 2）", () => {
@@ -3473,12 +3496,15 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="tr-title-fail" hidden>Trends unavailable</span>');
       expect(page).toContain('<span id="tr-better" hidden>Better</span>');
       expect(page).toContain('<span id="tr-worse" hidden>Worse</span>');
-      // #1112：异常事件改名、两处口径提示、环比方向三档与完整句模板的英文文案。 / #1112: the anomalies rename,
-      // the two definition hints, and the delta's three direction words and full-sentence templates in English.
+      // #1156：「无前期数据」的英文文案。 / #1156: the "no prior data" copy in English.
+      expect(page).toContain('<span id="tr-noprev" hidden>no prior data</span>');
+      // #1112：异常事件改名、两处口径提示、环比方向三档与完整句模板的英文文案；#1156 改掉两处口径的英文。
+      // / #1112: the anomalies rename, the two definition hints, and the delta's three direction words and
+      // full-sentence templates in English; #1156 rewords both hints.
       expect(page).toContain('<span id="tr-h-failures" hidden>Anomalies</span>');
       expect(page).toContain("Anomalies (dashed)");
-      expect(page).toContain("Stuck waiting on a decision + PRs left for a human to merge + decisions made in the console");
-      expect(page).toContain("One record per gate rejection, review send-back, transient retry, limit hit, or hand-off to a human; retries of the same issue count separately");
+      expect(page).toContain("Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)");
+      expect(page).toContain("One record per gate rejection, review send-back, transient retry, or limit hit; awaiting human review or merge does not count, and retries of the same issue count separately");
       expect(page).toContain('<span id="tr-dir-up" hidden>up</span>');
       expect(page).toContain('<span id="tr-dir-down" hidden>down</span>');
       expect(page).toContain('<span id="tr-dir-flat" hidden>unchanged</span>');

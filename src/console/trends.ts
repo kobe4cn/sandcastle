@@ -10,16 +10,21 @@
  * - 首次过门槛率：分母是窗口内合并的议题（按议题去重），分子是其中合并那次交付（该议题窗口内最后一次
  *   合并之前最近的交付）没有携带 gate 失败事件的议题；交付按 delivery id 去重——同一交付重试多次
  *   （历史里每次尝试一行）只算一次；议题的合并交付取不到时按不通过算（fail-closed，取不到不算它过）。
- * - 人工介入次数：窗口内 notify 为 stuck / leftForHuman 的失败事件，加上 console-actions 里
- *   action === "decide" && ok === true 的行。
- * - 环比方向看好坏不看涨跌：合并的 PR 和首次过门槛率越高越好，中位周期和人工介入次数越低越好；
- *   better 为 null 是 value 或 prev 取不到，或者两窗相等。页面上箭头跟涨跌、颜色跟 better（#1112）。
+ * - 人工介入（按议题去重，#1156）：窗口内 notify 为 stuck / leftForHuman 的失败事件的议题，加上
+ *   console-actions 里 action === "decide" && ok === true 行的 target，按议题去重取个数（同一议题只算一次；
+ *   没有 issue / target 的行不计）。
+ * - 环比方向看好坏不看涨跌：合并的 PR 和首次过门槛率越高越好，中位周期和人工介入越低越好；
+ *   better 为 null 是 value 或 prev 取不到，或者两窗相等。前一窗口里没有任何合并、非等人类失败事件、
+ *   介入事件或 decide 行（没有可比数据）时，四张卡的 prev 都置 null（页面写「无前期数据」、不比方向，
+ *   #1156）；前窗有活动但某指标为 0 仍按数字比较。页面上箭头跟涨跌、颜色跟 better（#1112）。
  * - 窗口是 [now - days×24h, now]，两端都算在内；前一窗口紧接在它前面、长度相同（右端不与当前窗口重叠）。
  * - 每日折线：按本地日期从 now 往回数恰好 days 个点（窗口起点可能比最早的点早半天，指标卡与折线
- *   因此不必逐点相等）；合并的 PR 一条，失败事件数一条（虚线由 #1034 画）。
+ *   因此不必逐点相等）；合并的 PR 一条，失败事件数一条（虚线由 #1034 画；等人类事件不计，#1156）。
  * - 失败分类按优先级：带 profile 的算限额；class 是 transient 的算断连；phase 是 gate 的算门槛；
- *   phase 是 review / re-review 的算审查；其余算其他。按周汇总，周从本地时间的周一开始，窗口覆盖到的
- *   每周都占一行（空周补 0，图上才对得齐）；窗口没盖满 7 天的首周与末周标 partial（#1034 在页面注明）。
+ *   phase 是 review / re-review 的算审查；其余算其他。等人类事件（notify 是 leftForHuman /
+ *   prAwaitingMerge，同一个 leaveForHuman 出口写出）不是失败，不进每日失败数与失败原因（#1156）。
+ *   按周汇总，周从本地时间的周一开始，窗口覆盖到的每周都占一行（空周补 0，图上才对得齐）；窗口没盖满
+ *   7 天的首周与末周标 partial（#1034 在页面注明）。
  * The trends aggregation (#1033, split out of #973): when a request arrives, local run records (merges.jsonl,
  * events.jsonl, the delivery history, console-actions.jsonl) are computed fresh into four metric cards, the daily
  * polyline and the weekly failure causes. The pure `trendsFor` is testable; `readTrendsInput` only reads the disk
@@ -34,19 +39,26 @@
  *   gate-phase failure event; deliveries dedupe by delivery id — one delivery retried many times (one history row
  *   per attempt) counts once; an issue whose merging delivery is unknown counts as failing (fail-closed, unknown
  *   never counts as passed).
- * - Human interventions: failure events in the window with notify stuck / leftForHuman, plus console-actions rows
- *   with action === "decide" && ok === true.
+ * - Human interventions (deduplicated by issue, #1156): the issues of failure events in the window with notify
+ *   stuck / leftForHuman, plus the target of console-actions rows with action === "decide" && ok === true,
+ *   deduplicated by issue into a count (each issue once; rows without an issue / target don't count).
  * - The period-over-period direction reads good/bad, not up/down: merged PRs and the first-pass rate are better
  *   higher, the median cycle and interventions better lower; better is null when value or prev is unavailable, or
- *   the two windows are equal. On the page the arrow follows up/down and the color follows better (#1112).
+ *   the two windows are equal. When the previous window holds no merge, no non-awaiting failure event, no
+ *   intervention event and no decide row (nothing comparable), all four cards' prev reads null (the page writes
+ *   "no prior data" and skips the direction, #1156); with prior activity but a 0 metric the numbers still compare.
+ *   On the page the arrow follows up/down and the color follows better (#1112).
  * - The window is [now - days×24h, now] with both ends included; the previous window sits right before it, the
  *   same length (its right edge doesn't overlap the current one).
  * - The daily polyline: exactly days points as local dates counting back from now (the window's start may sit
  *   half a day before the earliest point, so the cards and the polyline need not agree point for point); one line
- *   for merged PRs, one for failure events (the dashed one is #1034's to draw).
+ *   for merged PRs, one for failure events (the dashed one is #1034's to draw; awaiting-a-human events don't
+ *   count, #1156).
  * - Failure classification by priority: one carrying a profile counts as a limit; class transient counts as
  *   transient; phase gate counts as the gate; phase review / re-review counts as review; everything else counts
- *   as other. Aggregated by week, weeks starting Monday local time, every week the window covers takes a row
+ *   as other. Awaiting-a-human events (notify leftForHuman / prAwaitingMerge, both written by the same
+ *   leaveForHuman exit) are not failures and stay out of the daily failure counts and the failure causes (#1156).
+ *   Aggregated by week, weeks starting Monday local time, every week the window covers takes a row
  *   (empty weeks pad 0 so the chart lines up); the edge weeks the window doesn't cover fully are marked partial
  *   (noted on the page by #1034).
  */
@@ -91,8 +103,8 @@ export type Trends = {
   failures: TrendWeek[];
 };
 
-/** console-actions.jsonl 的窄形状（trendsFor 只需要 at / action / ok）。 / The narrow shape of a console-actions.jsonl row (trendsFor needs only at / action / ok). */
-export type TrendActionRow = { at: string; action: string; ok: boolean };
+/** console-actions.jsonl 的窄形状（trendsFor 只需要 at / action / ok，decide 介入按 target 议题去重，#1156）。 / The narrow shape of a console-actions.jsonl row (trendsFor needs only at / action / ok; decide interventions dedupe by the target issue, #1156). */
+export type TrendActionRow = { at: string; action: string; ok: boolean; target?: string };
 
 /** trendsFor 的输入：四种观测数据原样带进来，窗口内外的筛选在 trendsFor 里做。 / trendsFor's input: the four kinds of observational data as they are; window filtering happens inside trendsFor. */
 export type TrendsInput = {
@@ -141,12 +153,19 @@ const classify = (e: FailureEvent): FailureKey => {
   return "other";
 };
 
-/** console-actions.jsonl 本行校验：at / action 是字符串、ok 是布尔才算（观测数据，坏行按没有）。 / Per-line validation for console-actions.jsonl: at / action strings and ok boolean (observational data, a broken line counts as absent). */
+/** console-actions.jsonl 本行校验：at / action 是字符串、ok 是布尔才算，target 可缺、带了就得是字符串（观测数据，坏行按没有）。 / Per-line validation for console-actions.jsonl: at / action strings and ok boolean, target optional but a string when present (observational data, a broken line counts as absent). */
 const isActionRow = (v: unknown): v is TrendActionRow => {
   if (v === null || typeof v !== "object") return false;
   const r = v as Record<string, unknown>;
-  return typeof r.at === "string" && typeof r.action === "string" && typeof r.ok === "boolean";
+  return typeof r.at === "string" && typeof r.action === "string" && typeof r.ok === "boolean" && (r.target === undefined || typeof r.target === "string");
 };
+
+/** 等人类事件（#1156）：PR 留给人审（leftForHuman）或等人合并（prAwaitingMerge），同一个 leaveForHuman
+ * 出口写出，都不是失败——不进每日失败数与失败原因；leftForHuman 仍计人工介入，prAwaitingMerge 不计。
+ * / An awaiting-a-human event (#1156): the PR left for human review (leftForHuman) or awaiting merge
+ * (prAwaitingMerge), both written by the same leaveForHuman exit and neither a failure — kept out of the daily
+ * failure counts and the failure causes; leftForHuman still counts toward interventions, prAwaitingMerge doesn't. */
+const isAwaitingHuman = (e: FailureEvent): boolean => e.notify === "leftForHuman" || e.notify === "prAwaitingMerge";
 
 /**
  * 纯函数：把观测数据现算成四张指标卡、每日折线和按周的失败原因（口径见模块头）。单遍扫描——merges、
@@ -251,7 +270,7 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
   const daily: TrendDay[] = [];
   const cyclesPerDay: number[][] = [];
   const firstPerDay: Map<string, boolean>[] = [];
-  const interventionsPerDay: number[] = [];
+  const interventionsPerDay: Set<string>[] = [];
   const dayIndex = new Map<string, number>();
   for (let k = days - 1; k >= 0; k--) {
     const d = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - k);
@@ -259,7 +278,7 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     daily.push({ date: dayKey(d), merged: 0, failures: 0 });
     cyclesPerDay.push([]);
     firstPerDay.push(new Map());
-    interventionsPerDay.push(0);
+    interventionsPerDay.push(new Set());
   }
 
   // 失败原因按周：窗口覆盖到的每个周一各一行，空周补 0；窗口没盖满整周（首周或末周只被窗口盖到一部分，
@@ -325,56 +344,77 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     return ok / lastMerge.size;
   };
 
-  // events 一遍：人工介入两窗计数、当前窗的每日失败数与按周分类。 / One walk over events: interventions for
-  // both windows, the current window's daily failure counts and weekly buckets.
-  let notifyCur = 0;
-  let notifyPrev = 0;
+  // events 一遍：人工介入两窗的议题集合（按议题去重，#1156）、前窗活动标记、当前窗的每日失败数（等人类
+  // 事件不算失败）与按周分类。 / One walk over events: both windows' intervention issue sets (deduplicated by
+  // issue, #1156), the previous window's activity flag, the current window's daily failure counts (awaiting-a-human
+  // events aren't failures) and weekly buckets.
+  const interventionsCur = new Set<string>();
+  const interventionsPrev = new Set<string>();
+  let failurePrev = false;
+  let interventionPrev = false;
   for (const e of input.events) {
     const at = parseIso(e.at);
     if (at === null) continue;
+    const awaiting = isAwaitingHuman(e);
     const isIntervention = e.notify === "stuck" || e.notify === "leftForHuman";
-    if (isIntervention) {
-      if (at >= start && at <= now) notifyCur++;
-      else if (at >= prevStart && at < start) notifyPrev++;
+    const inCur = at >= start && at <= now;
+    const inPrev = at >= prevStart && at < start;
+    if (isIntervention && inPrev) interventionPrev = true;
+    else if (!awaiting && inPrev) failurePrev = true;
+    if (!inCur && !inPrev) continue;
+    const issue = typeof e.issue === "string" && e.issue !== "" ? e.issue : null;
+    if (isIntervention && issue !== null) {
+      if (inCur) interventionsCur.add(issue);
+      else interventionsPrev.add(issue);
     }
-    if (at < start || at > now) continue;
+    if (!inCur) continue;
     const i = dayIndex.get(dayKey(new Date(at)));
     if (i !== undefined) {
-      daily[i].failures++;
-      if (isIntervention) interventionsPerDay[i]++;
+      if (!awaiting) daily[i].failures++;
+      if (isIntervention && issue !== null) interventionsPerDay[i].add(issue);
     }
+    if (awaiting) continue;
     const wk = weekIndex.get(dayKey(mondayOf(new Date(at))));
     if (wk !== undefined) wk[classify(e)]++;
   }
 
-  // actions 一遍：人工介入两窗计数与按天分布（只算 decide 且成功的行）。 / One walk over actions:
-  // interventions for both windows and the per-day spread (only decide rows that succeeded).
-  let decideCur = 0;
-  let decidePrev = 0;
+  // actions 一遍：decide 且成功的行按 target 议题并进两窗的介入集合（没有 target 的行不算介入，
+  // 但有 decide 行就算前窗活动）与按天分布。 / One walk over actions: decide rows that succeeded merge their
+  // target issue into both windows' intervention sets (a row without a target counts as no intervention, yet any
+  // decide row still marks previous-window activity) and the per-day spread.
+  let decidePrevRows = 0;
   for (const a of input.actions) {
     if (a.action !== "decide" || !a.ok) continue;
     const at = parseIso(a.at);
     if (at === null) continue;
-    if (at >= start && at <= now) {
-      decideCur++;
+    const inCur = at >= start && at <= now;
+    const inPrev = at >= prevStart && at < start;
+    if (inPrev) decidePrevRows++;
+    else if (!inCur) continue;
+    if (typeof a.target === "string" && a.target !== "") {
+      if (inCur) interventionsCur.add(a.target);
+      else interventionsPrev.add(a.target);
       const i = dayIndex.get(dayKey(new Date(at)));
-      if (i !== undefined) interventionsPerDay[i]++;
-    } else if (at >= prevStart && at < start) {
-      decidePrev++;
+      if (i !== undefined) interventionsPerDay[i].add(a.target);
     }
   }
 
   const cycleCur = median(cyclesCur);
   const cyclePrev = median(cyclesPrev);
-  const interventionsCur = notifyCur + decideCur;
-  const interventionsPrev = notifyPrev + decidePrev;
   const rateCur = rateOf(lastMergeCur);
   const ratePrev = rateOf(lastMergePrev);
+  // 前窗没有可比数据（#1156，口径见模块头）时四张卡的 prev 全置 null——0 对 0 只会编造「变好 / 变差」。
+  // / With nothing comparable in the previous window (#1156, rules in the module header) all four cards' prev
+  // reads null — 0 vs 0 would only invent "better / worse".
+  const prevActive = mergedPrev > 0 || failurePrev || interventionPrev || decidePrevRows > 0;
+  const prevOf = (v: number | null): number | null => (prevActive ? v : null);
+  const interventionsValue = interventionsCur.size;
+  const interventionsPrevValue = prevOf(interventionsPrev.size);
   const cards: TrendCard[] = [
-    { key: "merged", value: mergedCur, prev: mergedPrev, better: betterOf(mergedCur, mergedPrev, false), spark: daily.map((d) => d.merged) },
-    { key: "cycle", value: cycleCur, prev: cyclePrev, better: betterOf(cycleCur, cyclePrev, true), spark: cyclesPerDay.map((xs) => median(xs)) },
-    { key: "firstPass", value: rateCur, prev: ratePrev, better: betterOf(rateCur, ratePrev, false), spark: firstPerDay.map((m) => (m.size === 0 ? null : passedCount(m) / m.size)) },
-    { key: "interventions", value: interventionsCur, prev: interventionsPrev, better: betterOf(interventionsCur, interventionsPrev, true), spark: interventionsPerDay },
+    { key: "merged", value: mergedCur, prev: prevOf(mergedPrev), better: betterOf(mergedCur, prevOf(mergedPrev), false), spark: daily.map((d) => d.merged) },
+    { key: "cycle", value: cycleCur, prev: prevOf(cyclePrev), better: betterOf(cycleCur, prevOf(cyclePrev), true), spark: cyclesPerDay.map((xs) => median(xs)) },
+    { key: "firstPass", value: rateCur, prev: prevOf(ratePrev), better: betterOf(rateCur, prevOf(ratePrev), false), spark: firstPerDay.map((m) => (m.size === 0 ? null : passedCount(m) / m.size)) },
+    { key: "interventions", value: interventionsValue, prev: interventionsPrevValue, better: betterOf(interventionsValue, interventionsPrevValue, true), spark: interventionsPerDay.map((s) => s.size) },
   ];
   return { days, cards, daily, failures };
 }

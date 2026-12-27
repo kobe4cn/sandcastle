@@ -89,7 +89,7 @@ _Avoid_: 监控数据、监控端点
 _Avoid_: 一次通过率、绿灯率
 
 **人工介入次数**:
-趋势指标卡之一（#1033）：窗口内 notify 为 stuck / leftForHuman 的失败事件条数，加上 console-actions 日志里 `decide` 且成功的行数——两类都代表人被叫来拿主意。
+趋势指标卡之一（#1033；#1156 起按议题去重）：窗口内需要人介入过的议题数——notify 为 stuck / leftForHuman 的失败事件，加上 console-actions 日志里 `decide` 且成功的行（两类都代表人被叫来拿主意），同一议题只算一次，没有 issue / target 的行不计。
 _Avoid_: 人工成本、打断数
 
 **中位周期**:

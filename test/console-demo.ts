@@ -233,17 +233,21 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
 // —— 趋势页的演示夹具（#1033 浏览器验收）：GET /api/trends 在演示里有非空数据可看。时间都相对 now（默认启动
 // 时刻），只写交付历史子目录（不写 deliveries/<n>.json，在跑面板不受影响）。days=7 下：当前窗合并 901 / 902 /
 // 903，前一窗合并 904 / 905——合并 3 比 2、中位周期 5h 比 11h、首次过门槛率 2/3 比 1/2（901 的交付重试两次、
-// 第一次挂过 gate，按交付去重只算一次）三张卡变好；人工介入 3 比 1 变差（环比两个方向都看得到）；当前窗的失败
-// 事件五类齐全：门槛 1、审查 1、限额 1（带 profile 又是 transient，按限额算）、断连 1、其他 2。窗口边界恰在
-// now − days×24h 依赖请求时刻，演示里摆不出来，由 test/console-trends.test.ts 锁住。
+// 第一次挂过 gate，按交付去重只算一次）三张卡变好；人工介入按议题去重 2 比 1 变差（953 的 stuck 与 decide
+// 只算一次，加 959 的 leftForHuman；环比两个方向都看得到）；当前窗的失败事件五类齐全：门槛 1、审查 1、
+// 限额 1（带 profile 又是 transient，按限额算）、断连 1、其他 1——959 的 leftForHuman 是等人事件，不算失败
+// 也不占类（#1156）。窗口边界恰在 now − days×24h 依赖请求时刻，演示里摆不出来，由 test/console-trends.test.ts
+// 锁住。
 // —— Demo fixtures for the trends route (#1033 browser check): GET /api/trends has non-empty data in the demo.
 // Every time is relative to now (startup by default); only the delivery history subdirectories are written (no
 // deliveries/<n>.json, so the running panel is untouched). With days=7: 901 / 902 / 903 merge in the current
 // window, 904 / 905 in the previous one — merged 3 vs 2, median cycle 5h vs 11h, first-pass 2/3 vs 1/2 (901's
 // delivery retried twice with a gate failure on the first, deduped by delivery to one) all improve; interventions
-// 3 vs 1 worsen (both directions visible); the current window's failures cover all five causes: gate 1, review 1,
-// limit 1 (a profile on a transient event counts as the limit), transient 1, other 2. A window edge exactly at
-// now − days×24h hinges on the request time, can't be staged in a demo, and is locked by test/console-trends.test.ts.
+// dedupe by issue to 2 vs 1, worsening (953's stuck and decide once, plus 959's leftForHuman; both directions
+// visible); the current window's failures cover all five causes: gate 1, review 1, limit 1 (a profile on a
+// transient event counts as the limit), transient 1, other 1 — 959's leftForHuman awaits a human, so it counts as
+// neither a failure nor any bucket (#1156). A window edge exactly at now − days×24h hinges on the request time,
+// can't be staged in a demo, and is locked by test/console-trends.test.ts.
 
 const HOUR_MS = 3_600_000;
 /** 交付 ID：议题号 + 尾部 14 位 UTC 时间戳（deliveryTimestamp 的格式）。 / A delivery id: the issue plus a trailing 14-digit UTC stamp (deliveryTimestamp's format). */
@@ -283,8 +287,11 @@ export const writeTrendFiles = (root: string, at = Date.now()): void => {
   writeFileSync(join(root, DELIVERIES_DIR, "901", "broken.json"), '{"issue":"901","delivery":');
   writeFileSync(join(root, MERGES_FILE), lines(runs.map(([issue, , merged]) => ({ issue, pr: String(Number(issue) + 200), at: iso(merged) })), { issue: 901, pr: "1101", at: iso(1) }));
   const events: FailureEvent[] = [
-    // 当前窗：门槛（901 第一次尝试）、审查、限额、断连、其他两条（stuck 与 leftForHuman 各一，算人工介入）。
-    // / Current window: gate (901's first attempt), review, limit, transient, two others (one stuck, one leftForHuman — interventions).
+    // 当前窗：门槛（901 第一次尝试）、审查、限额、断连、其他一条（stuck，算人工介入）；959 的 leftForHuman
+    // 是等人事件（#1156）——不算失败、不占失败原因的类，只计人工介入。
+    // / Current window: gate (901's first attempt), review, limit, transient, one other (the stuck — an
+    // intervention); 959's leftForHuman awaits a human (#1156) — no failure, no failure-cause bucket,
+    // interventions only.
     { at: iso(76), issue: "901", delivery: did.get("901"), attempt: 1, phase: "gate", class: "code", reason: "lint 不过 / lint failed" },
     { at: iso(31), issue: "903", delivery: did.get("903"), attempt: 1, phase: "review", class: "code", reason: "评审打回 / review rejected" },
     { at: iso(49), issue: "958", phase: "implement", class: "transient", reason: "撞用量限额 / usage limit hit", profile: "glm" },
