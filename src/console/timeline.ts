@@ -13,12 +13,18 @@
  *   带 `--- Run started:` 头的会话段（#1149 立拆段、只拆 log-only；#1178 起有 usage 收尾的也拆——
  *   labors #3032 的实现被 SIGTERM 中断几小时后恢复、恢复后写了 usage，以前整段起点链到交付开工，
  *   中断到恢复的空档全被算进实现）按头拆段：
- *   每段起点直接取各自的开工时刻（排队等待不进任何泳道），中断的尝试以两次开工之间 interrupt / cancelled
- *   事件的时刻收尾、标 failed + interrupted；认领不上中断事件的非末次尝试标 unknown（已结束、结果未知
+ *   每段起点直接取各自的开工时刻（排队等待不进任何泳道），中断的尝试以认领窗内 interrupt / cancelled
+ *   事件的时刻收尾、标 failed + interrupted（认领窗：非末段 [本次开工, 下一次开工]，末段 [最后一个开工头,
+ *   段终点 + 90 秒]——#1199 起末段之后没再开工的中断也认领，认领到末段就标 failed + interrupted、终点取
+ *   事件时刻、不进「进行中」候选；上界必须有：events 只按议题筛过、没按会话筛，窗口外的中断事件不认领）；
+ *   认领不上中断事件的非末次尝试标 unknown（已结束、结果未知
  *   ——多个头也可能是撞限额换档案或原地重试，前一次未必正常完成）；非首段标 resumed（同一会话恢复 / 重开，
  *   页面在段名后拼「（恢复）」，#1178）；usage 收尾的末段终点取 usage 的 `at`、不进「进行中」候选（已
- *   结束），log-only 的末段终点取 mtime（还在被写 = 会话还活着）、进候选；usage 的 `at` 早于最后一个
- *   开工头时整组作废、退回单段起点链（不画倒挂段，fail-closed，#1178）；没有这种头的老日志照旧一段、
+ *   结束），log-only 的末段终点取 mtime（还在被写 = 会话还活着）、进候选；usage 终点之后的开工头（#1199：
+ *   写 usage 时收过尾、之后又开工——以前照整组作废口径把在跑的恢复段也吞掉）另起恢复段按 log-only 的规则
+ *   处理——在跑，或按 #1149 判「结果未知」（交付不在该泳道时末段判「结果未知」而不是「完成」，绝不硬标
+ *   在跑），各段标 resumed、seq 同号；只有开工头整组校验不过（不严格递增、晚于 mtime + 90 秒）才整组
+ *   作废、退回单段起点链（不画倒挂段，fail-closed，#1178）；没有这种头的老日志照旧一段、
  *   走起点链。
  * - 门槛段：起点取门槛日志文件名里的本地时间，终点取 mtime，精确不标 `approx`；门槛失败事件若
  *   `at` 落在某个门槛段的时间窗附近则给那段标 failed（不另立段、多条只标一次），否则独立画
@@ -56,13 +62,22 @@
  *   implement run was SIGTERM-interrupted for hours before resuming and writing usage, and the whole span
  *   used to chain to the delivery's start, billing the interrupt-to-resume gap to the lane):
  *   each segment starts at its own start time (queueing enters no
- *   lane), an interrupted attempt ends at the interrupt / cancelled event between two starts, marked
+ *   lane), an interrupted attempt ends at an interrupt / cancelled event inside its claim window (a non-final
+ *   attempt claims [this start, the next start], the final one [the last start, the segment end + 90s] — since
+ *   #1199 an interrupt after the tail with no restart is claimed too: the tail then reads failed + interrupted,
+ *   ends at the event and joins no running candidate; the upper bound is a must: events are filtered by issue
+ *   only, not by session, so an interrupt outside the window stays unclaimed), marked
  *   failed + interrupted; a non-final attempt that claims no interrupt event is `unknown` ("ended, result
  *   unknown" — several headers can also come from quota profile switches or in-place retries, where the
  *   earlier attempt never finished normally); every non-first segment carries `resumed` (the same session
  *   resumed / reopened, the page appends " (resumed)", #1178); a usage-closed tail ends at usage's `at` and
  *   never joins the running candidates (the session has ended), a log-only tail ends at the mtime (still
- *   being written = alive) and joins them; a usage `at` earlier than the last start voids the whole group
+ *   being written = alive) and joins them; starts after the usage end (#1199: the session had closed when
+ *   usage was written, then started again — the old whole-group voiding swallowed the running resumed span
+ *   too) form a separate resumed group under the log-only rules — running, or #1149's "result unknown" (with
+ *   the delivery outside the lane the tail reads unknown, not done, never a forced running mark), every
+ *   segment marked resumed with the shared seq; only headers failing the whole-group validation (not strictly
+ *   increasing, later than mtime + 90s) void the whole group
  *   back to one chain segment (never a start-after-end segment, fail-closed, #1178); old logs without the
  *   headers keep one segment on the start chain.
  * - Gate segments: the start is the local time inside the gate log's file name, the end its mtime, exact with
@@ -245,21 +260,25 @@ export const deliveryStartMs = (delivery: string): number | null => {
 type RawSeg = Omit<Segment, "attempt"> & { run?: string };
 
 /** 拆段（#1178 从 #1149 的 log-only 循环抽出，usage 收尾与 log-only 的会话共用）：按开工头逐次建段，起点
- * 各取开工时刻（有起点的段天然跳过起点链、不再被钳回交付开工）、终点到下一次开工；非末段在 [本次开工,
- * 下一次开工] 里认领 interrupt / cancelled 事件——找到就以事件 at 收尾、标 failed + interrupted（终点不取
- * durationMs——那是整个交付已跑时长，也不取下一次开工——那会把重启空档算进前一次），认领不上标 unknown
- * （已结束、结果未知——多个头也可能是撞限额换档案或原地重试，前一次未必正常完成）。末段终点取 tailEnd，
- * live 时进「进行中」候选（仅 log-only——usage 收尾的会话已结束）；非首段标 resumed（同一会话恢复 / 重开）。
+ * 各取开工时刻（有起点的段天然跳过起点链、不再被钳回交付开工）、终点到下一次开工；每段都在自己的认领窗里
+ * 认领 interrupt / cancelled 事件——非末段的窗是 [本次开工, 下一次开工]，末段的窗是 [最后一个开工头,
+ * 段终点 + 90 秒]（#1199：末段之后没再开工的中断以前被吞成在跑 / 完成）——找到就以事件 at 收尾、标
+ * failed + interrupted（终点不取 durationMs——那是整个交付已跑时长，也不取下一次开工——那会把重启空档算进
+ * 前一次），认领不上时非末段标 unknown（已结束、结果未知——多个头也可能是撞限额换档案或原地重试，前一次
+ * 未必正常完成）、末段照旧 done。末段认领不上才取 tailEnd 终点；live 时进「进行中」候选（仅 log-only——
+ * usage 收尾的会话已结束）；非首段标 resumed（同一会话恢复 / 重开）。
  * / Splits one session into attempts (#1178, extracted from #1149's log-only loop; shared by usage-closed and
  * log-only sessions): one segment per start header, each starting at its own start moment (a segment with a
  * start skips the start chain by itself and is never clamped back to the delivery's start), ending at the next
- * start; non-final attempts claim an interrupt / cancelled event inside [this start, the next start] — found,
- * the event's at ends it, marked failed + interrupted (the end is not durationMs — that is the whole delivery's
- * age — and not the next start, which would bill the restart gap to the earlier attempt); unclaimed reads
- * unknown ("ended, result unknown" — several headers can also come from quota profile switches / in-place
- * retries, where the earlier attempt never finished normally). The last segment ends at tailEnd and joins the
- * running candidates when live (log-only only — a usage-closed session has ended); every non-first segment is
- * marked resumed (the same session resumed / reopened). */
+ * start; every attempt claims an interrupt / cancelled event inside its own window — a non-final attempt's
+ * window is [this start, the next start], the final one's is [the last start, the segment end + 90s] (#1199:
+ * an interrupt after the tail with no restart used to be swallowed into running / done) — found, the event's
+ * at ends it, marked failed + interrupted (the end is not durationMs — that is the whole delivery's age — and
+ * not the next start, which would bill the restart gap to the earlier attempt); unclaimed, a non-final attempt
+ * reads unknown ("ended, result unknown" — several headers can also come from quota profile switches / in-place
+ * retries, where the earlier attempt never finished normally) while the tail stays done. An unclaimed tail ends
+ * at tailEnd and joins the running candidates when live (log-only only — a usage-closed session has ended);
+ * every non-first segment is marked resumed (the same session resumed / reopened). */
 type SplitSpec = {
   lane: Lane;
   run: string;
@@ -285,27 +304,32 @@ const splitAttempts = (segs: RawSeg[], liveCandidates: RawSeg[], events: Failure
       run: spec.run,
       ...(i > 0 ? { resumed: true } : {}),
     };
-    if (last) {
-      if (spec.live) liveCandidates.push(seg);
-    } else {
-      // 在 [本次开工, 下一次开工] 里认领 interrupt / cancelled 事件：多条取最早的一条。
-      // Claims an interrupt / cancelled event inside [this start, the next start]: several take the earliest.
-      let end = next;
-      let interrupted = false;
-      for (const ev of events) {
-        if (ev.phase !== "interrupt" || ev.class !== "cancelled") continue;
-        const at = parseIso(ev.at);
-        if (at === null || at < start || at > next) continue;
-        if (!interrupted || at < end) {
-          end = at;
-          interrupted = true;
-        }
+    // 认领 interrupt / cancelled 事件的窗：非末段 [本次开工, 下一次开工]；末段 [最后一个开工头, 段终点 +
+    // 90 秒]（#1199——末段之后没再开工的中断以前被吞成在跑 / 完成）。上界必须有：events 只按议题筛过、
+    // 没按会话筛，不收紧会把之后别的会话的中断认领过来（fail-open 成已中断）。多条取最早的一条。
+    // The window claiming an interrupt / cancelled event: a non-final attempt claims inside [this start,
+    // the next start]; the final one inside [the last start, the segment end + 90s] (#1199 — an interrupt
+    // after the tail with no restart used to be swallowed into running / done). The upper bound is a must:
+    // events are filtered by issue only, not by session, and an unbounded window would claim a later
+    // session's interrupt (fail-opening into "interrupted"). Several take the earliest.
+    const claimEnd = last ? spec.tailEnd + GATE_MATCH_SLACK_MS : next;
+    let end = next;
+    let interrupted = false;
+    for (const ev of events) {
+      if (ev.phase !== "interrupt" || ev.class !== "cancelled") continue;
+      const at = parseIso(ev.at);
+      if (at === null || at < start || at > claimEnd) continue;
+      if (!interrupted || at < end) {
+        end = at;
+        interrupted = true;
       }
-      if (interrupted) {
-        seg.end = end;
-        seg.status = "failed";
-        seg.interrupted = true;
-      }
+    }
+    if (interrupted) {
+      seg.end = end;
+      seg.status = "failed";
+      seg.interrupted = true;
+    } else if (last && spec.live) {
+      liveCandidates.push(seg);
     }
     segs.push(seg);
   }
@@ -371,31 +395,70 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
 
   // 会话段（一律 approx）：日志带合法开工头时也按次拆段（#1178——usage 只观测「终点」，拆段靠日志里的
   // 开工头与中断事件；#3032 一次实现中断几小时后恢复、恢复后写了 usage，以前整段起点链到交付开工，空档
-  // 全被算进实现）。末段终点取 usage 的 at（不是 mtime），不进「进行中」候选（会话已结束）；最后一个
-  // 开工头晚于 usage 终点时数据矛盾，照 runStarts 整组校验的口径整组作废、退回单段起点链（不画倒挂段）。
-  // 没有头的照旧一段、走起点链。
+  // 全被算进实现）。开工头按 usage 终点分成前后两组（#1199）：之前的照旧切段、末段终点取 usage 的 at
+  // （不是 mtime）、不进「进行中」候选（会话已结束）；之后的说明会话在 usage 之后又开了工（写 usage 时
+  // 收过尾、之后被中断或换控制器重开、还没写新的 usage）——另起恢复段按 log-only 的规则处理：在跑，或
+  // 按 #1149 判「结果未知」（交付不在这个泳道时末段判「结果未知」而不是「完成」——恢复段的结局没有
+  // usage 背书），绝不硬标在跑；各段标 resumed，同一 run 所以 seq 与前面相同。只有开工头整组校验不过
+  // （不严格递增、晚于 mtime + 90 秒）才整组作废、退回单段起点链（不画倒挂段）。没有头的照旧一段、走
+  // 起点链。
   // Session segments (always approx): logs with valid start headers split per attempt too (#1178 — usage only
   // observes the end, splitting leans on the log's headers and interrupt events; #3032's implement run was
   // interrupted for hours before resuming and writing usage, and the whole span used to chain to the delivery's
-  // start, billing the gap to the lane). The tail ends at usage's at (not the mtime) and never joins the
-  // running candidates (the session has ended); a last start later than usage's at contradicts the data, and
-  // per runStarts' whole-group rule the group voids back to one chain segment (never a start-after-end one).
-  // Without headers, one chain segment as before.
+  // start, billing the gap to the lane). The start headers split into a before and an after group around the
+  // usage end (#1199): the before group keeps splitting as before, its tail ending at usage's at (not the
+  // mtime) and never joining the running candidates (the session has ended); starts after it mean the session
+  // started again past its usage row (it had closed when usage was written, was interrupted or reopened under a
+  // new controller, and no new usage row exists yet) — a separate resumed group follows the log-only rules:
+  // running, or #1149's "result unknown" (with the delivery outside the lane the tail reads unknown, not done —
+  // the resumed attempt's outcome has no usage behind it), never a forced running mark; every segment of the
+  // group is marked resumed and shares the earlier seq (one run). Only headers failing the whole-group
+  // validation (not strictly increasing, later than mtime + 90s) void the whole group back to one chain segment
+  // (never a start-after-end one). Without headers, one chain segment as before.
   const liveCandidates: RawSeg[] = [];
   for (const [run, agg] of runs) {
     const lr = logRuns.get(run);
     const starts = lr?.runStarts;
-    if (lr !== undefined && starts !== undefined && validRunStarts(starts, lr.mtimeMs) && starts[starts.length - 1] <= agg.end) {
-      splitAttempts(segs, liveCandidates, input.events, {
-        lane: agg.lane,
-        run,
-        starts,
-        tailEnd: agg.end,
-        live: false,
-        ...(agg.kind !== undefined ? { kind: agg.kind } : {}),
-        log: lr.log,
-      });
-      continue;
+    if (lr !== undefined && starts !== undefined && validRunStarts(starts, lr.mtimeMs)) {
+      const before = starts.filter((t) => t <= agg.end);
+      const after = starts.filter((t) => t > agg.end);
+      if (before.length > 0) {
+        splitAttempts(segs, liveCandidates, input.events, {
+          lane: agg.lane,
+          run,
+          starts: before,
+          tailEnd: agg.end,
+          live: false,
+          ...(agg.kind !== undefined ? { kind: agg.kind } : {}),
+          log: lr.log,
+        });
+      }
+      if (after.length > 0) {
+        // usage 之后再开工的恢复段：每一段都标 resumed（splitAttempts 只给非首段标，这里的每段都是恢复）。
+        // / The resumed group starting after usage: every segment is marked resumed (splitAttempts only
+        // marks non-first ones, but here every one is a resume).
+        const from = segs.length;
+        splitAttempts(segs, liveCandidates, input.events, {
+          lane: agg.lane,
+          run,
+          starts: after,
+          tailEnd: lr.mtimeMs,
+          live: true,
+          ...(agg.kind !== undefined ? { kind: agg.kind } : {}),
+          log: lr.log,
+        });
+        for (let i = from; i < segs.length; i++) segs[i].resumed = true;
+        // 交付不在这个泳道时末段不许留「完成」：恢复段的结局没有 usage 背书，判「结果未知」（#1149）。
+        // 在跑由后面「进行中」收尾给，它只动 done 的段，这里不能抢先改。
+        // / With the delivery outside the lane the tail must not keep "done": the resumed attempt's outcome
+        // has no usage behind it, so it reads "result unknown" (#1149). Running comes from the later
+        // "in progress" wrap-up, which only touches done segments — it must not be pre-empted here.
+        if (!liveLanes.has(agg.lane)) {
+          const tail = segs[segs.length - 1];
+          if (tail.status === "done") tail.status = "unknown";
+        }
+      }
+      if (before.length > 0) continue;
     }
     segs.push({ lane: agg.lane, end: agg.end, status: "done", approx: true, ...(lr?.log !== undefined ? { log: lr.log } : {}), ...(agg.kind !== undefined ? { kind: agg.kind } : {}), run });
   }
@@ -487,10 +550,13 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   for (const t of mergeAts(input.merges)) segs.push({ lane: "merge", end: t, status: "done" });
 
   // 「进行中」：交付还停在该泳道时，该泳道最新一段标 running（失败标记优先，所以只动 done 的段）。
-  // 只考虑 log-only 的段——usage 收尾的会话已经结束，哪怕交付正要重进这一泳道也不该标成在跑。
+  // 只考虑 log-only 的段——usage 收尾的会话已经结束（#1199 起的例外：usage 之后又开工的恢复段按 log-only
+  // 规则处理、也进候选），哪怕交付正要重进这一泳道也不该把 usage 收尾的段标成在跑。
   // "Running": with the delivery still sitting in the lane, that lane's newest segment is running (a failure
-  // mark wins, so only done segments move). Only log-only segments qualify — a usage-closed session has ended,
-  // even if the delivery is about to re-enter this lane.
+  // mark wins, so only done segments move). Only log-only segments qualify — a usage-closed session has ended
+  // (the #1199 exception: a resumed group starting after usage follows the log-only rules and joins the
+  // candidates too), and even if the delivery is about to re-enter this lane its usage-closed segment never
+  // reads running.
   for (const s of liveCandidates) {
     if (s.status !== "done" || !liveLanes.has(s.lane)) continue;
     const newest = segs
