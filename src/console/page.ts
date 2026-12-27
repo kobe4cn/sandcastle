@@ -701,6 +701,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="tl-seg-done" hidden>${label("完成", "Done")}</span>
 <span id="tl-seg-running" hidden>${label("进行中", "Running")}</span>
 <span id="tl-seg-failed" hidden>${label("失败", "Failed")}</span>
+<span id="tl-seg-interrupted" hidden>${label("已中断", "Interrupted")}</span>
 <span id="tl-att" hidden>${label("第 {n} 次", "attempt {n}")}</span>
 <span id="tl-times" hidden>${label("{n} 次", "{n} runs")}</span>
 <span id="tl-approx" hidden>${label("（近似时刻）", " (approximate)")}</span>
@@ -3367,7 +3368,7 @@ function tlLabels() {
       approx: label("tl-approx"), at: label("tl-at"),
       logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logPruned: label("log-pruned"),
       lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
-      status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed") },
+      status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted") },
     };
   }
   return TL;
@@ -3443,6 +3444,7 @@ function tlSegs(tl) {
       segs.push({ lane: lane, start: start, end: end !== null ? end : start,
         status: s.status === "failed" || s.status === "running" ? s.status : "done",
         approx: s.approx === true, point: start === null || start === end, attempt: an === null ? 1 : an,
+        interrupted: s.interrupted === true,
         log: typeof s.log === "string" && s.log !== "" ? s.log : null,
         total: tlNum(ln.totalMs), count: tlNum(ln.count) });
     });
@@ -3723,9 +3725,12 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
     r.setAttribute("rx", "4");
   }
   r.setAttribute("class", cls);
-  // 点段没有可靠时长，写时刻；有起止写精确耗时。 / A point has no trustworthy duration and shows its moment;
-  // a span shows the exact duration.
-  var line = tlLaneName(L, s.lane) + " " + L.att.replace("{n}", String(s.attempt)) + " · " + (L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtT(s.end)) + (s.approx ? L.approx : "");
+  // 点段没有可靠时长，写时刻；有起止写精确耗时。被 SIGTERM 打断的尝试（#1149）状态文案换成中断状态，
+  // 样式沿用 failed（斜纹 + ✕，SEG_FILL / SEG_CLS 不改）。
+  // / A point has no trustworthy duration and shows its moment; a span shows the exact duration. A
+  // SIGTERM-interrupted attempt (#1149) swaps the status copy for the interrupted label while keeping failed's
+  // styling (hatch + ✕, SEG_FILL / SEG_CLS unchanged).
+  var line = tlLaneName(L, s.lane) + " " + L.att.replace("{n}", String(s.attempt)) + " · " + (s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtT(s.end)) + (s.approx ? L.approx : "");
   var title = document.createElementNS(SVGNS, "title");
   title.textContent = line;
   r.appendChild(title);

@@ -257,6 +257,86 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(laneOf(done, "implement").segments[0]).toMatchObject({ start: t0, end: t1 + 1000, status: "done" });
   });
 
+  it("多次 Run started 的 log-only 会话拆成多次尝试：起点各取开工时刻、中断的标 interrupted、排队留白（#1149）", () => {
+    // #3032 的真实形状：prep 10:12 收尾后交付排队 4 小时，14:27 第一次实现开工、14:32 被 SIGTERM 中断，
+    // 14:47 第二次开工、14:57 还在跑——实现泳道两段约 5 分 + 约 10 分，不再把排队时间算进实现。
+    // / #3032's real shape: prep closed at 10:12 and the delivery queued for 4 hours; implement started at
+    // 14:27, was SIGTERM-interrupted at 14:32, restarted at 14:47 and still runs at 14:57 — two implement
+    // segments of about 5 and 10 minutes, queueing time no longer billed to implement.
+    const prepEnd = T(10, 12, 51), att1 = T(14, 27, 23), intAt = T(14, 32, 21), att2 = T(14, 47, 37), mtime = T(14, 57);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(T(14, 27, 21), "3032"), phase: "implement", pr: false }],
+      usage: [{ at: iso(prepEnd), phase: "prep", run: "prep-3032" }],
+      logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: mtime, runStarts: [att1, att2] }],
+      events: [fail(intAt, "interrupt", { class: "cancelled", durationMs: 300449 })],
+    }, T(15));
+    const impl = laneOf(tl, "implement");
+    // 实现泳道两段；interrupt 不落泳道，不另立失败点。 / Two implement segments; interrupt lands in no lane
+    // and draws no extra failure point.
+    expect(impl.count).toBe(2);
+    const [second, first] = impl.segments;
+    // 第 1 次：起点取第一个 Run started（不是 prep 终点——排队不算），终点取 interrupt 事件的 at（不是
+    // durationMs、也不是下一次开工），标 failed + interrupted。 / Attempt 1: the start is the first Run
+    // started (not prep's end — queueing doesn't count), the end is the interrupt event's at (not durationMs,
+    // not the next start), failed + interrupted.
+    expect(first.attempt).toBe(1);
+    expect(first).toMatchObject({ start: att1, end: intAt, status: "failed", interrupted: true, approx: true, log: "sandcastle-issue-3032-implement-3032-1.log" });
+    // 第 2 次：最后一个 Run started 起到 mtime，交付停在实现泳道 → running。 / Attempt 2: from the last Run
+    // started to the mtime; the delivery still sits in implement, so running.
+    expect(second.attempt).toBe(2);
+    expect(second).toMatchObject({ start: att2, end: mtime, status: "running", approx: true });
+    expect(second.interrupted).toBeUndefined();
+    // 两段各约 5 分（4 分 58 秒）与 10 分（9 分 23 秒）；合计是两段之和（约 15 分），没有任何段的起点是
+    // prep 终点。 / Roughly 5 min (4m58s) and 10 min (9m23s) per segment; the total is their sum (about
+    // 15 min) and no segment's start is prep's end.
+    expect(intAt - att1).toBe(298_000);
+    expect(mtime - att2).toBe(563_000);
+    expect(impl.totalMs).toBe((intAt - att1) + (mtime - att2));
+    for (const s of impl.segments) expect(s.start).not.toBe(prepEnd);
+    // prep 泳道照旧一段（usage 收尾），10:12 到 14:27 的排队留白不进任何泳道。 / Prep keeps its one
+    // usage-closed segment; the 10:12–14:27 queueing gap enters no lane.
+    expect(laneOf(tl, "prep").segments[0]).toMatchObject({ end: prepEnd, status: "done" });
+  });
+
+  it("没有 runStarts 的老日志照旧走起点链：一段、起点链到 prep 终点（#1149 验收标准 2）", () => {
+    const prepEnd = T(10, 12, 51), mtime = T(14, 57);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(T(14, 27, 21), "3032"), phase: "implement", pr: false }],
+      usage: [{ at: iso(prepEnd), phase: "prep", run: "prep-3032" }],
+      logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: mtime }],
+    }, T(15));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(1);
+    // 没有 Run started 头就不拆段：起点链照旧退到 prep 终点（老日志的既有行为）。 / Without a Run started
+    // header there is no splitting: the start chain still falls back to prep's end (old logs' behavior).
+    expect(impl.segments[0]).toMatchObject({ start: prepEnd, end: mtime, status: "running", approx: true });
+  });
+
+  it("runStarts 不递增、晚于 mtime 或空：整组作废退回起点链，不 fail-open（#1149）", () => {
+    const prepEnd = T(10, 12, 51), mtime = T(14, 57);
+    const input = (runStarts: number[]): TimelineInput => ({
+      ...base(),
+      deliveries: [{ delivery: delId(T(14, 27, 21), "3032"), phase: "implement", pr: false }],
+      usage: [{ at: iso(prepEnd), phase: "prep", run: "prep-3032" }],
+      logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: mtime, runStarts }],
+    });
+    const chained = (tl: Timeline): TimelineLane => {
+      const impl = laneOf(tl, "implement");
+      expect(impl.count).toBe(1);
+      expect(impl.segments[0]).toMatchObject({ start: prepEnd, end: mtime, status: "running" });
+      return impl;
+    };
+    // 伪造的乱序组（日志可被 agent 写，乱序即不可信）。 / A forged out-of-order group (agents write the log;
+    // disorder means untrustworthy).
+    chained(timelineFor(input([T(14, 47, 37), T(14, 27, 23)]), T(15)));
+    // 全部晚于 mtime + 90 秒的组。 / A group entirely after mtime + 90s.
+    chained(timelineFor(input([T(15, 1), T(15, 2)]), T(15)));
+    // 空组。 / An empty group.
+    chained(timelineFor(input([]), T(15)));
+  });
+
   it("进行中段：PR 验收没合并、交付还在 → 从开 PR 到 now；合并后 → 到 merges.jsonl 的 at；结束没合并不画", () => {
     const t0 = T(8);
     // 门槛时刻 11:00 UTC（早于 NOW 12:00）：accept 段 [gateEnd, NOW] 在任何时区都正序。 / The gate moment at
@@ -416,6 +496,37 @@ describe("readTimelineInput", () => {
     writeFileSync(join(dir, "sandcastle-issue-42-a‮b.log"), "run\n");
     const input = readTimelineInput(root, "42");
     expect(input.logs.map((l) => l.name)).toEqual(["sandcastle-issue-42-ab.log"]);
+  });
+
+  it("run 日志内容抽 Run started：只认整行锚定的头，行内伪造与坏 ISO 丢掉、乱序整组不给（#1149）", () => {
+    const root = tempDir();
+    const dir = join(root, ".sandcastle/logs");
+    mkdirSync(dir, { recursive: true });
+    // 会话日志是 agent 输出、可伪造行：只认整行 `--- Run started: <ISO> ---`（行内伪造的不认），坏 ISO 的
+    // 丢掉；剩下的两行严格递增且早于 mtime，整组保留。 / Session logs are agent output and forgeable: only a
+    // whole-line `--- Run started: <ISO> ---` counts (an inline fake never matches), a bad ISO drops; the two
+    // survivors are strictly increasing and older than the mtime, so the group survives.
+    writeFileSync(join(dir, "sandcastle-issue-42-implement-42-1.log"), [
+      "--- Run started: 2026-01-15T14:27:23Z ---",
+      "（agent 输出……）",
+      "xx --- Run started: 2026-01-15T14:30:00Z ---",
+      "--- Run started: not-an-iso ---",
+      "--- Run started: 2026-01-15T14:47:37Z ---",
+      "",
+    ].join("\n"));
+    // 乱序组：整组不给，退回起点链。 / An out-of-order group: withheld whole, falling back to the start chain.
+    writeFileSync(join(dir, "sandcastle-issue-42-implement-42-2.log"), [
+      "--- Run started: 2026-01-15T15:00:00Z ---",
+      "--- Run started: 2026-01-15T14:50:00Z ---",
+      "",
+    ].join("\n"));
+    // 门槛日志不读内容。 / Gate logs never get their content read.
+    writeFileSync(join(dir, "gate-42-20260115-120000.log"), "--- Run started: 2026-01-15T14:27:23Z ---\n");
+    const input = readTimelineInput(root, "42");
+    const byName = new Map(input.logs.map((l) => [l.name, l]));
+    expect(byName.get("sandcastle-issue-42-implement-42-1.log")?.runStarts).toEqual([T(14, 27, 23), T(14, 47, 37)]);
+    expect(byName.get("sandcastle-issue-42-implement-42-2.log")?.runStarts).toBeUndefined();
+    expect(byName.get("gate-42-20260115-120000.log")?.runStarts).toBeUndefined();
   });
 
   it("缺盘、议题号不合规都回全空，不抛错", () => {

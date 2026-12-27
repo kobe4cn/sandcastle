@@ -2284,7 +2284,7 @@ describe("startConsole", () => {
     // server's hidden spans (§6): lane names, segment states, retries, totals, and the table headers.
     for (const id of ["tl-aria", "tl-none", "tl-att", "tl-times", "tl-approx", "tl-at",
       "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
-      "tl-seg-done", "tl-seg-running", "tl-seg-failed",
+      "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted",
       "h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]) {
       expect(page).toContain(`id="${id}"`);
     }
@@ -2366,6 +2366,33 @@ describe("startConsole", () => {
     // it by about 1px.
     expect(page).toContain("nx = fx - 10");
     expect(page).not.toContain("nx = fx - 6");
+  });
+
+  it("议题时间线中断段：interrupted 透传与「已中断」文案，样式沿用 failed（#1149 验收标准 1）", () => {
+    const page = consolePage();
+    // 隐藏文案 span 在页面里；vitest 固定中文：中文「已中断」（英文另测）。 / The hidden span sits in the
+    // page; vitest pins Chinese: "已中断" (English tested separately).
+    expect(page).toContain('id="tl-seg-interrupted"');
+    expect(page).toContain("已中断");
+    // tlSegs 透传 interrupted（响应按不可信校验，只有 === true 才算数）。 / tlSegs passes interrupted through
+    // (the response is validated as untrusted; only === true counts).
+    expect(page).toContain("interrupted: s.interrupted === true");
+    // drawSeg 的 title / aria 行在中断段用「已中断」；斜纹 / ✕ 走 failed 的 status，样式类不改。 / drawSeg's
+    // title / aria line reads "Interrupted" on an interrupted segment; the hatch / ✕ follow failed's status,
+    // no style-class change.
+    expect(page).toContain("s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status");
+    expect(page).toContain('"tl-seg-interrupted"');
+    expect(page).toContain(".seg.fail { fill:url(#tl-hatch)");
+  });
+
+  it("议题时间线中断段英文文案（#1149）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      expect(consolePage()).toContain('id="tl-seg-interrupted"');
+      expect(consolePage()).toContain("Interrupted");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
   });
 
   it("日志尾部：日志区骨架、隐藏文案 span、可聚焦色块与 2 秒轮询的脚本模式都在页面里（#1031 验收标准 2）", () => {
