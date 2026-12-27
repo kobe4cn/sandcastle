@@ -6,6 +6,7 @@
  * - 实现 / 审查 / prep 段：终点取 usage 记录的 `at`（会话结束时刻），没有 usage 的会话取日志 mtime；
  *   起点取同一议题里这段终点之前最近一段的终点，第一段取交付开工时间（交付 ID 尾部时间戳），且不早于
  *   本段所属交付（开工时间不晚于段终点的最晚交付）的开工时间——交付开工前的排队等待不算进实现（#1150）；
+ *   钳制只在交付开工早于段终点时发生，段终点恰好等于交付开工时照旧链、不压成 0 时长的点（#1168）；
  *   都取不到画成点；这类段一律标 `approx`。实现 / 验收 / 修改三种 run（#1150）带 kind 与按前缀各自从 1
  *   起的 seq，页面据此写「实现 #1 / 验收 #2 / 修改 #1」，其余泳道照旧「第 N 次」。带 `--- Run started:` 头的
  *   log-only 会话段（#1149）按头拆段：
@@ -33,7 +34,9 @@
  *   mtime for sessions without usage; the start takes the nearest earlier segment end within the issue, the
  *   first one takes the delivery's start (the timestamp at the delivery id's tail), and never lands earlier
  *   than the owning delivery's start (the latest delivery whose start is no later than the segment's end) —
- *   queueing before the delivery started is not billed to the lane (#1150); when nothing is available it
+ *   queueing before the delivery started is not billed to the lane (#1150); clamping only fires when the
+ *   delivery started strictly before the segment's end, so a segment ending right at it keeps the chain's
+ *   result instead of collapsing into a 0-duration point (#1168); when nothing is available it
  *   draws as a point — such segments always carry `approx`. Implement / verify / revise runs (#1150) carry a
  *   kind and a per-prefix ordinal seq counted from 1, the page reads them as "Implement #1 / Verify #2 /
  *   Revise #1" while other lanes keep "attempt N". Log-only session segments carrying `--- Run
@@ -395,7 +398,8 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
 
   // 起点链：会话段的起点 = 全部段终点里严格早于自己终点最近的那个，第一段退到所属交付开工时间，再取不到
   // 就画成点。所属交付是开工时间不晚于这段终点的最晚交付（#1150）：链出的起点早于它时钳到交付开工——
-  // 交付开工前的排队等待不算进实现（#3073 的实现第 1 段曾被算进 2 小时 44 分排队）；链不出起点时退到所属
+  // 交付开工前的排队等待不算进实现（#3073 的实现第 1 段曾被算进 2 小时 44 分排队）；钳制只在交付开工早于
+  // 段终点时发生，段终点恰好等于交付开工时照旧链、不压成 0 时长的点（#1168）；链不出起点时退到所属
   // 交付开工（同样要求早于段终点）。段终点早于所有交付开工时没有所属交付，照旧链、不钳。失败点不当
   // anchor（否则后一段会链到失败时刻而不是真实会话边界）：标了 failed 且没有起点的段不进 anchors。
   // 链在标记 running 之后、失败认领之前做，终点已经齐了。
@@ -403,7 +407,9 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // falls back to its owning delivery's start, and with neither it draws as a point. The owning delivery is the
   // latest one whose start is no later than the segment's end (#1150): a chained start earlier than it clamps to
   // the delivery's start — queueing before the delivery started is not billed to the lane (#3073's first
-  // implement segment used to swallow 2h44m of queueing); without a chained start the owning delivery's start is
+  // implement segment used to swallow 2h44m of queueing); clamping only happens when the delivery started
+  // strictly before the segment's end — a segment ending right at the delivery's start keeps the chain's result
+  // instead of collapsing into a 0-duration point (#1168); without a chained start the owning delivery's start is
   // the fallback (again only when earlier than the segment's end). A segment ending before every delivery started
   // has no owning delivery, keeps the chain's result and never clamps. Failure points don't anchor (the next
   // segment would chain to the failure moment instead of a real session boundary): segments marked failed with no
@@ -424,7 +430,11 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
       own = t;
     }
     if (own !== null) {
-      if (start !== null && start < own) start = own;
+      // 钳制只在交付开工早于段终点时发生：终点恰好等于交付开工的段照旧链、不压成 0 时长的点（#1168）。
+      // / Clamping only fires when the delivery started strictly before the segment's end: a segment ending
+      // right at the delivery's start keeps the chain's result instead of collapsing into a 0-duration point
+      // (#1168).
+      if (start !== null && start < own && own < (s.end ?? 0)) start = own;
       if (start === null && own < (s.end ?? 0)) start = own;
     }
     if (start !== null) s.start = start;
