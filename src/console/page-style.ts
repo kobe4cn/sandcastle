@@ -336,10 +336,10 @@ tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { backgr
    "Ended, result unknown" (#1149 review): earlier attempts without a claimable interrupt event are not done,
    greyed out to stay apart from done. */
 .seg.unknown { fill:color-mix(in srgb,var(--idle) 16%,var(--surface)); stroke:var(--idle); }
-/* 「等人」（#1187）：land / policy 类 leftForHuman 是中性的等人、不算失败，idle 淡底 + idle 描边，
-   与 done 的绿、failed 的红都区分开。
-   "Awaiting a human" (#1187): a land / policy leftForHuman is a neutral wait, not a failure — idle ground plus
-   idle stroke, apart from done's green and failed's red alike. */
+/* 「等人」（#1187）：等人类事件（prAwaitingMerge，或 land / policy 类 leftForHuman）是中性的等人、不算失败，
+   idle 淡底 + idle 描边，与 done 的绿、failed 的红都区分开。
+   "Awaiting a human" (#1187): an awaiting-a-human event (prAwaitingMerge, or a land / policy leftForHuman) is a
+   neutral wait, not a failure — idle ground plus idle stroke, apart from done's green and failed's red alike. */
 .seg.awaiting { fill:color-mix(in srgb,var(--idle) 16%,var(--surface)); stroke:var(--idle); }
 /* 失败：红斜纹（pattern 在客户端脚本里，底 --surface、纹 --action）。 / Failures: the red hatch (the pattern
    lives in the client script, --surface ground, --action stripes). */
