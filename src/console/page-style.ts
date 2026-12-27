@@ -147,6 +147,10 @@ main button:hover { background:var(--surface-2); }
 /* 队列面板的说明行（快照过期 / 损坏 / 缺失）用琥珀提醒。 / The queue panel's note line (a stale / corrupt /
    missing snapshot) warns in amber. */
 #queue-note { color:var(--warn); }
+/* 执行槽位的超额提示（#1155）：同样琥珀提醒；.lease 排在 .t-warn 之后、同优先级会把它压回 --muted，用 id 选择器盖过。
+   The execution slots' over-limit note (#1155) warns in amber too; .lease follows .t-warn at equal specificity and
+   would pull it back to --muted, so the id selector out-ranks it. */
+#infra-over { color:var(--warn); }
 
 /* ---------- 空状态（§6：现状 + 为什么 + 可以做什么，配状态图标） / Empty states (§6: situation + why + what
    to do, with a status icon) ---------- */

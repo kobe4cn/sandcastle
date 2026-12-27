@@ -367,6 +367,9 @@ describe("startConsole", () => {
     expect(page).toContain('gateWait: label("if-gate-wait")');
     expect(page).toContain('over: label("if-over")');
     expect(page).toContain('<p class="lease t-warn" id="infra-over" hidden></p>');
+    // 浏览器验收：.lease 排在 .t-warn 之后、同优先级会压掉琥珀色，超额提示要用 id 选择器显式取 --warn。
+    // Browser check: .lease follows .t-warn at equal specificity and would win, so the over note takes --warn via its id.
+    expect(consoleStyle()).toContain("#infra-over { color:var(--warn); }");
     expect(consoleStyle()).toContain(".slot-stale { color:var(--muted); }");
     const fn = page.slice(page.indexOf("function renderInfra(snap)"), page.indexOf("var infraEnvSeq = 0;"));
     // 上限照 maxParallel：不再 Math.max(max, running.length)。 / The cap shows maxParallel: no more
