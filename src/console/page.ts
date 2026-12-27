@@ -3553,6 +3553,22 @@ function renderIssue(num) {
   // full ISO on the title for hover; built as a fragment inside the card (<br> + span, textContent /
   // setAttribute) so it dims along with q-dim. qp is the queue snapshot itself; nothing is written without an at
   // (none / corrupt / no snapshot yet).
+  // 快照不可信的说明行（#1184）：过期（「队列快照已过期（N 分钟前）」）或时钟不一致（「队列快照时刻在未来
+  // （时钟不一致）」）时服务端把 note 算好带来，这里只画（ADR 0020），和总览同一份文案；textContent、
+  // 不拼 HTML，琥珀沿用总览说明行（t-warn，自己的 color 规则不受卡片 q-dim 的继承影响），画在快照生成
+  // 时刻那一行之前。
+  // / The untrusted-snapshot note (#1184): when the snapshot is stale ("Queue snapshot is stale (N min ago)")
+  // or the clocks disagree ("Queue snapshot is timestamped in the future (clock mismatch)"), the server
+  // computes the note; this only draws it (ADR 0020), the same copy as the overview; textContent, never
+  // spliced HTML, amber like the overview's note line (t-warn — its own color rule beats the card's q-dim
+  // inheritance), placed before the snapshot-instant line.
+  if (qp && qp.status === "stale" && qp.note) {
+    qEl.appendChild(document.createElement("br"));
+    var qNote = document.createElement("span");
+    qNote.className = "t-warn";
+    qNote.textContent = qp.note;
+    qEl.appendChild(qNote);
+  }
   if (qp && qp.at) {
     qEl.appendChild(document.createElement("br"));
     var qAt = document.createElement("span");
