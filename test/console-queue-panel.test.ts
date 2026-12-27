@@ -1,8 +1,8 @@
-// 控制台队列面板：queue.json 各 reason 的说明与链接、排序、过期判断、文件缺失 / 损坏 / 超大、
-// repoWebBase 的 remote 解析与校验、英文文案、页面骨架、快照接线。
-// The console's queue panel: every reason's line and links from queue.json, sorting, staleness, a missing /
-// corrupt / oversized file, repoWebBase's remote parsing and validation, English copy, the page skeleton and the
-// snapshot wiring.
+// 控制台队列面板：queue.json 各 reason 的说明与链接、排序、过期判断（阈值按调度周期，#1183）、文件缺失 / 损坏 /
+// 超大、repoWebBase 的 remote 解析与校验、英文文案、页面骨架、快照接线。
+// The console's queue panel: every reason's line and links from queue.json, sorting, the staleness judgment (the
+// threshold rides the poll interval, #1183), a missing / corrupt / oversized file, repoWebBase's remote parsing
+// and validation, English copy, the page skeleton and the snapshot wiring.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,7 +152,7 @@ describe("queuePanel", () => {
     const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12", "13"])).rows.map((r) => [r.issue, r]));
     expect(byIssue.get("20")?.reason).toBe("在等 #12、#9 关闭（该议题已结束）");
     expect(byIssue.get("21")?.reason).toBe("blocker #13 不存在或无权访问（该议题已结束）");
-    expect(byIssue.get("22")?.reason).toBe("和正在做的 #12 都改 src/a.ts（该议题已结束）");
+    expect(byIssue.get("22")?.reason).toBe("和 #12 都改 src/a.ts（该议题已结束）");
     expect(byIssue.get("23")?.reason).toBe("查依赖 #12 的合并去向失败，这一轮不动（该议题已结束）");
     expect(byIssue.get("24")?.reason).toBe("依赖 #12 合在 `main`，本议题目标是 `release`（该议题已结束）");
     // 引用没结束的议题：照旧，不加注语。 / A reference to a live issue: unchanged, no note.
@@ -167,6 +167,28 @@ describe("queuePanel", () => {
     seed(root, [{ issue: "15", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/b.ts" } }]);
     const rows = queuePanel(root, NOW, undefined, undefined, new Set(["12"]), new Set(["12"])).rows;
     expect(rows[0]?.reason).toBe("占用方是遗留交付（控制器已重启），等控制器收尾（该议题已结束）");
+  });
+
+  // #1183（kobe4cn 决定）：fileConflict 的占用方在已结束集合里时，三种修饰（等人审的 / 正在做的 / 本轮刚排上的）
+  // 一起去掉——修饰说的状态已翻篇，写「和 #12 都改 <文件>（该议题已结束）」，裸号前留一个空格；集合外的照旧带
+  // 修饰、没有注语。
+  // / #1183 (kobe4cn's call): a fileConflict holder in the ended set drops all three qualifiers ("waiting for
+  // review" / "in progress" / "picked this pass") — the qualifier's situation is already over — reading "it and
+  // #12 both change <file> (that ticket has ended)", one space before the bare number; outside the set the
+  // qualifier stays with no note.
+  it("fileConflict 占用方已结束：三种 ownerKind 都去掉修饰写「和 #12 都改 …」，集合外的照旧带修饰", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "30", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/a.ts" } },
+      { issue: "31", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "review", file: "src/b.ts" } },
+      { issue: "32", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "picked", file: "src/c.ts" } },
+      { issue: "33", state: "skipped", reason: { kind: "fileConflict", owner: "13", ownerKind: "running", file: "src/d.ts" } },
+    ]);
+    const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12"])).rows.map((r) => [r.issue, r]));
+    expect(byIssue.get("30")?.reason).toBe("和 #12 都改 src/a.ts（该议题已结束）");
+    expect(byIssue.get("31")?.reason).toBe("和 #12 都改 src/b.ts（该议题已结束）");
+    expect(byIssue.get("32")?.reason).toBe("和 #12 都改 src/c.ts（该议题已结束）");
+    expect(byIssue.get("33")?.reason).toBe("和正在做的 #13 都改 src/d.ts");
   });
 
   // #1182 验收标准 2 的后半：控制台是派生视图，交叉核对只读、绝不写回 queue.json（ADR 0009）——用例断言文件
@@ -213,14 +235,19 @@ describe("queuePanel", () => {
     expect(queuePanel(root, NOW, undefined).rows.map((r) => r.issue)).toEqual(["8", "9", "11", "100", "2", "30"]);
   });
 
-  it("15 分钟内 fresh（at 晚于 now 也算）、超过 stale（note 带快照时间）、at 解析不出 corrupt", () => {
+  it("过期阈值缺省 40 分钟：边界相等算新鲜、超过 stale（note 写「N 分钟前」不带 ISO）、传入 staleMs 按它判、3 小时写「180 分钟前」", () => {
     const root = tempDir();
-    seed(root, [], 14 * 60_000 + 59_000);
+    seed(root, [], 39 * 60_000 + 59_000);
+    expect(queuePanel(root, NOW, undefined).status).toBe("fresh");
+    // 边界相等（now − at 正好等于阈值）算新鲜：判定仍用 >。 / Exactly at the threshold (now − at equal to it) counts as fresh: the judgment still uses >.
+    seed(root, [], 40 * 60_000);
     expect(queuePanel(root, NOW, undefined).status).toBe("fresh");
     seed(root, [], -60_000);
     expect(queuePanel(root, NOW, undefined).status).toBe("fresh");
-    // 过期快照照样列出行，内容和同一份数据 fresh 时一致；只是 status / note 标明过期。
-    // A stale snapshot still lists the rows, identical to the same data when fresh; only status / note flag it.
+    // 过期快照照样列出行，内容和同一份数据 fresh 时一致；只是 status / note 标明过期，note 只写「N 分钟前」，
+    // 不再带 ISO 原文。
+    // A stale snapshot still lists the rows, identical to the same data when fresh; only status / note flag it,
+    // and the note only reads "N min ago", no raw ISO any more.
     const tickets: QueueTicket[] = [
       { issue: "14", state: "skipped", reason: { kind: "blockers", issues: ["#7", "#9"] } },
       { issue: "12", state: "scheduled" },
@@ -228,13 +255,24 @@ describe("queuePanel", () => {
     const web = "https://github.com/o/r/issues/";
     seed(root, tickets, 60_000);
     const freshRows = queuePanel(root, NOW, web).rows;
-    seed(root, tickets, 15 * 60_000 + 1000);
+    seed(root, tickets, 40 * 60_000 + 1000);
     const stale = queuePanel(root, NOW, web);
     expect(stale.status).toBe("stale");
-    expect(stale.at).toBe(ago(15 * 60_000 + 1000));
-    expect(stale.note).toContain(ago(15 * 60_000 + 1000));
+    expect(stale.at).toBe(ago(40 * 60_000 + 1000));
+    expect(stale.note).toContain("40 分钟前");
+    expect(stale.note).not.toContain("T");
     expect(stale.rows.length).toBe(2);
     expect(stale.rows).toEqual(freshRows);
+    // 传入 staleMs 按它判：阈值 60 分钟时 50 分钟前的快照仍新鲜，45 分钟时过期。
+    // / A passed staleMs rules: with a 60-minute threshold a 50-minute-old snapshot stays fresh, at 45 minutes it goes stale.
+    seed(root, tickets, 50 * 60_000);
+    expect(queuePanel(root, NOW, web, undefined, undefined, undefined, 60 * 60_000).status).toBe("fresh");
+    expect(queuePanel(root, NOW, web, undefined, undefined, undefined, 45 * 60_000).status).toBe("stale");
+    // 3 小时前：N 向下取整写「180 分钟前」。 / Three hours old: N floors down to "180 min ago".
+    seed(root, tickets, 3 * 60 * 60_000);
+    const old = queuePanel(root, NOW, web);
+    expect(old.status).toBe("stale");
+    expect(old.note).toBe("队列快照已过期（180 分钟前）");
     raw(root, JSON.stringify({ at: "not-a-date", tickets: [{ issue: "12", state: "scheduled" }] }));
     const corrupt = queuePanel(root, NOW, undefined);
     expect(corrupt.status).toBe("corrupt");
@@ -360,11 +398,11 @@ describe("英文文案", () => {
     const blocker = fresh.rows.find((r) => r.issue === "13");
     expect(blocker?.reason).toMatch(/waiting on #7 to close/);
     expect(fresh.rows.find((r) => r.issue === "12")?.reason).toBe("");
-    // 过期的那份 note 是英文（快照一小时前）。 / The stale one's note is English (the snapshot an hour old).
+    // 过期的那份 note 是英文（快照一小时前，写「60 min ago」不带 ISO）。 / The stale one's note is English (the snapshot an hour old, reading "60 min ago" without the ISO).
     seed(root, [], 60 * 60_000);
     const stale = queuePanel(root, NOW, undefined);
     expect(stale.status).toBe("stale");
-    expect(stale.note).toMatch(/control process may not be running/);
+    expect(stale.note).toBe("Queue snapshot is stale (60 min ago)");
   });
 
   it("SANDPIPE_LANG=en：遗留占用方的冲突行也是英文（#1161）", () => {
@@ -392,7 +430,7 @@ describe("英文文案", () => {
     const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
     expect(byIssue.get("20")?.reason).toBe("waiting on #12 to close (that ticket has ended)");
     expect(byIssue.get("21")?.reason).toBe("blocker #13 doesn't exist or isn't accessible (that ticket has ended)");
-    expect(byIssue.get("22")?.reason).toBe("it and #12, in progress both change src/a.ts (that ticket has ended)");
+    expect(byIssue.get("22")?.reason).toBe("it and #12 both change src/a.ts (that ticket has ended)");
     expect(byIssue.get("23")?.reason).toBe("couldn't tell where dependency #12 merged; leaving it this pass (that ticket has ended)");
     expect(byIssue.get("24")?.reason).toBe("dependency #12 merged into `main` while this ticket targets `release` (that ticket has ended)");
     // ended 行不算在跑。 / An ended row doesn't count as running.
@@ -401,12 +439,13 @@ describe("英文文案", () => {
 });
 
 describe("consolePage", () => {
-  it("页面 HTML 含队列面板的骨架 id（queue、queue-body、queue-empty、queue-note）", () => {
+  it("页面 HTML 含队列面板的骨架 id（queue、queue-body、queue-empty、queue-note、queue-at）", () => {
     const html = consolePage();
     expect(html).toContain('id="queue"');
     expect(html).toContain('id="queue-body"');
     expect(html).toContain('id="queue-empty"');
     expect(html).toContain('id="queue-note"');
+    expect(html).toContain('id="queue-at"');
   });
 
   it("只有 fresh 且没有行才显示「没有候选议题」：缺失 / 损坏 / 过期快照不显示成空队列", () => {
@@ -462,5 +501,27 @@ describe("consolePage", () => {
     setTermLanguage("en", {});
     expect(consolePage()).toContain("ended (snapshot not updated)");
     expect(consolePage()).toContain("{n} running");
+  });
+
+  // #1183：队列卡显示快照生成时刻——总览骨架加 #queue-at，renderQueue 在 q.at 有值时写「快照 + fmtShort 短
+  // 格式」、完整 ISO 放 title、没值隐藏；议题页队列卡 #issue-queue 末尾拼同一行（textContent，不拼 innerHTML）；
+  // 隐藏文案 q-at 中英两份。
+  // / #1183: the queue card shows the snapshot's instant — the overview skeleton gains #queue-at, renderQueue
+  // writes "Snapshot + fmtShort's short format" when q.at is set with the full ISO on the title and hides without;
+  // the issue page's queue card appends the same line at the end (textContent, never spliced innerHTML); the q-at
+  // hidden copy in both languages.
+  it("#1183：快照生成时刻的骨架与接线（总览 #queue-at、议题页同行、q-at 文案、fmtShort + title）", () => {
+    const html = consolePage();
+    expect(html).toContain('id="queue-at"');
+    expect(html).toContain('<span id="q-at" hidden>');
+    // 生成时刻走 fmtShort、完整 ISO 放 title（总览与议题页两处都接）。 / The instant rides fmtShort with the full ISO on the title (wired on both the overview and the issue page).
+    expect(html).toMatch(/label\("q-at"\) \+ " " \+ fmtShort\(q\.at, Date\.now\(\)\)/);
+    expect(html).toMatch(/label\("q-at"\) \+ " " \+ fmtShort\(qp\.at, Date\.now\(\)\)/);
+    expect(html).toMatch(/setAttribute\("title", q\.at\)/);
+    expect(html).toMatch(/setAttribute\("title", qp\.at\)/);
+    setTermLanguage("zh", {});
+    expect(consolePage()).toContain("<span id=\"q-at\" hidden>快照</span>");
+    setTermLanguage("en", {});
+    expect(consolePage()).toContain('<span id="q-at" hidden>Snapshot</span>');
   });
 });

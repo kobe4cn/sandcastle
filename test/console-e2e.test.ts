@@ -38,7 +38,7 @@ import { setTermLanguage } from "../src/term.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
 // 场景夹具与假 forge 挪进了 test/console-demo.ts（#1062：演示器与 e2e 共用这一份）。 / The scenario fixtures and
 // the fake forge moved into test/console-demo.ts (#1062: the demo and the e2e share this one copy).
-import { AGENT_LOGIN, commentsFor, DEMO_WEBHOOK_URL, gatherFor, HOST_LOGIN, ISSUE, makeForge, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
+import { AGENT_LOGIN, commentsFor, DEMO_RUNNING_DELIVERY, DEMO_WEBHOOK_URL, gatherFor, HOST_LOGIN, ISSUE, makeForge, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -57,8 +57,8 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** 起一个随机端口的服务（todo / manage / maxParallel / infra / ci 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel / infra / ci all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }) => {
+/** 起一个随机端口的服务（todo / manage / maxParallel / pollIntervalMs / infra / ci 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel / pollIntervalMs / infra / ci all passed by hand — ui() stays out of it), registered for teardown. */
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number; pollIntervalMs?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -336,6 +336,109 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(page.status).toBe(200);
     expect(page.body).toContain('<span id="if-stale-restarted" hidden>');
     expect(page.body).toContain("遗留 #{n}（控制器已重启）");
+  });
+
+  // #1183 验收标准 1 的整个场景：queue.json 是 3 小时前生成的，里面在跑的 258 对应的交付已 ended——快照 stale、
+  // note 写「队列快照已过期（180 分钟前）」（不再带 ISO 原文）、258 行改画「已结束（快照未更新）」（服务端行态
+  // ended，页面按 label 画）、在跑计数不含它、总览队列卡带生成时刻元素；英文整份再断言一遍。
+  // / The whole scenario of #1183's acceptance 1: queue.json was generated 3 hours ago and the 258 running inside
+  // it has an ended delivery — the snapshot goes stale, the note reads "队列快照已过期（180 分钟前）" (no raw ISO
+  // any more), 258's row draws "ended (snapshot not updated)" (the server-side row state, the page draws it by
+  // label), the running count excludes it and the overview queue card carries the snapshot-instant element; the
+  // English copy is asserted over a full second scenario.
+  it("过期快照整个场景（#1183 验收标准 1）：3 小时前的 queue.json 加已 ended 的在跑交付——stale、note 写 180 分钟前、258 行 ended、在跑数不含它；英文再断言一遍", async () => {
+    // 中英各一份夹具：交付 258 改写成 phase ended，queue.json 重写成 3 小时前（258 还停在 running）。
+    // One fixture per language: delivery 258 rewritten as phase ended, queue.json rewritten 3 hours old (258 still running in it).
+    const seeded = async (): Promise<string> => {
+      const root = tempDir();
+      writeFreshLease(root);
+      writeScenarioFiles(root);
+      saveDeliveryState(root, {
+        repo: root, issue: "258", delivery: DEMO_RUNNING_DELIVERY, attempt: 2, attempts: 2,
+        phase: "ended", phaseResult: "ok", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+        resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
+      });
+      writeQueueSnapshot(root, {
+        at: new Date(Date.now() - 3 * 60 * 60_000).toISOString(),
+        tickets: [
+          { issue: "953", state: "scheduled" },
+          { issue: "1009", state: "scheduled" },
+          { issue: "258", state: "running", title: "队列快照的标题贯通到议题页" },
+          { issue: "1101", state: "skipped", reason: { kind: "blockers", issues: ["#1100"] } },
+        ],
+      });
+      return root;
+    };
+    const c = await started({ root: await seeded() });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.controller).toBe("online");
+    // 快照 3 小时前：stale，note 是「队列快照已过期（180 分钟前）」，ISO 原文不再出现。
+    // / A 3-hour-old snapshot: stale, the note reading "队列快照已过期（180 分钟前）", the raw ISO gone.
+    expect(snap.queue.status).toBe("stale");
+    expect(snap.queue.note).toBe("队列快照已过期（180 分钟前）");
+    expect(snap.queue.note).not.toContain("T");
+    // 快照里还停在 running 的 258 交叉核对成 ended、在跑计数不含它；scheduled / skipped 行照旧列出（行序照
+    // 既有排序：非跳过的按议题号数字升序、跳过的垫底，258 最小排最前）。 / 258, still running inside the
+    // snapshot, cross-checks to ended and drops out of the running count; scheduled / skipped rows still list
+    // (order per the existing sort: non-skipped by numeric issue, skipped last — 258, the smallest, leads).
+    expect(snap.queue.rows.map((r) => [r.issue, r.state])).toEqual([
+      ["258", "ended"],
+      ["953", "scheduled"],
+      ["1009", "scheduled"],
+      ["1101", "skipped"],
+    ]);
+    expect(snap.queue.running).toBe(0);
+    // 快照时刻照旧带出（页面画「快照 HH:MM」、完整 ISO 放 title 用）。 / The snapshot instant still rides along (the page draws "Snapshot HH:MM" with the full ISO on the title).
+    expect(snap.queue.at).toBeTruthy();
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('id="queue-at"');
+    // 英文整份再跑一遍。 / The whole thing again in English.
+    setTermLanguage("en", {});
+    const cEn = await started({ root: await seeded() });
+    const snapEn = await firstFrame(cEn, await cookieFor(cEn));
+    expect(snapEn.queue.status).toBe("stale");
+    expect(snapEn.queue.note).toBe("Queue snapshot is stale (180 min ago)");
+    expect(snapEn.queue.rows.find((r) => r.issue === "258")?.state).toBe("ended");
+    expect(snapEn.queue.running).toBe(0);
+  });
+
+  // #1183 验收标准 2：快照新的时候显示照旧（fresh、note 为 null、行原样、在跑数照旧），只多一个生成时刻——
+  // 快照 JSON 带 at、页面带 #queue-at 元素与 q-at 文案；startConsole 的 pollIntervalMs 选项决定阈值：50 分钟前
+  // 的快照在缺省（兜底周期 20 分钟、阈值 40 分钟）下过期，传 30 分钟的周期（阈值 60 分钟）时同一份快照仍新鲜。
+  // / #1183's acceptance 2: a fresh snapshot displays as before (fresh, a null note, rows unchanged, the running
+  // count as usual) plus the generation moment — the snapshot JSON carries at and the page the #queue-at element
+  // with the q-at copy; startConsole's pollIntervalMs option sets the threshold: a 50-minute-old snapshot goes
+  // stale under the default (the 20-minute fallback period, a 40-minute threshold) and stays fresh with a
+  // 30-minute period (a 60-minute threshold).
+  it("新鲜快照照旧只多生成时刻（#1183 验收标准 2）；pollIntervalMs 决定过期阈值（缺省 40 分钟、传 30 分钟时 60 分钟）", async () => {
+    const root = tempDir();
+    writeFreshLease(root);
+    writeScenarioFiles(root);
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.queue.status).toBe("fresh");
+    expect(snap.queue.note).toBeNull();
+    expect(snap.queue.at).toBeTruthy();
+    expect(snap.queue.running).toBe(1);
+    expect(snap.queue.rows.find((r) => r.issue === "258")?.state).toBe("running");
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('id="queue-at"');
+    expect(page.body).toContain('<span id="q-at" hidden>');
+    // 同一份快照改写成 50 分钟前：缺省阈值（2 × 兜底周期 20 分钟）判过期。 / The same snapshot rewritten 50 minutes old: the default threshold (2 × the 20-minute fallback period) judges it stale.
+    writeQueueSnapshot(root, { at: new Date(Date.now() - 50 * 60_000).toISOString(), tickets: [{ issue: "258", state: "running" }] });
+    const c2 = await started({ root });
+    const snap2 = await firstFrame(c2, await cookieFor(c2));
+    expect(snap2.queue.status).toBe("stale");
+    // 传 30 分钟的调度周期（阈值 60 分钟）：同一份 50 分钟前的快照仍新鲜。
+    // / With a 30-minute poll interval (a 60-minute threshold): the same 50-minute-old snapshot stays fresh.
+    const c3 = await started({ root, pollIntervalMs: 30 * 60_000 });
+    const snap3 = await firstFrame(c3, await cookieFor(c3));
+    expect(snap3.queue.status).toBe("fresh");
+    expect(snap3.queue.note).toBeNull();
   });
 
   it("运行环境页沙箱与服务整个场景（#1114 验收标准 3，#1123）：Podman 下 /api/infra 回两组、对不上在跑交付的沙箱行标遗留、staleWorktrees 列出没在跑的 worktree，页面骨架带卡片与远端提示元素；ECS 下只回后端名与在跑个数、桩 podman 一次都不调", async () => {
