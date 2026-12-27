@@ -4,8 +4,11 @@
  * `timelineFor` 可测，`readTimelineInput` 只读盘不改任何状态。不新增存储、不新增依赖。
  * 口径按票下 decided 评论代拍板的结论（2026-12-25）：
  * - 实现 / 审查 / prep 段：终点取 usage 记录的 `at`（会话结束时刻），没有 usage 的会话取日志 mtime；
- *   起点取同一议题里这段终点之前最近一段的终点，第一段取交付开工时间（交付 ID 尾部时间戳），
- *   都取不到画成点；这类段一律标 `approx`。带 `--- Run started:` 头的 log-only 会话段（#1149）按头拆段：
+ *   起点取同一议题里这段终点之前最近一段的终点，第一段取交付开工时间（交付 ID 尾部时间戳），且不早于
+ *   本段所属交付（开工时间不晚于段终点的最晚交付）的开工时间——交付开工前的排队等待不算进实现（#1150）；
+ *   都取不到画成点；这类段一律标 `approx`。实现 / 验收 / 修改三种 run（#1150）带 kind 与按前缀各自从 1
+ *   起的 seq，页面据此写「实现 #1 / 验收 #2 / 修改 #1」，其余泳道照旧「第 N 次」。带 `--- Run started:` 头的
+ *   log-only 会话段（#1149）按头拆段：
  *   每段起点直接取各自的开工时刻（排队等待不进任何泳道），中断的尝试以两次开工之间 interrupt / cancelled
  *   事件的时刻收尾、标 failed + interrupted；认领不上中断事件的非末次尝试标 unknown（已结束、结果未知
  *   ——多个头也可能是撞限额换档案或原地重试，前一次未必正常完成）；没有这种头的老日志照旧一段、走起点链。
@@ -28,8 +31,12 @@
  * delegated decisions in the ticket's decided comment (2026-12-25):
  * - Implement / review / prep segments: the end takes the usage record's `at` (session end), or the log's
  *   mtime for sessions without usage; the start takes the nearest earlier segment end within the issue, the
- *   first one takes the delivery's start (the timestamp at the delivery id's tail); when nothing is available
- *   it draws as a point — such segments always carry `approx`. Log-only session segments carrying `--- Run
+ *   first one takes the delivery's start (the timestamp at the delivery id's tail), and never lands earlier
+ *   than the owning delivery's start (the latest delivery whose start is no later than the segment's end) —
+ *   queueing before the delivery started is not billed to the lane (#1150); when nothing is available it
+ *   draws as a point — such segments always carry `approx`. Implement / verify / revise runs (#1150) carry a
+ *   kind and a per-prefix ordinal seq counted from 1, the page reads them as "Implement #1 / Verify #2 /
+ *   Revise #1" while other lanes keep "attempt N". Log-only session segments carrying `--- Run
  *   started:` headers (#1149) split per header: each segment starts at its own start time (queueing enters no
  *   lane), an interrupted attempt ends at the interrupt / cancelled event between two starts, marked
  *   failed + interrupted; a non-final attempt that claims no interrupt event is `unknown` ("ended, result
@@ -64,7 +71,7 @@ import { clipText, sanitizeText } from "./redact.ts";
 export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
 export type Lane = (typeof LANES)[number];
 
-/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling). */
+/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 按终点从旧到新从 1 起的序号（只有 implement / verify / revise 三种带，#1150——页面据此写「实现 #1 / 验收 #2 / 修改 #1」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); kind = the session run name's prefix (from the usage row or the log file name); seq = the per-kind ordinal within one lane, counted from 1 oldest to newest by end (only implement / verify / revise carry it, #1150 — the page reads it as "Implement #1 / Verify #2 / Revise #1", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
 export type Segment = {
   lane: Lane;
   attempt: number;
@@ -74,6 +81,8 @@ export type Segment = {
   approx?: boolean;
   log?: string;
   interrupted?: true;
+  kind?: string;
+  seq?: number;
 };
 
 /** 一条泳道：段按最新在前排（attempt 从旧到新 1 起数），totalMs 只累计有起止的段，count 是段数。 / One lane: segments newest first (attempts count from 1, oldest to newest), totalMs sums only segments with a span, count is the segment count. */
@@ -115,14 +124,23 @@ const SESSION_PHASE_LANE = new Map<string, Lane>(
   } satisfies Record<string, Lane>),
 );
 
-/** 会话日志 run 名前缀 → 泳道（usage 缺席时用来给 log-only 的会话定泳道；prep 的日志名剥掉 sandcastle-prep-base- 后同形）。 / Session-log run-name prefix → lane (assigns a lane to log-only sessions when usage is absent; prep's log name is the same shape once sandcastle-prep-base- is stripped). */
+/** 会话日志 run 名前缀 → 泳道（usage 缺席时用来给 log-only 的会话定泳道；prep 的日志名剥掉 sandcastle-prep-base- 后同形）。verify / build 归实现泳道（#1150：验收会话也是交付真实干活的段；build 目前没有 build-* 的 run，只是对齐 LANE_OF_PHASE 的口径）。 / Session-log run-name prefix → lane (assigns a lane to log-only sessions when usage is absent; prep's log name is the same shape once sandcastle-prep-base- is stripped). verify / build land in implement (#1150: a verify session is a segment of real work the delivery did; no build-* run exists yet, build only aligns with LANE_OF_PHASE's rules). */
 const RUN_PREFIX_LANE = new Map<string, Lane>(
   Object.entries({
-    implement: "implement", revise: "implement", fix: "implement",
+    implement: "implement", verify: "implement", revise: "implement", fix: "implement", build: "implement",
     review: "review", "re-review": "review",
     prep: "prep",
   } satisfies Record<string, Lane>),
 );
+
+/** run 名的前缀：re-review 整词优先（split("-")[0] 会把它截成 re、查不到泳道），其余取首段，匹配不上返回 null。 / A run name's prefix: the re-review whole word wins (split("-")[0] would cut it to "re" and find no lane), otherwise the first dash part, null when nothing matches. */
+const runPrefix = (run: string): string | null => {
+  const m = /^(re-review|[a-z]+)-/.exec(run);
+  return m === null ? null : m[1];
+};
+
+/** 带按前缀序号的 run 前缀（#1150：实现 / 验收 / 修改各自从 1 编号，页面写「实现 #1 / 验收 #2 / 修改 #1」）；fix / review / prep 等照旧「第 N 次」。 / Run prefixes carrying a per-prefix ordinal (#1150: implement / verify / revise each count from 1, the page writes "Implement #1 / Verify #2 / Revise #1"); fix / review / prep and friends keep "attempt N". */
+const KIND_SEQ = new Set(["implement", "verify", "revise"]);
 
 /** 门槛失败事件认领门槛段的窗口：事件 at 比日志 mtime 晚几秒很正常（日志写完才记事件），再大就会误认下一轮。 / Window for a gate failure to claim a gate segment: the event's at lands a few seconds after the log's mtime (the log closes before the event is written), much wider would swallow the next round. */
 const GATE_MATCH_SLACK_MS = 90_000;
@@ -189,14 +207,16 @@ type RawSeg = Omit<Segment, "attempt">;
 export function timelineFor(input: TimelineInput, now: number): Timeline {
   const segs: RawSeg[] = [];
 
-  // 交付侧：开工时间（最早一条能解析出时间戳的交付）、是否开过 PR（或已合并）、还没结束的交付落在哪些泳道。
-  // The delivery side: the start (earliest delivery with a parseable timestamp), whether a PR ever opened (or a
-  // merge landed), and which lanes the not-yet-ended deliveries sit in.
-  let deliveryStart: number | null = null;
+  // 交付侧：各交付的开工时间（升序，#1150 起点钳制要按段找所属交付）、是否开过 PR（或已合并）、还没结束的
+  // 交付落在哪些泳道。
+  // The delivery side: each delivery's start (ascending; the #1150 start clamp looks up a segment's owning
+  // delivery), whether a PR ever opened (or a merge landed), and which lanes the not-yet-ended deliveries sit in.
+  const deliveryStarts: number[] = [];
   for (const d of input.deliveries) {
     const t = deliveryStartMs(d.delivery);
-    if (t !== null && (deliveryStart === null || t < deliveryStart)) deliveryStart = t;
+    if (t !== null) deliveryStarts.push(t);
   }
+  deliveryStarts.sort((a, b) => a - b);
   const opened = input.deliveries.some((d) => d.pr) || input.merges.length > 0;
   const liveLanes = new Set<Lane>();
   for (const d of input.deliveries) {
@@ -209,14 +229,14 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // 不落会话泳道的 phase 跳过。
   // Usage grouped by session name: the end is the largest at within one session (the run field is the session
   // name inside the log file name). Unparseable ats and phases outside the session lanes are skipped.
-  const runs = new Map<string, { lane: Lane; end: number }>();
+  const runs = new Map<string, { lane: Lane; end: number; kind?: string }>();
   for (const u of input.usage) {
     const lane = SESSION_PHASE_LANE.get(u.phase);
     if (lane === undefined) continue;
     const end = parseIso(u.at);
     if (end === null) continue;
     const prev = runs.get(u.run);
-    if (prev === undefined || end >= prev.end) runs.set(u.run, { lane, end });
+    if (prev === undefined || end >= prev.end) runs.set(u.run, { lane, end, kind: runPrefix(u.run) ?? undefined });
   }
 
   // 日志侧：每个会话 / prep 日志认一个 run 名（gate 日志单独按文件名解析出起止）；run 名对上 usage 就用
@@ -240,7 +260,7 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
 
   // 会话段（一律 approx）。 / Session segments (always approx).
   for (const [run, agg] of runs) {
-    segs.push({ lane: agg.lane, end: agg.end, status: "done", approx: true, log: logRuns.get(run)?.log });
+    segs.push({ lane: agg.lane, end: agg.end, status: "done", approx: true, log: logRuns.get(run)?.log, ...(agg.kind !== undefined ? { kind: agg.kind } : {}) });
   }
   // log-only 的会话段：泳道从 run 名前缀认。日志带合法的 `Run started` 头时按次拆段（#1149），每段起点直接
   // 取各自的开工时刻——上一段终点到第一次开工之间的排队等待不进任何泳道、时间线留白（设了 start 的段天然
@@ -259,11 +279,13 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   const liveCandidates: RawSeg[] = [];
   for (const [run, agg] of logRuns) {
     if (runs.has(run)) continue;
-    const lane = RUN_PREFIX_LANE.get(run.split("-")[0]);
-    if (lane === undefined) continue;
+    const prefix = runPrefix(run);
+    const lane = prefix === null ? undefined : RUN_PREFIX_LANE.get(prefix);
+    if (prefix === null || lane === undefined) continue;
+    const kind = prefix;
     const starts = agg.runStarts !== undefined && validRunStarts(agg.runStarts, agg.mtimeMs) ? agg.runStarts : undefined;
     if (starts === undefined) {
-      const seg: RawSeg = { lane, end: agg.mtimeMs, status: "done", approx: true, log: agg.log };
+      const seg: RawSeg = { lane, end: agg.mtimeMs, status: "done", approx: true, log: agg.log, kind };
       segs.push(seg);
       liveCandidates.push(seg);
       continue;
@@ -279,7 +301,7 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
       // in-place retries append headers to the same file too, and those earlier attempts never finished
       // normally, so done would mislead; only a claimed interrupt event upgrades it to failed + interrupted,
       // and the last attempt goes to the running pass below.
-      const seg: RawSeg = { lane, start: starts[i], end: next, status: last ? "done" : "unknown", approx: true, log: agg.log };
+      const seg: RawSeg = { lane, start: starts[i], end: next, status: last ? "done" : "unknown", approx: true, log: agg.log, kind };
       if (last) {
         liveCandidates.push(seg);
       } else {
@@ -371,14 +393,22 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     if (newest === s) s.status = "running";
   }
 
-  // 起点链：会话段的起点 = 全部段终点里严格早于自己终点最近的那个，第一段退到交付开工时间，再取不到
-  // 就画成点。失败点不当 anchor（否则后一段会链到失败时刻而不是真实会话边界）：标了 failed 且没有起点的
-  // 段不进 anchors。链在标记 running 之后、失败认领之前做，终点已经齐了。
+  // 起点链：会话段的起点 = 全部段终点里严格早于自己终点最近的那个，第一段退到所属交付开工时间，再取不到
+  // 就画成点。所属交付是开工时间不晚于这段终点的最晚交付（#1150）：链出的起点早于它时钳到交付开工——
+  // 交付开工前的排队等待不算进实现（#3073 的实现第 1 段曾被算进 2 小时 44 分排队）；链不出起点时退到所属
+  // 交付开工（同样要求早于段终点）。段终点早于所有交付开工时没有所属交付，照旧链、不钳。失败点不当
+  // anchor（否则后一段会链到失败时刻而不是真实会话边界）：标了 failed 且没有起点的段不进 anchors。
+  // 链在标记 running 之后、失败认领之前做，终点已经齐了。
   // The start chain: a session segment's start = the nearest segment end strictly before its own end, the first
-  // falls back to the delivery's start, and with neither it draws as a point. Failure points don't anchor (the
-  // next segment would chain to the failure moment instead of a real session boundary): segments marked failed
-  // with no start stay out of the anchors. The chain runs after the running marks and before failure claiming,
-  // when every end is in place.
+  // falls back to its owning delivery's start, and with neither it draws as a point. The owning delivery is the
+  // latest one whose start is no later than the segment's end (#1150): a chained start earlier than it clamps to
+  // the delivery's start — queueing before the delivery started is not billed to the lane (#3073's first
+  // implement segment used to swallow 2h44m of queueing); without a chained start the owning delivery's start is
+  // the fallback (again only when earlier than the segment's end). A segment ending before every delivery started
+  // has no owning delivery, keeps the chain's result and never clamps. Failure points don't anchor (the next
+  // segment would chain to the failure moment instead of a real session boundary): segments marked failed with no
+  // start stay out of the anchors. The chain runs after the running marks and before failure claiming, when
+  // every end is in place.
   const anchors = segs
     .filter((s) => !(s.status === "failed" && s.start === undefined))
     .map((s) => s.end)
@@ -388,7 +418,15 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     if (s.start !== undefined || s.status === "failed") continue;
     let start: number | null = null;
     for (const a of anchors) if (a < (s.end ?? 0) && (start === null || a > start)) start = a;
-    if (start === null && deliveryStart !== null && deliveryStart < (s.end ?? 0)) start = deliveryStart;
+    let own: number | null = null;
+    for (const t of deliveryStarts) {
+      if (t > (s.end ?? 0)) break;
+      own = t;
+    }
+    if (own !== null) {
+      if (start !== null && start < own) start = own;
+      if (start === null && own < (s.end ?? 0)) start = own;
+    }
     if (start !== null) s.start = start;
   }
 
@@ -418,14 +456,25 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     else hit.status = "failed";
   }
 
-  // 装配：段按终点从旧到新排、attempt 从 1 起、最新在前；totalMs 只累计有起止的段。
+  // 装配：段按终点从旧到新排、attempt 从 1 起、最新在前；totalMs 只累计有起止的段。实现 / 验收 / 修改三种
+  // kind 在泳道内各自按终点从旧到新从 1 编号写进 seq（#1150），attempt 不变（日志展开按 lane+attempt 找段）；
+  // 不取 run 名里的数字：revise-<id>-v1（验收后修改）和 revise-<id>-1（审查后修改）会撞号。
   // Assembly: segments sorted oldest to newest by end, attempts from 1, newest first; totalMs sums only spans.
+  // The implement / verify / revise kinds each number from 1 within a lane, oldest to newest by end, into seq
+  // (#1150); attempt stays untouched (log expansion finds a segment by lane+attempt). Never the digits inside
+  // the run name: revise-<id>-v1 (post-acceptance revise) and revise-<id>-1 (post-review revise) would collide.
   return {
     lanes: LANES.map((lane) => {
       const inLane = segs
         .filter((s) => s.lane === lane)
         .sort((a, b) => (a.end ?? 0) - (b.end ?? 0) || (a.start ?? 0) - (b.start ?? 0));
-      const withAttempt = inLane.map((s, i) => ({ ...s, lane, attempt: i + 1 }));
+      const seqs = new Map<string, number>();
+      const withAttempt = inLane.map((s, i) => {
+        const kind = s.kind;
+        const seq = kind !== undefined && KIND_SEQ.has(kind) ? (seqs.get(kind) ?? 0) + 1 : undefined;
+        if (kind !== undefined && seq !== undefined) seqs.set(kind, seq);
+        return { ...s, lane, attempt: i + 1, ...(seq !== undefined ? { seq } : {}) };
+      });
       const totalMs = withAttempt.reduce((acc, s) => acc + (s.start !== undefined && s.end !== undefined ? Math.max(0, s.end - s.start) : 0), 0);
       return { lane, segments: withAttempt.reverse(), totalMs, count: withAttempt.length };
     }),

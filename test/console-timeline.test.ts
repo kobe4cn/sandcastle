@@ -325,33 +325,125 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(impl.totalMs).toBe((att2 - att1) + (mtime - att2));
   });
 
-  it("没有 runStarts 的老日志照旧走起点链：一段、起点链到 prep 终点（#1149 验收标准 2）", () => {
-    const prepEnd = T(10, 12, 51), mtime = T(14, 57);
+  it("#3073 形状：实现第 1 段起点钳到交付开工、verify / revise 归实现泳道带 kind / seq、在跑的验收标 running（#1150）", () => {
+    // 票面 #3073 的真实形状（本地 UTC+13）：prep 12:03 收尾、交付 14:47（01:47:22Z）才开工——实现第 1 段
+    // 曾把 2 小时 44 分排队算进实现；verify / revise 被标成「第 3 / 4 次实现」；在跑的 verify-3073-2 没画。
+    // / #3073's real shape from the ticket (local UTC+13): prep closed 12:03 but the delivery started 14:47
+    // (01:47:22Z) — the first implement segment swallowed 2h44m of queueing; verify / revise read as
+    // "implement attempts 3 / 4"; the running verify-3073-2 drew nothing.
+    const prepEnd = Date.UTC(2026, 0, 14, 23, 3); // 本地 12:03（UTC+13）。 / Local 12:03 (UTC+13).
+    const dStart = T(1, 47, 22), u1 = T(2, 16, 22), u2 = T(2, 22), v1 = T(2, 27), r1 = T(2, 28), v2Mtime = T(2, 33);
     const tl = timelineFor({
       ...base(),
-      deliveries: [{ delivery: delId(T(14, 27, 21), "3032"), phase: "implement", pr: false }],
+      deliveries: [{ delivery: delId(dStart, "3073"), phase: "verify", pr: false }],
+      usage: [
+        { at: iso(prepEnd), phase: "prep", run: "prep-3073" },
+        { at: iso(u1), phase: "implement", run: "implement-3073-1" },
+        { at: iso(u2), phase: "implement", run: "implement-3073-2" },
+        { at: iso(v1), phase: "verify", run: "verify-3073-1" },
+        { at: iso(r1), phase: "revise", run: "revise-3073-v1" },
+      ],
+      logs: [{ name: "sandcastle-issue-3073-verify-3073-2.log", mtimeMs: v2Mtime }],
+    }, T(3));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(5);
+    const [s5, s4, s3, s2, s1] = impl.segments;
+    // 验收 1：第 1 段起点是交付开工 01:47:22Z（不是 prep 终点 23:03Z——排队的 2 小时 44 分不算），耗时 29 分整。
+    // / Acceptance 1: the first segment starts at the delivery's start 01:47:22Z (not prep's end 23:03Z — the
+    // 2h44m of queueing doesn't count), exactly 29 minutes.
+    expect(s1.start).toBe(dStart);
+    expect(s1.end).toBe(u1);
+    expect(s1.end! - s1.start!).toBe(29 * 60_000);
+    expect(s1).toMatchObject({ status: "done", approx: true });
+    // 验收 3：从旧到新 kind / seq 依次是 implement1、implement2、verify1、revise1、verify2（不是 run 名里的
+    // 数字——revise-3073-v1 与 revise-<id>-1 会撞号）。 / Acceptance 3: oldest to newest, kind / seq read
+    // implement1, implement2, verify1, revise1, verify2 (never the digits inside the run name —
+    // revise-3073-v1 and revise-<id>-1 would collide).
+    expect(impl.segments.map((s) => `${s.kind}#${s.seq}`)).toEqual(["verify#2", "revise#1", "verify#1", "implement#2", "implement#1"]);
+    // 验收 2：最新一段是 log-only 的 verify-3073-2（verify 前缀进实现泳道），交付停在 verify → running。
+    // / Acceptance 2: the newest segment is log-only verify-3073-2 (the verify prefix lands in implement);
+    // the delivery sits in verify, so running.
+    expect(s5).toMatchObject({ kind: "verify", seq: 2, status: "running", start: r1, end: v2Mtime, log: "sandcastle-issue-3073-verify-3073-2.log" });
+    expect(s5.interrupted).toBeUndefined();
+    // 起点链照旧衔接：后一段起于前一段的终点，都不早于交付开工。 / The chain still links: each later segment
+    // starts at the previous one's end, none earlier than the delivery's start.
+    expect(s2.start).toBe(u1);
+    expect(s3.start).toBe(u2);
+    expect(s4.start).toBe(v1);
+    // prep 段终点早于交付开工：没有所属交付，照旧画成点（起点不落到交付开工）。 / Prep ends before the
+    // delivery started: no owning delivery, still a point (its start never lands on the delivery's start).
+    expect(laneOf(tl, "prep").segments[0]).toMatchObject({ end: prepEnd, status: "done" });
+    expect(laneOf(tl, "prep").segments[0].start).toBeUndefined();
+    // 右列照旧按泳道汇总：合计是五段之和。 / The right column still sums by lane: the total is all five spans.
+    expect(impl.totalMs).toBe((u1 - dStart) + (u2 - u1) + (v1 - u2) + (r1 - v1) + (v2Mtime - r1));
+  });
+
+  it("段终点早于所有交付开工：起点不被钳到交付开工，照旧链到前一段终点（#1150）", () => {
+    // 交付次日凌晨才开工，前夜的 prep 会话不属于它：第 2 段 prep 起点仍是第 1 段的终点，不被钳成交付开工
+    // （否则起点晚于终点、段倒挂）。 / The delivery starts early next morning; the previous night's prep
+    // sessions don't belong to it: the second prep segment starts at the first one's end, never clamped up to
+    // the delivery's start (that would start after end and hang the segment backwards).
+    const p1 = Date.UTC(2026, 0, 14, 22), p2 = Date.UTC(2026, 0, 14, 23, 3), dStart = T(1, 47, 22);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(dStart, "3073"), phase: "implement", pr: false }],
+      usage: [
+        { at: iso(p1), phase: "prep", run: "prep-3073-1" },
+        { at: iso(p2), phase: "prep", run: "prep-3073-2" },
+      ],
+    }, NOW);
+    const prep = laneOf(tl, "prep");
+    expect(prep.count).toBe(2);
+    expect(prep.segments[0]).toMatchObject({ start: p1, end: p2, status: "done", approx: true });
+    expect(prep.segments[1].start).toBeUndefined();
+  });
+
+  it("log-only 的 re-review 日志认出审查泳道（前缀整词匹配，不再截成 re，#1150）", () => {
+    const mtime = T(11);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(T(9), "7"), phase: "re-review", pr: false }],
+      logs: [{ name: "sandcastle-issue-7-re-review-7-1.log", mtimeMs: mtime }],
+    }, NOW);
+    const rev = laneOf(tl, "review");
+    expect(rev.count).toBe(1);
+    expect(rev.segments[0]).toMatchObject({ start: T(9), end: mtime, status: "running", approx: true, kind: "re-review" });
+    // re-review 不带按前缀的序号，页面照旧「第 N 次」。 / re-review carries no per-prefix ordinal, the page
+    // keeps "attempt N".
+    expect(rev.segments[0].seq).toBeUndefined();
+  });
+
+  it("没有 runStarts 的老日志照旧走起点链，且起点钳到交付开工：prep 终点到交付开工之间的排队不进实现（#1149 验收标准 2，#1150）", () => {
+    const prepEnd = T(10, 12, 51), dStart = T(14, 27, 21), mtime = T(14, 57);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(dStart, "3032"), phase: "implement", pr: false }],
       usage: [{ at: iso(prepEnd), phase: "prep", run: "prep-3032" }],
       logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: mtime }],
     }, T(15));
     const impl = laneOf(tl, "implement");
     expect(impl.count).toBe(1);
-    // 没有 Run started 头就不拆段：起点链照旧退到 prep 终点（老日志的既有行为）。 / Without a Run started
-    // header there is no splitting: the start chain still falls back to prep's end (old logs' behavior).
-    expect(impl.segments[0]).toMatchObject({ start: prepEnd, end: mtime, status: "running", approx: true });
+    // 没有 Run started 头就不拆段：起点链照旧链到 prep 终点，但不早于所属交付开工——10:12 到 14:27 的
+    // 排队不算进实现（#1150 把 #3073 问题 1 的修法也用到没有头的日志上）。 / Without a Run started header
+    // there is no splitting: the start chain still reaches for prep's end, clamped to no earlier than the
+    // owning delivery's start — the 10:12–14:27 queueing is not billed to implement (#1150 applies #3073's
+    // problem-1 fix to header-less logs too).
+    expect(impl.segments[0]).toMatchObject({ start: dStart, end: mtime, status: "running", approx: true });
+    expect(impl.totalMs).toBe(mtime - dStart);
   });
 
-  it("runStarts 不递增、晚于 mtime 或空：整组作废退回起点链，不 fail-open（#1149）", () => {
-    const prepEnd = T(10, 12, 51), mtime = T(14, 57);
+  it("runStarts 不递增、晚于 mtime 或空：整组作废退回起点链（钳到交付开工），不 fail-open（#1149，#1150）", () => {
+    const prepEnd = T(10, 12, 51), dStart = T(14, 27, 21), mtime = T(14, 57);
     const input = (runStarts: number[]): TimelineInput => ({
       ...base(),
-      deliveries: [{ delivery: delId(T(14, 27, 21), "3032"), phase: "implement", pr: false }],
+      deliveries: [{ delivery: delId(dStart, "3032"), phase: "implement", pr: false }],
       usage: [{ at: iso(prepEnd), phase: "prep", run: "prep-3032" }],
       logs: [{ name: "sandcastle-issue-3032-implement-3032-1.log", mtimeMs: mtime, runStarts }],
     });
     const chained = (tl: Timeline): TimelineLane => {
       const impl = laneOf(tl, "implement");
       expect(impl.count).toBe(1);
-      expect(impl.segments[0]).toMatchObject({ start: prepEnd, end: mtime, status: "running" });
+      expect(impl.segments[0]).toMatchObject({ start: dStart, end: mtime, status: "running" });
       return impl;
     };
     // 伪造的乱序组（日志可被 agent 写，乱序即不可信）。 / A forged out-of-order group (agents write the log;
