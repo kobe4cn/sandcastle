@@ -75,6 +75,10 @@ describe("queuePanel", () => {
     // fileConflict carries the owner number and the file; dependencyBranch carries blocker and target, plus mergedOn.
     expect(byIssue.get("14")?.reason).toContain("#12");
     expect(byIssue.get("14")?.reason).toContain("src/a.ts");
+    // 中文原因里议题号和后文之间有空格（#1158：原来写成「和正在做的 #12都改 src/a.ts」少一个空格）。
+    // / The zh reason keeps a space after the issue number (#1158: it used to read "和正在做的 #12都改 src/a.ts").
+    expect(byIssue.get("15")?.reason).toBe("和正在做的 #13 都改 src/b.ts");
+    expect(byIssue.get("14")?.reason).toBe("和等人审的 #12 都改 src/a.ts");
     expect(byIssue.get("18")?.reason).toContain("main");
     expect(byIssue.get("18")?.reason).toContain("release");
     // 非 blockers / missingBlockers 的 kind 不带链接。 / Kinds other than blockers / missingBlockers carry no links.

@@ -729,6 +729,16 @@ describe("startConsole", () => {
     });
     expect(((el("infra-ci-table").kids[1] as FakeEl).kids[6] as FakeEl).textContent).toBe("—");
     expect(((el("infra-ci-table").kids[2] as FakeEl).kids[6] as FakeEl).textContent).toBe("等待时长未知");
+    // 只有运行中的检查（queued 0、running 为正）不再写「—」（#1158 labors 实测「运行中 2」配「已等 —」）：
+    // 服务端给不出等待时长时写「等待时长未知」。 / Running-only checks (queued 0, running positive) no longer
+    // read "—" (#1158's labors sighting: "running 2" next to "waited —"): with no wait data from the server
+    // the cell reads "wait unknown".
+    api.renderInfraCi({
+      kind: "github",
+      prs: [{ number: 1158, branch: "c", queued: 0, running: 2, failed: 0, passed: 0, oldestQueuedSec: null, warn: false }],
+      truncated: false,
+    });
+    expect(((el("infra-ci-table").kids[1] as FakeEl).kids[6] as FakeEl).textContent).toBe("等待时长未知");
     // 空列表走状态行不画表。 / An empty list takes the status line, no table.
     api.renderInfraCi({ kind: "github", prs: [] });
     expect(el("infra-ci-status").textContent).toBe("没有开着的 sandcastle/ PR");
@@ -771,6 +781,76 @@ describe("startConsole", () => {
     expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).textContent).toBe("未知：gl: HTTP 403");
     expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).colSpan).toBe(4);
     expect(el("infra-ci-pending").textContent).toBe("排队中 job：未知：gl jobs: boom");
+  });
+
+  // 运行环境页沙箱状态翻译、加载中提示与两处时长口径（#1158）：sbxStatus 抠出来配 INFRA 桩真跑——认识的
+  // 原值翻文案、没见过的原样显示、空值写 —；加载中提示与两处时长口径用源码锁；中英文案都锁隐藏 span。
+  // / The infra page's sandbox status translation, loading hints and two duration wordings (#1158): sbxStatus
+  // lifted with an INFRA stub and really run — known values translate, unrecognized ones pass through, empty
+  // ones read —; the loading hints and the two wordings are source-locked; both languages' copy is locked on
+  // the hidden spans.
+  it("运行环境页沙箱状态翻译、加载中提示与两处时长口径（#1158）", () => {
+    const page = consolePage();
+    // 中英文案齐：加载中、两处口径、podman State.Status 取值。 / Both languages: loading, the two wordings,
+    // the podman State.Status values.
+    expect(page).toContain('<span id="if-loading" hidden>加载中…</span>');
+    expect(page).toContain('<span id="if-busy-since" hidden>从交付开工算</span>');
+    expect(page).toContain('<span id="if-env-since-start" hidden>从沙箱启动算</span>');
+    expect(page).toContain('<span id="if-sbx-running" hidden>运行中</span>');
+    expect(page).toContain('<span id="if-sbx-exited" hidden>已退出</span>');
+    expect(page).toContain('<span id="if-sbx-unknown" hidden>未知</span>');
+    expect(page).toContain('loading: label("if-loading")');
+    expect(page).toContain('busySince: label("if-busy-since")');
+    expect(page).toContain('envSinceStart: label("if-env-since-start")');
+    expect(page).toContain('sbxRunning: label("if-sbx-running")');
+    // 英文页面的同款文案。 / The en page's matching copy.
+    setTermLanguage("en", {});
+    const en = consolePage();
+    expect(en).toContain('<span id="if-loading" hidden>Loading…</span>');
+    expect(en).toContain('<span id="if-busy-since" hidden>Since the delivery started</span>');
+    expect(en).toContain('<span id="if-env-since-start" hidden>Since the sandbox started</span>');
+    expect(en).toContain('<span id="if-sbx-running" hidden>Running</span>');
+    expect(en).toContain('<span id="if-sbx-dead" hidden>Dead</span>');
+    setTermLanguage("zh", {});
+    // sbxStatus 抠出来真跑（INFRA 桩只给状态键）。 / sbxStatus lifted and really run (the INFRA stub carries
+    // only the status keys).
+    const at = page.indexOf("function sbxStatus(");
+    expect(at).toBeGreaterThan(0);
+    const INFRA = {
+      sbxCreated: "已创建", sbxRunning: "运行中", sbxPaused: "已暂停", sbxExited: "已退出", sbxStopped: "已停止",
+      sbxStopping: "正在停止", sbxRemoving: "正在删除", sbxConfigured: "已配置", sbxInitialized: "已初始化",
+      sbxDead: "僵死", sbxUnknown: "未知",
+    };
+    const sbxStatus = new Function("INFRA", page.slice(at, page.indexOf("\n}\n", at) + 3) + "\nreturn sbxStatus;")(INFRA) as (s: unknown) => string;
+    expect(sbxStatus("running")).toBe("运行中");
+    expect(sbxStatus("created")).toBe("已创建");
+    expect(sbxStatus("dead")).toBe("僵死");
+    // 没见过的原始值原样显示（podman 以后加新状态也不画错信息）；原型链键不撞（无原型表）。
+    // / An unrecognized raw value shows as-is (a future podman state draws no wrong information either);
+    // prototype-chain keys never hit (the map is prototype-less).
+    expect(sbxStatus("somestate")).toBe("somestate");
+    expect(sbxStatus("constructor")).toBe("constructor");
+    expect(sbxStatus("__proto__")).toBe("__proto__");
+    // 空值与非字符串写 —（照旧 fail-visible，不装成正常）。 / Empty and non-string values read — (fail-visible
+    // as before, never dressed up as healthy).
+    expect(sbxStatus("")).toBe("—");
+    expect(sbxStatus(null)).toBe("—");
+    expect(sbxStatus(undefined)).toBe("—");
+    // 加载中提示接线源码锁：loadInfra 写状态行并藏两张表（组标题跟表走），loadInfraCi 写 CI 状态行并显出来。
+    // / Source locks on the loading wiring: loadInfra writes the status line and hides both tables (titles
+    // following), loadInfraCi writes the CI status line and shows it.
+    expect(page).toContain('document.getElementById("infra-env-status").textContent = INFRA.loading;');
+    expect(page).toContain('document.getElementById("infra-sbx-table").hidden = true;');
+    expect(page).toContain('var statusEl = document.getElementById("infra-ci-status");\n  statusEl.textContent = INFRA.loading;');
+    // 两处时长口径源码锁：沙箱表时长格 title「从沙箱启动算」（表头 head() 不支持 title，表头不动）、槽位卡
+    // span title「从交付开工算」。 / Source locks on the two duration wordings: the sandbox table's duration
+    // cell title "since the sandbox started" (head() carries no title, the header stays), the slot card's
+    // span title "since the delivery started".
+    expect(page).toContain('{ text: elapsed(r.startedAt, new Date().toISOString()), title: INFRA.envSinceStart }');
+    expect(page).toContain("el.title = INFRA.busySince;");
+    // 两处状态格都走 sbxStatus（沙箱与服务共用同一张翻译表）。 / Both status cells go through sbxStatus
+    // (sandboxes and services share one translation table).
+    expect(page).toContain("{ text: sbxStatus(r.status), tag:");
   });
 
   it("「沙箱与服务」两张表上方各有组标题（沙箱 / 共享服务），随表一起显隐；状态行上方不再多出外边距（#1121 验收版面观察）", () => {
@@ -2332,6 +2412,51 @@ describe("startConsole", () => {
     const bare = issueIndex({ queue: { status: "fresh", rows: [{ issue: "80", state: "skipped", reason: "没有空位" }] } });
     expect(bare[0]?.title).toBe("—");
     expect(() => issueIndex({ queue: { status: "fresh", rows: [] }, deps: { issues: "不是数组" } })).not.toThrow();
+  });
+
+  // 议题详情页标题的第二级（#1158）：不在待办里的议题从 issueIndex 的结果取标题（队列行 / 依赖图；槽位卡的
+  // 标题本来也取自它，running[] 不带标题），都取不到只写议题号。issueTitle 抠出来配常量桩真跑，
+  // renderIssue 的兜底用源码锁。
+  // / The issue detail page's second title leg (#1158): an issue missing from the to-dos takes its title from
+  // issueIndex's result (queue row / deps graph; slot cards draw theirs from it too — running[] carries no
+  // title), falling back to the bare number when none has it. issueTitle is lifted with constant stubs and
+  // really run; renderIssue's fallback is source-locked.
+  it("议题页标题从待办 → 队列行 / 依赖图依次取，都取不到只写议题号（#1158）", () => {
+    const page = consolePage();
+    const consts = [
+      "var TODO_STATE = { stuck: { icon: 'i-action', cls: 't-action' } };",
+      "var TODO_LABEL = { stuck: '卡住等人' };",
+      "var QUEUE_STATE = { running: { icon: 'i-running', cls: 't-running' }, scheduled: { icon: 'i-clock', cls: '' }, skipped: { icon: 'i-idle', cls: 't-idle' } };",
+      "var QUEUE_LABEL = { scheduled: '本轮排上', running: '在跑', skipped: '跳过' };",
+    ].join("\n");
+    const grab = (name: string) => {
+      const s = page.indexOf(`function ${name}(`);
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}\n", s) + 3);
+    };
+    const api = new Function(`${consts}\n${grab("issueIndex")}\n${grab("issueTitle")}\nreturn { issueTitle };`)() as {
+      issueTitle(snap: Record<string, unknown> | null, num: string): string | null;
+    };
+    // 不在待办、在队列快照里带标题的议题返回该标题（labors 实测 #3082 的形状：详情页原来只写「#3082」）。
+    // / An issue outside the to-dos but in the queue snapshot with a title returns that title (the #3082
+    // shape seen in labors: the detail page used to show only "#3082").
+    expect(api.issueTitle({ queue: { status: "fresh", rows: [{ issue: "3082", state: "scheduled", title: "队列里的标题" }] } }, "3082")).toBe("队列里的标题");
+    // 只在跑的议题走依赖图补标题（槽位卡的标题本来也取自 issueIndex）。 / A running-only issue takes the
+    // deps leg (slot cards draw their title from issueIndex already).
+    expect(api.issueTitle({ running: [{ issue: "3088" }], deps: { issues: [{ number: 3088, title: "依赖图标题" }] } }, "3088")).toBe("依赖图标题");
+    // 待办标题（第一级）优先。 / The to-do title (first leg) wins.
+    expect(api.issueTitle({ todo: { items: [{ issue: "50", kind: "stuck", title: "待办标题" }] } }, "50")).toBe("待办标题");
+    // 三级都取不到返回 null（调用方只写议题号）；不在 fresh / stale 快照里的队列行不认；没有快照返回 null。
+    // / With all three legs missing it returns null (the caller writes the bare number); queue rows outside
+    // a fresh / stale snapshot don't count; no snapshot returns null.
+    expect(api.issueTitle({ queue: { status: "fresh", rows: [{ issue: "80", state: "skipped" }] } }, "80")).toBeNull();
+    expect(api.issueTitle({ queue: { status: "garbled", rows: [{ issue: "80", state: "scheduled", title: "畸形快照的标题" }] } }, "80")).toBeNull();
+    expect(api.issueTitle(null, "80")).toBeNull();
+    // renderIssue 的两级接线与裸议题号兜底源码锁（待办标题优先，否则走 issueTitle，都取不到保持 #num）。
+    // / Source locks on renderIssue's two legs and the bare-number fallback (the to-do title first, else
+    // issueTitle, else "#num" stays).
+    expect(page).toContain('if (todos.length > 0 && todos[0].title) title.textContent = "#" + num + " " + todos[0].title;');
+    expect(page).toContain("var t = issueTitle(snap, num);");
   });
 
   // 议题页渲染（#1109）：跳过行的没开工的原因拼在所在位置后（同一格，不新开列——四列表头不动），textContent

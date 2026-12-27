@@ -359,20 +359,22 @@ describe("控制台演示启动器（#1062）", () => {
     const ci = JSON.parse(r.body) as InfraCi;
     expect(ci.kind).toBe("github");
     if (ci.kind !== "github") throw new Error("not github");
-    expect(ci.prs.map((p) => p.number)).toEqual([1042, 1043, 1044, 1045]);
+    expect(ci.prs.map((p) => p.number)).toEqual([1042, 1043, 1044, 1045, 1048]);
     expect(ci.prs[0]).toEqual({ number: 1042, branch: "sandcastle/issue-1001", queued: 1, running: 1, failed: 1, passed: 1, oldestQueuedSec: 720, warn: true });
     expect(ci.prs[1]).toEqual({ number: 1043, branch: "sandcastle/issue-1060", queued: 1, running: 0, failed: 0, passed: 1, oldestQueuedSec: null, warn: false });
     expect(ci.prs[2]).toEqual({ number: 1044, branch: "sandcastle/issue-953", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false });
     expect(ci.prs[3]).toMatchObject({ number: 1045, branch: "sandcastle/issue-1120", unknown: { reason: expect.stringContaining("#1045") } });
+    // 只有运行中的检查（#1158）：queued 0、running 1，等待时长未知。 / Running-only checks (#1158): queued 0, running 1, wait unknown.
+    expect(ci.prs[4]).toEqual({ number: 1048, branch: "sandcastle/issue-1062", queued: 0, running: 1, failed: 0, passed: 0, oldestQueuedSec: null, warn: false });
     const calls = (): string[] => logs.filter((l) => l.startsWith("fake-ci "));
     expect(calls()[0]).toBe("fake-ci gh pr list");
-    expect(calls()).toHaveLength(5);
+    expect(calls()).toHaveLength(6);
     // 缓存期内（59 秒）再取不重调；refresh=1 重拉一轮。 / Within the cache window (59 s) no re-call; refresh=1 re-pulls a round.
     clock += 59_000;
     expect((await rawApi(c.port, "/api/infra/ci", { cookie })).status).toBe(200);
-    expect(calls()).toHaveLength(5);
+    expect(calls()).toHaveLength(6);
     expect((await rawApi(c.port, "/api/infra/ci?refresh=1", { cookie })).status).toBe(200);
-    expect(calls()).toHaveLength(10);
+    expect(calls()).toHaveLength(12);
     spy.mockRestore();
   });
 
