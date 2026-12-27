@@ -363,10 +363,15 @@ describe("todo 命令", () => {
         findPr: { "sandcastle/issue-13": "901" },
         ...(issueUrl === undefined ? {} : { issueUrl }),
       });
-      const items = await todo([], { forge, loadProject: fakeLoad(), root: mkdtempSync(join(tmpdir(), "todo-")), now: NOW });
-      const pr = items.find((i) => i.kind === "prOpen")!;
-      expect(pr.pr).toEqual({ id: "901" });
-      expect(pr.pr!.url).toBeUndefined();
+      const root = mkdtempSync(join(tmpdir(), "todo-"));
+      try {
+        const items = await todo([], { forge, loadProject: fakeLoad(), root, now: NOW });
+        const pr = items.find((i) => i.kind === "prOpen")!;
+        expect(pr.pr).toEqual({ id: "901" });
+        expect(pr.pr!.url).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 
