@@ -891,7 +891,9 @@ describe("人工决定路由（#1004）", () => {
     // follow the fixed order; the polyline pads to 30 points and the weekly rows cover at least this week.
     expect(out.days).toBe(30);
     expect(out.cards.map((x) => x.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
-    expect(out.cards[0]).toMatchObject({ value: 1, prev: 0 });
+    // 前一窗口没有任何活动 → prev 按取不到算 null（#1156）。 / The previous window has no activity at all →
+    // prev counts as unavailable, null (#1156).
+    expect(out.cards[0]).toMatchObject({ value: 1, prev: null });
     expect(out.cards[2]?.value).toBe(0);
     expect(out.daily).toHaveLength(30);
     expect(out.failures.length).toBeGreaterThan(0);
