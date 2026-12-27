@@ -398,6 +398,68 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(prep.segments[1].start).toBeUndefined();
   });
 
+  it("多次交付：各段起点分别钳到所属交付（开工不晚于段终点的最晚一次）的开工时间（#1168）", () => {
+    // 第一次交付 9:00 开工、第二次 12:00 开工：8:00 的 prep 早于所有交付是点段；10:00 收尾的实现属第一次
+    // 交付、钳到 9:00；12:30 收尾的 prep 与同刻 mtime 的 log-only 实现都链到 10:00（严格早于 12:30 的最近
+    // 锚），同属第二次交付、都钳到 12:00（不是第一次的 9:00）。 / Two deliveries, starting 9:00 and 12:00:
+    // the 8:00 prep precedes both and stays a point; the implement closing at 10:00 belongs to the first
+    // delivery and clamps to 9:00; the prep closing at 12:30 and the log-only implement with the same mtime
+    // both chain to 10:00 (the nearest anchor strictly before 12:30), belong to the second delivery and both
+    // clamp to 12:00 (never the first delivery's 9:00).
+    const d1 = T(9), d2 = T(12), u1 = T(10), u2 = T(12, 30);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [
+        { delivery: delId(d1, "7"), phase: "ended", pr: false },
+        { delivery: delId(d2, "7"), phase: "implement", pr: false },
+      ],
+      usage: [
+        { at: iso(T(8)), phase: "prep", run: "prep-7-1" },
+        { at: iso(u1), phase: "implement", run: "implement-7-1" },
+        { at: iso(u2), phase: "prep", run: "prep-7-2" },
+      ],
+      logs: [{ name: "sandcastle-issue-7-implement-7-2.log", mtimeMs: u2 }],
+    }, T(13));
+    // 早于所有交付：没有所属交付，照旧是点段（8:00）。泳道内最新在前。 / Before every delivery: no owning
+    // delivery, still a point (8:00). Newest first within a lane.
+    const prep = laneOf(tl, "prep");
+    expect(prep.count).toBe(2);
+    expect(prep.segments[1]).toMatchObject({ end: T(8), status: "done" });
+    expect(prep.segments[1].start).toBeUndefined();
+    // 10:00 收尾的实现属第一次交付：起点从 8:00 钳到 9:00。 / The implement closing at 10:00 belongs to the
+    // first delivery: its start clamps from 8:00 to 9:00.
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(2);
+    expect(impl.segments[1]).toMatchObject({ start: d1, end: u1, status: "done" });
+    // 同刻（12:30）结束的 log-only 实现链到 10:00、钳到第二次交付的 12:00。 / The log-only implement ending
+    // at the same 12:30 chains to 10:00 and clamps to the second delivery's 12:00.
+    expect(impl.segments[0]).toMatchObject({ start: d2, end: u2, log: "sandcastle-issue-7-implement-7-2.log" });
+    // 12:30 收尾的 prep 同样链到 10:00、钳到第二次交付的 12:00，不是第一次的 9:00。 / The prep closing at
+    // 12:30 likewise chains to 10:00 and clamps to the second delivery's 12:00, never the first's 9:00.
+    expect(prep.segments[0]).toMatchObject({ start: d2, end: u2, status: "done" });
+  });
+
+  it("段终点等于所属交付开工时间：不钳、保留链出的起点，不压成 0 时长的点（#1168）", () => {
+    // 实现 10:00 整收尾、交付恰好 10:00 开工：钳制只在交付开工早于段终点时发生，起点保留链出的 9:00，
+    // 区间照常一小时；不设 `own < end` 会把起点钳成终点本身、段退化成点。 / The implement session ends at
+    // 10:00 sharp, the delivery starts at 10:00: clamping only fires when the delivery started strictly
+    // before the segment's end, so the start keeps the chained 9:00 and the span stays one hour; without
+    // `own < end` the start clamps onto the end itself and the segment collapses to a point.
+    const p = T(9), dStart = T(10);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(dStart, "7"), phase: "implement", pr: false }],
+      usage: [
+        { at: iso(p), phase: "prep", run: "prep-7" },
+        { at: iso(dStart), phase: "implement", run: "implement-7-1" },
+      ],
+    }, T(11));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(1);
+    expect(impl.segments[0]).toMatchObject({ start: p, end: dStart, status: "done" });
+    expect(impl.totalMs).toBe(dStart - p);
+  });
+
   it("log-only 的 re-review 日志认出审查泳道（前缀整词匹配，不再截成 re，#1150）", () => {
     const mtime = T(11);
     const tl = timelineFor({
