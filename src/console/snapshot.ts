@@ -42,7 +42,7 @@ export type ConsoleSnapshot = {
   usage: { today: UsageRow[]; week: UsageRow[] };
   /** 限额面板：每个撞了限额的档案与恢复 / 记录时间（没有为空）。 / The limits panel: each profile that hit a limit with its reset / record times (empty when none). */
   limits: LimitRow[];
-  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）；行状态经交付记录交叉核对（#1182，running 但交付已收尾 / PR 已合并的改 ended——#1196 之一起比时间，记录 mtime 晚于该行 runningSince / 快照时刻才算）与依赖面板已开列表反推（#1184 之二，拉取成功且晚于快照时不在列表的 running 改 gone，文案「可能已关闭」），running 是核对后仍算在跑的行数。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error); row states pass the delivery-record cross-check (#1182, a running ticket whose delivery has wrapped up or whose PR has merged turns "ended" — time-compared since #1196's part one, the record mtime only counting when later than the row's runningSince / the snapshot instant) and the deps-panel open-list back-inference (#1184's part two — with a pull later than the snapshot, a running ticket absent from the list turns "gone", worded "possibly closed"), and running counts the rows still running after it. */
+  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）；行状态经交付记录交叉核对（#1182，running 但交付已收尾 / PR 已合并的改 ended——#1196 之一起比时间，记录 mtime 晚于该行 runningSince / 快照时刻才算）与依赖面板已开列表反推（#1184 之二，拉取成功且晚于快照时不在列表的 running 改 gone，文案「可能已关闭」），#1196 之二起有效心跳优先——运行状态卡判在跑的议题（running 里 isStaleRecord 通过的那份）两种派生态都不判，running 是核对后仍算在跑的行数。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error); row states pass the delivery-record cross-check (#1182, a running ticket whose delivery has wrapped up or whose PR has merged turns "ended" — time-compared since #1196's part one, the record mtime only counting when later than the row's runningSince / the snapshot instant) and the deps-panel open-list back-inference (#1184's part two — with a pull later than the snapshot, a running ticket absent from the list turns "gone", worded "possibly closed"), and since #1196's part two the live heartbeat wins — issues the running panel judges in progress (the set isStaleRecord passes inside running) earn neither derived state; running counts the rows still running after it. */
   queue: QueuePanel;
   /** 项目配置的 maxParallel（控制台进程读不到项目配置时为 null，页面状态条显示 —）。 / The project's maxParallel (null when the console process can't read the project config; the page's status strip shows —). */
   maxParallel: number | null;
@@ -158,7 +158,14 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // twice any more as of #1184) applies (a 40-minute threshold). With quota low the controller
   // doubles its period (#870) while the threshold stays on the configured one, possibly flagging stale early —
   // #1179's decided rule.
-  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues, 2 * (pollIntervalMs ?? FALLBACK_POLL_MS), depsState);
+  // 有效心跳优先（#1196 之二）：running 是 isStaleRecord 返回 null 的那份（stale 的交付不算心跳），作为
+  // liveIssues 传给 queuePanel——交付有有效心跳时（运行状态卡判它在跑），队列卡不标「可能已关闭」或「已结束」，
+  // 心跳是更直接的证据、两个卡矛盾时以运行状态卡为准。
+  // / The live heartbeat wins (#1196's part two): running is the set isStaleRecord passes with null (stale
+  // deliveries are no heartbeat), passed to queuePanel as liveIssues — with a valid heartbeat (the running panel
+  // judging it in progress) the queue card flags neither "possibly closed" nor "ended": the heartbeat is the more
+  // direct evidence and the running panel rules when the two cards disagree.
+  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues, 2 * (pollIntervalMs ?? FALLBACK_POLL_MS), depsState, new Set(running.map((r) => r.issue)));
   // 运行环境页（#1113）的执行槽位视图：格子数、占槽位数、等 CI 的交付（#1155 评审决定，占用照控制器写的
   // slotState 算）与空槽原因在快照里一次算好，页面只画（在跑只数 live，遗留不算占格）。 / The infra page's
   // (#1113) execution-slots view: the slot count, the slot-holding count, the CI-waiting deliveries (#1155's review

@@ -367,6 +367,63 @@ describe("queuePanel", () => {
     expect(late.running).toBe(0);
   });
 
+  // #1196 之二：心跳优先——运行状态卡判在跑的议题（liveIssues，consoleSnapshot 从 runningDeliveries 里
+  // isStaleRecord 返回 null 的那份算好传入）不判 gone / ended：行照旧显示在跑、计入在跑数，引用它的跳过原因
+  // 也不加注语；没传 liveIssues 时照旧判 gone / ended（行为不变），集合外的议题也不受影响。
+  // / #1196's part two: heartbeat first — issues the running panel judges in progress (liveIssues, computed by
+  // consoleSnapshot from the runningDeliveries that isStaleRecord passes with null) judge neither gone nor ended:
+  // the row keeps showing as running, counts in the running count, and skip reasons referencing it gain no note;
+  // without liveIssues the gone / ended judgments stand (behavior unchanged), and issues outside the set are
+  // unaffected.
+  it("心跳优先：在跑集合里的行不判 gone / ended、计入在跑数、引用原因不加注语；不传时照旧判，集合外的照旧", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "13", state: "running", runningSince: ago(30 * 60_000) },
+      { issue: "15", state: "running" },
+      { issue: "20", state: "skipped", reason: { kind: "blockers", issues: ["#12", "#15"] } },
+    ]);
+    // 没有心跳：交付已收尾（13 / 15 的 mtime 晚于基准——13 按 runningSince、15 缺失退回快照时刻）且依赖面板
+    // 已开列表是空的 → 12 判 gone、13 / 15 判 ended（已结束优先），在跑数 0，引用 #12 / #15 的原因缀可能已
+    // 关闭注语。 / Without a heartbeat: the deliveries have wrapped up (13 / 15's mtimes sit after the baseline —
+    // 13 against its runningSince, 15 falling back to the snapshot instant) and the deps open list is empty → 12
+    // judges gone, 13 / 15 ended (ended first), a count of 0, and the reason referencing #12 / #15 carries the
+    // possibly-closed note.
+    const deps = { fetchedAt: ago(-60_000), issues: [] as { number: number }[] };
+    const plain = queuePanel(root, NOW, undefined, undefined, undefined, ended("13", "15"), undefined, deps);
+    const byPlain = new Map(plain.rows.map((r) => [r.issue, r.state]));
+    expect(byPlain.get("12")).toBe("gone");
+    expect(byPlain.get("13")).toBe("ended");
+    expect(byPlain.get("15")).toBe("ended");
+    expect(plain.running).toBe(0);
+    // 注语已结束优先：#15 在 ended 集合里，缀「（该议题已结束）」而不是可能已关闭。 / The ended note wins: #15 sits in the ended set, so the note reads "已结束", not possibly-closed.
+    expect(plain.rows.find((r) => r.issue === "20")?.reason).toBe("在等 #12、#15 关闭（该议题已结束）");
+    // 心跳优先：三行都在运行状态卡的在跑集合里——照旧在跑、在跑数 3，引用 #12 / #15 的原因不加注语。
+    // / Heartbeat first: all three rows sit in the running panel's live set — running as before, a count of 3,
+    // and the reason referencing #12 / #15 gains no note.
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, ended("13", "15"), undefined, deps, new Set(["12", "13", "15"]));
+    const byLive = new Map(panel.rows.map((r) => [r.issue, r.state]));
+    expect(byLive.get("12")).toBe("running");
+    expect(byLive.get("13")).toBe("running");
+    expect(byLive.get("15")).toBe("running");
+    expect(panel.running).toBe(3);
+    expect(panel.rows.find((r) => r.issue === "20")?.reason).toBe("在等 #12、#15 关闭");
+    // 只挡集合里的议题：12 在集合里照旧在跑，集合外的 13 / 15 照旧判 gone。 / Only issues in the set are held
+    // back: 12, in the set, stays running, while 13 / 15 outside it still judge gone.
+    const partial = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, deps, new Set(["12"]));
+    const byPartial = new Map(partial.rows.map((r) => [r.issue, r.state]));
+    expect(byPartial.get("12")).toBe("running");
+    expect(byPartial.get("13")).toBe("gone");
+    expect(byPartial.get("15")).toBe("gone");
+    // gone 必须在 ended 去掉 live 之后再减一次：13 有心跳且已收尾时，既不判 ended 也不能被 goneSet 捡走判成
+    // gone（过滤后的 ended 不含 13，goneSet 会试图把它收进去）。 / gone must drop live again only after ended
+    // has: with a heartbeat and a wrapped-up delivery, 13 judges neither ended nor — picked back up by goneSet,
+    // since the filtered ended set no longer holds it — gone.
+    const endedLive = queuePanel(root, NOW, undefined, undefined, undefined, ended("13"), undefined, deps, new Set(["13"]));
+    expect(endedLive.rows.find((r) => r.issue === "13")?.state).toBe("running");
+    expect(endedLive.running).toBe(1);
+  });
+
   it("webBase 为 undefined：href 都是 null，只显示文本；非法议题号不给链接", () => {
     const root = tempDir();
     seed(root, [
@@ -668,6 +725,23 @@ describe("英文文案", () => {
     // gone 行不算在跑。 / A gone row doesn't count as running.
     expect(byIssue.get("12")?.state).toBe("gone");
     expect(panel.running).toBe(0);
+  });
+
+  // #1196 之二：心跳在跑集合里的行照旧在跑（不判 gone）、引用它的英文原因不加注语。
+  // / #1196's part two: a row in the heartbeat live set keeps running (never gone) and its referenced English
+  // reason gains no note.
+  it("SANDPIPE_LANG=en：心跳优先，在跑集合里的行不判 gone、引用原因不加可能已关闭注语（#1196 之二）", () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "20", state: "skipped", reason: { kind: "blockers", issues: ["#12"] } },
+    ]);
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, ended("12"), undefined, { fetchedAt: ago(-60_000), issues: [] }, new Set(["12"]));
+    const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
+    expect(byIssue.get("12")?.state).toBe("running");
+    expect(byIssue.get("20")?.reason).toBe("waiting on #12 to close");
+    expect(panel.running).toBe(1);
   });
 });
 

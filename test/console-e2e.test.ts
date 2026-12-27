@@ -36,7 +36,7 @@ import { DEFAULT_LABELS } from "../src/profile.ts";
 import { buildTodo } from "../src/todo.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { saveDeliveryState } from "../src/delivery-state.ts";
+import { newDeliveryId, saveDeliveryState } from "../src/delivery-state.ts";
 // 场景夹具与假 forge 挪进了 test/console-demo.ts（#1062：演示器与 e2e 共用这一份）。 / The scenario fixtures and
 // the fake forge moved into test/console-demo.ts (#1062: the demo and the e2e share this one copy).
 import { AGENT_LOGIN, commentsFor, demoDeps, DEMO_RUNNING_DELIVERY, DEMO_WEBHOOK_URL, gatherFor, HOST_LOGIN, ISSUE, makeForge, PR_OPEN_ISSUE, PR_OPEN_PR, seedConsoleDemo, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
@@ -421,7 +421,7 @@ describe("控制台场景走通 e2e（#1009）", () => {
   // drops out of the running count; the skipped 1102 waiting on it gains "（该议题可能已关闭）" at the end of its
   // reason, while 1101 waiting on 1100 (in the list) stays as-is; a failed last pull (a non-empty error, issues
   // emptied, fetchedAt kept) keeps showing running; asserted again in English.
-  it("依赖面板反推整个场景（#1184 之二）：拉取成功且晚于快照、已开列表缺在跑的 258——行 gone、在跑数不含它、等它的跳过原因加注；出错照旧在跑；英文再断言一遍", async () => {
+  it("依赖面板反推整个场景（#1184 之二）：拉取成功且晚于快照、已开列表缺 258（遗留交付，无有效心跳）——行 gone、在跑数不含它、等它的跳过原因加注；出错照旧在跑；英文再断言一遍", async () => {
     // 假面板工厂：state 原样回吐（server.ts 一帧只调一次，deps 字段与队列判定共用同一份）。 / The fake panel
     // factory: state spits the same object back (server.ts calls it once per frame — the deps field and the queue
     // judgment share one copy).
@@ -430,6 +430,16 @@ describe("控制台场景走通 e2e（#1009）", () => {
       const root = tempDir();
       writeFreshLease(root);
       writeScenarioFiles(root);
+      // #1196 之二起有效心跳优先：258 的 owner 改记已失效的控制器（遗留交付，不算心跳、进 stale）——否则有效
+      // 心跳会让这行照旧在跑，反推 gone 就没有用例了。 / Since #1196's part two the live heartbeat wins: 258's
+      // owner is rewritten to a defunct controller (a leftover delivery — no heartbeat, into stale); otherwise a
+      // valid heartbeat would keep the row running and the back-inferred gone would have no case left.
+      saveDeliveryState(root, {
+        repo: root, issue: "258", delivery: DEMO_RUNNING_DELIVERY, attempt: 2, attempts: 2,
+        phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+        slotState: "working",
+        resource: { providerId: "podman", owner: "other-host:1:1", heartbeatAt: new Date().toISOString() },
+      });
       // 队列在共享场景之后重写：在跑 258 之外补一条等 #258 的跳过 1102（原因要引用可能已关闭的议题）。
       // / The queue is rewritten over the shared scenario's: on top of the running 258, a skipped 1102 waiting on
       // #258 joins (a reason must reference the possibly-closed issue).
@@ -496,6 +506,106 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(snapEn.queue.rows.find((r) => r.issue === "258")?.state).toBe("gone");
     expect(snapEn.queue.rows.find((r) => r.issue === "1102")?.reason).toBe("waiting on #258 to close (that issue may be closed)");
     expect(snapEn.queue.running).toBe(0);
+  });
+
+  // #1196 之二的整个场景：控制器在线（有效租约 + owner 对得上的在跑交付）时队列面板心跳优先——
+  // 1) queue.json 的 at 晚于交付收尾（mtime）而 258 的 runningSince 早于收尾 → 行 ended、在跑数不含它（#1196
+  //    之一在整个场景里不回退）；2) 重新排上的 1104（runningSince 晚于旧交付的 mtime，且还在已开列表里）照旧
+  //    在跑；3) 有效心跳但不在已开列表里的 777 照旧在跑（#1184 之二不再误报），等它的跳过 1106 不加注语。
+  // 对照组把 777 的 owner 换成别的控制器（不算心跳、进 stale）：同一份已开列表缺它 → 行 gone、注语缀上——
+  // 证明照旧在跑靠的确实是有效心跳。中英各跑一遍。
+  // / The whole scenario of #1196's part two: with the controller online (a valid lease plus an owner-matching
+  // running delivery) the queue panel puts the heartbeat first —
+  // 1) with queue.json's at after the delivery wrap-up (mtime) and 258's runningSince before it, the row draws
+  //    "ended" and drops out of the running count (#1196's part one holds in the whole scenario);
+  // 2) the re-scheduled 1104 (runningSince after the old delivery's mtime, still on the open list) stays running;
+  // 3) the live-heartbeat 777 missing from the open list stays running too (#1184's part two no longer
+  //    misreports), and the skipped 1106 waiting on it gains no note.
+  // The control group swaps 777's owner for another controller's (no heartbeat, into stale): the same open list
+  // lacking it turns the row gone with the note appended — proving it really is the valid heartbeat that keeps it
+  // running. Run once per language.
+  it("心跳优先整个场景（#1196 之二）：控制器在线时收尾比对判 ended、重新排上的照旧在跑、有效心跳但不在已开列表的照旧在跑（对照：owner 失效判 gone）；英文再断言一遍", async () => {
+    // 中英各一份夹具。brokenOwner 让 777 的 owner 记着别的控制器（stale，不算心跳），其余一致。
+    // One fixture per language. brokenOwner records 777's owner under another controller (stale, no heartbeat); everything else matches.
+    const seeded = (brokenOwner = false): string => {
+      const root = tempDir();
+      writeFreshLease(root);
+      // 有效心跳：777 的 owner 是当前租约持有者（writeFreshLease 同口径的 host:pid），phase 不是 ended。
+      // / A live heartbeat: 777's owner is the current lease holder (writeFreshLease's host:pid), the phase not ended.
+      saveDeliveryState(root, {
+        repo: root, issue: "777", delivery: newDeliveryId("777", new Date(Date.now() - 10 * 60_000)), attempt: 1, attempts: 1,
+        phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+        resource: { providerId: "podman", owner: brokenOwner ? "other-host:1:1" : `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
+      });
+      // 258 / 1104 的旧交付已收尾，mtime 都钉在 40 分钟前（utimesSync，不靠墙上时钟）：258 的 runningSince
+      // 是 50 分钟前（早于 mtime）→ 判已结束；1104 的 runningSince 是 20 分钟前（晚于 mtime，重新排上）→ 照旧
+      // 在跑。 / The old deliveries of 258 / 1104 have wrapped up, both mtimes pinned 40 minutes back (utimesSync,
+      // never the wall clock): 258's runningSince sits 50 minutes back (before the mtime) → ended; 1104's
+      // runningSince 20 minutes back (after the mtime — re-scheduled) → running as before.
+      for (const issue of ["258", "1104"]) {
+        saveDeliveryState(root, {
+          repo: root, issue, delivery: newDeliveryId(issue, new Date(Date.now() - 60 * 60_000)), attempt: 1, attempts: 1,
+          phase: "ended", phaseResult: "ok", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+          resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
+        });
+        const rec = join(root, ".sandcastle/logs/deliveries", `${issue}.json`);
+        const mt = new Date(Date.now() - 40 * 60_000);
+        utimesSync(rec, mt, mt);
+      }
+      // at 30 分钟前（fresh：阈值 40 分钟），晚于收尾 mtime。 / at 30 minutes back (fresh: the threshold is 40), after the wrap-up mtime.
+      writeQueueSnapshot(root, {
+        at: new Date(Date.now() - 30 * 60_000).toISOString(),
+        tickets: [
+          { issue: "258", state: "running", runningSince: new Date(Date.now() - 50 * 60_000).toISOString() },
+          { issue: "777", state: "running", title: "队列快照的标题贯通到议题页" },
+          { issue: "1104", state: "running", runningSince: new Date(Date.now() - 20 * 60_000).toISOString() },
+          { issue: "1106", state: "skipped", reason: { kind: "blockers", issues: ["#777"] } },
+        ],
+      });
+      return root;
+    };
+    // 拉取成功且晚于快照；已开列表有重新排上的 1104（有选中标签、在范围内——真实口径），缺在跑的 777（列表
+    // 滞后——心跳优先要救的正是这种）和已收尾的 258。 / A successful pull after the snapshot; the open list has
+    // the re-scheduled 1104 (picked label, in scope — the real rule) and lacks the running 777 (a lagging list —
+    // exactly what heartbeat priority exists for) and the wrapped-up 258.
+    const panel = (s: DepsState): { state(): DepsState; close(): void } => ({ state: (): DepsState => s, close: (): void => {} });
+    const okDeps = { fetchedAt: new Date(Date.now() + 60_000).toISOString(), issues: [{ number: 1104, title: "", state: "queued" as const, blockers: [] }], views: [] };
+    const c = await started({ root: seeded(), deps: panel(okDeps) });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.controller).toBe("online");
+    // 行序照既有排序：非跳过按号升序（258、777、1104），跳过垫底（1106）。 / Row order per the existing sort: non-skipped ascending (258, 777, 1104), skipped last (1106).
+    expect(snap.queue.rows.map((r) => [r.issue, r.state])).toEqual([
+      ["258", "ended"],
+      ["777", "running"],
+      ["1104", "running"],
+      ["1106", "skipped"],
+    ]);
+    // 在跑数不含已结束的 258（777、1104 两条）。 / The running count excludes the ended 258 (777 and 1104 make two).
+    expect(snap.queue.running).toBe(2);
+    // 心跳优先：等 777 的跳过原因不加注语。 / Heartbeat first: the skip reason waiting on 777 gains no note.
+    expect(snap.queue.rows.find((r) => r.issue === "1106")?.reason).toBe("在等 #777 关闭");
+    // 运行状态卡里 777 确实在跑（队列卡照旧在跑靠的就是这份心跳）。 / 777 truly runs in the running panel (the heartbeat that keeps the queue row running).
+    expect(snap.running.some((r) => r.issue === "777")).toBe(true);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    // 对照组：owner 失效 → 777 不算心跳（进 stale），同一份已开列表缺它 → gone、注语缀上。
+    // / The control group: a stale owner → 777 is no heartbeat (into stale), the same open list lacking it → gone with the note.
+    const cCtl = await started({ root: seeded(true), deps: panel(okDeps) });
+    const snapCtl = await firstFrame(cCtl, await cookieFor(cCtl));
+    expect(snapCtl.running.some((r) => r.issue === "777")).toBe(false);
+    expect(snapCtl.queue.rows.find((r) => r.issue === "777")?.state).toBe("gone");
+    expect(snapCtl.queue.rows.find((r) => r.issue === "1106")?.reason).toBe("在等 #777 关闭（该议题可能已关闭）");
+    expect(snapCtl.queue.running).toBe(1);
+    // 英文整份再跑一遍。 / The whole thing again in English.
+    setTermLanguage("en", {});
+    const cEn = await started({ root: seeded(), deps: panel(okDeps) });
+    const snapEn = await firstFrame(cEn, await cookieFor(cEn));
+    expect(snapEn.queue.rows.find((r) => r.issue === "258")?.state).toBe("ended");
+    expect(snapEn.queue.rows.find((r) => r.issue === "777")?.state).toBe("running");
+    expect(snapEn.queue.rows.find((r) => r.issue === "1104")?.state).toBe("running");
+    expect(snapEn.queue.rows.find((r) => r.issue === "1106")?.reason).toBe("waiting on #777 to close");
+    expect(snapEn.queue.running).toBe(2);
   });
 
   // #1183 验收标准 2：快照新的时候显示照旧（fresh、note 为 null、行原样、在跑数照旧），只多一个生成时刻——

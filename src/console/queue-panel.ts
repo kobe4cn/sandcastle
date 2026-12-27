@@ -183,7 +183,10 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
  * 入）：拉取成功（error 为空）且 fetchedAt 晚于快照时刻时，在跑、不在已开列表也不在已结束集合（已结束优先）
  * 的行改 gone（文案「可能已关闭」：已开列表只收范围内带选中标签的议题，标签被摘、暂停或范围不符都会误报），
  * 在跑计数不含它；没接面板、没拉过、上一次拉取出错、fetchedAt 不晚于快照（相等算）或解析不出时不判，行照旧
- * 显示在跑（fail-closed）。只读：绝不写回 queue.json（ADR 0009，控制台是派生视图）。
+ * 显示在跑（fail-closed）。liveIssues 是运行状态卡判在跑的议题号（#1196 之二，consoleSnapshot 从
+ * runningDeliveries 里 isStaleRecord 返回 null 的那份算好传入；stale 的交付不算心跳）：心跳是更直接的证据，
+ * 两个卡矛盾时以运行状态卡为准——ended 与 gone 两份集合都去掉 live 的议题，行照旧显示在跑、计入在跑数，
+ * 跳过原因引用它时也不加注语；没传时行为不变。只读：绝不写回 queue.json（ADR 0009，控制台是派生视图）。
  * Reads a queue snapshot into the panel: a missing file is none; over 1 MB, unreadable or an unparseable at is
  * corrupt (fail-closed, never an empty queue); an at more than 5 minutes after now (a clock mismatch, #1184 —
  * the snapshot is stamped in the future, untrusted) is stale — the note reads "Queue snapshot is timestamped in
@@ -210,6 +213,11 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
  * the picked label in scope, so a stripped label, a pause or a scope mismatch would misreport) and drops out of
  * the running count; without a panel, never pulled, a failed pull, fetchedAt not after the snapshot (equality
  * included) or an unparseable fetchedAt nothing is judged and the rows keep showing as running (fail-closed).
+ * liveIssues carries the issues the running panel judges in progress (#1196's part two, computed by consoleSnapshot
+ * from the runningDeliveries that isStaleRecord passes with null; stale deliveries are no heartbeat): the
+ * heartbeat is the more direct evidence and the running panel rules when the two cards disagree — the live issues
+ * leave both the ended and the gone sets, the row keeps showing as running, counts in the running count, and skip
+ * reasons referencing it gain no note; without the parameter nothing changes.
  * Read-only: queue.json is never written back (ADR 0009, the console is a derived view).
  */
 /** 「可能已关闭」的议题号集合（#1184 之二）：依赖面板拉取成功（error 为空）、fetchedAt 解析得出且晚于快照时刻（近似议题的关闭时刻——拉取前的列表里还有它，边界用 >）时，快照里 running、不在已开列表也不在已结束集合（#1182 已结束优先）的议题进集合。任一条件不满足——没接面板、没拉过（fetchedAt null）、上一次拉取出错（error 非空：失败时 issues 被清空而 fetchedAt 保留，不判 error 会拿旧列表冒充新数据）、fetchedAt 不晚于快照或解析成 NaN——返回空集合，读不到不 fail-open，行照旧显示在跑。 / The "possibly closed" issue set (#1184's part two): with a successful pull (empty error) and a fetchedAt parseable and later than the snapshot instant (approximating the close instant — the pre-pull list still had the ticket, boundary at >), the snapshot's running tickets absent from the open list and the ended set (#1182, ended first) go into the set. Any condition unmet — no panel wired, never pulled (a null fetchedAt), a failed last pull (a non-empty error: failure empties issues while fetchedAt survives, so skipping the error check would pass the old list off as new), fetchedAt not after the snapshot or parsing to NaN — returns an empty set; unreadable never fails open and rows keep showing as running. */
@@ -246,7 +254,16 @@ const endedSet = (tickets: QueueTicket[], ended: ReadonlyMap<string, number> | u
   return set;
 };
 
-export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>, endedIssues?: ReadonlyMap<string, number>, staleMs: number = 2 * FALLBACK_POLL_MS, deps?: QueueDepsState): QueuePanel {
+/** 集合去掉 live 议题（#1196 之二）：运行状态卡判在跑的议题是更直接的心跳证据，两个卡矛盾时以它为准——
+ * ended / gone 集合里出现心跳议题时把它去掉（行照旧显示在跑、计入在跑数、注语不加）。没传 live 时原样返回。
+ * / Dropping live issues from a set (#1196's part two): issues the running panel judges in progress are the more
+ * direct heartbeat evidence and win when the two cards disagree — they leave the ended / gone sets (the row keeps
+ * showing as running, counts in the running count, and no note appends). Without a live set the set comes back
+ * unchanged. */
+const dropLive = (set: ReadonlySet<string>, live?: ReadonlySet<string>): ReadonlySet<string> =>
+  live === undefined ? set : new Set([...set].filter((i) => !live.has(i)));
+
+export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>, endedIssues?: ReadonlyMap<string, number>, staleMs: number = 2 * FALLBACK_POLL_MS, deps?: QueueDepsState, liveIssues?: ReadonlySet<string>): QueuePanel {
   let size: number;
   try {
     size = statSync(join(root, QUEUE_JSON)).size;
@@ -264,11 +281,23 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined,
   // #1182 的集合，往下传的签名不变。 / The ended set (#1196's part one): endedIssues is an mtime map, compared
   // here against each row's runningSince (falling back to the snapshot instant) into #1182's set; the signatures
   // downstream stay unchanged.
-  const ended = endedSet(snap.tickets, endedIssues, atMs);
+  const endedAll = endedSet(snap.tickets, endedIssues, atMs);
+  // 有效心跳优先（#1196 之二）：liveIssues 是运行状态卡判在跑的议题号（consoleSnapshot 从 runningDeliveries 里
+  // isStaleRecord 返回 null 的那份算好传入；stale 的交付不算心跳），两个卡矛盾时以运行状态卡为准——ended 与
+  // gone 两份集合都去掉 live 的议题。gone 必须在 ended 去掉 live 之后再算一次（goneSet 吃过滤后的 ended），再
+  // 减一次：否则刚从 ended 拿掉的心跳议题会被 goneSet 判成 gone。键照 goneSet 的口径剥 #。没传时行为不变。
+  // / The live heartbeat wins (#1196's part two): liveIssues carries the issues the running panel judges in
+  // progress (computed by consoleSnapshot from the runningDeliveries that isStaleRecord passes with null; stale
+  // deliveries are no heartbeat), and when the two cards disagree the running panel rules — the live issues leave
+  // both the ended and the gone sets. gone must be computed only after ended has dropped them (goneSet eats the
+  // filtered ended) and dropped once more itself: otherwise a heartbeat issue just lifted out of ended would be
+  // judged gone by goneSet. Keys strip the # per goneSet's rule. Without the parameter nothing changes.
+  const live = liveIssues === undefined ? undefined : new Set([...liveIssues].map((i) => i.replace(/^#/, "")));
+  const ended = dropLive(endedAll, live);
   // 「可能已关闭」集合（#1184 之二）：三个分支共用一次判定（fetchedAt 与快照时刻比，见 goneSet）。
   // / The "possibly closed" set (#1184's part two): one judgment shared by all three branches (fetchedAt against
   // the snapshot instant — see goneSet).
-  const gone = goneSet(snap.tickets, deps, ended, atMs);
+  const gone = dropLive(goneSet(snap.tickets, deps, ended, atMs), live);
   // 快照时刻戳到了未来（时钟不一致，#1184，kobe4cn 决定）：这份快照不可信，不判新鲜——按过期同一口径处理
   // （status stale、页面整块降灰、行照常列出），note 说时钟不一致；5 分钟以内的偏差不当回事（边界用 >，
   // 恰好 5 分钟仍算新鲜）。 / The snapshot is stamped in the future (a clock mismatch, #1184, kobe4cn's call):

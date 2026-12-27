@@ -318,6 +318,39 @@ describe("consoleSnapshot", () => {
     expect(plain.queue.rows.map((r) => r.state)).toEqual(["running", "running"]);
   });
 
+  // #1196 之二：有效心跳优先——consoleSnapshot 把运行状态卡判在跑的议题号（runningDeliveries 里
+  // isStaleRecord 返回 null 的那份）作为 liveIssues 传给 queuePanel。有效租约下 owner 对得上的在跑交付即使
+  // 已开列表里没有、旧交付记录也已收尾，队列行照旧在跑；owner 失效的（stale）不算心跳，照旧判 gone。
+  // / #1196's part two: the live heartbeat wins — consoleSnapshot passes the issues its running panel judges in
+  // progress (the runningDeliveries isStaleRecord passes with null) to queuePanel as liveIssues. Under a valid
+  // lease, a running delivery whose owner matches stays running in the queue even when the open list lacks it and
+  // an old delivery record has wrapped up; an owner-stale one (stale) is no heartbeat and still judges gone.
+  it("depsState 接线（#1196 之二）：运行状态卡在跑的议题不判 gone，stale 的照旧判 gone", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    // 有效心跳：258 的 owner 是当前租约持有者（here:333:111）。 / A live heartbeat: 258's owner is the current lease holder (here:333:111).
+    saveDeliveryState(root, seeded(root, { issue: "258", delivery: "258-20261223070000", phase: "implement", phaseResult: "running", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    // owner 失效（遗留交付，控制器已重启）：779 不在运行状态卡的在跑集合里。 / A stale owner (a leftover delivery, controller restarted): 779 stays out of the running panel's live set.
+    saveDeliveryState(root, seeded(root, { issue: "779", delivery: "779-20261223070000", phase: "implement", phaseResult: "running", resource: { providerId: "podman", owner: "elsewhere:999:222", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    writeQueueSnapshot(root, {
+      at: "2026-12-23T08:00:00.000Z",
+      tickets: [
+        { issue: "258", state: "running" },
+        { issue: "779", state: "running" },
+      ],
+    });
+    // 拉取成功且晚于快照，已开列表是空的（两条都不在列表里）。 / A successful pull after the snapshot with an empty open list (neither on it).
+    const open = { fetchedAt: "2026-12-23T08:00:10.000Z", issues: [], views: [] };
+    const s = consoleSnapshot(root, here(), undefined, undefined, null, null, open);
+    expect(s.running.map((r) => r.issue)).toEqual(["258"]);
+    expect(s.stale.map((r) => r.issue)).toEqual(["779"]);
+    const states = new Map(s.queue.rows.map((r) => [r.issue, r.state]));
+    // 258 有心跳：照旧在跑；779 没有心跳：不在已开列表里判 gone。 / 258 has a heartbeat: running as before; 779 doesn't: missing from the open list, it judges gone.
+    expect(states.get("258")).toBe("running");
+    expect(states.get("779")).toBe("gone");
+    expect(s.queue.running).toBe(1);
+  });
+
   it("快照带 usage 和 limits（#684）：usage.jsonl / limits.json 的内容进快照", () => {
     const root = tempDir();
     mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
