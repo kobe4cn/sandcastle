@@ -863,6 +863,68 @@ describe("startConsole", () => {
     expect(page).toContain("{ text: sbxStatus(r.status), tag:");
   });
 
+  // 重进运行环境页时「加载中」不残留上一次画的内容（#1174）：loadInfra 把遗留 worktree 组（组标题、原因行、
+  // 列表）和两张表一起藏，loadInfraCi 把 CI 表与三行文案一起藏。两个加载函数抠出来配 DOM 桩真跑，fetch 用
+  // 永不 resolve 的桩（只看拉取前的加载中状态；失败路径照旧由 renderInfraEnv(null) / renderInfraCi(null)
+  // 画「未知」，已有用例锁着，不在本用例重复）。
+  // / Re-entering the infra page shows no leftovers from the last draw while "Loading…" (#1174): loadInfra
+  // hides the leftover-worktrees group (title, reason line, list) together with both tables, loadInfraCi hides
+  // the CI table and its three copy lines. Both loaders lifted out and run against DOM stubs, fetch stubbed
+  // never to resolve (only the pre-fetch loading state is checked; the failure path still draws "unknown"
+  // through renderInfraEnv(null) / renderInfraCi(null), locked by existing cases and not repeated here).
+  it("重进运行环境页时加载中不残留上次内容：遗留 worktree 组与 CI 表格一起藏（#1174）", () => {
+    const page = consolePage();
+    const grabFn = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    type El = { hidden: boolean; textContent: string; disabled: boolean };
+    const els = new Map<string, El>();
+    const el = (id: string): El => {
+      let e = els.get(id);
+      if (!e) {
+        e = { hidden: false, textContent: "", disabled: false };
+        els.set(id, e);
+      }
+      return e;
+    };
+    const doc = { getElementById: el };
+    const never = new Promise<never>(() => {});
+    // 上一次画的内容先摆出来（可见），再调加载函数，断言拉取前就藏干净。 / The last draw's content sits out
+    // (visible) first, then the loader runs: clean-hidden before the fetch is asserted.
+    const loadInfra = new Function("document", "INFRA", "infraEnvSeq", "visibleRoute", "fetch", grabFn("loadInfra") + "\nreturn loadInfra;")(
+      doc, { loading: "加载中…" }, 0, "route-infra", () => never
+    ) as () => void;
+    el("infra-wt-title").textContent = "遗留 worktree";
+    el("infra-wt-title").hidden = false;
+    el("infra-wt-error").hidden = false;
+    el("infra-stale-wt").hidden = false;
+    el("infra-sbx-table").hidden = false;
+    loadInfra();
+    expect(el("infra-env-status").textContent).toBe("加载中…");
+    expect(el("infra-wt-title").hidden).toBe(true);
+    expect(el("infra-wt-error").hidden).toBe(true);
+    expect(el("infra-stale-wt").hidden).toBe(true);
+    expect(el("infra-sbx-table").hidden).toBe(true);
+    expect(el("infra-svc-table").hidden).toBe(true);
+    expect(el("infra-sbx-title").hidden).toBe(true);
+    expect(el("infra-svc-title").hidden).toBe(true);
+    const loadInfraCi = new Function("document", "INFRA", "infraCiSeq", "visibleRoute", "fetch", grabFn("loadInfraCi") + "\nreturn loadInfraCi;")(
+      doc, { loading: "加载中…" }, 0, "route-infra", () => never
+    ) as (refresh?: boolean) => void;
+    el("infra-ci-table").hidden = false;
+    el("infra-ci-note").hidden = false;
+    loadInfraCi(false);
+    expect(el("infra-ci-status").textContent).toBe("加载中…");
+    expect(el("infra-ci-status").hidden).toBe(false);
+    expect(el("infra-ci-table").hidden).toBe(true);
+    expect(el("infra-ci-off").hidden).toBe(true);
+    expect(el("infra-ci-pending").hidden).toBe(true);
+    expect(el("infra-ci-note").hidden).toBe(true);
+    expect(el("infra-ci-refresh").disabled).toBe(true);
+  });
+
   it("「沙箱与服务」两张表上方各有组标题（沙箱 / 共享服务），随表一起显隐；状态行上方不再多出外边距（#1121 验收版面观察）", () => {
     const page = consolePage();
     // 组标题紧跟在各自表格前面，初始和表一起藏着。 / Each group title sits right before its table, hidden with it at first.
@@ -2288,32 +2350,35 @@ describe("startConsole", () => {
       expect(s, name).toBeGreaterThan(0);
       return page.slice(s, page.indexOf("\n}", s) + 3);
     };
-    const consts = ["var TODO_LABEL = { stuck: '卡住等人', prOpen: '等审 PR' };", "var IB = { prIssue: '（议题 #{n}）' };"].join("\n");
-    const sentence = new Function(`${consts}\n${grab("inboxSentence")}\nreturn inboxSentence;`)() as (it: Record<string, unknown>) => string;
+    const consts = ["var TODO_LABEL = { stuck: '卡住等人', prOpen: '等审 PR' };", "var IB = { prIssue: '（议题 #{n}）', prNoId: '议题 #{n} 等审 PR' };"].join("\n");
+    const sentence = new Function(`${consts}\n${grab("hasPrId")}\n${grab("inboxSentence")}\nreturn inboxSentence;`)() as (it: Record<string, unknown>) => string;
     // prOpen 带 PR（labors #3044 / PR #3142 的形状，PR 号 ≠ 议题号）：总览写 PR 号，议题号在括号里另注（中文
     // 全角括号后不空格）。 / A prOpen item carrying its PR (the labors #3044 / PR #3142 shape, PR number ≠ issue
     // number): the overview names the PR number and notes the issue number in parentheses (no space after the
     // full-width zh paren).
     expect(sentence({ kind: "prOpen", issue: "3044", title: "放行弹窗的演示议题", pr: { id: "3142" } })).toBe("等审 PR #3142（议题 #3044）放行弹窗的演示议题");
-    // 没有 it.pr（待办面板还没拉到数据）退回原写法：# 号后照旧是议题号。 / Without it.pr (the to-do panel hasn't
-    // pulled yet) the original wording stays: the issue number keeps the # position.
-    expect(sentence({ kind: "prOpen", issue: "3044", title: "放行弹窗的演示议题" })).toBe("等审 PR #3044 放行弹窗的演示议题");
+    // 没有 it.pr（待办面板还没拉到数据）写「议题 #n 等审 PR 标题」（#1174）：议题号不再跟在「PR」后面。
+    // / Without it.pr (the to-do panel hasn't pulled yet) it reads "Issue #n awaiting PR review title" (#1174):
+    // the issue number no longer follows "PR".
+    expect(sentence({ kind: "prOpen", issue: "3044", title: "放行弹窗的演示议题" })).toBe("议题 #3044 等审 PR 放行弹窗的演示议题");
     expect(sentence({ kind: "stuck", issue: "3044", title: "放行弹窗的演示议题", pr: undefined })).toBe("卡住等人 #3044 放行弹窗的演示议题");
     // 收件箱行与 aria-live 播报共用这一句，不再各拼一遍。 / The inbox row and the aria-live announcement share the
     // sentence, no longer each concatenating its own.
     expect(page).toContain("main.textContent = inboxSentence(it);");
     expect(page).toContain("announce.push(IB.livePre + inboxSentence(it)");
-    // 队列卡 pr-open 分支源码锁：分支体只写 PR 号一句话，不出现 QUEUE_EMPTY.act——only.txt 提示只属于没排上的
-    // 议题，对等审的 PR 是误导（#1157 验收标准 1）。 / Source lock on the queue card's pr-open branch: the body
-    // only writes the PR-number sentence and never QUEUE_EMPTY.act — the only.txt advice belongs to tickets that
-    // never got scheduled and misleads on a PR under review (acceptance 1 on #1157).
-    const branchStart = page.indexOf("if (prOpenIt) {");
+    // 队列卡 pr-open 分支源码锁：分支体只写 PR 号一句话（或 #1174 的无 PR 号整句兜底），不出现
+    // QUEUE_EMPTY.act——only.txt 提示只属于没排上的议题，对等审的 PR 是误导（#1157 验收标准 1）。 / Source
+    // lock on the queue card's pr-open branch: the body only writes the PR-number sentence (or #1174's
+    // whole-sentence fallback without a PR number) and never QUEUE_EMPTY.act — the only.txt advice belongs to
+    // tickets that never got scheduled and misleads on a PR under review (acceptance 1 on #1157).
+    const branchStart = page.indexOf("if (prOpenIt && hasPrId(prOpenIt)) {");
     const branchEnd = page.indexOf("var st = snap.queue");
     expect(branchStart, "pr-open 分支").toBeGreaterThan(0);
     expect(branchEnd).toBeGreaterThan(branchStart);
     const prBranch = page.slice(branchStart, branchEnd);
     expect(prBranch).toContain("QUEUE_EMPTY.prOpenPre");
     expect(prBranch).toContain("QUEUE_EMPTY.prOpenPost");
+    expect(prBranch).toContain("QUEUE_EMPTY.prNoId");
     expect(prBranch).not.toContain("QUEUE_EMPTY.act");
     // 行键 kind:issue:pr 不动：toast 从中间段还原议题号。 / The row key kind:issue:pr stays: the toast rebuilds the
     // issue number from the middle segment.
@@ -2328,6 +2393,11 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="q-pr-open-pre" hidden>PR </span>');
       expect(page).toContain('<span id="q-pr-open-post" hidden> is open, awaiting review</span>');
       expect(page).toContain('<span id="ib-pr-issue" hidden> (issue #{n}) </span>');
+      // #1174 的两条英文兜底文案：无 PR 号的待办项 / 收件箱句、无 PR 号的队列卡整句。
+      // / #1174's two English fallbacks: the to-do / inbox sentence without a PR number, and the queue card's
+      // whole sentence without one.
+      expect(page).toContain('<span id="ib-pr-noid" hidden>Issue #{n} awaiting PR review</span>');
+      expect(page).toContain('<span id="q-pr-noid" hidden>PR is open, awaiting review (PR number not available yet)</span>');
       // 整句英文（#1157 验收标准 3）：PR 号在前、议题号括号注记、标题前空一格。 / The whole English sentence
       // (acceptance 3 on #1157): the PR number first, the issue number noted in parentheses, one space before the
       // title.
@@ -2336,11 +2406,118 @@ describe("startConsole", () => {
         expect(s, name).toBeGreaterThan(0);
         return page.slice(s, page.indexOf("\n}", s) + 3);
       };
-      const sentence = new Function("var TODO_LABEL = { prOpen: 'PR awaiting review' };\nvar IB = { prIssue: ' (issue #{n}) ' };\n" + grab("inboxSentence") + "\nreturn inboxSentence;")() as (it: Record<string, unknown>) => string;
+      const sentence = new Function("var TODO_LABEL = { prOpen: 'PR awaiting review' };\nvar IB = { prIssue: ' (issue #{n}) ', prNoId: 'Issue #{n} awaiting PR review' };\n" + grab("hasPrId") + "\n" + grab("inboxSentence") + "\nreturn inboxSentence;")() as (it: Record<string, unknown>) => string;
       expect(sentence({ kind: "prOpen", issue: "3044", title: "Demo", pr: { id: "3142" } })).toBe("PR awaiting review #3142 (issue #3044) Demo");
+      // 无 PR 号（#1174）：议题号不再跟在「PR」后面。 / Without a PR number (#1174): the issue number no longer
+      // follows "PR".
+      expect(sentence({ kind: "prOpen", issue: "3044", title: "Demo" })).toBe("Issue #3044 awaiting PR review Demo");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
+  });
+
+  // 待办卡的 prOpen 写法与收件箱一致（#1174）：有 PR 号写收件箱同一句、链到 PR；没有写「议题 #n 等审 PR」、
+  // 链回议题——议题号不再跟在「PR」后面。「有没有 PR 号」三处共用 hasPrId（pr.id 非空字符串）。todoItem 抠
+  // 出来配 DOM 桩真跑（不碰页面）。
+  // / The to-do card's prOpen wording matches the inbox's (#1174): with a PR number the inbox's own sentence and
+  // a link to the PR; without, "Issue #n awaiting PR review" and a link back to the issue — the issue number no
+  // longer sits after "PR". One hasPrId (pr.id a non-empty string) shared by all three places. todoItem lifted
+  // out and run against DOM stubs (the page untouched).
+  it("待办卡的 prOpen 写法与收件箱一致、共用 hasPrId 判法（#1174）：有 PR 号链 PR、没有写「议题 #n 等审 PR」", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    // 中文隐藏 span 与两处接线。 / The zh hidden spans and both wirings.
+    expect(page).toContain('<span id="ib-pr-noid" hidden>议题 #{n} 等审 PR</span>');
+    expect(page).toContain('<span id="q-pr-noid" hidden>已开 PR，等人审（暂时取不到 PR 号）</span>');
+    expect(page).toContain('prNoId: label("ib-pr-noid")');
+    expect(page).toContain('prNoId: label("q-pr-noid")');
+    // 「有没有 PR 号」只有一个判法（kobe4cn 的决定）：pr.id 是非空字符串；空串、数字、缺 pr、null 都算没有。
+    // / One judgment for "is there a PR number" (kobe4cn's decision): pr.id a non-empty string; the empty
+    // string, a number, a missing pr and null all count as without.
+    const hasPrId = new Function(grab("hasPrId") + "\nreturn hasPrId;")() as (it: unknown) => boolean;
+    expect(hasPrId({ kind: "prOpen", pr: { id: "3142" } })).toBe(true);
+    expect(hasPrId({ kind: "prOpen", pr: { id: "0" } })).toBe(true);
+    expect(hasPrId({ kind: "prOpen", pr: { id: "" } })).toBe(false);
+    expect(hasPrId({ kind: "prOpen", pr: { id: 3142 } })).toBe(false);
+    expect(hasPrId({ kind: "prOpen", pr: null })).toBe(false);
+    expect(hasPrId({ kind: "prOpen" })).toBe(false);
+    expect(hasPrId(null)).toBe(false);
+    // 队列卡查找只认 kind、不再要求 pr.id（#1174）：无 PR 号的 prOpen 也能被找到、走整句兜底。 / The queue
+    // card's lookup reads kind only, no pr.id demanded (#1174): a prOpen without a PR number is found too and
+    // takes the whole-sentence fallback.
+    expect(page).toContain('if (pit && pit.kind === "prOpen") { prOpenIt = pit; break; }');
+    // todoItem 抠出来真跑。 / todoItem lifted out and run for real.
+    type El = { tag: string; textContent: string; href: string; kids: El[]; appendChild(c: El): void };
+    const mkEl = (tag: string): El => ({
+      tag, textContent: "", href: "", kids: [],
+      appendChild(c: El): void { this.kids.push(c); },
+    });
+    const doc = {
+      createElement: (tag: string): El => mkEl(tag),
+      createTextNode: (t: string) => ({ text: t }),
+    };
+    const rowKeys: string[] = [];
+    const mk = (labels: string, ib: string) =>
+      new Function(
+        "document", "isIssueNum", "focusRow", "window",
+        labels + "\n" + ib + "\n" + grab("safeUrl") + "\n" + grab("hasPrId") + "\n" + grab("inboxSentence") + "\n" + grab("todoItem") + "\nreturn todoItem;"
+      )(doc, (n: unknown) => typeof n === "string" && /^\d+$/.test(n), (_li: unknown, _fn: unknown, key: string) => { rowKeys.push(key); }, { open: () => {} }) as (it: Record<string, unknown>) => El;
+    const todoItem = mk("var TODO_LABEL = { prOpen: '等审 PR', stuck: '卡住等人' };", "var IB = { prIssue: '（议题 #{n}）', prNoId: '议题 #{n} 等审 PR' };");
+    const issueUrl = "https://github.com/kobe4cn/sandcastle/issues/3044";
+    const prUrl = "https://github.com/kobe4cn/sandcastle/pull/3142";
+    // 有 PR 号：类别不再单独一格，整句 = 收件箱句，链接是 safeUrl 过的 PR。 / With a PR: no separate kind cell,
+    // the whole sentence equals the inbox's, the link the safeUrl-screened PR.
+    const withPr = todoItem({ kind: "prOpen", issue: "3044", title: "放行弹窗的演示议题", url: issueUrl, pr: { id: "3142", url: prUrl } });
+    expect(withPr.kids.length).toBe(1);
+    expect(withPr.kids[0].tag).toBe("a");
+    expect(withPr.kids[0].href).toBe(prUrl);
+    expect(withPr.kids[0].textContent).toBe("等审 PR #3142（议题 #3044）放行弹窗的演示议题");
+    expect(rowKeys).toEqual(["todo:prOpen:3044"]);
+    // 没有 PR 号：写「议题 #n 等审 PR 标题」，链接退回议题。 / Without a PR number: "Issue #n awaiting PR review
+    // title", the link falls back to the issue.
+    rowKeys.length = 0;
+    const noPr = todoItem({ kind: "prOpen", issue: "3044", title: "放行弹窗的演示议题", url: issueUrl });
+    expect(noPr.kids.length).toBe(1);
+    expect(noPr.kids[0].tag).toBe("a");
+    expect(noPr.kids[0].href).toBe(issueUrl);
+    expect(noPr.kids[0].textContent).toBe("议题 #3044 等审 PR 放行弹窗的演示议题");
+    expect(rowKeys).toEqual(["todo:prOpen:3044"]);
+    // 连议题 url 都取不到：整句退成纯文本 span。 / Even the issue url missing: the whole sentence degrades to a
+    // plain-text span.
+    const bare = todoItem({ kind: "prOpen", issue: "3044", title: "放行弹窗的演示议题" });
+    expect(bare.kids[0].tag).toBe("span");
+    expect(bare.kids[0].textContent).toBe("议题 #3044 等审 PR 放行弹窗的演示议题");
+    // PR 号有但 url 不过 safeUrl（http）：链接退回议题，句子仍写 PR 号。 / A PR id whose url fails safeUrl
+    // (http): the link falls back to the issue, the sentence still names the PR number.
+    const httpPr = todoItem({ kind: "prOpen", issue: "3044", title: "T", url: issueUrl, pr: { id: "3142", url: "http://evil.example/pull/1" } });
+    expect(httpPr.kids[0].href).toBe(issueUrl);
+    expect(httpPr.kids[0].textContent).toBe("等审 PR #3142（议题 #3044）T");
+    // 其余 kind 照旧：类别单独一格 + 「#议题号 标题」链到议题。 / The other kinds stay: the kind in its own cell
+    // plus "#issue title" linking the issue.
+    rowKeys.length = 0;
+    const stuck = todoItem({ kind: "stuck", issue: "3044", title: "放行弹窗的演示议题", url: issueUrl });
+    expect(stuck.kids.length).toBe(2);
+    expect(stuck.kids[0].textContent).toBe("卡住等人 ");
+    expect(stuck.kids[1].tag).toBe("a");
+    expect(stuck.kids[1].textContent).toBe("#3044 放行弹窗的演示议题");
+    expect(stuck.kids[1].href).toBe(issueUrl);
+    expect(rowKeys).toEqual(["todo:stuck:3044"]);
+    // 不可信标题（$& 替换模式、反斜杠、换行）原样进 textContent：占位整串 split/join，不当替换模式、不拼
+    // HTML。 / An untrusted title ($& replacement patterns, backslashes, newlines) lands verbatim in
+    // textContent: placeholders swap whole via split/join, never read as replacement patterns, never spliced
+    // HTML.
+    const nasty = "a$&b\\c\nd";
+    const evil = todoItem({ kind: "prOpen", issue: "3044", title: nasty });
+    expect(evil.kids[0].textContent).toBe("议题 #3044 等审 PR " + nasty);
+    // 英文一组（#1174 验收标准 2）：同一 todoItem 配英文桩。 / An English group (acceptance 2 on #1174): the same
+    // todoItem against English stubs.
+    const enItem = mk("var TODO_LABEL = { prOpen: 'PR awaiting review' };", "var IB = { prIssue: ' (issue #{n}) ', prNoId: 'Issue #{n} awaiting PR review' };");
+    expect(enItem({ kind: "prOpen", issue: "3044", title: "Demo", url: issueUrl, pr: { id: "3142", url: prUrl } }).kids[0].textContent).toBe("PR awaiting review #3142 (issue #3044) Demo");
+    expect(enItem({ kind: "prOpen", issue: "3044", title: "Demo", url: issueUrl }).kids[0].textContent).toBe("Issue #3044 awaiting PR review Demo");
   });
 
   // 议题页标题的三级回退（#1109）：待办 → 队列行（快照带标题）→ 依赖图同号议题 →「—」；跳过行的没开工的
