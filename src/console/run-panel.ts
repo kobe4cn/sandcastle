@@ -94,15 +94,17 @@ function isoAt(stamp: string | undefined): string | null {
 }
 
 /**
- * 这个议题最新一份 `gate-<议题号>-<时间戳>.log`（按 mtime，不是文件名字典序），连同它的 mtime：运行状态面板
- * 取门槛日志尾（gateTail）用它。目录不在 / 没有候选 / 全部 stat 失败返回 null。一轮里 gateTail 共用这一次
- * 扫描（runningDeliveries 先调这里，再把结果透传给 gateTail）。
- * This ticket's latest `gate-<issue>-<timestamp>.log` (by mtime, not the names' lexicographic order) together with
- * its mtime: the run panel's gate-log tail (gateTail) needs it. A missing directory, no candidate or every stat
- * failing gives null. One pass of the run panel shares this scan with gateTail (runningDeliveries calls this first
- * and hands the result to gateTail).
+ * 这个议题最新一份 `gate-<议题号>-<时间戳>.log` 的文件名（按 mtime 挑最新，不是文件名字典序；#1170 起不再随返回值
+ * 带 mtime——早先按日志修改时间推断槽位状态的方案需要它，现在没人用）：运行状态面板取门槛日志尾（gateTail）
+ * 用它。目录不在 / 没有候选 / 全部 stat 失败返回 null。一轮里 gateTail 共用这一次扫描（runningDeliveries 先调
+ * 这里，再把结果透传给 gateTail）。
+ * The name of this ticket's latest `gate-<issue>-<timestamp>.log` (newest by mtime, not the names' lexicographic
+ * order; no mtime in the return since #1170 — the old scheme that inferred the slot state from a log's mtime needed
+ * it, nobody does now): the run panel's gate-log tail (gateTail) needs it. A missing directory, no candidate or
+ * every stat failing gives null. One pass of the run panel shares this scan with gateTail (runningDeliveries calls
+ * this first and hands the result to gateTail).
  */
-export function latestGateLog(root: string, issue: string): { name: string; mtimeMs: number } | null {
+export function latestGateLog(root: string, issue: string): string | null {
   const dir = join(root, ".sandcastle/logs");
   let entries: Dirent[];
   try {
@@ -121,11 +123,15 @@ export function latestGateLog(root: string, issue: string): { name: string; mtim
   // 按文件 mtime 取最新：文件名的字典序不可靠（同秒重名的 -2.log 排在 .log 前，时间戳是本地时间）。
   // The newest by file mtime: the name's lexicographic order lies (-2.log from a same-second clash sorts before
   // .log, and the stamp is local time).
-  let latest: { name: string; mtimeMs: number } | null = null;
+  let latest: string | null = null;
+  let latestMs = Number.NEGATIVE_INFINITY;
   for (const e of candidates) {
     try {
       const ms = statSync(join(dir, e.name)).mtimeMs;
-      if (latest === null || ms > latest.mtimeMs) latest = { name: e.name, mtimeMs: ms };
+      if (latest === null || ms > latestMs) {
+        latest = e.name;
+        latestMs = ms;
+      }
     } catch {
       // stat 不出的就当没有这一份。 / An unstatable one counts as absent.
     }
@@ -138,23 +144,23 @@ export function latestGateLog(root: string, issue: string): { name: string; mtim
  * 控制字符、再脱敏、最后截断——没传 redact 时剥和截照做（先截断的话跨在截断点上的秘密值只剩残片，redact
  * 认不出；秘密中间夹控制字符或双向控制符同样认不出，固定顺序见 redact.ts 的 sanitizeText）。只读文件末尾
  * 最多 256 KB；没读到文件开头时丢掉第一行（半行）。目录 / 文件不在或读失败返回空数组。latest 是
- * latestGateLog 已扫好的结果（同一轮扫描复用，#1155），不传时自己扫。
+ * latestGateLog 已扫好的文件名（同一轮扫描复用，#1155），不传时自己扫。
  * The tail of this ticket's latest `gate-<issue>-<timestamp>.log` (200 lines at most, each capped at 2000 code points
  * plus an ellipsis), each line stripped of control characters first, redacted second, clipped last — sanitize and clip
  * run even without a redact (truncating first would leave a secret straddling the cut as a fragment redact can't
  * recognize, and control or bidi characters inside a secret hide it too; the fixed order in redact.ts's
  * sanitizeText). Reads at most 256 KB off the end; the first line (a half one) is dropped when the read didn't reach
- * the file's start. A missing directory / file or a failed read gives []. `latest` is a result already scanned by
+ * the file's start. A missing directory / file or a failed read gives []. `latest` is a name already scanned by
  * latestGateLog (one scan reused, #1155); when omitted the scan runs here.
  */
-export function gateTail(root: string, issue: string, redact?: (s: string) => string, latest?: { name: string; mtimeMs: number } | null): string[] {
+export function gateTail(root: string, issue: string, redact?: (s: string) => string, latest?: string | null): string[] {
   const found = latest === undefined ? latestGateLog(root, issue) : latest;
   if (found === null) return [];
   const dir = join(root, ".sandcastle/logs");
   let text: string;
   let fromStart: boolean;
   try {
-    const fd = openSync(join(dir, found.name), "r");
+    const fd = openSync(join(dir, found), "r");
     try {
       const size = fstatSync(fd).size;
       const start = Math.max(0, size - TAIL_BYTES);

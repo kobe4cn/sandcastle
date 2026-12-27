@@ -100,7 +100,7 @@ describe("latestGateLog", () => {
     utimesSync(join(root, ".sandcastle/logs", "gate-12-20261222-080000.log"), new Date(2000), new Date(2000));
     const newest = new Date(Date.parse("2026-12-23T08:00:00.000Z"));
     utimesSync(join(root, ".sandcastle/logs", "gate-12-20261223-080000.log"), newest, newest);
-    expect(latestGateLog(root, "12")).toEqual({ name: "gate-12-20261223-080000.log", mtimeMs: newest.getTime() });
+    expect(latestGateLog(root, "12")).toBe("gate-12-20261223-080000.log");
     expect(latestGateLog(root, "99")).toBeNull();
   });
 
