@@ -239,14 +239,17 @@ describe("控制台演示启动器（#1062）", () => {
     // 901 的交付重试了两次、第一次挂过 gate：按交付去重只算一次不通过，2/3。 / 901's delivery retried twice with a gate failure on the first: deduped by delivery it fails once, 2/3.
     expect(card("firstPass")?.value).toBeCloseTo(2 / 3);
     expect(card("firstPass")).toMatchObject({ prev: 0.5, better: true });
-    // 介入按议题去重后 2（953 的 stuck + decide 算一次、959 的 leftForHuman）对 1 仍是变差：better false
-    // （环比看好坏不看涨跌）。 / Interventions dedupe by issue to 2 (953's stuck + decide once, 959's
-    // leftForHuman) against 1, still worse: better false (good/bad, not up/down).
+    // 介入按议题去重后 2（953 的 stuck + decide 算一次、959 的 leftForHuman——merge 阶段非 policy 的合并失败
+    // 留给人，#1185 后 land 阶段的留 PR 给人合并不算介入）对 1 仍是变差：better false（环比看好坏不看涨跌）。
+    // / Interventions dedupe by issue to 2 (953's stuck + decide once, 959's leftForHuman — a merge failure left
+    // to a human, non-policy; after #1185 the land-phase PR left for a human to merge doesn't count) against 1,
+    // still worse: better false (good/bad, not up/down).
     expect(card("interventions")).toMatchObject({ value: 2, prev: 1, better: false });
     const sum = (k: string) => t.failures.reduce((n, w) => n + (w[k] ?? 0), 0);
-    // 959 的 leftForHuman 是等人事件，不算失败（#1156），其他类只剩 953 的 stuck。 / 959's leftForHuman awaits
-    // a human and isn't a failure (#1156), leaving 953's stuck alone in other.
-    expect({ gate: sum("gate"), review: sum("review"), limit: sum("limit"), transient: sum("transient"), other: sum("other") }).toEqual({ gate: 1, review: 1, limit: 1, transient: 1, other: 1 });
+    // 其他类两条：953 的 stuck 与 959 的合并失败留给人（#1156 评审口径：非 policy 的 rebase / merge 失败照计）。
+    // / Two in other: 953's stuck and 959's merge failure left to a human (#1156 review: a non-policy rebase /
+    // merge failure still counts).
+    expect({ gate: sum("gate"), review: sum("review"), limit: sum("limit"), transient: sum("transient"), other: sum("other") }).toEqual({ gate: 1, review: 1, limit: 1, transient: 1, other: 2 });
     expect(t.daily.reduce((n, d) => n + d.merged, 0)).toBe(3);
     todo.close();
   });
