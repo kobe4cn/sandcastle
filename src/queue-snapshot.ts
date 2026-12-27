@@ -41,8 +41,8 @@ export type QueueReason =
   | { kind: "noSlot" }
   | { kind: "limit" };
 
-/** 快照里的一个议题：scheduled 是本轮开工的，skipped 带 reason，running 是占着空位的（含 merging）。title 是议题标题（#1110，可选）：来自控制器手里的议题信息，拿不到或空串就不写。 / One ticket in the snapshot: scheduled started this pass, skipped carries a reason, running holds a slot (merging included). title is the issue title (#1110, optional), taken from the issue info the controller already holds; omitted when unavailable or empty. */
-export type QueueTicket = { issue: string; state: "scheduled" | "skipped" | "running"; reason?: QueueReason; title?: string };
+/** 快照里的一个议题：scheduled 是本轮开工的，skipped 带 reason，running 是占着空位的（含 merging）。title 是议题标题（#1110，可选）：来自控制器手里的议题信息，拿不到或空串就不写。runningSince 是首次变成 running 的时刻（ISO，#1196 之一，可选）：只由写盘前的 carrySince 套上（沿用上一份写出去的快照，首次出现取本份 at），交付核对拿交付记录文件的 mtime 和它比、晚于才判已结束；非 running 行不带。 / One ticket in the snapshot: scheduled started this pass, skipped carries a reason, running holds a slot (merging included). title is the issue title (#1110, optional), taken from the issue info the controller already holds; omitted when unavailable or empty. runningSince is the instant the ticket first turned running (ISO, #1196's part one, optional): applied only by carrySince before the write (carried from the previously written snapshot, this snapshot's at when first seen) so the delivery cross-check can compare the record file's mtime against it and judge ended only when later; non-running rows never carry it. */
+export type QueueTicket = { issue: string; state: "scheduled" | "skipped" | "running"; reason?: QueueReason; title?: string; runningSince?: string };
 
 /** 一份队列快照：at 是 ISO 时刻，tickets 按首次出现的顺序排列。 / One queue snapshot: at is an ISO instant, tickets ordered by first appearance. */
 export type QueueSnapshot = { at: string; tickets: QueueTicket[] };
@@ -95,12 +95,18 @@ const runningTicket = (issue: string, titleOf?: (issue: string) => string | unde
 };
 
 /**
- * 沿用上一轮的在跑议题：原样保留旧 title（#1110），state 改 running 并去掉 reason（原因已经不成立）。
+ * 沿用上一轮的在跑议题：原样保留旧 title（#1110），state 改 running 并去掉 reason（原因已经不成立）；old 带
+ * runningSince 时一并保留（carrySince 以「上一份写出去的快照」为准再套一层，这里保住链路，#1196 之一）。
  * A carried-over running ticket: the old title is kept as is (#1110) while the state turns running with its reason
- * dropped (it no longer holds).
+ * dropped (it no longer holds); an old runningSince rides along too (carrySince layers on top against the
+ * previously written snapshot, so this keeps the chain intact — #1196's part one).
  */
-const carriedRunning = (old: QueueTicket): QueueTicket =>
-  old.title === undefined ? { issue: old.issue, state: "running" } : { issue: old.issue, state: "running", title: old.title };
+const carriedRunning = (old: QueueTicket): QueueTicket => {
+  const tk: QueueTicket =
+    old.title === undefined ? { issue: old.issue, state: "running" } : { issue: old.issue, state: "running", title: old.title };
+  if (old.runningSince !== undefined) tk.runningSince = old.runningSince;
+  return tk;
+};
 
 /**
  * 沿用上一轮、本轮被记成 limit 的议题：同样保留旧 title（#1110）——这轮没有新判定，标题还是控制器手里那份。
@@ -157,6 +163,48 @@ export const markLimit = (prev: QueueSnapshot | undefined, running: Iterable<str
   }
   for (const issue of keep) tickets.push(runningTicket(issue, titleOf));
   return { at: at.toISOString(), tickets };
+};
+
+/**
+ * 写盘前统一套的一层（#1196 之一）：给 next 里每条 running 行补 runningSince——上一份写出去的快照（prev）里
+ * 同一议题也是 running、并且带解析得出的 runningSince 时沿用原串（「首次变成 running」的时刻不随每轮刷新 at
+ * 前移，控制台的交付核对才有个稳定基准），否则取 next.at；非 running 行一律去掉 runningSince（scheduled /
+ * skipped 没有在跑时刻）。prev 为空（控制器重启后第一轮）全部取 next.at：基准偏晚只会让交付核对照旧显示在跑，
+ * 属于 fail-closed，不从磁盘补。调度轮的 running 行由 queueRecorder 记、refreshRunning 的结果也不赋回
+ * lastQueueSnapshot，所以 runningSince 不能在那些路径里顺手带——只能集中在这一处套。返回新对象：next 的
+ * ticket 可能就是上一轮沿用下来的同一引用（refreshRunning 原样 push），就地改会污染调用方手里的旧快照。
+ * The uniform layer applied before the write (#1196's part one): every running row in next gains a runningSince —
+ * carried verbatim from prev (the previously written snapshot) when the same issue is running there with a
+ * parseable runningSince (the "first turned running" instant must not advance with each pass's refreshed at, or
+ * the console's delivery cross-check would lose its stable baseline), otherwise next.at; non-running rows always
+ * drop runningSince (scheduled / skipped hold no running instant). Without a prev (the first pass after a
+ * controller restart) everything takes next.at: a too-late baseline only keeps the row showing as running in the
+ * cross-check — fail-closed, never backfilled from disk. A scheduling pass's running rows come from queueRecorder
+ * and refreshRunning's result is never assigned back to lastQueueSnapshot, so runningSince can't ride those paths —
+ * it has to be applied in this one place. A new object is returned: next's tickets may be the very references
+ * carried over from the last pass (refreshRunning pushes them as is), and mutating in place would poison the old
+ * snapshot the caller still holds.
+ */
+export const carrySince = (next: QueueSnapshot, prev: QueueSnapshot | undefined): QueueSnapshot => {
+  const carried = new Map<string, string>();
+  if (prev !== undefined) {
+    for (const tk of prev.tickets) {
+      if (tk.state !== "running") continue;
+      // 可解析才沿用：坏值当没有（读侧同样丢弃）。 / Only a parseable one carries over: a bad value counts as absent (the reader drops it alike).
+      if (tk.runningSince !== undefined && !Number.isNaN(Date.parse(tk.runningSince))) carried.set(tk.issue, tk.runningSince);
+    }
+  }
+  const tickets = next.tickets.map((tk) => {
+    if (tk.state !== "running") {
+      if (tk.runningSince === undefined) return tk;
+      const row: QueueTicket =
+        tk.reason === undefined ? { issue: tk.issue, state: tk.state } : { issue: tk.issue, state: tk.state, reason: tk.reason };
+      if (tk.title !== undefined) row.title = tk.title;
+      return row;
+    }
+    return { ...tk, runningSince: carried.get(tk.issue) ?? next.at };
+  });
+  return { at: next.at, tickets };
 };
 
 /**
@@ -411,6 +459,12 @@ export function readQueueSnapshot(root: string): QueueSnapshot | undefined {
       // title 是可选字段：是字符串才带上（#1110），缺失或不是字符串都当没有标题，整条 ticket 照读。
       // title is optional: carried only when a string (#1110); missing or mistyped means no title, the ticket still reads as is.
       if (isStr(x.title)) ticket.title = x.title;
+      // runningSince 同是可选字段（#1196 之一）：是字符串且解析得出才带上，坏值当没有、整条 ticket 照读——
+      // 基准退回 queue.at 由核对侧兜（fail-closed 的方向是照旧在跑，不是丢议题）。
+      // runningSince is an optional field likewise (#1196's part one): carried only when a string that parses; a
+      // bad value counts as absent and the ticket still reads whole — the cross-check side falls back to queue.at
+      // (fail-closed in the direction of still-running, never a dropped ticket).
+      if (isStr(x.runningSince) && !Number.isNaN(Date.parse(x.runningSince))) ticket.runningSince = x.runningSince;
       tickets.push(ticket);
     }
     return { at: s.at, tickets };

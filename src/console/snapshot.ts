@@ -3,9 +3,10 @@
 // The console's (sandpipe ui, ADR 0018) snapshot: reads only the run.lock lease to tell whether the control process
 // is up. Never goes through summarize (src/ops.ts): that one reads events.jsonl, the current delivery states and the
 // attempt history on every call, too heavy for an SSE push every 2 seconds.
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { hostname } from "node:os";
-import { listCurrentDeliveries } from "../delivery-state.ts";
+import { join } from "node:path";
+import { DELIVERIES_DIR, listCurrentDeliveries } from "../delivery-state.ts";
 import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { levelOf, readNotifyState } from "../notify-policy.ts";
@@ -41,7 +42,7 @@ export type ConsoleSnapshot = {
   usage: { today: UsageRow[]; week: UsageRow[] };
   /** 限额面板：每个撞了限额的档案与恢复 / 记录时间（没有为空）。 / The limits panel: each profile that hit a limit with its reset / record times (empty when none). */
   limits: LimitRow[];
-  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）；行状态经交付记录交叉核对（#1182，running 但交付已收尾 / PR 已合并的改 ended）与依赖面板已开列表反推（#1184 之二，拉取成功且晚于快照时不在列表的 running 改 gone，文案「可能已关闭」），running 是核对后仍算在跑的行数。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error); row states pass the delivery-record cross-check (#1182, a running ticket whose delivery has wrapped up or whose PR has merged turns "ended") and the deps-panel open-list back-inference (#1184's part two — with a pull later than the snapshot, a running ticket absent from the list turns "gone", worded "possibly closed"), and running counts the rows still running after it. */
+  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）；行状态经交付记录交叉核对（#1182，running 但交付已收尾 / PR 已合并的改 ended——#1196 之一起比时间，记录 mtime 晚于该行 runningSince / 快照时刻才算）与依赖面板已开列表反推（#1184 之二，拉取成功且晚于快照时不在列表的 running 改 gone，文案「可能已关闭」），running 是核对后仍算在跑的行数。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error); row states pass the delivery-record cross-check (#1182, a running ticket whose delivery has wrapped up or whose PR has merged turns "ended" — time-compared since #1196's part one, the record mtime only counting when later than the row's runningSince / the snapshot instant) and the deps-panel open-list back-inference (#1184's part two — with a pull later than the snapshot, a running ticket absent from the list turns "gone", worded "possibly closed"), and running counts the rows still running after it. */
   queue: QueuePanel;
   /** 项目配置的 maxParallel（控制台进程读不到项目配置时为 null，页面状态条显示 —）。 / The project's maxParallel (null when the console process can't read the project config; the page's status strip shows —). */
   maxParallel: number | null;
@@ -122,6 +123,10 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // 按 listCurrentDeliveries 再读一遍（不动 run-panel）；读不了目录返回空、坏文件整条跳过——读不到时自然判成
   // 「没结束」，照旧显示在跑（fail-closed，绝不把读不了当已结束）。fresh 与 stale 都核对：refreshRunning 每轮
   // 只刷 at、原样留上一轮的 running 行，fresh 快照里也有假在跑。
+  // #1196 之一起带时间：map 的值是交付记录文件的 mtimeMs（saveDeliveryState 经 writeJsonAtomic 用 rename 写入，
+  // mtime 就是写入时刻），queuePanel 拿它和该议题 running 行的 runningSince（缺失退回快照时刻）比、晚于才判已
+  // 结束——收尾后又重新排上的议题旧收尾不再冤枉新的在跑行。stat 抛错（文件在读记录之后被挪走等）不放进去：
+  // 读不到 mtime 照旧在跑（fail-closed）。
   // / The queue snapshot cross-checks the delivery records (#1182): a running ticket whose delivery has wrapped up
   // (phase ended) or whose PR has merged turns its row "ended" and drops out of the running count. ended / merged
   // records are already filtered out by runningDeliveries (neither running nor stale sees them), so
@@ -130,7 +135,21 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // (fail-closed, never reading trouble as ended). The cross-check runs for fresh and stale alike:
   // refreshRunning refreshes only at each pass and carries the previous snapshot's running rows over, so even a
   // fresh snapshot holds phantom running rows.
-  const endedIssues = new Set(listCurrentDeliveries(root).filter((d) => d.phase === "ended" || d.pr?.state === "merged").map((d) => d.issue));
+  // Time rides along since #1196's part one: the map's value is the delivery-record file's mtimeMs (written by
+  // saveDeliveryState through writeJsonAtomic via rename, so the mtime is the write instant), which queuePanel
+  // compares against the issue's running row's runningSince (falling back to the snapshot instant) and judges
+  // ended only when later — a ticket re-scheduled after its wrap-up is no longer condemned by the old one. A
+  // throwing stat (the file moved after the record was read and the like) stays out of the map: an unreadable
+  // mtime keeps the row running (fail-closed).
+  const endedIssues = new Map<string, number>();
+  for (const d of listCurrentDeliveries(root)) {
+    if (d.phase !== "ended" && d.pr?.state !== "merged") continue;
+    try {
+      endedIssues.set(d.issue, statSync(join(root, DELIVERIES_DIR, `${d.issue}.json`)).mtimeMs);
+    } catch {
+      // mtime 读不到：不放进去，行照旧显示在跑。 / An unreadable mtime stays out; the row keeps showing as running.
+    }
+  }
   // 过期阈值 = 2 个调度周期（#1183）：项目配置读不到（pollIntervalMs 为 null）按兜底周期（queue-panel 导出的
   // FALLBACK_POLL_MS，20 分钟，#1184 起不再各写一遍）算（阈值 40 分钟）。额度低时控制器把周期加倍（#870），
   // 阈值仍按配置的周期算，可能提前报过期——#1179 决定的口径。

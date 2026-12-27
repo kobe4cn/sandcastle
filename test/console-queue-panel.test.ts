@@ -29,6 +29,8 @@ afterEach(() => {
 
 const NOW = new Date("2026-12-23T08:00:00.000Z");
 const ago = (ms: number): string => new Date(NOW.getTime() - ms).toISOString();
+/** 已结束 map（#1196 之一）：mtime 值取快照时刻之后 1 分钟，晚于 runningSince 缺失时退回的快照时刻。 / The ended map (#1196's part one): the mtime value sits one minute after the snapshot instant, later than the snapshot instant the missing-runningSince baseline falls back to. */
+const ended = (...issues: string[]): Map<string, number> => new Map(issues.map((i) => [i, NOW.getTime() + 60_000]));
 /** 写一份快照（默认刚刚写）。 / Writes a snapshot (just now by default). */
 const seed = (root: string, tickets: QueueTicket[], msAgo = 0): void => {
   writeQueueSnapshot(root, { at: ago(msAgo), tickets });
@@ -120,7 +122,7 @@ describe("queuePanel", () => {
       { issue: "13", state: "running" },
       { issue: "14", state: "scheduled" },
     ]);
-    const panel = queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12", "14"]));
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, ended("12", "14"));
     const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
     expect(byIssue.get("12")?.state).toBe("ended");
     expect(byIssue.get("13")?.state).toBe("running");
@@ -131,6 +133,56 @@ describe("queuePanel", () => {
     const plain = queuePanel(root, NOW, undefined);
     expect(plain.rows.map((r) => r.state)).toEqual(["running", "running", "scheduled"]);
     expect(plain.running).toBe(2);
+  });
+
+  // #1196 之一：交叉核对比较时间先后——交付记录文件的 mtime 晚于比较基准才判已结束，早于或等于照旧显示在跑
+  // （议题收尾后又重新排上时，旧收尾不冤枉新的在跑行）；基准取该 running 行的 runningSince，缺失或解析不出
+  // 退回快照时刻；只在跳过原因里被引用、没有 running 行的议题按快照时刻比（注语照旧缀上）。
+  // / #1196's part one: the cross-check compares times — the delivery-record file's mtime only judges ended when
+  // later than the baseline, an earlier or equal one keeps the row showing as running (a ticket re-scheduled after
+  // its wrap-up is not condemned by the old wrap-up); the baseline is the running row's runningSince, falling back
+  // to the snapshot instant when missing or unparseable; a reference-only issue without a running row compares
+  // against the snapshot instant (the note still appends).
+  it("mtime 晚于 runningSince 才判已结束：早于 / 等于照旧在跑，缺失或坏 runningSince 退回快照时刻，只被引用的按快照时刻比", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "40", state: "running", runningSince: ago(30 * 60_000) },
+      { issue: "41", state: "running", runningSince: ago(30 * 60_000) },
+      { issue: "42", state: "running", runningSince: ago(30 * 60_000) },
+      { issue: "43", state: "running" },
+      { issue: "44", state: "running", runningSince: "not-a-time" },
+      { issue: "45", state: "skipped", reason: { kind: "blockers", issues: ["#46"] } },
+      { issue: "47", state: "running" },
+    ]);
+    // mtime：40 = runningSince 之后（判 ended）；41 = 恰好等于（算没结束）；42 = 之前（照旧在跑）。
+    // / mtimes: 40 after runningSince (ended); 41 exactly equal (not ended); 42 before (still running).
+    const mtimes = new Map<string, number>([
+      ["40", NOW.getTime() - 10 * 60_000],
+      ["41", NOW.getTime() - 30 * 60_000],
+      ["42", NOW.getTime() - 40 * 60_000],
+      // 43 缺 runningSince、44 坏 runningSince：基准退回快照时刻（NOW），NOW − 1 分钟早于它 → 都算没结束。
+      // / 43 missing runningSince and 44 a bad one: the baseline falls back to the snapshot instant (NOW), and
+      // NOW − 1 min sits earlier → neither ends.
+      ["43", NOW.getTime() - 60_000],
+      ["44", NOW.getTime() - 60_000],
+      // 46 只被 45 的跳过原因引用、没有 running 行：基准按快照时刻（NOW），mtime 晚于它 → 注语缀上。
+      // / 46 is only referenced by 45's skip reason, no running row: the baseline is the snapshot instant (NOW),
+      // the later mtime appends the note.
+      ["46", NOW.getTime() + 60_000],
+      // 47 的 mtime 解析不出（NaN）：比较结果恒 false，算没结束（fail-closed，绝不把读不了当已结束）。
+      // / 47's mtime is unparseable (NaN): the comparison is always false, not ended (fail-closed, never
+      // reading trouble as ended).
+      ["47", Number.NaN],
+    ]);
+    const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, undefined, mtimes).rows.map((r) => [r.issue, r.state]));
+    expect(byIssue.get("40")).toBe("ended");
+    expect(byIssue.get("41")).toBe("running");
+    expect(byIssue.get("42")).toBe("running");
+    expect(byIssue.get("43")).toBe("running");
+    expect(byIssue.get("44")).toBe("running");
+    expect(byIssue.get("47")).toBe("running");
+    const reason45 = queuePanel(root, NOW, undefined, undefined, undefined, mtimes).rows.find((r) => r.issue === "45")?.reason;
+    expect(reason45).toBe("在等 #46 关闭（该议题已结束）");
   });
 
   // #1182：跳过原因引用的议题已结束时句尾加「（该议题已结束）」，覆盖四种引用议题号的 kind：blockers /
@@ -149,7 +201,7 @@ describe("queuePanel", () => {
       { issue: "24", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", mergedOn: "main", target: "release" } },
       { issue: "25", state: "skipped", reason: { kind: "blockers", issues: ["#9"] } },
     ]);
-    const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12", "13"])).rows.map((r) => [r.issue, r]));
+    const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, undefined, ended("12", "13")).rows.map((r) => [r.issue, r]));
     expect(byIssue.get("20")?.reason).toBe("在等 #12、#9 关闭（该议题已结束）");
     expect(byIssue.get("21")?.reason).toBe("blocker #13 不存在或无权访问（该议题已结束）");
     expect(byIssue.get("22")?.reason).toBe("和 #12 都改 src/a.ts（该议题已结束）");
@@ -165,7 +217,7 @@ describe("queuePanel", () => {
   it("fileConflict 的 owner 同时是遗留与已结束：遗留改口在前、「（该议题已结束）」缀在句尾", () => {
     const root = tempDir();
     seed(root, [{ issue: "15", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/b.ts" } }]);
-    const rows = queuePanel(root, NOW, undefined, undefined, new Set(["12"]), new Set(["12"])).rows;
+    const rows = queuePanel(root, NOW, undefined, undefined, new Set(["12"]), ended("12")).rows;
     expect(rows[0]?.reason).toBe("占用方是遗留交付（控制器已重启），等控制器收尾（该议题已结束）");
   });
 
@@ -184,7 +236,7 @@ describe("queuePanel", () => {
       { issue: "32", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "picked", file: "src/c.ts" } },
       { issue: "33", state: "skipped", reason: { kind: "fileConflict", owner: "13", ownerKind: "running", file: "src/d.ts" } },
     ]);
-    const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12"])).rows.map((r) => [r.issue, r]));
+    const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, undefined, ended("12")).rows.map((r) => [r.issue, r]));
     expect(byIssue.get("30")?.reason).toBe("和 #12 都改 src/a.ts（该议题已结束）");
     expect(byIssue.get("31")?.reason).toBe("和 #12 都改 src/b.ts（该议题已结束）");
     expect(byIssue.get("32")?.reason).toBe("和 #12 都改 src/c.ts（该议题已结束）");
@@ -202,7 +254,7 @@ describe("queuePanel", () => {
     ]);
     const file = join(root, QUEUE_JSON);
     const before = readFileSync(file);
-    queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12"]));
+    queuePanel(root, NOW, undefined, undefined, undefined, ended("12"));
     expect(readFileSync(file).equals(before)).toBe(true);
   });
 
@@ -222,7 +274,7 @@ describe("queuePanel", () => {
       { issue: "15", state: "running" },
     ]);
     // fetchedAt 比 queue.at（NOW）晚 1 分钟：拉取时刻在快照之后，列表可信。 / fetchedAt a minute after queue.at (NOW): the pull postdates the snapshot, so the list is trusted.
-    const panel = queuePanel(root, NOW, undefined, undefined, undefined, new Set(["15"]), undefined, { fetchedAt: ago(-60_000), issues: [{ number: 13 }] });
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, ended("15"), undefined, { fetchedAt: ago(-60_000), issues: [{ number: 13 }] });
     const byIssue = new Map(panel.rows.map((r) => [r.issue, r.state]));
     expect(byIssue.get("12")).toBe("gone");
     expect(byIssue.get("13")).toBe("running");
@@ -589,7 +641,7 @@ describe("英文文案", () => {
       { issue: "23", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", target: "main" } },
       { issue: "24", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", mergedOn: "main", target: "release" } },
     ]);
-    const panel = queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12", "13"]));
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, ended("12", "13"));
     const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
     expect(byIssue.get("20")?.reason).toBe("waiting on #12 to close (that ticket has ended)");
     expect(byIssue.get("21")?.reason).toBe("blocker #13 doesn't exist or isn't accessible (that ticket has ended)");

@@ -25,7 +25,7 @@ export const FALLBACK_POLL_MS = 20 * 60_000;
 /** 快照时刻领先判定时刻超过这个值（时钟不一致，#1184）就不判新鲜，按不可信的 stale 处理；边界用 >，恰好这个值仍算新鲜。 / A snapshot stamped more than this far ahead of the judgment instant (a clock mismatch, #1184) stops counting as fresh and is handled as untrusted stale; the boundary uses >, exactly this much stays fresh. */
 const FUTURE_SKEW_MS = 5 * 60_000;
 
-/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态（ended 是 #1182 交叉核对的派生态：快照还停在 running、交付记录已收尾或 PR 已合并；gone 是 #1184 之二的派生态：快照还停在 running、依赖面板拉取成功且晚于快照的已开列表里没有它——只写「可能」，列表滞后或摘了标签会误报）、没开工的原因（scheduled / running / ended / gone 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）、标题（快照带非空 title 才有：过 sanitizeText → redact → clipText 到 200，#1109；没有为 null——不可信文本，页面只按纯文本渲染）、原因的种类（给运行环境页按类筛「在等」的跳过行用，#1113；没带 reason 是 null）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state ("ended" is the cross-check's derived state from #1182: the snapshot still says running while the delivery record has wrapped up or the PR has merged; "gone" is #1184 part two's derived state: the snapshot still says running while the deps panel — pulled successfully and later than the snapshot — doesn't list it, worded "possibly" because a lagging list or a stripped label would misreport), why it didn't start (an empty string for scheduled / running / ended / gone and reason-less skipped rows), the links for the issue numbers inside that reason (blockers / missingBlockers only), the title (only for a non-empty title in the snapshot: through sanitizeText → redact → clipText at 200, #1109; null otherwise — untrusted text, rendered as plain text only) and the reason's kind (how the infra page filters waiting skipped rows by class, #1113; null without a reason). */
+/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态（ended 是 #1182 交叉核对的派生态：快照还停在 running、交付记录已收尾或 PR 已合并——收尾按 #1196 之一比时间，记录 mtime 晚于 runningSince / 快照时刻才算；gone 是 #1184 之二的派生态：快照还停在 running、依赖面板拉取成功且晚于快照的已开列表里没有它——只写「可能」，列表滞后或摘了标签会误报）、没开工的原因（scheduled / running / ended / gone 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）、标题（快照带非空 title 才有：过 sanitizeText → redact → clipText 到 200，#1109；没有为 null——不可信文本，页面只按纯文本渲染）、原因的种类（给运行环境页按类筛「在等」的跳过行用，#1113；没带 reason 是 null）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state ("ended" is the cross-check's derived state from #1182: the snapshot still says running while the delivery record has wrapped up or the PR has merged — the wrap-up time-compared per #1196's part one, the record mtime only counting when later than runningSince / the snapshot instant; "gone" is #1184 part two's derived state: the snapshot still says running while the deps panel — pulled successfully and later than the snapshot — doesn't list it, worded "possibly" because a lagging list or a stripped label would misreport), why it didn't start (an empty string for scheduled / running / ended / gone and reason-less skipped rows), the links for the issue numbers inside that reason (blockers / missingBlockers only), the title (only for a non-empty title in the snapshot: through sanitizeText → redact → clipText at 200, #1109; null otherwise — untrusted text, rendered as plain text only) and the reason's kind (how the infra page filters waiting skipped rows by class, #1113; null without a reason). */
 export type QueueRow = {
   issue: string;
   href: string | null;
@@ -140,7 +140,7 @@ function reasonLinks(r: QueueReason | undefined, webBase: string | undefined): {
   return r.issues.map((issue) => ({ text: issue, href: issueHref(webBase, issue) }));
 }
 
-/** 行态判定（#1182 加 #1184 之二）：只改 running 行——交付已收尾（endedIssues）判 ended（已结束优先），依赖面板已开列表反推不在列表里的判 gone，其余原样。 / The row state (#1182 plus #1184's part two): only running rows change — a wrapped-up delivery (endedIssues) judges ended (ended first), a ticket missing from the deps panel's open list judges gone, anything else stays as it is. */
+/** 行态判定（#1182 加 #1184 之二，收尾判定按 #1196 之一比时间）：只改 running 行——交付已收尾（endedIssues，调用方按 mtime 比过基准换算好）判 ended（已结束优先），依赖面板已开列表反推不在列表里的判 gone，其余原样。 / The row state (#1182 plus #1184's part two, the wrapped-up judgment time-compared per #1196's part one): only running rows change — a wrapped-up delivery (endedIssues, converted by the caller after comparing mtime against the baseline) judges ended (ended first), a ticket missing from the deps panel's open list judges gone, anything else stays as it is. */
 const rowState = (tk: QueueTicket, endedIssues?: ReadonlySet<string>, goneIssues?: ReadonlySet<string>): QueueRow["state"] => {
   if (tk.state !== "running") return tk.state;
   if (refEnded(tk.issue, endedIssues)) return "ended";
@@ -174,14 +174,16 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
  * 时刻向下取整的分钟数，不带 ISO 原文）、行照常列出；其余 fresh。文案按当前终端语言（控制台进程启动时已按项目配置定好）。redact
  * 是控制台的脱敏器（server 启动时建），行标题经它遮掉 .env 与运行期登记的秘密（不传时只剥控制字符，测试用）。
  * staleIssues 是快照判成遗留的交付议题号（#1161，调用方从 consoleSnapshot 传），fileConflict 的占用方在集合
- * 里时改口（见 reasonText）；endedIssues 是交付已收尾（或 PR 已合并）的议题号（#1182，同样由
- * consoleSnapshot 从交付记录算好传入）：集合里的 running 行改 ended（fresh 与 stale 都核对——
- * refreshRunning 每轮只刷 at、原样留上一轮的 running 行，fresh 快照里也有假在跑），running 计数只数核对后
- * 仍是 running 的行。deps 是依赖面板的缓存状态（#1184 之二，consoleSnapshot 传入）：拉取成功（error 为空）
- * 且 fetchedAt 晚于快照时刻时，在跑、不在已开列表也不在 endedIssues（已结束优先）的行改 gone（文案
- * 「可能已关闭」：已开列表只收范围内带选中标签的议题，标签被摘、暂停或范围不符都会误报），在跑计数不含它；
- * 没接面板、没拉过、上一次拉取出错、fetchedAt 不晚于快照（相等算）或解析不出时不判，行照旧显示在跑
- * （fail-closed）。只读：绝不写回 queue.json（ADR 0009，控制台是派生视图）。
+ * 里时改口（见 reasonText）；endedIssues 是交付已收尾（或 PR 已合并）的议题号到交付记录文件 mtime（毫秒）的
+ * map（#1182 起由 consoleSnapshot 从交付记录算好传入，#1196 之一起带时间）：mtime 晚于比较基准——该议题
+ * running 行的 runningSince（缺失或解析不出退回快照时刻，只在跳过原因里被引用的按快照时刻）——才算已结束，
+ * 早于或等于、读不到都不算（议题收尾后又重新排上时旧收尾不冤枉新的在跑行），换算出的集合里的 running 行改
+ * ended（fresh 与 stale 都核对——refreshRunning 每轮只刷 at、原样留上一轮的 running 行，fresh 快照里也有假在
+ * 跑），running 计数只数核对后仍是 running 的行。deps 是依赖面板的缓存状态（#1184 之二，consoleSnapshot 传
+ * 入）：拉取成功（error 为空）且 fetchedAt 晚于快照时刻时，在跑、不在已开列表也不在已结束集合（已结束优先）
+ * 的行改 gone（文案「可能已关闭」：已开列表只收范围内带选中标签的议题，标签被摘、暂停或范围不符都会误报），
+ * 在跑计数不含它；没接面板、没拉过、上一次拉取出错、fetchedAt 不晚于快照（相等算）或解析不出时不判，行照旧
+ * 显示在跑（fail-closed）。只读：绝不写回 queue.json（ADR 0009，控制台是派生视图）。
  * Reads a queue snapshot into the panel: a missing file is none; over 1 MB, unreadable or an unparseable at is
  * corrupt (fail-closed, never an empty queue); an at more than 5 minutes after now (a clock mismatch, #1184 —
  * the snapshot is stamped in the future, untrusted) is stale — the note reads "Queue snapshot is timestamped in
@@ -193,18 +195,22 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
  * server startup); row titles go through it to mask .env and runtime-registered secrets (when omitted only control
  * characters are stripped — tests only). staleIssues carries the issue numbers the snapshot judged leftover
  * (#1161, passed by the caller from consoleSnapshot); a fileConflict whose holder is in the set rewords itself
- * (see reasonText). endedIssues carries the issues whose delivery has wrapped up (or whose PR has merged)
- * (#1182, likewise computed by consoleSnapshot from the delivery records): running rows in the set turn "ended"
- * (the cross-check runs for fresh and stale alike — refreshRunning refreshes only at each pass and carries the
- * previous snapshot's running rows over, so even a fresh snapshot holds phantom running rows), and the running
- * count covers only the rows still running after it. deps is the deps panel's cached state (#1184's part two,
- * passed by consoleSnapshot): with a successful pull (empty error) and a fetchedAt later than the snapshot instant,
- * a running ticket missing from its open list (and not in endedIssues — ended first) turns "gone" (worded
- * "possibly closed": the open list only holds issues with the picked label in scope, so a stripped label, a pause
- * or a scope mismatch would misreport) and drops out of the running count; without a panel, never pulled, a failed
- * pull, fetchedAt not after the snapshot (equality included) or an unparseable fetchedAt nothing is judged and the
- * rows keep showing as running (fail-closed). Read-only: queue.json is never written back (ADR 0009, the
- * console is a derived view).
+ * (see reasonText). endedIssues maps the issues whose delivery has wrapped up (or whose PR has merged) to the
+ * delivery-record file's mtime in ms (computed by consoleSnapshot from the delivery records since #1182, carrying
+ * a time since #1196's part one): the record counts as ended only when its mtime sits after the comparison
+ * baseline — the issue's running row's runningSince (falling back to the snapshot instant when missing or
+ * unparseable; a reference-only issue without a running row compares against the snapshot instant) — while an
+ * earlier or equal mtime (or an unreadable one) does not (a re-scheduled ticket must not be condemned by its old
+ * wrap-up), and running rows in the converted set turn "ended" (the cross-check runs for fresh and stale alike —
+ * refreshRunning refreshes only at each pass and carries the previous snapshot's running rows over, so even a
+ * fresh snapshot holds phantom running rows), the running count covering only the rows still running after it.
+ * deps is the deps panel's cached state (#1184's part two, passed by consoleSnapshot): with a successful pull
+ * (empty error) and a fetchedAt later than the snapshot instant, a running ticket missing from its open list (and
+ * not in the ended set — ended first) turns "gone" (worded "possibly closed": the open list only holds issues with
+ * the picked label in scope, so a stripped label, a pause or a scope mismatch would misreport) and drops out of
+ * the running count; without a panel, never pulled, a failed pull, fetchedAt not after the snapshot (equality
+ * included) or an unparseable fetchedAt nothing is judged and the rows keep showing as running (fail-closed).
+ * Read-only: queue.json is never written back (ADR 0009, the console is a derived view).
  */
 /** 「可能已关闭」的议题号集合（#1184 之二）：依赖面板拉取成功（error 为空）、fetchedAt 解析得出且晚于快照时刻（近似议题的关闭时刻——拉取前的列表里还有它，边界用 >）时，快照里 running、不在已开列表也不在已结束集合（#1182 已结束优先）的议题进集合。任一条件不满足——没接面板、没拉过（fetchedAt null）、上一次拉取出错（error 非空：失败时 issues 被清空而 fetchedAt 保留，不判 error 会拿旧列表冒充新数据）、fetchedAt 不晚于快照或解析成 NaN——返回空集合，读不到不 fail-open，行照旧显示在跑。 / The "possibly closed" issue set (#1184's part two): with a successful pull (empty error) and a fetchedAt parseable and later than the snapshot instant (approximating the close instant — the pre-pull list still had the ticket, boundary at >), the snapshot's running tickets absent from the open list and the ended set (#1182, ended first) go into the set. Any condition unmet — no panel wired, never pulled (a null fetchedAt), a failed last pull (a non-empty error: failure empties issues while fetchedAt survives, so skipping the error check would pass the old list off as new), fetchedAt not after the snapshot or parsing to NaN — returns an empty set; unreadable never fails open and rows keep showing as running. */
 const goneSet = (tickets: QueueTicket[], deps: QueueDepsState | undefined, endedIssues: ReadonlySet<string> | undefined, atMs: number): ReadonlySet<string> => {
@@ -221,7 +227,26 @@ const goneSet = (tickets: QueueTicket[], deps: QueueDepsState | undefined, ended
   return gone;
 };
 
-export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>, endedIssues?: ReadonlySet<string>, staleMs: number = 2 * FALLBACK_POLL_MS, deps?: QueueDepsState): QueuePanel {
+/** 已结束集合（#1196 之一）：调用方传入的 map（议题号 → 交付记录文件的 mtimeMs）按时间先后换算回 #1182 的 ended 集合——交付记录在议题「首次变成 running」（该行 runningSince）之后写出才算已结束，快照还停在 running、交付先收尾又重新排上时不能拿旧收尾冤枉新的在跑行；相等算没结束（mtime 精度因文件系统而异）。基准：快照里该议题有 running 行时取该行 runningSince 的解析值，缺失或解析不出退回快照时刻 atMs（旧快照没有这个字段）；只在跳过原因里被引用、没有 running 行的议题按 atMs 比（注语只看引用，快照没有它的行态）；基准 NaN 算没结束——atMs 已由 queuePanel 校验解析得出、runningSince 解析不出已退回 atMs，实际到不了这里，再挡一道。 / The ended set (#1196's part one): the caller's map (issue → delivery-record file mtimeMs) converts back into #1182's ended set by time order — the record counts as ended only when written after the issue "first turned running" (its row's runningSince); a snapshot still saying running while the delivery wrapped up and the ticket was re-scheduled must not have the old wrap-up condemn the new running row; equality counts as not ended (mtime precision varies by filesystem). The baseline: with a running row for the issue in the snapshot, its runningSince's parse; missing or unparseable falls back to the snapshot instant atMs (old snapshots lack the field); an issue only referenced in skip reasons — no running row — compares against atMs (the note reads references only, the snapshot holds no row state for it); a NaN baseline counts as not ended — atMs was validated parseable by queuePanel and an unparseable runningSince already fell back to atMs, so this is unreachable, kept as one more guard. */
+const endedSet = (tickets: QueueTicket[], ended: ReadonlyMap<string, number> | undefined, atMs: number): ReadonlySet<string> => {
+  const set = new Set<string>();
+  if (ended === undefined) return set;
+  const running = new Map<string, QueueTicket>();
+  for (const tk of tickets) if (tk.state === "running") running.set(tk.issue.replace(/^#/, ""), tk);
+  for (const [issue, mtimeMs] of ended) {
+    const since = running.get(issue)?.runningSince;
+    let base = atMs;
+    if (since !== undefined) {
+      const m = Date.parse(since);
+      if (!Number.isNaN(m)) base = m;
+    }
+    if (Number.isNaN(base)) continue;
+    if (mtimeMs > base) set.add(issue);
+  }
+  return set;
+};
+
+export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>, endedIssues?: ReadonlyMap<string, number>, staleMs: number = 2 * FALLBACK_POLL_MS, deps?: QueueDepsState): QueuePanel {
   let size: number;
   try {
     size = statSync(join(root, QUEUE_JSON)).size;
@@ -235,10 +260,15 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined,
   if (snap === undefined) return unreadable();
   const atMs = Date.parse(snap.at);
   if (Number.isNaN(atMs)) return unreadable();
+  // 已结束集合（#1196 之一）：endedIssues 是 mtime map，这里按每行 runningSince（缺失退回快照时刻）比出
+  // #1182 的集合，往下传的签名不变。 / The ended set (#1196's part one): endedIssues is an mtime map, compared
+  // here against each row's runningSince (falling back to the snapshot instant) into #1182's set; the signatures
+  // downstream stay unchanged.
+  const ended = endedSet(snap.tickets, endedIssues, atMs);
   // 「可能已关闭」集合（#1184 之二）：三个分支共用一次判定（fetchedAt 与快照时刻比，见 goneSet）。
   // / The "possibly closed" set (#1184's part two): one judgment shared by all three branches (fetchedAt against
   // the snapshot instant — see goneSet).
-  const gone = goneSet(snap.tickets, deps, endedIssues, atMs);
+  const gone = goneSet(snap.tickets, deps, ended, atMs);
   // 快照时刻戳到了未来（时钟不一致，#1184，kobe4cn 决定）：这份快照不可信，不判新鲜——按过期同一口径处理
   // （status stale、页面整块降灰、行照常列出），note 说时钟不一致；5 分钟以内的偏差不当回事（边界用 >，
   // 恰好 5 分钟仍算新鲜）。 / The snapshot is stamped in the future (a clock mismatch, #1184, kobe4cn's call):
@@ -246,7 +276,7 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined,
   // the block, rows still list) with a note saying the clocks disagree; skew within 5 minutes is ignored (the
   // boundary uses >, exactly 5 minutes stays fresh).
   if (atMs - now.getTime() > FUTURE_SKEW_MS) {
-    const futureRows = panelRows(snap.tickets, webBase, redact, staleIssues, endedIssues, gone);
+    const futureRows = panelRows(snap.tickets, webBase, redact, staleIssues, ended, gone);
     return {
       status: "stale",
       at: snap.at,
@@ -256,7 +286,7 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined,
     };
   }
   if (now.getTime() - atMs > staleMs) {
-    const staleRows = panelRows(snap.tickets, webBase, redact, staleIssues, endedIssues, gone);
+    const staleRows = panelRows(snap.tickets, webBase, redact, staleIssues, ended, gone);
     // N 向下取整；过期分支里 now − at 必大于 staleMs（2 个调度周期），N 不会为负。 / N floors down; in the stale branch now − at always exceeds staleMs (two poll intervals), so N never goes negative.
     const mins = Math.floor((now.getTime() - atMs) / 60_000);
     return {
@@ -268,7 +298,7 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined,
       running: staleRows.filter((r) => r.state === "running").length,
     };
   }
-  const rows = panelRows(snap.tickets, webBase, redact, staleIssues, endedIssues, gone);
+  const rows = panelRows(snap.tickets, webBase, redact, staleIssues, ended, gone);
   return { status: "fresh", at: snap.at, note: null, rows, running: rows.filter((r) => r.state === "running").length };
 }
 

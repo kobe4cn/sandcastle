@@ -150,7 +150,7 @@ import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRe
 import { deliveryStartMs, readTimelineInput } from "./console/timeline.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
-import { judgeQueue, markLimit, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
+import { carrySince, judgeQueue, markLimit, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
@@ -1348,6 +1348,21 @@ let lastQueued: string[] = [];
  * snapshot stays at last pass's.
  */
 let lastQueueSnapshot: QueueSnapshot | undefined;
+
+/**
+ * 最近一次真正写进 queue.json 的快照（#1196 之一）：两个写盘点（refreshRunning 的每轮刷新与 markLimit 的限额
+ * 轮）先套 carrySince——runningSince 沿用上一份写出去的快照、首次出现取本份 at——再赋到这里并写盘。它镜像的是
+ * 文件内容，与 lastQueueSnapshot 各管各的：markLimit 的结果仍然不赋回 lastQueueSnapshot（#907），但写出去的
+ * 就得记着，否则下一轮的沿用基准会错。控制器重启后为空、不从磁盘补：基准偏晚只会让行照旧显示在跑（fail-closed）。
+ * The latest snapshot actually written to queue.json (#1196's part one): both write sites (refreshRunning's
+ * per-pass refresh and markLimit's limit pass) apply carrySince first — runningSince carries over from the
+ * previously written snapshot, this snapshot's at when first seen — then assign here and write. It mirrors the
+ * file and is separate from lastQueueSnapshot: markLimit's result is still never assigned back to
+ * lastQueueSnapshot (#907), but what was written must be remembered or the next pass's carry baseline goes wrong.
+ * Empty after a controller restart and never backfilled from disk: a too-late baseline only keeps the row showing
+ * as running (fail-closed).
+ */
+let lastWrittenQueue: QueueSnapshot | undefined;
 
 /** `## Blocked by` 里还没关的议题。 / Tickets in `## Blocked by` that are still open. */
 const openBlockers = (body: string) => blockersOf(body).filter(isOpen);
@@ -7925,8 +7940,17 @@ function writeMetricsPass(): void {
       // writeQueueSnapshot; this try/catch backs up unexpected errors from refreshRunning — the metrics are already
       // written and the two never touch each other (since #912 the snapshot sits outside the metrics try/catch, each
       // catching its own failure).
-      // 标题从 running Map 取（#1110）：占位议题的空串经 || 丢掉、不写进快照。 / Titles come from the running Map (#1110): empty ones (placeholder tickets) drop through || and stay out of the snapshot.
-      writeQueueSnapshot(process.cwd(), refreshRunning(lastQueueSnapshot, running.keys(), new Date(), (id) => running.get(id)?.title || undefined));
+      // 标题从 running Map 取（#1110）：占位议题的空串经 || 丢掉、不写进快照。写盘前套 carrySince（#1196 之一）：
+      // runningSince 沿用上一份写出去的快照、首次出现取本份 at，控制台交付核对才有稳定基准；lastQueueSnapshot
+      // 不动（上面注释的口径），lastWrittenQueue 记下写出去的那份。
+      // / Titles come from the running Map (#1110): empty ones (placeholder tickets) drop through || and stay out
+      // of the snapshot. carrySince wraps the write (#1196's part one): runningSince carries over from the
+      // previously written snapshot, this snapshot's at when first seen — the console's delivery cross-check keeps
+      // its stable baseline; lastQueueSnapshot stays untouched (the rule above) while lastWrittenQueue remembers
+      // what went out.
+      const refreshed = carrySince(refreshRunning(lastQueueSnapshot, running.keys(), new Date(), (id) => running.get(id)?.title || undefined), lastWrittenQueue);
+      lastWrittenQueue = refreshed;
+      writeQueueSnapshot(process.cwd(), refreshed);
     },
     (e) => console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300)),
     (e) => console.warn(t("  ⚠ 算队列快照失败：", "  ⚠ Couldn't build the queue snapshot: ") + String(e).slice(0, 300)),
@@ -8044,8 +8068,19 @@ for (let pass = 1; ; pass++) {
       // decided by dayHit — passes failing on low disk or auth alone don't write. Not assigned back to
       // lastQueueSnapshot: after past-midnight recovery, limit must not be carried forward by refreshRunning.
       // writeQueueSnapshot only warns and never throws on its own failure, so no extra try/catch here.
-      // 标题同样从 running Map 取（#1110），沿用的旧 title 由 markLimit 自己保留。 / Titles come from the running Map likewise (#1110); carried old titles are kept by markLimit itself.
-      if (dayHit) writeQueueSnapshot(process.cwd(), markLimit(lastQueueSnapshot, running.keys(), new Date(), (id) => running.get(id)?.title || undefined));
+      // 标题同样从 running Map 取（#1110），沿用的旧 title 由 markLimit 自己保留。写盘前同样套 carrySince（#1196
+      // 之一）：lastQueueSnapshot 仍不赋回（#907，过了 0 点恢复后 limit 不能被 refreshRunning 延续下去），但
+      // lastWrittenQueue 要记——它镜像的是文件内容，不记的话下一轮的 runningSince 沿用基准就断了。
+      // / Titles come from the running Map likewise (#1110); carried old titles are kept by markLimit itself.
+      // carrySince wraps the write likewise (#1196's part one): lastQueueSnapshot is still never assigned back
+      // (#907 — after past-midnight recovery, limit must not be carried forward by refreshRunning), but
+      // lastWrittenQueue must remember — it mirrors the file, and skipping it would break the next pass's
+      // runningSince carry baseline.
+      if (dayHit) {
+        const limited = carrySince(markLimit(lastQueueSnapshot, running.keys(), new Date(), (id) => running.get(id)?.title || undefined), lastWrittenQueue);
+        lastWrittenQueue = limited;
+        writeQueueSnapshot(process.cwd(), limited);
+      }
       // 预检里的 GitHub 限流（#488）不是配置问题：不打 ⛔、不给 gh auth 建议，改走调度轮同一个限流计数
       // （quotaStep 步进、quotaBackoffMs 退避、超过 SCHEDULE_QUOTA_FAIL_MAX 才结束运行），打一行 ⚠ 写明第几次、
       // 等几分钟。不记失败事件（只调度轮记，保持 #482 的行为）、不动 preflightFailed（限流过了不需要「预检通过」一行）。

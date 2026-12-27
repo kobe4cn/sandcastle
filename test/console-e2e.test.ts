@@ -16,7 +16,7 @@
 // item → console-actions.jsonl gains one decide line. The SSE interval is a constant and can't be injected: presence
 // and absence each open their own connection and read the first frame only, then cancel.
 import { request } from "node:http";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -359,6 +359,13 @@ describe("控制台场景走通 e2e（#1009）", () => {
         phase: "ended", phaseResult: "ok", baseSha: "b".repeat(40), headSha: "a".repeat(40),
         resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
       });
+      // mtime 摆准（#1196 之一）：快照 at 是 3 小时前、258 没有 runningSince，基准退回 at——把记录的 mtime
+      // 钉到 2 小时前（晚于 at、早于真实 now），不靠墙上时钟。 / The mtime is pinned (#1196's part one): the
+      // snapshot at sits 3 hours back and 258 carries no runningSince, so the baseline falls back to at — the
+      // record's mtime is pinned 2 hours back (after at, before the real now), never leaning on the wall clock.
+      const rec = join(root, ".sandcastle/logs/deliveries/258.json");
+      const mt = new Date(Date.now() - 2 * 60 * 60_000);
+      utimesSync(rec, mt, mt);
       writeQueueSnapshot(root, {
         at: new Date(Date.now() - 3 * 60 * 60_000).toISOString(),
         tickets: [
