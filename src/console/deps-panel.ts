@@ -54,8 +54,8 @@ const ERROR_LIMIT = 300;
 /** 标题截断上限（#1066 验收标准）：先脱敏后截断。 / The title cap (#1066's acceptance criterion): redaction first, then truncation. */
 const TITLE_LIMIT = 200;
 
-/** 四态白名单：forge 返回的 state 不在里面的按畸形数据处理（fail-closed）。 / The four-state whitelist: a state outside it from the forge is malformed data (fail-closed). */
-const STATES: readonly DepsState4[] = ["action", "running", "blocked", "queued"];
+/** 五态白名单：forge 返回的 state 不在里面的按畸形数据处理（fail-closed）。 / The five-state whitelist: a state outside it from the forge is malformed data (fail-closed). */
+const STATES: readonly DepsState4[] = ["action", "review", "running", "blocked", "queued"];
 
 /**
  * 校验 gather 的返回（fail-closed）：必须是数组，议题号、blocker 和 parent 都得是正整数，否则抛错——forge
@@ -135,19 +135,20 @@ export function depsPanel(o: {
 }
 
 /**
- * 一条议题折成依赖图的输入行：状态按 action（stuck / ready-for-human 标签）> blocked（有 blocker 在本次列表里）
- * > queued 取；blockers / parent 只解析正文（正文只拿来解析，不进快照）。blocker 指向列表外的也没关系——
- * depsLayout 只认输入里出现的议题号。
+ * 一条议题折成依赖图的输入行：状态按 action（stuck / ready-for-human 标签）> review（pr-open 标签：PR 已开在
+ * 等人审，#1157）> blocked（有 blocker 在本次列表里）> queued 取；blockers / parent 只解析正文（正文只拿来解析，
+ * 不进快照）。blocker 指向列表外的也没关系——depsLayout 只认输入里出现的议题号。
  * Folds one ticket into a dependency-graph input row: the state takes action (stuck / ready-for-human label) over
- * blocked (a blocker present in this very list) over queued; blockers / parent parse from the body only (the body is
- * parsed, never snapshot). A blocker pointing outside the list is fine — depsLayout only honors numbers present in
- * the input.
+ * review (the pr-open label: a PR is open awaiting human review, #1157) over blocked (a blocker present in this very
+ * list) over queued; blockers / parent parse from the body only (the body is parsed, never snapshot). A blocker
+ * pointing outside the list is fine — depsLayout only honors numbers present in the input.
  */
 const toDepsIssue = (i: ForgeIssue, labels: Labels, numbers: Set<number>): DepsIssue => {
   const blockers = blockersOf(i.body);
   const parent = parentOf(i.body);
   let state: DepsState4 = "queued";
   if (i.labels.includes(labels.stuck) || i.labels.includes(labels.readyForHuman)) state = "action";
+  else if (i.labels.includes(labels.prOpen)) state = "review";
   else if (blockers.some((b) => numbers.has(b))) state = "blocked";
   return { number: i.number, title: i.title, state, blockers, ...(parent === undefined ? {} : { parent }) };
 };
