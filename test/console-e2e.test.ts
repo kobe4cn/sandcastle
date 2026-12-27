@@ -38,7 +38,7 @@ import { setTermLanguage } from "../src/term.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
 // 场景夹具与假 forge 挪进了 test/console-demo.ts（#1062：演示器与 e2e 共用这一份）。 / The scenario fixtures and
 // the fake forge moved into test/console-demo.ts (#1062: the demo and the e2e share this one copy).
-import { AGENT_LOGIN, commentsFor, DEMO_RUNNING_DELIVERY, DEMO_WEBHOOK_URL, gatherFor, HOST_LOGIN, ISSUE, makeForge, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
+import { AGENT_LOGIN, commentsFor, demoDeps, DEMO_RUNNING_DELIVERY, DEMO_WEBHOOK_URL, gatherFor, HOST_LOGIN, ISSUE, makeForge, PR_OPEN_ISSUE, PR_OPEN_PR, seedConsoleDemo, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -439,6 +439,52 @@ describe("控制台场景走通 e2e（#1009）", () => {
     const snap3 = await firstFrame(c3, await cookieFor(c3));
     expect(snap3.queue.status).toBe("fresh");
     expect(snap3.queue.note).toBeNull();
+  });
+
+  it("#1180 整个场景 e2e（#1187 验收标准 3）：演示仓库追加 land 阶段的 leftForHuman（1001）与别的议题的 stuck（1002）——介入数只多算 stuck 的 1002、1001 时间线 merge 泳道的段是 awaiting 不是 failed、首帧快照 prOpen 项的 pr.url 以 /pull/ 结尾", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    // 首帧快照：prOpen 待办项（1001 / PR 1042）的 pr.url 是 prLink 从议题链接改写的 /pull/ 链接（#1186 的
+    // 改写接进演示 gather）。 / The first frame's snapshot: the prOpen to-do item (1001 / PR 1042) carries
+    // pr.url rewritten from the ticket link by prLink (#1186's rewrite wired into the demo gather).
+    const snap = await firstFrame(c, cookie);
+    const row = snap.todo?.items.find((i) => i.kind === "prOpen" && i.issue === PR_OPEN_ISSUE && i.pr?.id === PR_OPEN_PR);
+    expect(row?.pr?.url).toBe(`https://github.com/example/demo/pull/${PR_OPEN_PR}`);
+    // 基线：介入 2（953 的 stuck + decide 一次、959 的 merge leftForHuman）。 / The baseline: 2 interventions
+    // (953's stuck + decide once, 959's merge leftForHuman).
+    const before = await rawApi(c.port, "/api/trends?days=7", { cookie });
+    expect(before.status).toBe(200);
+    type Trend = { cards: { key: string; value: number | null }[] };
+    const base = (JSON.parse(before.body) as Trend).cards.find((x) => x.key === "interventions")?.value;
+    expect(base).toBe(2);
+    // 追加两条事件（必须追加——writeTrendFiles 先整写 events.jsonl，seedConsoleDemo 的顺序保证）：1001 的
+    // land leftForHuman（等 PR 给人合并，reviewer hold 场景）不算介入；1002 的 stuck 算。 / Two appended
+    // events (appending is mandatory — writeTrendFiles writes events.jsonl wholesale first, seedConsoleDemo's
+    // ordering guarantees it): 1001's land leftForHuman (the PR left for a human to merge, the reviewer-hold
+    // scenario) is no intervention; 1002's stuck is.
+    const now = new Date().toISOString();
+    const ev = (issue: string, ev: Omit<FailureEvent, "at" | "issue">): string => `${JSON.stringify({ at: now, issue, ...ev })}\n`;
+    appendFileSync(join(root, EVENTS_FILE), ev(PR_OPEN_ISSUE, { phase: "land", class: "policy", reason: "等 PR 给人合并 / PR left for a human to merge", notify: "leftForHuman" }));
+    appendFileSync(join(root, EVENTS_FILE), ev("1002", { phase: "implement", class: "code", reason: "要人拍板 / needs a human", notify: "stuck" }));
+    const after = await rawApi(c.port, "/api/trends?days=7", { cookie });
+    // 介入只多算 stuck 的 1002：2 → 3，land 的 leftForHuman 不在内。 / Interventions gain only the stuck 1002:
+    // 2 → 3, the land leftForHuman stays out.
+    expect((JSON.parse(after.body) as Trend).cards.find((x) => x.key === "interventions")?.value).toBe((base ?? 0) + 1);
+    // 1001 的时间线：merge 泳道只有那一条 leftForHuman 段，status 是 awaiting、不是 failed（merge 泳道没有
+    // 带 start 的段可认领，落成单独的点段）。 / 1001's timeline: the merge lane holds only that leftForHuman
+    // segment, status awaiting and not failed (the merge lane has no start-carrying segment to claim it, so it
+    // falls out as a standalone point).
+    const r = await rawApi(c.port, `/api/timeline/${PR_OPEN_ISSUE}`, { cookie });
+    expect(r.status).toBe(200);
+    type Lane = { lane: string; segments: { status: string; start?: number }[] };
+    const merge = (JSON.parse(r.body) as { lanes: Lane[] }).lanes.find((l) => l.lane === "merge");
+    expect(merge?.segments).toHaveLength(1);
+    expect(merge?.segments[0]?.status).toBe("awaiting");
+    expect(merge?.segments[0]?.start).toBeUndefined();
+    todo.close();
   });
 
   it("运行环境页沙箱与服务整个场景（#1114 验收标准 3，#1123）：Podman 下 /api/infra 回两组、对不上在跑交付的沙箱行标遗留、staleWorktrees 列出没在跑的 worktree，页面骨架带卡片与远端提示元素；ECS 下只回后端名与在跑个数、桩 podman 一次都不调", async () => {

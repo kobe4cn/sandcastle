@@ -717,6 +717,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="tl-seg-failed" hidden>${label("失败", "Failed")}</span>
 <span id="tl-seg-interrupted" hidden>${label("已中断", "Interrupted")}</span>
 <span id="tl-seg-unknown" hidden>${label("已结束（结果未知）", "Ended (result unknown)")}</span>
+<span id="tl-seg-awaiting" hidden>${label("等人", "Awaiting a human")}</span>
 <span id="tl-resumed" hidden>${label("（恢复）", " (resumed)")}</span>
 <!-- 段名一律用实现 / 验收 / 修改的「{kind} #{n}」（#1150）或「泳道名 #N」（#1178，N 是泳道内第几条段，
 「第 N 次」的旧写法退场）；同一会话中断后恢复的段段名拼（恢复）后缀。 / Segment names are always
@@ -3600,7 +3601,8 @@ function dur(ms) {
 // 缓存；取回后重放 renderIssue（快照里没这个议题也显示卡片）再画 SVG。取不到（接口失败）不动卡片。SVG 全程
 // createElementNS + setAttribute / textContent，不拼 HTML；颜色只写 token，不写 hex；版式按 docs/design/console.md
 // §5（#1046 修订，#1178 再修订）：七条泳道、整步长刻度、SVG 按容器实际宽出图（宽度拿不到退 760，
-// ResizeObserver 补画）、实心块最小宽 48（点段画菱形不占块）、失败红斜纹加 ✕、失败块与放不下的短段名挪块外、
+// ResizeObserver 补画）、实心块最小宽 48（点段画菱形不占块）、失败红斜纹加 ✕（「等人」段 awaiting 画灰底
+// 加暂停标记、不画 ✕，#1187）、失败块与放不下的短段名挪块外、
 // 重试最新在上旧的更矮更淡标短段名、右侧合计耗时和次数、时刻一律 24 小时手拼。
 // The issue timeline (#1030): entering #/issue/<n> fetches /api/timeline/<n> once (computed fresh per request
 // server-side, the whole string redacted), cached by issue number; on arrival it replays renderIssue (the card
@@ -3609,7 +3611,7 @@ function dur(ms) {
 // spliced HTML; colors are tokens only, never hex; the layout follows docs/design/console.md §5 (as revised by
 // #1046, again by #1178): seven lanes, whole-step ticks, the SVG drawn at the container's real width (falling
 // back to 760 when no width is available, a ResizeObserver catching up later), solid blocks at a 48px minimum
-// (points draw as diamonds, never blocks), failures in the red hatch plus ✕ with a failed block's (or a
+// (points draw as diamonds, never blocks), failures in the red hatch plus ✕ (an "awaiting a human" segment draws the grey ground plus a pause mark instead, #1187) with a failed block's (or a
 // non-fitting) short segment name moved outside, retries stacked newest-first with older ones shorter and fainter labeled with
 // the short segment name, the right column with total time and count, and times always hand-built 24-hour.
 var SVGNS = "http://www.w3.org/2000/svg";
@@ -3623,7 +3625,7 @@ function tlLabels() {
       logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logPruned: label("log-pruned"),
       lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
       kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise") },
-      status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted"), unknown: label("tl-seg-unknown") },
+      status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted"), unknown: label("tl-seg-unknown"), awaiting: label("tl-seg-awaiting") },
     };
   }
   return TL;
@@ -3722,7 +3724,7 @@ function tlSegs(tl) {
       var kind = s.kind === "implement" || s.kind === "verify" || s.kind === "revise" ? s.kind : null;
       var sq = tlNum(s.seq);
       segs.push({ lane: lane, start: start, end: end !== null ? end : start,
-        status: s.status === "failed" || s.status === "running" || s.status === "unknown" ? s.status : "done",
+        status: s.status === "failed" || s.status === "running" || s.status === "unknown" || s.status === "awaiting" ? s.status : "done",
         approx: s.approx === true, point: start === null || start === end, attempt: an === null ? 1 : an,
         kind: kind, seq: sq !== null && sq > 0 && sq % 1 === 0 ? sq : null,
         interrupted: s.interrupted === true,
@@ -3967,7 +3969,8 @@ function s0Span(rows) {
 }
 // 画一段：实心块（最小宽 48——时间轴在轨道右端留出一个块宽（SPAN_W），贴右边界也保有 48、不收窄，更不挪
 // 标记本身：轴上的位置是数据）或点段菱形（10px 方块转 45°，不占 48 实心块，#1046 验收标准 2）+ 左 3px 状态条
-// （点段没有）+ 失败 ✕ + 块外短段名（失败块挪块外右侧，贴右边界翻到左侧，不压斜纹和 ✕；#1178 起块外标签
+// （点段没有）+ 失败 ✕ + 「等人」暂停标记（awaiting，#1187，两根细 rect、不画 ✕）+ 块外短段名（失败或
+// awaiting 的块挪块外右侧，贴右边界翻到左侧，不压斜纹和 ✕ / 暂停标记；#1178 起块外标签
 // 写短段名 segShortName——「实现 #1」「审查 #2」，不再写裸「#N」）+ 进行中右端虚线；title 与 aria-label 写
 // 「段名 · 状态 · 耗时/时刻（近似）」（#1178 起段名走 segName：实现 / 验收 / 修改写「验收 #2」，其余
 // 「泳道名 #N」，恢复段拼（恢复））。
@@ -3975,15 +3978,16 @@ function s0Span(rows) {
 // end (SPAN_W), so even a segment hugging the boundary holds its 48px, never narrowed, and the marker itself
 // never moves: its axis position is the data) or a point diamond (a 10px square rotated 45°, never a 48px
 // solid block, #1046 acceptance 2) + the left 3px status bar (no bar on points) + the failure ✕ + the
-// outside-block short segment name (a failed block's moves outside on the right, flipping left near the
-// boundary, never over the hatch or the ✕; from #1178 the label reads the short name via segShortName —
+// "awaiting a human" pause mark (awaiting, #1187, two thin rects, no ✕) + the
+// outside-block short segment name (a failed or awaiting block's moves outside on the right, flipping left near the
+// boundary, never over the hatch, the ✕ or the pause mark; from #1178 the label reads the short name via segShortName —
 // "Implement #1" / "Review #2", never a bare "#N") + the running segment's dashed right edge; title and
 // aria-label carry "segment name · status · duration/moment (approx)" (from #1178 the name goes through
 // segName: implement / verify / revise read "Verify #2", the rest "lane name #N", a resumed segment appends
 // " (resumed)").
 // 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
 // tables, no nested ternaries).
-var SEG_CLS = { failed: "fail", running: "running", done: "done", unknown: "unknown" };
+var SEG_CLS = { failed: "fail", running: "running", done: "done", unknown: "unknown", awaiting: "awaiting" };
 // 块标签宽度估算（#1178 浏览器验收：短段名「Implement #1」比 48px 最小块宽，原先照旧写在块内会超出色块
 // 右边）：.tl-att-num 字号 12px，CJK 全角按 12px、其余按 7px 估——不调 getComputedTextLength（重画前
 // 未挂上文档时量不到），宁可估宽一点、多挪块外。 / Label width estimate (#1178 browser check: the short
@@ -4012,7 +4016,7 @@ function tlLabelPos(w, fx, fw, point, failed, trackEnd) {
   var bx = fx + fw + 4;
   return bx + w > trackEnd ? { x: fx - 4, anchor: "end" } : { x: bx, anchor: "start" };
 }
-var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)", unknown: "var(--idle)" };
+var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)", unknown: "var(--idle)", awaiting: "var(--idle)" };
 function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trackEnd, num) {
   var t0 = s.start !== null ? s.start : s.end;
   var fx = TRACK_X + ((t0 - min) / (max - min)) * SPAN_W;
@@ -4052,11 +4056,14 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
   r.setAttribute("class", cls);
   // 点段没有可靠时长，写时刻；有起止写精确耗时。被 SIGTERM 打断的尝试（#1149）状态文案换成中断状态，
   // 样式沿用 failed（斜纹 + ✕，SEG_FILL / SEG_CLS 不改）；「已结束（结果未知）」的尝试走常规的状态查表
-  // （#1149 评审：unknown 有自己的文案与样式类，与完成区分开）。
+  // （#1149 评审：unknown 有自己的文案与样式类，与完成区分开）；「等人」（awaiting，#1187）同走查表，
+  // 状态文案是「等人」、样式是灰底加暂停标记（见下面的 awaiting 分支）。
   // / A point has no trustworthy duration and shows its moment; a span shows the exact duration. A
   // SIGTERM-interrupted attempt (#1149) swaps the status copy for the interrupted label while keeping failed's
   // styling (hatch + ✕, SEG_FILL / SEG_CLS unchanged); an "ended, result unknown" attempt goes through the
-  // regular status lookup (#1149 review: unknown carries its own copy and style class, kept apart from done).
+  // regular status lookup (#1149 review: unknown carries its own copy and style class, kept apart from done);
+  // "awaiting a human" (awaiting, #1187) goes through the same lookup — its copy is "Awaiting a human", its
+  // styling the grey ground plus the pause mark (the awaiting branch below).
   // 悬停时刻强制带秒（#1178，与数据表同口径）。 / The hover moment always carries seconds (#1178, same rule
   // as the table).
   var line = segName(L, s) + " · " + (s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtShort(s.end, Date.now(), true)) + (s.approx ? L.approx : "");
@@ -4103,6 +4110,23 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
     mark.setAttribute("class", "tl-x");
     mark.textContent = "✕";
     parent.appendChild(mark);
+  } else if (s.status === "awaiting") {
+    // 「等人」（#1187）：land / policy 类 leftForHuman 是中性的等人、不算失败，画灰色暂停标记（两根细
+    // rect，不用暂停 emoji 字符——有些系统把它渲染成彩色 emoji），位置与失败 ✕ 相同：点段贴菱形右侧、实心块在
+    // 块内左上。 / "Awaiting a human" (#1187): a land / policy leftForHuman is a neutral wait, not a failure
+    // — a grey pause mark (two thin rects, never a pause emoji character, which some systems render as a colour
+    // emoji), at the ✕'s spot: right of the diamond for a point, the block's top left for a span.
+    var px0 = point ? fx + 10 : fx + 8;
+    var py0 = point ? cy - 5 : y + h - 15;
+    for (var pi = 0; pi < 2; pi++) {
+      var pb = document.createElementNS(SVGNS, "rect");
+      pb.setAttribute("x", String(px0 + pi * 4.5));
+      pb.setAttribute("y", String(py0));
+      pb.setAttribute("width", "2.5");
+      pb.setAttribute("height", "10");
+      pb.setAttribute("class", "tl-pause");
+      parent.appendChild(pb);
+    }
   }
   // 重试叠放才标段名（#1178 起块外标签写短段名 segShortName，不再写裸「#N」；最新一条在上、旧的更矮更淡，
   // 同一 run 拆出的各段短名相同——靠叠放次序、状态样式与 title / aria 区分）。位置见 tlLabelPos：块内放不下
@@ -4120,7 +4144,7 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
   if (count > 1) {
     var rn = document.createElementNS(SVGNS, "text");
     var rnText = segShortName(L, s);
-    var pos = tlLabelPos(tlTextW(rnText), fx, fw, point, s.status === "failed", trackEnd);
+    var pos = tlLabelPos(tlTextW(rnText), fx, fw, point, s.status === "failed" || s.status === "awaiting", trackEnd);
     rn.setAttribute("x", String(pos.x));
     rn.setAttribute("y", String(point ? cy + 4 : y + h - 6));
     rn.setAttribute("text-anchor", pos.anchor);

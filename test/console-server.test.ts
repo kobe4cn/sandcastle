@@ -2716,7 +2716,7 @@ describe("startConsole", () => {
     // server's hidden spans (§6): lane names, segment states, retries, totals, and the table headers.
     for (const id of ["tl-aria", "tl-none", "tl-resumed", "tl-times", "tl-approx", "tl-at",
       "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
-      "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted", "tl-seg-unknown",
+      "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted", "tl-seg-unknown", "tl-seg-awaiting",
       "tl-kind-implement", "tl-kind-verify", "tl-kind-revise",
       "h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]) {
       expect(page).toContain(`id="${id}"`);
@@ -2932,7 +2932,7 @@ describe("startConsole", () => {
     expect(fns.tlLabelPos(w, 100, 0, true, true, 1000)).toEqual({ x: 126, anchor: "start" });
     expect(fns.tlLabelPos(w, 950, 0, true, false, 1000)).toEqual({ x: 940, anchor: "end" });
     // drawSeg 接线。 / drawSeg wiring.
-    expect(page).toContain("tlLabelPos(tlTextW(rnText), fx, fw, point, s.status === \"failed\", trackEnd)");
+    expect(page).toContain("tlLabelPos(tlTextW(rnText), fx, fw, point, s.status === \"failed\" || s.status === \"awaiting\", trackEnd)");
     expect(page).not.toContain("nx + 24 > trackEnd");
   });
 
@@ -2956,12 +2956,51 @@ describe("startConsole", () => {
     expect(page).toContain("已结束（结果未知）");
     // tlSegs 把 unknown 与 failed / running 一起透传（其余值仍折叠成 done）。 / tlSegs passes unknown through
     // alongside failed / running (other values still fold to done).
-    expect(page).toContain('s.status === "failed" || s.status === "running" || s.status === "unknown"');
+    expect(page).toContain('s.status === "failed" || s.status === "running" || s.status === "unknown" || s.status === "awaiting"');
     // SEG_CLS / SEG_FILL 有独立条目，样式类与完成区分。 / SEG_CLS / SEG_FILL carry standalone entries, the
     // style class stays apart from done.
     expect(page).toContain('unknown: "unknown"');
     expect(page).toContain('unknown: "var(--idle)"');
     expect(page).toContain(".seg.unknown");
+  });
+
+  it("议题时间线「等人」段：awaiting 透传、独立文案与样式，画暂停标记不画 ✕（#1187 验收标准 2）", () => {
+    const page = consolePage();
+    // 隐藏文案 span 在页面里；vitest 固定中文：中文「等人」（英文另测）。 / The hidden span sits in the page;
+    // vitest pins Chinese: "等人" (English tested separately).
+    expect(page).toContain('id="tl-seg-awaiting"');
+    expect(page).toContain("等人");
+    // tlLabels 的 status 表加 awaiting（title / aria 的状态段走它）。 / tlLabels' status table gains awaiting
+    // (the title / aria status slot reads it).
+    expect(page).toContain("awaiting: label(\"tl-seg-awaiting\")");
+    // tlSegs 把 awaiting 与 failed / running / unknown 一起透传（其余值仍折叠成 done）。 / tlSegs passes
+    // awaiting through alongside failed / running / unknown (other values still fold to done).
+    expect(page).toContain('s.status === "failed" || s.status === "running" || s.status === "unknown" || s.status === "awaiting"');
+    // SEG_CLS / SEG_FILL 有独立条目：类 awaiting、填色 var(--idle)，与 failed 的红 ✕ 区分。 / SEG_CLS /
+    // SEG_FILL carry standalone entries: class awaiting, fill var(--idle), kept apart from failed's red ✕.
+    expect(page).toContain('awaiting: "awaiting"');
+    expect(page).toContain('awaiting: "var(--idle)"');
+    expect(page).toContain(".seg.awaiting");
+    // 暂停标记：画在 ✕ 分支后面的 awaiting 分支里（✕ 分支的条件仍是只认 failed——awaiting 落不进 ✕），
+    // 两个细 rect、class tl-pause，不用 ⏸ 字符。 / The pause mark: an awaiting branch right after the ✕
+    // branch (whose condition still only takes failed — awaiting never lands in the ✕), two thin rects with
+    // class tl-pause, never the ⏸ character.
+    expect(page).toContain('else if (s.status === "awaiting")');
+    expect(page).toContain('"tl-pause"');
+    expect(page).not.toContain("⏸");
+    // 块外标签位置：awaiting 与 failed 一样挪块外（不压暂停标记）。 / The outside label: awaiting moves
+    // outside like failed (never over the pause mark).
+    expect(page).toContain('tlLabelPos(tlTextW(rnText), fx, fw, point, s.status === "failed" || s.status === "awaiting", trackEnd)');
+  });
+
+  it("议题时间线「等人」英文文案（#1187 验收标准 2）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      expect(consolePage()).toContain('id="tl-seg-awaiting"');
+      expect(consolePage()).toContain("Awaiting a human");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
   });
 
   it("议题时间线右列：合计耗时与次数两行基线间距 ≥ 1.25 倍字号，不贴在一起（#1149 浏览器验收）", () => {

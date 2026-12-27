@@ -336,12 +336,18 @@ tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { backgr
    "Ended, result unknown" (#1149 review): earlier attempts without a claimable interrupt event are not done,
    greyed out to stay apart from done. */
 .seg.unknown { fill:color-mix(in srgb,var(--idle) 16%,var(--surface)); stroke:var(--idle); }
+/* 「等人」（#1187）：land / policy 类 leftForHuman 是中性的等人、不算失败，idle 淡底 + idle 描边，
+   与 done 的绿、failed 的红都区分开。
+   "Awaiting a human" (#1187): a land / policy leftForHuman is a neutral wait, not a failure — idle ground plus
+   idle stroke, apart from done's green and failed's red alike. */
+.seg.awaiting { fill:color-mix(in srgb,var(--idle) 16%,var(--surface)); stroke:var(--idle); }
 /* 失败：红斜纹（pattern 在客户端脚本里，底 --surface、纹 --action）。 / Failures: the red hatch (the pattern
    lives in the client script, --surface ground, --action stripes). */
 .seg.fail { fill:url(#tl-hatch); stroke:var(--action); }
-/* 点段菱形：空心（surface 底）、细描边——状态色由 .seg.done / .running / .fail 的 stroke 给（#1046：无时长的
-   段不占 48 实心块）。 / A point diamond: hollow (surface ground) with a thin stroke — the status color comes
-   from .seg.done / .running / .fail's stroke (#1046: a duration-less segment never takes a 48px solid block). */
+/* 点段菱形：空心（surface 底）、细描边——状态色由 .seg.done / .running / .fail / .awaiting 的 stroke 给
+   （#1046：无时长的段不占 48 实心块）。 / A point diamond: hollow (surface ground) with a thin stroke — the
+   status color comes from .seg.done / .running / .fail / .awaiting's stroke (#1046: a duration-less segment
+   never takes a 48px solid block). */
 .seg.seg-point { fill:var(--surface); stroke-width:1.5; }
 /* 还没轮到的泳道段：虚线空框（§5）。 / A lane's not-yet segment: a dashed empty box (§5). */
 .seg.todo { fill:none; stroke:var(--border); stroke-dasharray:3 3; }
@@ -350,6 +356,10 @@ tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { backgr
 /* SVG 字号一律 12（§3 字号表的最小档，#1046 清掉了 10/11px）。 / SVG type is 12 across the board (the
    smallest step in §3's font table, #1046 removed the 10/11px). */
 .tl-x { fill:var(--action); font-size:12px; font-weight:600; }
+/* 「等人」暂停标记（#1187）：两根细 rect，灰装（暂停 emoji 字符会被有些系统渲染成彩色 emoji，不用）。
+   The "awaiting a human" pause mark (#1187): two thin rects in grey (never a pause emoji character — some
+   systems render it as a colour emoji). */
+.tl-pause { fill:var(--idle); }
 .tl-att-num { fill:var(--fg); font-size:12px; }
 .tl-att-old { font-size:12px; }
 .tl-live { stroke:var(--running); stroke-dasharray:3 2; stroke-width:1.5; }
