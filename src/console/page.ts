@@ -180,6 +180,7 @@ try {
 </section>
 <section class="card">
 <div class="card-head"><h2>${label("队列", "Queue")}</h2></div>
+<p class="lease card-empty" id="queue-running" hidden></p>
 <p class="lease card-empty" id="queue-note" hidden></p>
 <table id="queue">
 <thead><tr><th>${label("议题号", "Issue")}</th><th>${label("状态", "State")}</th><th>${label("没开工的原因", "Why not started")}</th></tr></thead>
@@ -671,7 +672,9 @@ gate / review / limit / transient / other (§5). -->
 <span id="tr-h-week" hidden>${label("周", "Week")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
+<span id="q-ended" hidden>${label("已结束（快照未更新）", "ended (snapshot not updated)")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
+<span id="q-run-count" hidden>${label("在跑 {n}", "{n} running")}</span>
 <span id="q-empty-none" hidden>${label("还没有队列快照，或队列文件读不了", "No queue snapshot yet, or the queue file is unreadable")}</span>
 <span id="q-empty-notin" hidden>${label("这个议题不在当前队列里", "This issue isn't in the current queue")}</span>
 <span id="q-empty-act" hidden>${label("可以：检查范围 .sandcastle/only.txt、标签是否齐，或等下一轮调度。", "Try: check the scope in .sandcastle/only.txt and whether labels are set, or wait for the next scheduling round.")}</span>
@@ -963,6 +966,7 @@ var TODO_META = {
 var QUEUE_LABEL = {
   scheduled: label("q-scheduled"),
   running: label("q-running"),
+  ended: label("q-ended"),
   skipped: label("q-skipped")
 };
 var ACT = {
@@ -1125,9 +1129,11 @@ var LOC = {
   todo: label("loc-todo"),
   queue: label("loc-queue")
 };
-// 状态三重编码（§4）的图标 + 颜色类两重：待办四类与队列三态（文字一重走 TODO_LABEL / QUEUE_LABEL）。
-// The icon + color-class legs of the state triple encoding (§4): the four to-do kinds and the three queue states
-// (the text leg rides TODO_LABEL / QUEUE_LABEL).
+// 状态三重编码（§4）的图标 + 颜色类两重：待办四类与队列四态（文字一重走 TODO_LABEL / QUEUE_LABEL；ended 是
+// #1182 的派生态：对勾 + 灰——交付已收尾只是快照没跟上，不用 running 蓝也不算失败红）。
+// The icon + color-class legs of the state triple encoding (§4): the four to-do kinds and the four queue states
+// (the text leg rides TODO_LABEL / QUEUE_LABEL; "ended" is #1182's derived state: a check in gray — the delivery
+// has wrapped up and only the snapshot lags, so neither running's blue nor a failure's red).
 var TODO_STATE = {
   stuck: { icon: "i-action", cls: "t-action" },
   prOpen: { icon: "i-clock", cls: "t-warn" },
@@ -1137,6 +1143,7 @@ var TODO_STATE = {
 var QUEUE_STATE = {
   running: { icon: "i-running", cls: "t-running" },
   scheduled: { icon: "i-clock", cls: "" },
+  ended: { icon: "i-check", cls: "t-idle" },
   skipped: { icon: "i-idle", cls: "t-idle" }
 };
 // 展开着的门槛日志尾部按议题号记住，SSE 刷新后保持；用无原型对象避免 __proto__ 这类键。 / Gate-log tails stay open by issue across SSE refreshes; a prototype-less object keeps __proto__-like keys out.
@@ -3151,10 +3158,17 @@ document.getElementById("scope-list").addEventListener("change", function () {
   document.getElementById("scope-save").disabled = scopeChecked().length === 0;
 });
 // 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（议题号校验过才给 href），这里只渲染；链接仍只认
-// https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。
+// https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。快照过期整块
+// 降灰（#1182：表与行容器加 q-dim，说明行的琥珀警告照旧不降，fresh 时去掉）；行状态里的 ended 是服务端交叉
+// 核对好的派生态（#1182），这里照 label 画；在跑数也是服务端算好的（q.running，只数仍是 running 的行），只在
+// fresh / stale 且是数字时显示——none / corrupt 没有可信快照，不显数。
 // The queue panel (console 6, #688): the reasons and links are computed server-side (an href only for validated
 // numbers); this only renders, links still take only https:// urls and every value goes through textContent. A
-// stale snapshot shows the note above the rows as usual; a corrupt / missing one leaves just the note.
+// stale snapshot shows the note above the rows as usual; a corrupt / missing one leaves just the note. A stale
+// snapshot dims the whole block (#1182: the table and the row container gain q-dim while the note line's amber
+// warning stays, and fresh clears it); an "ended" row state is the server-cross-checked derived state (#1182),
+// drawn here by label alone; the running count is server-computed too (q.running, only rows still running) and
+// shows only when fresh / stale and actually a number — none / corrupt has no trusted snapshot, so no number.
 function renderQueue(snap) {
   var q = snap.queue;
   var note = document.getElementById("queue-note");
@@ -3174,6 +3188,22 @@ function renderQueue(snap) {
   var rows = (listed && q.rows) || [];
   document.getElementById("queue").hidden = rows.length === 0;
   document.getElementById("queue-empty").hidden = !(fresh && rows.length === 0);
+  // 快照过期整块降灰（#1182）：数据还是那份快照的，看之前先知道它旧了。 / A stale snapshot dims the whole block
+  // (#1182): the data is still that snapshot's, and the reader should know it's old before looking.
+  var dim = !!q && q.status === "stale";
+  document.getElementById("queue").classList.toggle("q-dim", dim);
+  document.getElementById("queue-body").classList.toggle("q-dim", dim);
+  // 在跑数（#1182）：卡片说明行写服务端算好的在跑数，ended 行不算。 / The running count (#1182): the card's note
+  // line carries the server-computed running count, ended rows excluded.
+  var runEl = document.getElementById("queue-running");
+  var running = q && typeof q.running === "number" && listed ? q.running : null;
+  if (running === null) {
+    runEl.textContent = "";
+    runEl.hidden = true;
+  } else {
+    runEl.textContent = label("q-run-count").replace("{n}", String(running));
+    runEl.hidden = false;
+  }
   var body = document.getElementById("queue-body");
   body.textContent = "";
   rows.forEach(function (r) {
@@ -3424,6 +3454,10 @@ function renderIssue(num) {
   if (!found) return;
   var qEl = document.getElementById("issue-queue");
   qEl.textContent = "";
+  // 队列快照过期时议题页队列卡同样整块降灰（#1182）：数据来自旧快照，fresh 恢复正常色。
+  // / The issue page's queue card dims the same way while the queue snapshot is stale (#1182): the data comes from
+  // an old snapshot, and fresh restores the normal color.
+  qEl.className = qp && qp.status === "stale" ? "lease q-dim" : "lease";
   if (q) {
     qEl.appendChild(document.createTextNode((QUEUE_LABEL[q.state] || q.state) + (q.reason ? " · " + q.reason : "")));
     (q.links || []).forEach(function (l, i) {

@@ -147,6 +147,21 @@ main button:hover { background:var(--surface-2); }
 /* 队列面板的说明行（快照过期 / 损坏 / 缺失）用琥珀提醒。 / The queue panel's note line (a stale / corrupt /
    missing snapshot) warns in amber. */
 #queue-note { color:var(--warn); }
+/* 队列快照过期时整块降灰（#1182）：总览队列表与行容器、议题页队列卡加 q-dim，文字退到 --muted——这份
+   快照已不可信，读之前先看出它旧了；说明行的琥珀警告不降，提醒还得在。只用现有 token，对比度照 §9 过。
+   The queue block dims wholesale while the snapshot is stale (#1182): the overview queue table and its row
+   container, and the issue page's queue card, take q-dim and drop their text to --muted — that snapshot is no
+   longer trustworthy, and the reader sees it's old before reading; the note line's amber warning stays undimmed.
+   Existing tokens only, so the §9 contrast still passes. */
+.q-dim { color:var(--muted); }
+/* 议题页队列卡本来就是 .lease（--muted），只改文字色看不出降灰（#1182 浏览器验收）：stale 时整张卡换 --surface-2
+   底（--muted 对它照 §9 ≥ 4.5:1），链接也退到 --muted、加下划线仍认得出是链接；不用 opacity，那会把对比度压到
+   4.5:1 以下。总览表里的链接同样退色。 / The issue page's queue card is already .lease (--muted), so recoloring
+   the text alone shows no dimming (#1182 browser check): while stale the card takes a --surface-2 background
+   (--muted against it meets §9's ≥ 4.5:1), and links drop to --muted, underlined so they still read as links; no
+   opacity, which would push contrast below 4.5:1. Links in the overview table fade the same way. */
+#issue-queue.q-dim { background:var(--surface-2); padding:4px 8px; border-radius:var(--r); }
+.q-dim a { color:var(--muted); text-decoration:underline; }
 /* 执行槽位的超额提示（#1155）：同样琥珀提醒；.lease 排在 .t-warn 之后、同优先级会把它压回 --muted，用 id 选择器盖过。
    The execution slots' over-limit note (#1155) warns in amber too; .lease follows .t-warn at equal specificity and
    would pull it back to --muted, so the id selector out-ranks it. */

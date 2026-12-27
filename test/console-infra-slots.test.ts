@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 /** 一份空的队列面板（status 与 rows 按用例覆盖）。 / An empty queue panel (status and rows overridden per case). */
-const queue = (status: QueuePanel["status"], rows: QueuePanel["rows"] = []): QueuePanel => ({ status, at: null, note: null, rows });
+const queue = (status: QueuePanel["status"], rows: QueuePanel["rows"] = []): QueuePanel => ({ status, at: null, note: null, rows, running: 0 });
 
 /** 一条限额行。 / One limit row. */
 const limit = (over: Partial<LimitRow> = {}): LimitRow => ({ profile: "glm", until: "2026-12-26T10:00:00.000Z", at: null, expired: false, ...over });
