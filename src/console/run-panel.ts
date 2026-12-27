@@ -18,13 +18,14 @@ import { stripVTControlCharacters } from "node:util";
 import { deliveryTimestamp, listCurrentDeliveries } from "../delivery-state.ts";
 import { clipText, sanitizeText } from "./redact.ts";
 
-/** 一条在跑的交付：议题号、交付 ID、阶段、开始时间（交付 ID 推不出为 null）和最新门槛日志尾部（没有为空）。 / One running delivery: the issue, delivery id, phase, start time (null when the id gives none) and the latest gate log's tail (empty when there is none). */
+/** 一条在跑的交付：议题号、交付 ID、阶段、开始时间（交付 ID 推不出为 null）、最新门槛日志尾部（没有为空）和最新门槛日志的 mtime（#1155，没有 / stat 失败 / 非有限数为 null——门槛队列只在控制器内存里，控制台凭它推断门槛在不在跑）。 / One running delivery: the issue, delivery id, phase, start time (null when the id gives none), the latest gate log's tail (empty when there is none) and that log's mtime (#1155; null when missing, unstatable or not finite — the gate queue lives only in the controller's memory, so the console infers whether a gate is running from it). */
 export type RunningDelivery = {
   issue: string;
   delivery: string;
   phase: string;
   startedAt: string | null;
   gateTail: string[];
+  gateLogMs: number | null;
 };
 
 /** 日志尾部保留的行数。 / How many lines the log tail keeps. */
@@ -46,12 +47,14 @@ export function runningDeliveries(root: string, redact?: (s: string) => string):
     .filter((d) => d.phase !== "ended" && d.pr?.state !== "merged")
     .map((d) => {
       const stamp = deliveryTimestamp(d.delivery);
+      const latest = latestGateLog(root, d.issue);
       return {
         issue: d.issue,
         delivery: d.delivery,
         phase: d.phase,
         startedAt: isoAt(stamp),
-        gateTail: gateTail(root, d.issue, redact),
+        gateTail: gateTail(root, d.issue, redact, latest),
+        gateLogMs: latest !== null && Number.isFinite(latest.mtimeMs) ? latest.mtimeMs : null,
       };
     });
 }
@@ -87,24 +90,23 @@ function isoAt(stamp: string | undefined): string | null {
 }
 
 /**
- * 这个议题最新一份 `gate-<议题号>-<时间戳>.log` 的末尾（最多 200 行、单行按码点 2000 字加省略号），逐行先剥
- * 控制字符、再脱敏、最后截断——没传 redact 时剥和截照做（先截断的话跨在截断点上的秘密值只剩残片，redact
- * 认不出；秘密中间夹控制字符或双向控制符同样认不出，固定顺序见 redact.ts 的 sanitizeText）。只读文件末尾
- * 最多 256 KB；没读到文件开头时丢掉第一行（半行）。目录 / 文件不在或读失败返回空数组。
- * The tail of this ticket's latest `gate-<issue>-<timestamp>.log` (200 lines at most, each capped at 2000 code points
- * plus an ellipsis), each line stripped of control characters first, redacted second, clipped last — sanitize and clip
- * run even without a redact (truncating first would leave a secret straddling the cut as a fragment redact can't
- * recognize, and control or bidi characters inside a secret hide it too; the fixed order in redact.ts's
- * sanitizeText). Reads at most 256 KB off the end; the first line (a half one) is dropped when the read didn't reach
- * the file's start. A missing directory / file or a failed read gives [].
+ * 这个议题最新一份 `gate-<议题号>-<时间戳>.log`（按 mtime，不是文件名字典序），连同它的 mtime：#1155 的
+ * 等门槛判断要用（门槛队列只在控制器内存里，控制台凭日志 mtime 推断门槛在不在跑）。目录不在 / 没有
+ * 候选 / 全部 stat 失败返回 null。运行状态面板一轮里 gateTail 和 gateLogMs 共用同一次扫描（runningDeliveries
+ * 先调这里，再把结果透传给 gateTail）。
+ * This ticket's latest `gate-<issue>-<timestamp>.log` (by mtime, not the names' lexicographic order) together with
+ * its mtime: the gate-waiting judgment of #1155 needs it (the gate queue lives only in the controller's memory, so
+ * the console infers whether a gate is running from the log's mtime). A missing directory, no candidate or every
+ * stat failing gives null. One pass of the run panel shares the scan between gateTail and gateLogMs
+ * (runningDeliveries calls this first and hands the result to gateTail).
  */
-export function gateTail(root: string, issue: string, redact?: (s: string) => string): string[] {
+export function latestGateLog(root: string, issue: string): { name: string; mtimeMs: number } | null {
   const dir = join(root, ".sandcastle/logs");
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
-    return [];
+    return null;
   }
   // 前缀 gate-<议题号>- 后必须接时间戳（startGateProgress 的命名：yyyymmdd-HHMMss，同秒重名再加 -N）：
   // gate-12- 不会误中 gate-123-（剩 23-… 过不了 8 位日期开头）。
@@ -117,24 +119,40 @@ export function gateTail(root: string, issue: string, redact?: (s: string) => st
   // 按文件 mtime 取最新：文件名的字典序不可靠（同秒重名的 -2.log 排在 .log 前，时间戳是本地时间）。
   // The newest by file mtime: the name's lexicographic order lies (-2.log from a same-second clash sorts before
   // .log, and the stamp is local time).
-  let latest: string | undefined;
-  let latestMs = -1;
+  let latest: { name: string; mtimeMs: number } | null = null;
   for (const e of candidates) {
     try {
       const ms = statSync(join(dir, e.name)).mtimeMs;
-      if (ms > latestMs) {
-        latestMs = ms;
-        latest = e.name;
-      }
+      if (latest === null || ms > latest.mtimeMs) latest = { name: e.name, mtimeMs: ms };
     } catch {
       // stat 不出的就当没有这一份。 / An unstatable one counts as absent.
     }
   }
-  if (latest === undefined) return [];
+  return latest;
+}
+
+/**
+ * 这个议题最新一份 `gate-<议题号>-<时间戳>.log` 的末尾（最多 200 行、单行按码点 2000 字加省略号），逐行先剥
+ * 控制字符、再脱敏、最后截断——没传 redact 时剥和截照做（先截断的话跨在截断点上的秘密值只剩残片，redact
+ * 认不出；秘密中间夹控制字符或双向控制符同样认不出，固定顺序见 redact.ts 的 sanitizeText）。只读文件末尾
+ * 最多 256 KB；没读到文件开头时丢掉第一行（半行）。目录 / 文件不在或读失败返回空数组。latest 是
+ * latestGateLog 已扫好的结果（同一轮扫描复用，#1155），不传时自己扫。
+ * The tail of this ticket's latest `gate-<issue>-<timestamp>.log` (200 lines at most, each capped at 2000 code points
+ * plus an ellipsis), each line stripped of control characters first, redacted second, clipped last — sanitize and clip
+ * run even without a redact (truncating first would leave a secret straddling the cut as a fragment redact can't
+ * recognize, and control or bidi characters inside a secret hide it too; the fixed order in redact.ts's
+ * sanitizeText). Reads at most 256 KB off the end; the first line (a half one) is dropped when the read didn't reach
+ * the file's start. A missing directory / file or a failed read gives []. `latest` is a result already scanned by
+ * latestGateLog (one scan reused, #1155); when omitted the scan runs here.
+ */
+export function gateTail(root: string, issue: string, redact?: (s: string) => string, latest?: { name: string; mtimeMs: number } | null): string[] {
+  const found = latest === undefined ? latestGateLog(root, issue) : latest;
+  if (found === null) return [];
+  const dir = join(root, ".sandcastle/logs");
   let text: string;
   let fromStart: boolean;
   try {
-    const fd = openSync(join(dir, latest), "r");
+    const fd = openSync(join(dir, found.name), "r");
     try {
       const size = fstatSync(fd).size;
       const start = Math.max(0, size - TAIL_BYTES);

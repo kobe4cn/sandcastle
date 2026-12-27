@@ -345,7 +345,7 @@ describe("startConsole", () => {
     // / Running cells first, leftover cells (infraStaleCell) after; empty cells subtract busy + stale, never
     // below zero; the why-empty judgment takes the same count.
     expect(fn).toContain("var stale = snap.stale || [];");
-    expect(fn.indexOf("infraStaleCell(stale[j])")).toBeGreaterThan(fn.indexOf("infraBusyCell(running[i]"));
+    expect(fn.indexOf("infraStaleCell(stale[j])")).toBeGreaterThan(fn.indexOf("infraBusyCell(live["));
     expect(fn).toContain("Math.max(0, count - busy - stale.length)");
     expect(fn).toContain("count === 0 || count > busy + stale.length");
     // 遗留判定只在服务端：渲染函数自己不解析时刻、不碰 innerHTML（ADR 0018 / 0020）。
@@ -357,6 +357,44 @@ describe("startConsole", () => {
     setTermLanguage("en", {});
     const en = consolePage();
     expect(en).toContain('<span id="if-stale" hidden>Last record #{n} · controller offline</span>');
+    setTermLanguage("zh", {});
+  });
+
+  it("等门槛格子与超额提示（#1155）：if-gate-wait / if-over 中英文案齐、INFRA 带 gateWait / over、骨架带 infra-over；renderInfra 不再取较大值、只画不在 infra.waiting 的在跑格子（等门槛另画灰格子、排在遗留之后、不占空格子数），超额提示照 infra.over 显隐；renderStrip 的在跑数读 infra.busy、max 读 infra.max，等门槛判断不进页面（切片无 Date.parse）", () => {
+    const page = consolePage();
+    expect(page).toContain('<span id="if-gate-wait" hidden>等门槛</span>');
+    expect(page).toContain('<span id="if-over" hidden>在跑 {n} 个，超过最大并行数 {max}</span>');
+    expect(page).toContain('gateWait: label("if-gate-wait")');
+    expect(page).toContain('over: label("if-over")');
+    expect(page).toContain('<p class="lease t-warn" id="infra-over" hidden></p>');
+    expect(consoleStyle()).toContain(".slot-stale { color:var(--muted); }");
+    const fn = page.slice(page.indexOf("function renderInfra(snap)"), page.indexOf("var infraEnvSeq = 0;"));
+    // 上限照 maxParallel：不再 Math.max(max, running.length)。 / The cap shows maxParallel: no more
+    // Math.max(max, running.length).
+    expect(fn).not.toContain("Math.max(max, running.length)");
+    // 等门槛读服务端的 infra.waiting：在跑格子过滤、等门槛格子按 running 顺序排在遗留之后；空格子数不扣等门槛。
+    // / Gate-waiting reads the server's infra.waiting: running cells filter on it, the gate-waiting cells follow
+    // the leftover ones in running's order, and empty cells never subtract them.
+    expect(fn).toContain("infra.waiting");
+    expect(fn.indexOf("infraGateWaitCell(running[w]")).toBeGreaterThan(fn.indexOf("infraStaleCell(stale[j])"));
+    expect(fn).toContain("Math.max(0, count - busy - stale.length)");
+    // 超额提示照服务端算好的 infra.over 显隐（页面不重算）。 / The over note shows and hides by the server's
+    // infra.over (never recomputed here).
+    expect(fn).toContain("infra.over");
+    // 等门槛与超额判断都在服务端：渲染切片不解析时刻。 / Both the gate-waiting and over judgments are
+    // server-side: the render slice parses no times.
+    expect(fn).not.toContain("Date.parse");
+    // 顶栏在跑数读 infra.busy（快照缺 infra 时回退 running 总数），max 读 infra.max。 / The strip's running count
+    // reads infra.busy (falling back to the raw running count without an infra field), max reads infra.max.
+    const strip = page.slice(page.indexOf("function renderStrip"), page.indexOf("function tickAgo"));
+    expect(strip).toContain("infra.busy");
+    expect(strip).toContain("infra.max");
+    expect(strip).toContain("infra.over");
+    // 英文页面的同款文案。 / The en page's matching copy.
+    setTermLanguage("en", {});
+    const en = consolePage();
+    expect(en).toContain('<span id="if-gate-wait" hidden>Waiting for the gate</span>');
+    expect(en).toContain('<span id="if-over" hidden>{n} running, above max parallelism {max}</span>');
     setTermLanguage("zh", {});
   });
 

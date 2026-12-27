@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { consolePage } from "../src/console/page.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
-import { gateTail, isStaleRecord, runningDeliveries, type RunningDelivery } from "../src/console/run-panel.ts";
+import { gateTail, isStaleRecord, latestGateLog, runningDeliveries, type RunningDelivery } from "../src/console/run-panel.ts";
 import { DELIVERIES_DIR, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 
@@ -68,7 +68,7 @@ describe("runningDeliveries", () => {
 
 describe("isStaleRecord", () => {
   // 一条最小在跑记录：只带判定要用的 startedAt。 / One minimal running record: only the startedAt the judgment reads.
-  const rec = (issue: string, startedAt: string | null): RunningDelivery => ({ issue, delivery: `${issue}-20261221070000`, phase: "gate", startedAt, gateTail: [] });
+  const rec = (issue: string, startedAt: string | null): RunningDelivery => ({ issue, delivery: `${issue}-20261221070000`, phase: "gate", startedAt, gateTail: [], gateLogMs: null });
   const now = Date.parse("2026-12-23T08:00:00.000Z");
 
   it("控制器不在线且开始时间超过 24 小时：遗留（#1138）", () => {
@@ -88,6 +88,37 @@ describe("isStaleRecord", () => {
 
   it("startedAt 解析不出（老格式交付 ID）：不判遗留", () => {
     expect(isStaleRecord(rec("12", null), now, false)).toBe(false);
+  });
+});
+
+describe("latestGateLog", () => {
+  it("取最新一份（按 mtime，不是文件名字典序）gate-<议题号>-*.log，带 mtime；没有日志为 null（#1155）", () => {
+    const root = tempDir();
+    writeGateLog(root, "gate-12-20261222-080000.log", "older name");
+    writeGateLog(root, "gate-12-20261223-080000.log", "newer content");
+    // 字典序更靠前的旧文件 mtime 更晚：按 mtime 取，拿到的应是 old 命名的那份。 / The older-named file has the later mtime: picking by mtime takes the "old"-named one.
+    utimesSync(join(root, ".sandcastle/logs", "gate-12-20261222-080000.log"), new Date(2000), new Date(2000));
+    const newest = new Date(Date.parse("2026-12-23T08:00:00.000Z"));
+    utimesSync(join(root, ".sandcastle/logs", "gate-12-20261223-080000.log"), newest, newest);
+    expect(latestGateLog(root, "12")).toEqual({ name: "gate-12-20261223-080000.log", mtimeMs: newest.getTime() });
+    expect(latestGateLog(root, "99")).toBeNull();
+  });
+
+  it("gate-12- 不误中 gate-123- 的日志；目录不在为 null", () => {
+    const root = tempDir();
+    expect(latestGateLog(tempDir(), "12")).toBeNull();
+    writeGateLog(root, "gate-123-20261223-080000.log", "belongs to 123");
+    expect(latestGateLog(root, "12")).toBeNull();
+  });
+
+  it("runningDeliveries 把最新 gate 日志的 mtime 填进 gateLogMs，没有日志为 null（#1155）", () => {
+    const root = tempDir();
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate" }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "implement" }));
+    writeGateLog(root, "gate-12-20261223-080000.log", "gate running");
+    const [twelve, thirteen] = runningDeliveries(root);
+    expect(twelve?.gateLogMs).toBeGreaterThan(0);
+    expect(thirteen?.gateLogMs).toBeNull();
   });
 });
 
@@ -192,6 +223,24 @@ describe("consoleSnapshot.running", () => {
     const root = tempDir();
     saveDeliveryState(root, seeded(root, { issue: "14", delivery: "14-20261223080002", phase: "ended" }));
     expect(consoleSnapshot(root).running).toEqual([]);
+  });
+
+  it("3 个交付停在 gate、只有 1 个有正在写的 gate 日志：infra.busy 为 1、另 2 个进 infra.waiting 等门槛，顶栏在跑数不含它们（#1155 验收标准 1）", () => {
+    const root = tempDir();
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate" }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "gate" }));
+    saveDeliveryState(root, seeded(root, { issue: "14", delivery: "14-20261223080002", phase: "gate" }));
+    // 只有 12 的门槛在跑：日志 mtime 摆在注入时刻前 1 分钟（新鲜且晚于 08:00 开工）；13 / 14 连日志都没有。
+    // / Only 12's gate is actually running: its log's mtime sits a minute before the injected moment (fresh and
+    // past the 08:00 start); 13 / 14 have no gate log at all.
+    writeGateLog(root, "gate-12-20261223-080000.log", "gate running");
+    const logMs = Date.parse("2026-12-23T08:04:00.000Z");
+    utimesSync(join(root, ".sandcastle/logs", "gate-12-20261223-080000.log"), new Date(logMs), new Date(logMs));
+    const snap = consoleSnapshot(root, { now: () => new Date("2026-12-23T08:05:00.000Z") });
+    expect(snap.running).toHaveLength(3);
+    expect(snap.infra.busy).toBe(1);
+    expect(snap.infra.waiting).toEqual(["13-20261223080001", "14-20261223080002"]);
+    expect(snap.infra.over).toBe(false);
   });
 
   it("gateTail 在序列化前逐行脱敏：秘密值带引号、反斜杠时 JSON 整串脱敏漏掉的，快照里也被遮住", () => {

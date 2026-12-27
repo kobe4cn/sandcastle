@@ -44,7 +44,7 @@ export type ConsoleSnapshot = {
   queue: QueuePanel;
   /** 项目配置的 maxParallel（控制台进程读不到项目配置时为 null，页面状态条显示 —）。 / The project's maxParallel (null when the console process can't read the project config; the page's status strip shows —). */
   maxParallel: number | null;
-  /** 运行环境页的执行槽位视图（#1113，infra-slots.ts 算好）：格子数与空槽的共用原因，页面只画不判。 / The infra page's execution-slots view (#1113, computed by infra-slots.ts): the slot count and the empty slots' shared reason — the page draws, never judges. */
+  /** 运行环境页的执行槽位视图（#1113，infra-slots.ts 算好）：格子数、在跑数、等门槛的 delivery ID（#1155）、超额标记与空槽的共用原因，页面只画不判。 / The infra page's execution-slots view (#1113, computed by infra-slots.ts): the slot count, the busy count, the gate-waiting delivery ids (#1155), the over-max flag and the empty slots' shared reason — the page draws, never judges. */
   infra: InfraView;
   /** 最近的需要动作级通知（#1016）：读不到 notify-state.json 时为空数组，页面据此弹浏览器通知。 / Recent action-level notifications (#1016): an empty array when notify-state.json is unreadable, and what the page pops browser notifications from. */
   alerts: ConsoleAlert[];
@@ -107,10 +107,12 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
     if (isStaleRecord(r, now.getTime(), leaseOk)) stale.push(r);
     else running.push(r);
   }
-  // 运行环境页（#1113）的执行槽位视图：格子数与空槽原因在快照里一次算好，页面只画（在跑只数 live，遗留不算占格）。
-  // / The infra page's (#1113) execution-slots view: the slot count and the why-empty reason are computed once here,
-  // the page only draws (running counts live ones only — leftover records occupy no slot).
-  const infra = infraView({ controller, limits, queue, maxParallel, running });
+  // 运行环境页（#1113）的执行槽位视图：格子数、在跑数、等门槛的交付（#1155）与空槽原因在快照里一次算好，
+  // 页面只画（在跑只数 live，遗留不算占格；nowMs 与用量、限额面板共用同一个时刻）。 / The infra page's (#1113)
+  // execution-slots view: the slot count, the busy count, the gate-waiting deliveries (#1155) and the why-empty
+  // reason are computed once here, the page only draws (running counts live ones only — leftover records occupy no
+  // slot; nowMs shares the moment with the usage and limits panels).
+  const infra = infraView({ controller, limits, queue, maxParallel, running, nowMs: now.getTime() });
   return { at, controller, lease: view ?? null, running, stale, usage, limits, queue, maxParallel, alerts, infra };
 }
 

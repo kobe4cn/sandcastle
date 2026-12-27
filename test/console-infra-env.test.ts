@@ -281,8 +281,8 @@ describe("collectInfraEnv", () => {
       services: JSON.stringify([{ Names: [`sandpipe-svc-${h}-postgres-1123`], State: "running", Labels: { "sandpipe.repo": h, "sandpipe.service": "postgres" } }]),
     });
     const running = [
-      { issue: "1121", delivery: "1121-1", phase: "gate", startedAt: "2026-12-26T01:00:00.000Z", gateTail: [] },
-      { issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [] },
+      { issue: "1121", delivery: "1121-1", phase: "gate", startedAt: "2026-12-26T01:00:00.000Z", gateTail: [], gateLogMs: null },
+      { issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], gateLogMs: null },
     ];
     const out = await collectInfraEnv({ root, backend: "podman", podman, running, redact: consoleRedactor(root), leaseValid: true, now: 1_700_000_000_000 });
     expect(out).toEqual({
@@ -316,7 +316,7 @@ describe("collectInfraEnv", () => {
       ].join("\n"),
       services: "null",
     });
-    const running = [{ issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [] }];
+    const running = [{ issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], gateLogMs: null }];
     const out = (await collectInfraEnv({ root, backend: "podman", podman, running, redact: consoleRedactor(root), leaseValid: true, now: 1_700_000_000_000 })) as { sandboxes: { issue: number | null; stale: boolean }[] };
     // #1121 没在跑 → 遗留；#7 在跑 → 正常；prep 推不出 → 不标。 / #1121 isn't running → leftover; #7 is →
     // normal; prep derives nothing → unmarked.
@@ -328,7 +328,7 @@ describe("collectInfraEnv", () => {
     const h = repoHash6(root);
     const svcJson = (expires: string): string =>
       JSON.stringify([{ Names: [`sandpipe-svc-${h}-postgres-1123`], State: "running", Labels: { "sandpipe.repo": h, "sandpipe.service": "postgres", "sandpipe.expires": expires } }]);
-    const staleOf = async (o: { expires: string; leaseValid: boolean; running?: { issue: string; delivery: string; phase: string; startedAt: string | null; gateTail: string[] }[] }): Promise<boolean> => {
+    const staleOf = async (o: { expires: string; leaseValid: boolean; running?: { issue: string; delivery: string; phase: string; startedAt: string | null; gateTail: string[]; gateLogMs: number | null }[] }): Promise<boolean> => {
       const { podman } = stubPodman({ ids: "", services: svcJson(o.expires) });
       const out = (await collectInfraEnv({ root, backend: "podman", podman, running: o.running ?? [], redact: consoleRedactor(root), leaseValid: o.leaseValid, now: 1_700_000_000_000 })) as { services: { stale: boolean }[] };
       return out.services[0]?.stale === true;
@@ -343,7 +343,7 @@ describe("collectInfraEnv", () => {
     // ADR 0011：该议题在跑交付也救不了无租约的服务——共享服务跨交付存活，判断只看过期与租约。
     // ADR 0011: even a running delivery for the issue can't save an unleased service — shared services outlive
     // a delivery, the judgment reads expiry and the lease alone.
-    expect(await staleOf({ expires: "2099-01-01T00:00:00.000Z", leaseValid: false, running: [{ issue: "1123", delivery: "1123-1", phase: "run", startedAt: null, gateTail: [] }] })).toBe(true);
+    expect(await staleOf({ expires: "2099-01-01T00:00:00.000Z", leaseValid: false, running: [{ issue: "1123", delivery: "1123-1", phase: "run", startedAt: null, gateTail: [], gateLogMs: null }] })).toBe(true);
   });
 
   it("#1122 遗留 worktree：collectInfraEnv 带出 staleWorktrees（没在跑的 sandcastle-issue-<n>）；在跑的议题不列；目录不在 → 空数组", async () => {
@@ -352,7 +352,7 @@ describe("collectInfraEnv", () => {
     mkdirSync(join(root, ".sandcastle/worktrees/sandcastle-issue-7"), { recursive: true });
     mkdirSync(join(root, ".sandcastle/worktrees/sandcastle-prep-base"), { recursive: true });
     const { podman } = stubPodman({ ids: "", services: "null" });
-    const running = [{ issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [] }];
+    const running = [{ issue: "7", delivery: "7-1", phase: "run", startedAt: null, gateTail: [], gateLogMs: null }];
     const out = (await collectInfraEnv({ root, backend: "podman", podman, running, redact: consoleRedactor(root), leaseValid: true, now: 1_700_000_000_000 })) as { staleWorktrees: number[] };
     // #953 没在跑 → 列；#7 在跑 → 不列；prep-base 名字不认。 / #953 isn't running → listed; #7 is → not;
     // prep-base's name isn't recognized.

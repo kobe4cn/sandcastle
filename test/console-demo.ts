@@ -203,6 +203,13 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
     repo: root, issue: "258", delivery, attempt: 2, attempts: 2,
     phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
   });
+  // #1155 起 gate 阶段没有新鲜 gate 日志的交付算「等门槛」、不算在跑：演示的 258 该是「运行中 · gate」，
+  // 补一份 mtime 为当前（writeFileSync 落盘即当前）的日志，执行槽位与浏览器验收的现有断言不变。
+  // / Since #1155 a gate-phase delivery without a fresh gate log counts as "waiting for the gate", not running:
+  // the demo's 258 should stay "running · gate", so write one log with a current mtime (writeFileSync lands at
+  // now), keeping the execution-slots and browser-check assertions unchanged.
+  mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+  writeFileSync(join(root, ".sandcastle/logs", `gate-258-${localStamp(Date.now())}.log`), "门禁跑批进行中（演示夹具）\n");
   // 已调度 1120 带一条脏标题（#1111 浏览器验收）：议题页应显示剥净、遮掉、截到 200 码点后的样子；1009 不带标题，议题页仍显示「—」。
   // / Scheduled 1120 carries a dirty title (browser check on #1111): the issues page should show it stripped, masked
   // and clipped to 200 code points; 1009 carries none and still shows "—".
