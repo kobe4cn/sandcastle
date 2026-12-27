@@ -135,9 +135,10 @@ import { redactKnown, redactingForge, redactingNotifier, registerSecret, setReda
 import { knownSecrets } from "./report-scan.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, markSlotState, newDeliveryId,
+  abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState, type SlotState,
 } from "./delivery-state.ts";
+import { markSlotOnStart, queueWithSlot, SlotMarkingSet } from "./slot-state.ts";
 import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
@@ -837,12 +838,12 @@ async function runGate<R extends ExecResult>(
   opts: { blankToken?: boolean; hostDir?: string; onSlot?: (slotState: SlotState) => void } = {},
 ): Promise<R & { unverifiedPass?: GateUnverifiedPass }> {
   const queued = Date.now();
-  // 排队就算占着槽位（#1155 评审决定）：入队前把槽位状态标成 gate-queued，真开跑（go）改回 working。
-  // Queueing still occupies the slot (#1155 review decision): mark the slot state gate-queued before enqueueing, back
-  // to working once the gate actually starts (go).
-  opts.onSlot?.("gate-queued");
+  // 排队就算占着槽位（#1155 评审决定）：gate-queued / working 两笔槽位状态由 queueWithSlot 在入队和队列放行时标
+  // （src/slot-state.ts，#1170 抽出），onSlot 照旧经调用方 delivery.bump 写盘。
+  // Queueing still occupies the slot (#1155 review decision): queueWithSlot marks the two slot states (src/slot-state.ts,
+  // extracted in #1170), gate-queued on enqueue and working on release; onSlot still hits disk through the caller's
+  // delivery.bump.
   const go = async () => {
-    opts.onSlot?.("working");
     const waited = Date.now() - queued;
     if (waited > 5_000) console.log(t(`  ⏳ #${issueId} 排队 ${duration(waited)}后开始跑门槛`, `  ⏳ #${issueId} starting the gate after queueing ${duration(waited)}`));
     const started = Date.now();
@@ -959,7 +960,7 @@ async function runGate<R extends ExecResult>(
     // unverifiedPass 标记（若有）已随 r 流动（reviseGateExit 挂上去的），这里原样带出。 / The unverifiedPass flag, if any, already rides on r (attached by reviseGateExit) and goes out as is.
     return { ...r, stdout: `${stdout}\nGATE_TIME: ${line}` };
   };
-  return gateQueue.run(go, prio);
+  return queueWithSlot(gateQueue, go, prio, opts.onSlot);
 }
 
 // 沙箱建好后显式装依赖（S06c，#242；S06d，#243）：不交给 createSandbox 的 onSandboxReady hook——hook 只接受 shell 字符串，
@@ -6186,27 +6187,14 @@ const running = new Map<string, Issue>();
  * 在等 forge 检查的议题：仍在 running 里（不被重新开工、文件照样占着），但不算空位。
  * Tickets waiting for forge checks: still in running (not started again, their files still claimed), but not counted as slots.
  * 进出这里顺手把槽位状态写进交付状态快照（#1155 评审决定：ci-waiting 不占槽位、回来接着落地记回 working）——标记
- * 长在 Set 上，merge-flow（保护路径）照旧 add / delete 就能写快照。markSlotState 写不进只警告，不影响调度。
+ * 长在自标记的 Set 上（src/slot-state.ts 的 SlotMarkingSet，#1170 抽出），merge-flow（保护路径）照旧 add / delete
+ * 就能写快照。写不进只警告，不影响调度。
  * Entering / leaving this set also writes the slot state into the delivery-state snapshot (#1155 review decision:
- * ci-waiting holds no slot, back to working once landing resumes) — the marking lives on the Set itself, so
- * merge-flow (a protected path) keeps calling add / delete and the snapshot still gets written. markSlotState only
- * warns when it can't write; scheduling is unaffected.
+ * ci-waiting holds no slot, back to working once landing resumes) — the marking lives on the self-marking Set
+ * (SlotMarkingSet in src/slot-state.ts, extracted in #1170), so merge-flow (a protected path) keeps calling
+ * add / delete and the snapshot still gets written. Write failures only warn; scheduling is unaffected.
  */
-const ciWaiting = new class extends Set<string> {
-  override add(issueId: string): this {
-    markSlotState(process.cwd(), issueId, "ci-waiting");
-    return super.add(issueId);
-  }
-
-  override delete(issueId: string): boolean {
-    const gone = super.delete(issueId);
-    // 没进来过的议题没有 ci-waiting 可去（delete 返回 false），不写——避免把别的来源的状态误标成 working。
-    // A ticket never added has no ci-waiting to leave (delete returns false) and skips the write — so this can't
-    // clobber a state set elsewhere back to working.
-    if (gone) markSlotState(process.cwd(), issueId, "working");
-    return gone;
-  }
-}();
+const ciWaiting = new SlotMarkingSet(process.cwd());
 /**
  * 占着空位的议题数：在 build / 落地的议题，加上开关打开且正在跑的 PR 验收会话占的一个（acceptSlotsTaken，#664、
  * ADR 0017「调度」：与交付抢资源时 PR 验收优先——验收在 plan 之前先占空位，占着时交付少开一个，MAX_PARALLEL=1 时验收
@@ -6363,12 +6351,16 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
   // Claim before starting (#370, ADR 0014): resuming a merge claims too. Someone else's claim returns false and the ticket doesn't start this pass.
   if (!claimTicket(issue.id, quiet)) return false;
   running.set(issue.id, issue);
-  // 开工即占槽位（#1155 评审决定）：把槽位状态写进交付状态快照（working）。开工的记录不是 ended，markSlotState 会写；
-  // 写不进只警告（ADR 0009）。这一笔盖住 resume 的续跑——它不经 startDelivery 的新开路径。
-  // Working from the first claim (#1155 review decision): write the slot state into the delivery-state snapshot
-  // (working). A starting ticket's record isn't ended, so markSlotState writes it; failures only warn (ADR 0009).
-  // This also covers a resumed run, which never goes through startDelivery's fresh path.
-  markSlotState(process.cwd(), issue.id, "working");
+  // 开工即占槽位（#1155 评审决定）：resume 续跑补一笔 working（不经 startDelivery 的新开路径）；新开交付由
+  // startDelivery 的 fresh()（自带 slotState: "working"）加 saveDeliveryState 写好，这里不再写——免得上一份还没
+  // 收尾的记录（已取消的旧记录和它的历史副本）被盖成 working（#1170）。已取消或已结束的记录不写、写不进只警告
+  // （ADR 0009），判定见 src/slot-state.ts 的 markSlotOnStart。
+  // Working from the first claim (#1155 review decision): a resume tops up working (it never goes through
+  // startDelivery's fresh path); a new delivery gets it from startDelivery's fresh() (born with slotState: "working")
+  // plus saveDeliveryState, so nothing is written here — otherwise a leftover record that hasn't wrapped up yet (a
+  // cancelled old record and its history copy) would be stamped working (#1170). Cancelled or ended records stay
+  // untouched and write failures only warn (ADR 0009); see markSlotOnStart in src/slot-state.ts.
+  markSlotOnStart(process.cwd(), issue.id, resume);
   // 取消控制器随议题建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
   // The cancel controller is created with the ticket (S10c, #280): build's timeoutScope takes it as parent, and scanCancelRequests aborts it once a request file matches.
   cancels.set(issue.id, new AbortController());
