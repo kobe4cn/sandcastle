@@ -455,15 +455,20 @@ export function abandonClosedDeliveries(root: string, running: ReadonlySet<strin
 
 /**
  * 收尾旧控制器名下未结束的交付记录（#1159，#1154 之一）：启动拿到运行锁后调用一次，owner 不是本控制器（含没有
- * resource 字段的老记录）、phase 不是 ended、也不在本进程 running 表里的记录改成 ended / interrupted。结果不用
+ * resource 字段的老记录）、phase 不是 ended、phaseResult 是 running、也不在本进程 running 表里的记录改成 ended /
+ * interrupted。本地已取消（phaseResult 为 cancelled，sandpipe cancel）的记录不收尾，留给 retry / resume：收尾成
+ * ended 会让 cancelledLocally 不再跳过、议题被自动重新排上，consumeRequests 也不再认 resume / retry 请求。结果不用
  * cancelled：cancelledLocally 会把议题一直跳过、回不了队列。其他字段保留、saveDeliveryState 照常另存历史副本
  * （ADR 0009：本地状态可丢，只改 JSON 里两个字段；ADR 0014：拿到锁后一个目录只有一个控制器，owner ≠ 自己即失效，
  * 不与别的控制器冲突）。不删文件、不写 events。返回被收尾的议题号（按 listCurrentDeliveries 的排序）；读不了
  * 目录返回空数组，不抛。
  * Close out unfinished delivery records left under an old controller's name (#1159, one of #1154): called once at
  * startup after taking the run lock, a record whose owner isn't this controller (including old records without a
- * resource field), whose phase isn't ended and which isn't in this process's running table becomes ended /
- * interrupted. The result is never cancelled: cancelledLocally would keep the ticket skipped, never back into the
+ * resource field), whose phase isn't ended, whose phaseResult is running and which isn't in this process's running
+ * table becomes ended / interrupted. Locally cancelled records (phaseResult cancelled, sandpipe cancel) are not closed
+ * out and are left for retry / resume: ending them would stop cancelledLocally from skipping the ticket so it gets
+ * rescheduled automatically, and consumeRequests would no longer accept resume / retry requests. The result is never
+ * cancelled: cancelledLocally would keep the ticket skipped, never back into the
  * queue. Every other field is kept and saveDeliveryState saves the history copy as usual (ADR 0009: local state may
  * be lost, so only two JSON fields change; ADR 0014: with the lock held one directory has one controller, so an
  * owner ≠ self is stale and no other controller conflicts). No files deleted, no events written. Returns the
@@ -473,7 +478,7 @@ export function abandonClosedDeliveries(root: string, running: ReadonlySet<strin
 export function interruptForeignDeliveries(root: string, selfOwner: string, running: ReadonlySet<string>): string[] {
   const closedOut: string[] = [];
   for (const s of listCurrentDeliveries(root)) {
-    if (s.phase === "ended" || running.has(s.issue) || s.resource?.owner === selfOwner) continue;
+    if (s.phase === "ended" || s.phaseResult !== "running" || running.has(s.issue) || s.resource?.owner === selfOwner) continue;
     saveDeliveryState(root, { ...s, phase: "ended", phaseResult: "interrupted" });
     closedOut.push(s.issue);
   }

@@ -449,7 +449,7 @@ describe("delivery-state", () => {
     expect(abandonClosedDeliveries(join(dir, "empty"), new Set(), () => true)).toEqual([]);
   });
 
-  it("interruptForeignDeliveries：旧控制器名下的未结束记录标 ended / interrupted 且历史副本同步，自己、在跑、已 ended 的不动，没有 resource 的老记录也收尾（#1159）", () => {
+  it("interruptForeignDeliveries：旧控制器名下的未结束记录标 ended / interrupted 且历史副本同步，自己、在跑、已 ended 的不动，没有 resource 的老记录也收尾，本地已取消的不收尾（#1159）", () => {
     const minimal: DeliveryState = { ...full(dir), env: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
     const foreignOwner = "other-host:222:999";
     const selfOwner = "here:333:111";
@@ -460,10 +460,15 @@ describe("delivery-state", () => {
     seed("313", { resource: { providerId: "podman", owner: foreignOwner, heartbeatAt: "2026-11-29T04:07:35Z" } }); // 本进程在跑：不动。 / Running in this process: untouched.
     seed("314", { phase: "ended", phaseResult: "ok", resource: { providerId: "podman", owner: foreignOwner, heartbeatAt: "2026-11-29T04:07:35Z" } }); // 已结束：不重写。 / Already ended: not rewritten.
     seed("315", { resource: undefined }); // 没有 resource 的老记录：按失效收尾。 / Old record without resource: stale, closed out.
+    // 旧控制器名下本地已取消（sandpipe cancel）的记录：不收尾，留给 retry / resume。 / Locally cancelled under the old
+    // controller (sandpipe cancel): not closed out, left for retry / resume.
+    seed("316", { phaseResult: "cancelled", resource: { providerId: "podman", owner: foreignOwner, heartbeatAt: "2026-11-29T04:07:35Z" } });
     // 把已结束记录的 mtime 定到纪元，用「文件没被重新写」断言不重写。 / Pin the ended record's mtime to the epoch
     // and assert "file not rewritten" via it.
     const endedFile = join(dir, ".sandcastle/logs/deliveries/314.json");
     utimesSync(endedFile, new Date(0), new Date(0));
+    const cancelledFile = join(dir, ".sandcastle/logs/deliveries/316.json");
+    const cancelledBefore = readFileSync(cancelledFile, "utf8");
 
     expect(interruptForeignDeliveries(dir, selfOwner, new Set(["313"]))).toEqual(["311", "315"]);
 
@@ -495,6 +500,12 @@ describe("delivery-state", () => {
     expect(inProgress.phase).toBe("gate");
     expect(inProgress.phaseResult).toBe("running");
     expect(statSync(endedFile).mtimeMs).toBe(0); // 没被重新写。 / Not rewritten.
+    // 本地已取消的记录原样保留：phase 仍是 gate、phaseResult 仍是 cancelled。 / The locally cancelled record is kept
+    // as is: phase still gate, phaseResult still cancelled.
+    expect(readFileSync(cancelledFile, "utf8")).toBe(cancelledBefore);
+    const cancelled = readDeliveryState(dir, "316")!;
+    expect(cancelled.phase).toBe("gate");
+    expect(cancelled.phaseResult).toBe("cancelled");
     // 目录不在时返回空数组，不抛。 / A missing directory gives an empty array, never a throw.
     expect(interruptForeignDeliveries(join(dir, "empty"), selfOwner, new Set())).toEqual([]);
   });

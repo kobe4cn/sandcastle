@@ -7538,13 +7538,15 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 // 旧控制器名下的遗留交付记录收尾（#1159，ADR 0009 / 0014）：拿到运行锁后启动时一次，owner 不是本控制器（含没有
 // resource 字段的老记录）的未结束记录标成 ended / interrupted——不用 cancelled，cancelledLocally 会把议题一直
 // 跳过、回不了队列；议题下一轮排期照现有规则重新排上。本进程 running 表里的（重连的交付）和已 ended 的不动；
+// 本地已取消（phaseResult 为 cancelled）的记录不收尾，留给 retry / resume，用户的取消不因重启丢失；
 // 不删文件、不写 events。位置在服务可达检查之后：连不上服务的启动直接退出，不收尾任何东西。
 // Close-out of leftover delivery records under an old controller (#1159, ADR 0009 / 0014): once at startup after
 // taking the run lock, unfinished records owned by someone other than this controller (including old records
 // without a resource field) become ended / interrupted — never cancelled, which would keep cancelledLocally
 // skipping the ticket forever; the ticket re-enters the next scheduling pass under the existing rules. Records in
-// this process's running table (reconnected deliveries) and already-ended ones are untouched; no files deleted, no
-// events written. It sits after the service reachability check: a startup that can't reach its services exits
+// this process's running table (reconnected deliveries) and already-ended ones are untouched; locally cancelled
+// records (phaseResult cancelled) are not closed out but left for retry / resume, so a restart never drops the
+// user's cancellation; no files deleted, no events written. It sits after the service reachability check: a startup that can't reach its services exits
 // without closing anything out.
 for (const n of interruptForeignDeliveries(process.cwd(), leaseOwner(currentLease()), new Set(running.keys()))) {
   console.log(t(`🧹 #${n} 的交付记录属于已退出的控制器，标为中断`, `🧹 #${n}'s delivery record belongs to an exited controller, marked interrupted`));
