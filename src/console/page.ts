@@ -4408,6 +4408,21 @@ var depsSel = "";
 // dropdown). null means never built.
 var depsParentsKey = null;
 var DN_W = 176, DN_H = 56, DGAP_X = 64, DGAP_Y = 24, DPAD = 24;
+// 节点头部：议题号从 x=32 起左对齐，状态文字右对齐到 DN_W - 10。状态文字比剩下的地方长（英文「PR awaiting
+// review」、或议题号位数多）会压到议题号上（#1157 浏览器验收：「#1102PR awaiting review」重叠约 1.7px）。
+// depsStateFit 给出状态文字可用的宽度：放得下（或测不出宽度、节点没渲染时 getComputedTextLength 回 0）返回 0
+// 不动，放不下返回议题号右边缘 + 6px 到右边距之间的宽度，交给 textLength + lengthAdjust 压缩，文字不截断。
+// / The node header: the issue number left-aligned from x=32, the state text end-anchored at DN_W - 10. A state
+// text longer than the room left (English "PR awaiting review", or a many-digit issue number) runs over the number
+// (#1157 browser check: "#1102PR awaiting review", ~1.7px overlap). depsStateFit gives the state text's room: 0
+// (untouched) when it fits or can't be measured (getComputedTextLength returns 0 on an unrendered node), else the
+// width between the number's right edge + 6px and the right margin, handed to textLength + lengthAdjust to squeeze
+// it without truncating.
+function depsStateFit(idRight, stWidth) {
+  var room = DN_W - 10 - (idRight + 6);
+  if (!(stWidth > 0) || stWidth <= room || room <= 0) return 0;
+  return room;
+}
 var DL = null;
 function depsLabels() {
   if (DL === null) {
@@ -4703,6 +4718,7 @@ function renderDeps(snap) {
     svg.appendChild(p);
     edgeDrawn++;
   }
+  var fitPairs = [];
   for (i = 0; i < nodes.length; i++) {
     var nd = nodes[i];
     if (nd === null || typeof nd !== "object" || !isIssueNum(nd.number)) continue;
@@ -4756,6 +4772,7 @@ function renderDeps(snap) {
     stx.setAttribute("text-anchor", "end");
     stx.textContent = stText;
     g.appendChild(stx);
+    fitPairs.push([idt, stx]);
     // 第二行截断标题：带角标时缩到 7 字（右下角要放 ↖ #n），其余 12 字；全称在 <title> 与 aria-label 里。
     // / The second line's truncated title: 7 chars with the badge (↖ #n sits bottom right), 12 otherwise; the
     // full one lives in <title> and the aria-label.
@@ -4821,6 +4838,20 @@ function renderDeps(snap) {
   depsFetched(fetched, d.fetchedAt, false, L);
   top.hidden = false;
   empty.hidden = true;
+  // 挂进页面、取消 hidden 后才量得出文字宽度：状态文字放不下就压到议题号右边（depsStateFit）；视图没显示时
+  // 量出 0、不动，下一帧 show() 重画再量。 / Text widths are measurable only once attached and unhidden: a state
+  // text that doesn't fit squeezes right of the issue number (depsStateFit); a hidden view measures 0 and is left
+  // alone until show() redraws on a later frame.
+  for (i = 0; i < fitPairs.length; i++) {
+    var fp = fitPairs[i];
+    if (typeof fp[0].getComputedTextLength !== "function") continue;
+    var room = depsStateFit(32 + fp[0].getComputedTextLength(), fp[1].getComputedTextLength());
+    if (room > 0) {
+      stx = fp[1];
+      stx.setAttribute("textLength", room.toFixed(1));
+      stx.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    }
+  }
   // 表格与图同一份 view：被挡 / 父议题从边收（筛选后表格跟着只剩子图），跨层父议题从 badge 收。 / The table
   // shares the view with the figure: blockers and parents fold off the edges (after a filter the table keeps only
   // the subgraph too), a cross-layer parent comes off the badge.
@@ -5567,6 +5598,12 @@ function route() {
   // the 2-second SSE (the server caches 60 seconds), refetching on leave-and-return; the refresh button carries
   // its own ?refresh=1.
   if (key === "infra") loadInfraCi(false);
+  // 进依赖图页用上一帧快照重画一次（#1157）：区块隐藏时画的节点量不出文字宽度（depsStateFit 不动），显出来后
+  // 立刻重画才能把放不下的状态文字压到议题号右边，不用等下一帧 SSE。 / Entering the deps route redraws once off
+  // the last snapshot (#1157): nodes drawn while the section was hidden can't measure text (depsStateFit leaves
+  // them alone), so redrawing once visible squeezes an overlong state text right of the issue number without
+  // waiting for the next SSE frame.
+  if (key === "deps" && last !== null) renderDeps(last);
   document.getElementById("route-issue").hidden = seg === null;
   if (seg !== null) {
     renderIssue(num);

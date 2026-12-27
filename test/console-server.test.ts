@@ -2743,6 +2743,31 @@ describe("startConsole", () => {
     // nodes 176×56, column gap 64, row gap 24; a filter never recomputes the layout — it picks the matching view
     // and redraws.
     expect(page).toContain("var DN_W = 176, DN_H = 56, DGAP_X = 64, DGAP_Y = 24, DPAD = 24;");
+    // 节点头部的状态文字放不下时压到议题号右边（#1157 浏览器验收：英文「PR awaiting review」右对齐到 x=166 时
+    // 起点 64.0 压到「#1102」右边缘 65.7）。depsStateFit 抠出来真跑：放得下返回 0（不动），放不下返回可用宽度，
+    // 交给 textLength + lengthAdjust 压缩。 / The node header's state text squeezes right of the issue number when
+    // it doesn't fit (#1157 browser check: English "PR awaiting review" end-anchored at x=166 started at 64.0, over
+    // "#1102"'s right edge at 65.7). depsStateFit lifted out and run: 0 when it fits (untouched), else the room left,
+    // handed to textLength + lengthAdjust.
+    {
+      const s = page.indexOf("function depsStateFit(");
+      expect(s).toBeGreaterThan(0);
+      const fit = new Function(`var DN_W = 176;\n${page.slice(s, page.indexOf("\n}", s) + 3)}\nreturn depsStateFit;`)() as (idRight: number, stWidth: number) => number;
+      // 中文「等审 PR」很短：放得下。 / Chinese "等审 PR" is short: fits.
+      expect(fit(65.7, 48)).toBe(0);
+      // 验收里的形状：#1102 右边缘 65.7、英文状态约 102 宽 → 压到 166 - (65.7 + 6)。 / The check's shape.
+      const w = fit(65.7, 102);
+      expect(w).toBeCloseTo(166 - 71.7, 5);
+      expect(166 - w).toBeGreaterThanOrEqual(65.7 + 6);
+      // 刚好放得下不压。 / Exactly fitting is left alone.
+      expect(fit(60, 100)).toBe(0);
+      // 测不出宽度（节点未渲染、getComputedTextLength 回 0）不动。 / Unmeasurable widths leave it untouched.
+      expect(fit(32, 0)).toBe(0);
+    }
+    expect(page).toContain('stx.setAttribute("lengthAdjust", "spacingAndGlyphs");');
+    // 进依赖图页立刻重画一次：隐藏时画的节点量不出宽度。 / Entering the deps route redraws at once: nodes drawn
+    // while hidden can't be measured.
+    expect(page).toContain('if (key === "deps" && last !== null) renderDeps(last);');
     // SVG 手绘：role="img"、整图 aria-label 用 dp-aria 换 {n}/{m}、createElementNS 画 path、Blocked by 实线带箭头
     // marker、Parent 虚线。 / Hand-drawn SVG: role="img", the whole-figure aria-label off dp-aria swapping {n}/{m},
     // paths via createElementNS, Blocked by solid with the arrow marker, Parent dashed.
