@@ -205,6 +205,12 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
     // 控制器写的槽位状态（#1155 评审决定）：演示的 258 在门槛里干活、占一个槽位。 / The controller-written
     // slot state (#1155's review decision): the demo's 258 works inside the gate and holds one slot.
     slotState: "working",
+    // resource.owner 是当前租约持有者（#1161）：有效租约下 owner 缺失或对不上会被判成遗留交付（控制器已重启），
+    // 演示与 e2e 的 258 都该照旧在跑，所以照 writeFreshLease 的口径（host:pid）写当前进程。 / resource.owner is
+    // the current lease holder (#1161): under a valid lease a missing or mismatching owner judges leftover
+    // (controller restarted), and the demo's and e2e's 258 should stay running, so it's written as this process,
+    // matching writeFreshLease (host:pid).
+    resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
   });
   // 在跑面板的 gate 日志尾：补一份刚写（writeFileSync 落盘即当前）的日志，演示能看到「运行中 · gate」的尾行。
   // / The running panel's gate log tail: write a just-written log (writeFileSync lands at now) so the demo shows

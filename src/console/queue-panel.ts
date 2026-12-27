@@ -59,14 +59,17 @@ function numOf(issue: string): number {
   return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
 }
 
-/** 一句没开工的原因：每种 kind 都有一句中英说明（文案照 plan() 的跳过日志的口径）。 / One line for why a ticket didn't start: every kind has its zh / en line (worded after plan()'s skip logs). */
-function reasonText(r: QueueReason): string {
+/** 一句没开工的原因：每种 kind 都有一句中英说明（文案照 plan() 的跳过日志的口径）。staleIssues 是快照里判成遗留的交付议题号（#1161）：fileConflict 的占用方在集合里时不再说「正在做的」——那份交付已不算在跑，等控制器收尾。 / One line for why a ticket didn't start: every kind has its zh / en line (worded after plan()'s skip logs). staleIssues carries the issue numbers the snapshot judged leftover (#1161): when a fileConflict's holder is in the set, "in progress" is no longer said — that delivery stopped counting as running, and the controller still has to wrap it up. */
+function reasonText(r: QueueReason, staleIssues?: ReadonlySet<string>): string {
   switch (r.kind) {
     case "blockers":
       return t(`在等 ${r.issues.join("、")} 关闭`, `waiting on ${r.issues.join(", ")} to close`);
     case "missingBlockers":
       return t(`blocker ${r.issues.join("、")} 不存在或无权访问`, `blocker ${r.issues.join(", ")} doesn't exist or isn't accessible`);
     case "fileConflict": {
+      if (r.ownerKind === "running" && staleIssues?.has(r.owner)) {
+        return t("占用方是遗留交付（控制器已重启），等控制器收尾", "the holder is a leftover delivery (controller restarted), waiting for the controller to wrap it up");
+      }
       let ownerZh: string;
       let ownerEn: string;
       if (r.ownerKind === "review") {
@@ -106,14 +109,14 @@ function reasonLinks(r: QueueReason | undefined, webBase: string | undefined): {
   return r.issues.map((issue) => ({ text: issue, href: issueHref(webBase, issue) }));
 }
 
-/** 快照的议题折成面板行：scheduled / running 在前、skipped 在后，组内按议题号数字升序。标题按固定顺序清洗（照 todo-panel）：先剥控制字符再脱敏（秘密中间夹控制字符时 redact 才认得出来），最后按码点截到 200；没有非空 title 的行为 null。 / Folds the snapshot's tickets into panel rows: scheduled / running first, skipped after, each group ascending numerically by issue. Titles go through the fixed order (todo-panel's): strip control characters first so redact can match a secret with controls inside, then clip by code point at 200; a row without a non-empty title is null. */
-function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?: (s: string) => string): QueueRow[] {
+/** 快照的议题折成面板行：scheduled / running 在前、skipped 在后，组内按议题号数字升序。标题按固定顺序清洗（照 todo-panel）：先剥控制字符再脱敏（秘密中间夹控制字符时 redact 才认得出来），最后按码点截到 200；没有非空 title 的行为 null。staleIssues 透传给 reasonText 改遗留占用方的文案（#1161）。 / Folds the snapshot's tickets into panel rows: scheduled / running first, skipped after, each group ascending numerically by issue. Titles go through the fixed order (todo-panel's): strip control characters first so redact can match a secret with controls inside, then clip by code point at 200; a row without a non-empty title is null. staleIssues rides through to reasonText to reword a leftover holder's copy (#1161). */
+function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>): QueueRow[] {
   return tickets
     .map((tk) => ({
       issue: tk.issue,
       href: issueHref(webBase, tk.issue),
       state: tk.state,
-      reason: tk.reason === undefined ? "" : reasonText(tk.reason),
+      reason: tk.reason === undefined ? "" : reasonText(tk.reason, staleIssues),
       links: reasonLinks(tk.reason, webBase),
       kind: tk.reason === undefined ? null : tk.reason.kind,
       title:
@@ -128,15 +131,18 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
  * 读一份队列快照成面板：文件不存在 none；超过 1 MB、读不回或 at 解析不出 corrupt（fail-closed，绝不当成空
  * 队列）；now 之前 15 分钟内没更新 stale（note 带快照时刻、行照常列出，at 晚于 now 按新鲜）；其余 fresh。文案按当前终端
  * 语言（控制台进程启动时已按项目配置定好）。redact 是控制台的脱敏器（server 启动时建），行标题经它遮掉
- * .env 与运行期登记的秘密（不传时只剥控制字符，测试用）。
+ * .env 与运行期登记的秘密（不传时只剥控制字符，测试用）。staleIssues 是快照判成遗留的交付议题号（#1161，
+ * 调用方从 consoleSnapshot 传），fileConflict 的占用方在集合里时改口（见 reasonText）。
  * Reads a queue snapshot into the panel: a missing file is none; over 1 MB, unreadable or an unparseable at is
  * corrupt (fail-closed, never an empty queue); not updated within 15 minutes before now is stale (the note carries
  * the snapshot instant and the rows still list, an at after now counts as fresh); anything else is fresh. Copy follows the current
  * terminal language (the console process pins it from the project config at startup). redact is the console's
  * redactor (built at server startup); row titles go through it to mask .env and runtime-registered secrets (when
- * omitted only control characters are stripped — tests only).
+ * omitted only control characters are stripped — tests only). staleIssues carries the issue numbers the snapshot
+ * judged leftover (#1161, passed by the caller from consoleSnapshot); a fileConflict whose holder is in the set
+ * rewords itself (see reasonText).
  */
-export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string): QueuePanel {
+export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>): QueuePanel {
   let size: number;
   try {
     size = statSync(join(root, QUEUE_JSON)).size;
@@ -156,10 +162,10 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined,
       at: snap.at,
       note: t(`控制进程可能未运行，队列数据来自 ${snap.at}`, `the control process may not be running; queue data is from ${snap.at}`),
       // 数据照样列出：note 说的就是这些行来自 snap.at。 / The rows still list: the note says they're from snap.at.
-      rows: panelRows(snap.tickets, webBase, redact),
+      rows: panelRows(snap.tickets, webBase, redact, staleIssues),
     };
   }
-  return { status: "fresh", at: snap.at, note: null, rows: panelRows(snap.tickets, webBase, redact) };
+  return { status: "fresh", at: snap.at, note: null, rows: panelRows(snap.tickets, webBase, redact, staleIssues) };
 }
 
 /**

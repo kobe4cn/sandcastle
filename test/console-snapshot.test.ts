@@ -94,22 +94,23 @@ describe("consoleSnapshot", () => {
 
   // #1138：遗留的交付记录单独放 stale，不再混进 running。
   // / #1138: leftover delivery records go into stale on their own, no longer mixed into running.
-  it("遗留的交付记录（#1138）：控制器不在线时超过 24 小时的记录从 running 挪进 stale，没超的照旧在 running", () => {
+  it("遗留的交付记录（#1138）：控制器不在线时超过 24 小时的记录从 running 挪进 stale（staleReason old），没超的照旧在 running", () => {
     const root = tempDir();
     writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
-    // 12 的记录是注入时刻的 25 小时前（遗留），13 的是同一小时（在跑）。 / Record 12 is 25 hours before the injected moment (leftover), 13's is the same hour (running).
+    // 12 的记录是注入时刻的 25 小时前（遗留），13 的是同一小时（在跑）；租约失效 → 不是 restarted，走 #1138 的 24 小时规则。 / Record 12 is 25 hours before the injected moment (leftover), 13's is the same hour (running); the lease is invalid → not "restarted", #1138's 24-hour rule decides.
     saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261221070000", phase: "gate" }));
     saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080000", phase: "implement" }));
     const s = consoleSnapshot(root, here({ alive: () => false }));
     expect(s.controller).toBe("offline");
     expect(s.running.map((r) => r.issue)).toEqual(["13"]);
-    expect(s.stale.map((r) => [r.issue, r.startedAt])).toEqual([["12", "2026-12-21T07:00:00.000Z"]]);
+    expect(s.stale.map((r) => [r.issue, r.staleReason])).toEqual([["12", "old"]]);
   });
 
-  it("控制器在线（本机与其他机器的租约都算）时同样的老记录照旧在 running、stale 为空（#1138）", () => {
+  it("控制器在线（本机与其他机器的租约都算）且 owner 是当前持有者时同样的老记录照旧在 running、stale 为空（#1138 加 #1161）", () => {
     const root = tempDir();
     writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
-    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261221070000", phase: "gate" }));
+    // owner 得是当前租约持有者 here:333:111：有效租约下 owner 缺失或对不上都判 restarted（#1161）。 / The owner must be the current lease holder here:333:111: under a valid lease a missing or mismatching owner judges restarted (#1161).
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261221070000", phase: "gate", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-21T07:00:00.000Z" } }));
     const other = consoleSnapshot(root, here({ hostname: () => "elsewhere" }));
     expect(other.controller).toBe("otherHost");
     expect(other.running.map((r) => r.issue)).toEqual(["12"]);
@@ -118,6 +119,31 @@ describe("consoleSnapshot", () => {
     expect(online.controller).toBe("online");
     expect(online.running.map((r) => r.issue)).toEqual(["12"]);
     expect(online.stale).toEqual([]);
+  });
+
+  // #1161：owner 记着已失效控制器的 running 记录挪进 stale（restarted），owner 是当前持有者的照旧在 running；
+  // 以遗留交付为占用方的文件冲突行改口；owner 原串不进快照 JSON。
+  // / #1161: a running record whose owner names a defunct controller moves into stale ("restarted"), one whose
+  // owner is the current holder stays in running; a file-conflict row held by a leftover delivery rewords itself;
+  // the raw owner string never enters the snapshot JSON.
+  it("owner 是已失效控制器的交付挪进 stale（restarted）、不算在跑；当前持有者的照旧；冲突行改口、JSON 不带 owner 原串", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    // 12 的 owner 是已失效控制器（here:222:999），13 的是当前持有者（here:333:111）。 / 12's owner is a defunct controller (here:222:999), 13's the current holder (here:333:111).
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223070000", phase: "gate", resource: { providerId: "podman", owner: "here:222:999", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080000", phase: "implement", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:30.000Z" } }));
+    // 队列快照里 src/b.ts 的冲突占用方正是遗留的 #12。 / The queue snapshot's src/b.ts conflict holder is exactly the leftover #12.
+    writeQueueSnapshot(root, { at: "2026-12-23T08:00:00.000Z", tickets: [{ issue: "14", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/b.ts" } }] });
+    const s = consoleSnapshot(root, here());
+    expect(s.controller).toBe("online");
+    expect(s.running.map((r) => r.issue)).toEqual(["13"]);
+    expect(s.stale.map((r) => [r.issue, r.staleReason])).toEqual([["12", "restarted"]]);
+    // owner 原串（连同 machineId / procStart 之类）不进页面。 / The raw owner string (like machineId / procStart) never reaches the page.
+    const raw = JSON.stringify(s);
+    expect(raw).not.toContain("here:222:999");
+    expect(raw).not.toContain("here:333:111");
+    // 占用方是遗留交付：不再说「正在做的 #12」。 / The holder is a leftover delivery: no more "in progress #12".
+    expect(s.queue.rows.map((r) => [r.issue, r.reason])).toEqual([["14", "占用方是遗留交付（控制器已重启），等控制器收尾"]]);
   });
 
   it("快照带 usage 和 limits（#684）：usage.jsonl / limits.json 的内容进快照", () => {

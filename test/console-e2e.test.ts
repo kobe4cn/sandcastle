@@ -16,8 +16,8 @@
 // item → console-actions.jsonl gains one decide line. The SSE interval is a constant and can't be injected: presence
 // and absence each open their own connection and read the first frame only, then cancel.
 import { request } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir, hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
@@ -29,6 +29,8 @@ import type { CiConfig, CiRun } from "../src/console/infra-ci.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
+import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
+import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { buildTodo } from "../src/todo.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -215,6 +217,10 @@ describe("控制台场景走通 e2e（#1009）", () => {
     saveDeliveryState(root, {
       repo: root, issue: "777", delivery: "777-20261129040740", attempt: 1, attempts: 1,
       phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+      // 有效租约下 owner 缺失会判成遗留（#1161）：777 该照旧在跑，owner 照 writeFreshLease 的口径写当前进程。
+      // / Under a valid lease a missing owner judges leftover (#1161): 777 should stay running, so its owner is
+      // written as this process, matching writeFreshLease.
+      resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
     });
     const c = await started({ root, maxParallel: 4 });
     const cookie = await cookieFor(c);
@@ -277,6 +283,61 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect((JSON.parse(raw2.body) as { running: number }).running).toBe(1);
   });
 
+  it("遗留交付（控制器已重启）整个场景（#1161 验收标准）：有效租约下 #779 的 owner 记着已失效控制器——快照 running 不含它、stale 单独带它（restarted），owner 是当前持有者的 #258 照旧在跑，/api/infra 不把它算在跑，队列面板以它为占用方的文件冲突行改口，页面带 if-stale-restarted 骨架；owner 原串不进快照 JSON", async () => {
+    const root = tempDir();
+    writeFreshLease(root);
+    writeScenarioFiles(root);
+    // 遗留交付 779：owner 是已失效控制器（本机名 + 一个不在跑的 pid 99999），槽位照旧写着 working（旧控制器
+    // 的遗留写盘），外加一条打断事件（interrupt，class cancelled）。 / The leftover delivery 779: its owner
+    // names a defunct controller (this host plus a pid 99999 that isn't running), the slot state still says
+    // working (the old controller's leftover write), plus one interrupt event (class cancelled).
+    const staleOwner = `${hostname()}:99999`;
+    saveDeliveryState(root, {
+      repo: root, issue: "779", delivery: "779-20261227040000", attempt: 1, attempts: 1,
+      phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+      slotState: "working",
+      resource: { providerId: "podman", owner: staleOwner, heartbeatAt: new Date().toISOString() },
+    });
+    const ev: FailureEvent = { at: new Date().toISOString(), issue: "779", delivery: "779-20261227040000", attempt: 1, phase: "implement", class: "cancelled", reason: "控制器重启，779 被打断 / the controller restarted, 779 interrupted" };
+    appendFileSync(join(root, EVENTS_FILE), `${JSON.stringify(ev)}\n`);
+    // 队列快照在共享场景之后重写：1102 与 779 都改 src/q.ts，占用方记「正在做的 779」（控制器重启前的口径）。
+    // / The queue snapshot is rewritten over the shared scenario's: 1102 and 779 both change src/q.ts, the holder
+    // recorded as "in progress 779" (the pre-restart wording).
+    writeQueueSnapshot(root, { at: new Date().toISOString(), tickets: [{ issue: "1102", state: "skipped", reason: { kind: "fileConflict", owner: "779", ownerKind: "running", file: "src/q.ts" } }] });
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.controller).toBe("online");
+    // 顶栏 / 议题页 / 执行槽位 / 依赖图读的 running 只剩当前持有者的 258；779 挪进 stale（restarted）。
+    // / The running the strip, issue page, execution slots and deps graph all read keeps only the current
+    // holder's 258; 779 moves into stale ("restarted").
+    expect(snap.running.map((r) => r.issue)).toEqual(["258"]);
+    expect(snap.stale.map((r) => [r.issue, r.staleReason])).toEqual([["779", "restarted"]]);
+    // 遗留的不占执行槽位（258 的 slotState working 独占 busy）。 / The leftover occupies no slot (258's
+    // slotState working alone fills busy).
+    expect(snap.infra.busy).toBe(1);
+    // owner 原串不进快照 JSON：遗留的与当前持有者的都不带。 / The raw owner strings never enter the snapshot
+    // JSON: neither the leftover's nor the current holder's.
+    const rawJson = JSON.stringify(snap);
+    expect(rawJson).not.toContain(staleOwner);
+    expect(rawJson).not.toContain(`${hostname()}:${process.pid}`);
+    // 队列面板：以 779 为占用方的文件冲突行不再说「正在做的 #779」。 / The queue panel: the file-conflict row
+    // held by 779 no longer reads "in progress #779".
+    expect(snap.queue.rows.map((r) => [r.issue, r.reason])).toEqual([["1102", "占用方是遗留交付（控制器已重启），等控制器收尾"]]);
+    // /api/infra 同口径：779 不算在跑，只有 258。 / /api/infra takes the same rule: 779 isn't running, 258 only.
+    const raw = await rawApi(c.port, "/api/infra", { cookie });
+    expect(raw.status).toBe(200);
+    expect((JSON.parse(raw.body) as { running: number }).running).toBe(1);
+    // 页面骨架：if-stale-restarted 隐藏文案与中文原文（{n} 原样出现，替换在客户端画格子时做；英文原文在
+    // console-server.test.ts 单独断言）。 / The page skeleton: the if-stale-restarted hidden copy with the
+    // Chinese original ({n} verbatim — the client swaps it while drawing the cell; the English original is
+    // asserted separately in console-server.test.ts).
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<span id="if-stale-restarted" hidden>');
+    expect(page.body).toContain("遗留 #{n}（控制器已重启）");
+  });
+
   it("运行环境页沙箱与服务整个场景（#1114 验收标准 3，#1123）：Podman 下 /api/infra 回两组、对不上在跑交付的沙箱行标遗留、staleWorktrees 列出没在跑的 worktree，页面骨架带卡片与远端提示元素；ECS 下只回后端名与在跑个数、桩 podman 一次都不调", async () => {
     // —— Podman 场景：临时 root 种一条在跑交付（#777）与一个没在跑的 worktree（#258），桩 podman 给两个沙箱
     // （一个对得上在跑交付、一个对不上）与一个 postgres 服务。 / The Podman scenario: one running delivery
@@ -287,6 +348,9 @@ describe("控制台场景走通 e2e（#1009）", () => {
     saveDeliveryState(root, {
       repo: root, issue: "777", delivery: "777-20261226000000", attempt: 1, attempts: 1,
       phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+      // 同 #1161：777 该算在跑（对得上沙箱行），owner 照 writeFreshLease 的口径写当前进程。 / Same as #1161:
+      // 777 counts as running (matching its sandbox row), its owner written as this process per writeFreshLease.
+      resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
     });
     mkdirSync(join(root, ".sandcastle/worktrees/sandcastle-issue-258"), { recursive: true });
     const h = repoHash6(root);
@@ -333,6 +397,9 @@ describe("控制台场景走通 e2e（#1009）", () => {
     saveDeliveryState(root2, {
       repo: root2, issue: "777", delivery: "777-20261226000000", attempt: 1, attempts: 1,
       phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+      // 同 #1161：777 该算在跑，owner 照 writeFreshLease 的口径写当前进程。 / Same as #1161: 777 counts as
+      // running, its owner written as this process per writeFreshLease.
+      resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
     });
     const ecsCalls: string[][] = [];
     const ecsPodman: Podman = async (args) => {

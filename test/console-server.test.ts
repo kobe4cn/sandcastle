@@ -7,12 +7,13 @@
 // answered with one line and exit code 1, and a disconnected SSE client removed (its timer cleared with it).
 import { request } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { consolePage } from "../src/console/page.ts";
 import { consoleStyle } from "../src/console/page-style.ts";
 import { startConsole } from "../src/console/server.ts";
+import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -334,10 +335,12 @@ describe("startConsole", () => {
     setTermLanguage("zh", {});
   });
 
-  it("执行槽位的遗留记录格子（#1138）：if-stale 中英文案齐、INFRA 带 stale、样式 slot-stale 灰字；renderInfra 画完在跑格子后画 stale，空格子数与空槽判断扣掉遗留个数，遗留判定只在服务端（页面不算 24 小时）", () => {
+  it("执行槽位的遗留记录格子（#1138 加 #1161）：if-stale / if-stale-restarted 中英文案齐、INFRA 带 stale 与 staleRestarted、样式 slot-stale 灰字；infraStaleCell 按服务端判好的 staleReason 二选一，renderInfra 画完在跑格子后画 stale，空格子数与空槽判断扣掉遗留个数，遗留判定只在服务端（页面不算 24 小时、不比对 owner）", () => {
     const page = consolePage();
     expect(page).toContain('<span id="if-stale" hidden>上次记录 #{n} · 控制器不在线</span>');
+    expect(page).toContain('<span id="if-stale-restarted" hidden>遗留 #{n}（控制器已重启）</span>');
     expect(page).toContain('stale: label("if-stale")');
+    expect(page).toContain('staleRestarted: label("if-stale-restarted")');
     expect(consoleStyle()).toContain(".slot-stale { color:var(--muted); }");
     const fn = page.slice(page.indexOf("function renderInfra(snap)"), page.indexOf("var infraEnvSeq = 0;"));
     expect(fn.length).toBeGreaterThan(0);
@@ -348,6 +351,12 @@ describe("startConsole", () => {
     expect(fn.indexOf("infraStaleCell(stale[j])")).toBeGreaterThan(fn.indexOf("infraBusyCell(live["));
     expect(fn).toContain("Math.max(0, count - busy - stale.length)");
     expect(fn).toContain("count === 0 || count > busy + stale.length");
+    // 文案按 staleReason 二选一（#1161）：页面只挑键，不自己判（infraStaleCell 在 renderInfra 之前的切片里）。
+    // / The copy picks by staleReason (#1161): the page only chooses the key, never judges itself (infraStaleCell
+    // sits in its own slice, ahead of renderInfra).
+    const cell = page.slice(page.indexOf("function infraStaleCell(r)"), page.indexOf("function renderInfra(snap)"));
+    expect(cell).toContain('r.staleReason === "restarted" ? INFRA.staleRestarted : INFRA.stale');
+    expect(cell).not.toContain("innerHTML");
     // 遗留判定只在服务端：渲染函数自己不解析时刻、不碰 innerHTML（ADR 0018 / 0020）。
     // / The leftover judgment is server-side only: the render function parses no times and never touches
     // innerHTML (ADR 0018 / 0020).
@@ -357,6 +366,7 @@ describe("startConsole", () => {
     setTermLanguage("en", {});
     const en = consolePage();
     expect(en).toContain('<span id="if-stale" hidden>Last record #{n} · controller offline</span>');
+    expect(en).toContain('<span id="if-stale-restarted" hidden>Leftover #{n} (controller restarted)</span>');
     setTermLanguage("zh", {});
   });
 
@@ -3846,6 +3856,43 @@ describe("startConsole", () => {
     const plain = await started();
     const plainChunk = await firstChunk(await fetch(`http://127.0.0.1:${plain.port}/events`, { headers: { cookie: await cookieFor(plain) } }));
     expect((JSON.parse(plainChunk.slice("data: ".length)) as { maxParallel: number | null }).maxParallel).toBeNull();
+  });
+
+  it("/api/infra 不把遗留交付算在跑（#1161）：owner 记着已失效控制器的交付滤出 running、当前持有者的照常计数，owner 原串不出现在响应里", async () => {
+    const root = tempDir();
+    // 真探测下的有效租约：本进程的 pid 与主机名（owner 照 leaseOwner 口径拼，租约没写 procStart 就是 host:pid）。
+    // / A valid lease under the real probes: this process's pid and hostname (owners assembled the way leaseOwner
+    // does — no procStart in the lease, so plain host:pid).
+    writeLease(runLockPath(root), { pid: process.pid, host: hostname(), startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() });
+    const nowIso = new Date().toISOString();
+    // 一条最小交付状态（只写状态文件校验要用的字段）。 / One minimal delivery state (only the fields the state
+    // validator reads).
+    const seeded = (over: Partial<DeliveryState> & Pick<DeliveryState, "issue" | "delivery" | "phase" | "resource">): DeliveryState => ({
+      repo: root,
+      attempt: 1,
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+      ...over,
+    });
+    saveDeliveryState(root, seeded({ issue: "12", delivery: "12-20261223080000", phase: "gate", resource: { providerId: "podman", owner: `${hostname()}:99999`, heartbeatAt: nowIso } }));
+    saveDeliveryState(root, seeded({ issue: "13", delivery: "13-20261223080001", phase: "implement", resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: nowIso } }));
+    const c = await startConsole({ root, port: 0 });
+    servers.push(c);
+    const res = await fetch(`http://127.0.0.1:${c.port}/api/infra`, { headers: { cookie: await cookieFor(c) } });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    const env = JSON.parse(body) as { running: number };
+    // 只有 owner 是当前租约持有者的 #13 算在跑；owner 是已失效控制器的 #12 滤出去（一并验证 #1138 同口径）。
+    // / Only #13, whose owner is the current lease holder, counts as running; #12, whose owner names a defunct
+    // controller, filters out (the same rule as #1138 verified alongside).
+    expect(env.running).toBe(1);
+    // owner 原串不出现在响应里：遗留的与当前持有者的都不带（stripOwner + 整串脱敏兜底）。 / The raw owner strings
+    // never appear in the response: neither the leftover's nor the current holder's (stripOwner plus the
+    // whole-string redact backstop).
+    expect(body).not.toContain(`${hostname()}:99999`);
+    expect(body).not.toContain(`${hostname()}:${process.pid}`);
   });
 
   it("/events 推的快照整串过脱敏：.env 的秘密值经租约 host 带出也不会出现在推送里（#682 验收标准 3）", async () => {

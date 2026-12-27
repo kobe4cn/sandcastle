@@ -85,6 +85,26 @@ describe("queuePanel", () => {
     expect(byIssue.get("14")?.links).toEqual([]);
   });
 
+  // #1161：占用方在 staleIssues（快照判成遗留的交付议题号）里的 fileConflict 行改口——不在跑的交付不叫「正在做的」；
+  // 集合外的 running 占用方和 review / picked 占用方照旧。
+  // / #1161: a fileConflict row whose holder is in staleIssues (the issue numbers the snapshot judged leftover)
+  // rewords itself — a no-longer-running delivery isn't "in progress"; running holders outside the set and review /
+  // picked holders stay as they were.
+  it("占用方是遗留交付的冲突行改口（staleIssues），集合外的照旧「正在做的」，review 占用方不受影响", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "15", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/b.ts" } },
+      { issue: "16", state: "skipped", reason: { kind: "fileConflict", owner: "13", ownerKind: "running", file: "src/b.ts" } },
+      { issue: "17", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "review", file: "src/a.ts" } },
+    ]);
+    const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, new Set(["12"])).rows.map((r) => [r.issue, r]));
+    expect(byIssue.get("15")?.reason).toBe("占用方是遗留交付（控制器已重启），等控制器收尾");
+    expect(byIssue.get("16")?.reason).toBe("和正在做的 #13 都改 src/b.ts");
+    // 只有 ownerKind === "running" 才改口：review 占用方即使在集合里也照旧。 / Only ownerKind === "running"
+    // rewords: a review holder stays as is even in the set.
+    expect(byIssue.get("17")?.reason).toBe("和等人审的 #12 都改 src/a.ts");
+  });
+
   it("webBase 为 undefined：href 都是 null，只显示文本；非法议题号不给链接", () => {
     const root = tempDir();
     seed(root, [
@@ -266,6 +286,14 @@ describe("英文文案", () => {
     const stale = queuePanel(root, NOW, undefined);
     expect(stale.status).toBe("stale");
     expect(stale.note).toMatch(/control process may not be running/);
+  });
+
+  it("SANDPIPE_LANG=en：遗留占用方的冲突行也是英文（#1161）", () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    seed(root, [{ issue: "15", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/b.ts" } }]);
+    const rows = queuePanel(root, NOW, undefined, undefined, new Set(["12"])).rows;
+    expect(rows[0]?.reason).toBe("the holder is a leftover delivery (controller restarted), waiting for the controller to wrap it up");
   });
 });
 

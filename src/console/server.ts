@@ -41,7 +41,7 @@ import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
 import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraEnv } from "./infra-env.ts";
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
-import { isStaleRecord, runningDeliveries } from "./run-panel.ts";
+import { isStaleRecord, runningDeliveries, stripOwner } from "./run-panel.ts";
 import { ciWaitingOf } from "./infra-slots.ts";
 import type { Podman } from "../sandbox/services.ts";
 import { leaseValid, readLease } from "../lease.ts";
@@ -301,13 +301,18 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       } catch {
         // 文件不在或读不了：没有租约。 / Missing or unreadable file: no lease.
       }
-      // 遗留的交付记录（#1138）不算「在跑交付」：isStaleRecord 用同一份租约有效性（离线即不在线）与本轮时刻
-      // 把超过 24 小时的记录滤出 running——对应沙箱与 worktree 随之按遗留提醒（collectInfraEnv 的口径不变）。
-      // / Leftover delivery records (#1138) no longer count among the "running deliveries": isStaleRecord filters
-      // those past 24 hours out of running with the same lease validity (offline means down) and this round's
-      // moment — their sandboxes and worktrees follow with the leftover reminder (collectInfraEnv's rules stay).
+      // 遗留的交付记录（#1138 加 #1161）不算「在跑交付」：isStaleRecord 拿同一份现读的租约与本轮时刻判——
+      // owner 记着已失效控制器的（restarted，#1161）与超过 24 小时的（old，#1138）都滤出 running，对应沙箱与
+      // worktree 随之按遗留提醒（collectInfraEnv 的口径不变）；判定用的 owner 经 stripOwner 剥掉再往下传。
+      // / Leftover delivery records (#1138 plus #1161) no longer count among the "running deliveries":
+      // isStaleRecord judges with this same freshly-read lease and this round's moment — an owner recorded under a
+      // defunct controller ("restarted", #1161) and records past 24 hours ("old", #1138) both filter out of
+      // running, their sandboxes and worktrees following with the leftover reminder (collectInfraEnv's rules stay);
+      // the judgment's owner is stripped by stripOwner before anything is handed on.
       const leaseOk = lease !== null && leaseValid(lease);
-      const running = runningDeliveries(o.root, redact).filter((r) => !isStaleRecord(r, at, leaseOk));
+      const running = runningDeliveries(o.root, redact)
+        .filter((r) => isStaleRecord(r, r.owner, lease, at) === null)
+        .map(stripOwner);
       // 等 CI 的交付（#1155 评审决定，控制器写的 slotState 照读）不算「在跑交付」，与快照的 infra.busy 同口径
       // （ciWaitingOf 同一份判据）。 / CI-waiting deliveries (#1155 review decision, the controller-written
       // slotState read verbatim) don't count among the "running deliveries" — the same rule as the snapshot's
