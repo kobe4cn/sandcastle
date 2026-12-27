@@ -492,5 +492,7 @@ describe("控制台演示启动器（#1062）", () => {
     child.kill("SIGTERM");
     const code = await Promise.race([exited, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`子进程没退出 / child did not exit: ${out.join("")}`)), 5000))]);
     expect(code).toBe(0);
-  });
+    // 显式 30 秒：起真进程含 tsx 冷启动，整套测试并行跑、机器忙时默认 5 秒不够（#1152）。 / An explicit 30 s: spawning a real
+    // process includes a tsx cold start, and the default 5 s isn't enough when the full suite runs in parallel on a busy machine (#1152).
+  }, 30_000);
 });
