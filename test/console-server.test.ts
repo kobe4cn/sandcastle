@@ -2411,6 +2411,21 @@ describe("startConsole", () => {
     expect(page).toContain(".seg.unknown");
   });
 
+  it("议题时间线右列：合计耗时与次数两行基线间距 ≥ 1.25 倍字号，不贴在一起（#1149 浏览器验收）", () => {
+    const page = consolePage();
+    // 12px 字、两行基线差原先只有 12（行距 1.0），1280 宽截图里「14 分 21 秒」「2 次」贴住；拉到 ≥ 15。
+    // / 12px text with only 12 between the two baselines (line height 1.0) touched in the 1280-wide shot;
+    // widen it to at least 15.
+    const tot = page.match(/tot\.setAttribute\("y", String\(y0 \+ (\d+)\)\)/);
+    const cnt = page.match(/cnt\.setAttribute\("y", String\(y0 \+ (\d+)\)\)/);
+    expect(tot).not.toBeNull();
+    expect(cnt).not.toBeNull();
+    expect(Number(cnt![1]) - Number(tot![1])).toBeGreaterThanOrEqual(15);
+    // 次数行仍落在单段泳道（ROW_H 22 + 底边 8 = 30）之内。 / The count line still fits inside a single-row lane
+    // (ROW_H 22 + bottom pad 8 = 30).
+    expect(Number(cnt![1])).toBeLessThanOrEqual(28);
+  });
+
   it("议题时间线「已结束（结果未知）」英文文案（#1149 评审 1）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
