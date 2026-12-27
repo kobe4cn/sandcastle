@@ -147,6 +147,13 @@ main button:hover { background:var(--surface-2); }
 /* 队列面板的说明行（快照过期 / 损坏 / 缺失）用琥珀提醒。 / The queue panel's note line (a stale / corrupt /
    missing snapshot) warns in amber. */
 #queue-note { color:var(--warn); }
+/* 队列快照过期时整块降灰（#1182）：总览队列表与行容器、议题页队列卡加 q-dim，文字退到 --muted——这份
+   快照已不可信，读之前先看出它旧了；说明行的琥珀警告不降，提醒还得在。只用现有 token，对比度照 §9 过。
+   The queue block dims wholesale while the snapshot is stale (#1182): the overview queue table and its row
+   container, and the issue page's queue card, take q-dim and drop their text to --muted — that snapshot is no
+   longer trustworthy, and the reader sees it's old before reading; the note line's amber warning stays undimmed.
+   Existing tokens only, so the §9 contrast still passes. */
+.q-dim { color:var(--muted); }
 /* 执行槽位的超额提示（#1155）：同样琥珀提醒；.lease 排在 .t-warn 之后、同优先级会把它压回 --muted，用 id 选择器盖过。
    The execution slots' over-limit note (#1155) warns in amber too; .lease follows .t-warn at equal specificity and
    would pull it back to --muted, so the id selector out-ranks it. */

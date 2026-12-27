@@ -5,6 +5,7 @@
 // attempt history on every call, too heavy for an SSE push every 2 seconds.
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
+import { listCurrentDeliveries } from "../delivery-state.ts";
 import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { levelOf, readNotifyState } from "../notify-policy.ts";
@@ -40,7 +41,7 @@ export type ConsoleSnapshot = {
   usage: { today: UsageRow[]; week: UsageRow[] };
   /** 限额面板：每个撞了限额的档案与恢复 / 记录时间（没有为空）。 / The limits panel: each profile that hit a limit with its reset / record times (empty when none). */
   limits: LimitRow[];
-  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error). */
+  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）；行状态经交付记录交叉核对（#1182，running 但交付已收尾 / PR 已合并的改 ended），running 是核对后仍算在跑的行数。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error); row states pass the delivery-record cross-check (#1182, a running ticket whose delivery has wrapped up or whose PR has merged turns "ended"), and running counts the rows still running after it. */
   queue: QueuePanel;
   /** 项目配置的 maxParallel（控制台进程读不到项目配置时为 null，页面状态条显示 —）。 / The project's maxParallel (null when the console process can't read the project config; the page's status strip shows —). */
   maxParallel: number | null;
@@ -112,7 +113,21 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   }
   // 以遗留交付为占用方的文件冲突行改口（#1161）：不在跑的交付不叫「正在做的」。 / A file-conflict row held by a
   // leftover delivery rewords itself (#1161): a no-longer-running delivery isn't "in progress" any more.
-  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)));
+  // 队列快照与交付记录交叉核对（#1182）：快照里 running 的议题对应交付已收尾（phase ended）或 PR 已合并时行改
+  // ended、在跑数不含它。ended / merged 的记录本来就被 runningDeliveries 滤掉（running / stale 都没有），只能
+  // 按 listCurrentDeliveries 再读一遍（不动 run-panel）；读不了目录返回空、坏文件整条跳过——读不到时自然判成
+  // 「没结束」，照旧显示在跑（fail-closed，绝不把读不了当已结束）。fresh 与 stale 都核对：refreshRunning 每轮
+  // 只刷 at、原样留上一轮的 running 行，fresh 快照里也有假在跑。
+  // / The queue snapshot cross-checks the delivery records (#1182): a running ticket whose delivery has wrapped up
+  // (phase ended) or whose PR has merged turns its row "ended" and drops out of the running count. ended / merged
+  // records are already filtered out by runningDeliveries (neither running nor stale sees them), so
+  // listCurrentDeliveries reads them again (run-panel untouched); an unreadable directory comes back empty and a
+  // broken file is skipped whole — unreadable naturally judges "not ended" and the row keeps showing as running
+  // (fail-closed, never reading trouble as ended). The cross-check runs for fresh and stale alike:
+  // refreshRunning refreshes only at each pass and carries the previous snapshot's running rows over, so even a
+  // fresh snapshot holds phantom running rows.
+  const endedIssues = new Set(listCurrentDeliveries(root).filter((d) => d.phase === "ended" || d.pr?.state === "merged").map((d) => d.issue));
+  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues);
   // 运行环境页（#1113）的执行槽位视图：格子数、占槽位数、等 CI 的交付（#1155 评审决定，占用照控制器写的
   // slotState 算）与空槽原因在快照里一次算好，页面只画（在跑只数 live，遗留不算占格）。 / The infra page's
   // (#1113) execution-slots view: the slot count, the slot-holding count, the CI-waiting deliveries (#1155's review

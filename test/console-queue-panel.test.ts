@@ -3,7 +3,7 @@
 // The console's queue panel: every reason's line and links from queue.json, sorting, staleness, a missing /
 // corrupt / oversized file, repoWebBase's remote parsing and validation, English copy, the page skeleton and the
 // snapshot wiring.
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -103,6 +103,84 @@ describe("queuePanel", () => {
     // 只有 ownerKind === "running" 才改口：review 占用方即使在集合里也照旧。 / Only ownerKind === "running"
     // rewords: a review holder stays as is even in the set.
     expect(byIssue.get("17")?.reason).toBe("和等人审的 #12 都改 src/a.ts");
+  });
+
+  // #1182：队列快照与交付记录交叉核对——快照里 running 的议题对应交付已结束（endedIssues 集合由调用方从交付
+  // 记录算好传入）时，行改成新状态 ended、面板的 running 计数（只数仍是 running 的行）不含它；集合外的 running
+  // 行照旧在跑，scheduled / skipped 不动；不传集合（老调用方）时一切照旧。
+  // / #1182: the queue snapshot cross-checks the delivery records — a running ticket whose delivery has ended (the
+  // endedIssues set, computed by the caller from the delivery records) turns its row into the new "ended" state and
+  // drops out of the panel's running count (only rows still running); running rows outside the set stay running,
+  // scheduled / skipped rows are untouched; without a set (older callers) everything is as it was.
+  it("running 行的议题已结束时改 ended（running 计数不含它），集合外的照旧、scheduled 不动", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "13", state: "running" },
+      { issue: "14", state: "scheduled" },
+    ]);
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12", "14"]));
+    const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
+    expect(byIssue.get("12")?.state).toBe("ended");
+    expect(byIssue.get("13")?.state).toBe("running");
+    // 只有 running 行改：scheduled 在集合里也不动。 / Only running rows turn: a scheduled ticket in the set stays.
+    expect(byIssue.get("14")?.state).toBe("scheduled");
+    expect(panel.running).toBe(1);
+    // 不传集合：全部照旧，running 计数是 2。 / Without the set: everything as before, the running count is 2.
+    const plain = queuePanel(root, NOW, undefined);
+    expect(plain.rows.map((r) => r.state)).toEqual(["running", "running", "scheduled"]);
+    expect(plain.running).toBe(2);
+  });
+
+  // #1182：跳过原因引用的议题已结束时句尾加「（该议题已结束）」，覆盖四种引用议题号的 kind：blockers /
+  // missingBlockers 的 issues（带 #）、fileConflict 的 owner（裸号）、dependencyBranch 的 blocker（带 #，查得出
+  // 与查不出合并去向两种都加）。引用没结束的议题不加。 / #1182: a skip reason referencing an ended issue gains
+  // the trailing note, covering all four issue-referencing kinds: blockers / missingBlockers' issues (#-prefixed),
+  // fileConflict's owner (bare) and dependencyBranch's blocker (#-prefixed, with and without a resolved merge
+  // target). References to live issues gain nothing.
+  it("跳过原因引用已结束议题时句尾加「（该议题已结束）」，四种 kind 逐个覆盖", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "20", state: "skipped", reason: { kind: "blockers", issues: ["#12", "#9"] } },
+      { issue: "21", state: "skipped", reason: { kind: "missingBlockers", issues: ["#13"] } },
+      { issue: "22", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/a.ts" } },
+      { issue: "23", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", target: "main" } },
+      { issue: "24", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", mergedOn: "main", target: "release" } },
+      { issue: "25", state: "skipped", reason: { kind: "blockers", issues: ["#9"] } },
+    ]);
+    const byIssue = new Map(queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12", "13"])).rows.map((r) => [r.issue, r]));
+    expect(byIssue.get("20")?.reason).toBe("在等 #12、#9 关闭（该议题已结束）");
+    expect(byIssue.get("21")?.reason).toBe("blocker #13 不存在或无权访问（该议题已结束）");
+    expect(byIssue.get("22")?.reason).toBe("和正在做的 #12 都改 src/a.ts（该议题已结束）");
+    expect(byIssue.get("23")?.reason).toBe("查依赖 #12 的合并去向失败，这一轮不动（该议题已结束）");
+    expect(byIssue.get("24")?.reason).toBe("依赖 #12 合在 `main`，本议题目标是 `release`（该议题已结束）");
+    // 引用没结束的议题：照旧，不加注语。 / A reference to a live issue: unchanged, no note.
+    expect(byIssue.get("25")?.reason).toBe("在等 #9 关闭");
+  });
+
+  // fileConflict 的 owner 同时在 staleIssues（#1161 的遗留改口）与 endedIssues（#1182 的注语）里：两段都保留，
+  // 顺序是改口在前、注语缀在句尾。 / A fileConflict holder in both staleIssues (#1161's leftover rewording) and
+  // endedIssues (#1182's note): both pieces kept, the rewording first and the note appended last.
+  it("fileConflict 的 owner 同时是遗留与已结束：遗留改口在前、「（该议题已结束）」缀在句尾", () => {
+    const root = tempDir();
+    seed(root, [{ issue: "15", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/b.ts" } }]);
+    const rows = queuePanel(root, NOW, undefined, undefined, new Set(["12"]), new Set(["12"])).rows;
+    expect(rows[0]?.reason).toBe("占用方是遗留交付（控制器已重启），等控制器收尾（该议题已结束）");
+  });
+
+  // #1182 验收标准 2 的后半：控制台是派生视图，交叉核对只读、绝不写回 queue.json（ADR 0009）——用例断言文件
+  // 字节不变。 / The second half of #1182's acceptance 2: the console is a derived view, the cross-check only reads
+  // and never writes queue.json back (ADR 0009) — the test asserts the file's bytes are unchanged.
+  it("queue.json 字节不变：交叉核对只读、不写回", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "20", state: "skipped", reason: { kind: "blockers", issues: ["#12"] } },
+    ]);
+    const file = join(root, QUEUE_JSON);
+    const before = readFileSync(file);
+    queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12"]));
+    expect(readFileSync(file).equals(before)).toBe(true);
   });
 
   it("webBase 为 undefined：href 都是 null，只显示文本；非法议题号不给链接", () => {
@@ -295,6 +373,30 @@ describe("英文文案", () => {
     const rows = queuePanel(root, NOW, undefined, undefined, new Set(["12"])).rows;
     expect(rows[0]?.reason).toBe("the holder is a leftover delivery (controller restarted), waiting for the controller to wrap it up");
   });
+
+  // #1182：ended 行文案（页面用，这里锁服务端注语）与四种 kind 的注语都是英文。 / #1182: the ended row's copy
+  // (for the page; this locks the server-side note) and the note on all four kinds are English too.
+  it("SANDPIPE_LANG=en：跳过原因的已结束注语也是英文（#1182）", () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "20", state: "skipped", reason: { kind: "blockers", issues: ["#12"] } },
+      { issue: "21", state: "skipped", reason: { kind: "missingBlockers", issues: ["#13"] } },
+      { issue: "22", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/a.ts" } },
+      { issue: "23", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", target: "main" } },
+      { issue: "24", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", mergedOn: "main", target: "release" } },
+    ]);
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, new Set(["12", "13"]));
+    const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
+    expect(byIssue.get("20")?.reason).toBe("waiting on #12 to close (that ticket has ended)");
+    expect(byIssue.get("21")?.reason).toBe("blocker #13 doesn't exist or isn't accessible (that ticket has ended)");
+    expect(byIssue.get("22")?.reason).toBe("it and #12, in progress both change src/a.ts (that ticket has ended)");
+    expect(byIssue.get("23")?.reason).toBe("couldn't tell where dependency #12 merged; leaving it this pass (that ticket has ended)");
+    expect(byIssue.get("24")?.reason).toBe("dependency #12 merged into `main` while this ticket targets `release` (that ticket has ended)");
+    // ended 行不算在跑。 / An ended row doesn't count as running.
+    expect(panel.running).toBe(0);
+  });
 });
 
 describe("consolePage", () => {
@@ -313,5 +415,36 @@ describe("consolePage", () => {
     expect(html).toContain('document.getElementById("queue-empty").hidden = !(fresh && rows.length === 0);');
     // 过期快照的行照常列在说明行下面。 / A stale snapshot's rows still list under the note.
     expect(html).toMatch(/q\.status === "stale"/);
+  });
+
+  // #1182：ended 状态的文案与降灰接线藏在页面里——stale 时总览队列块（表与行容器）和议题页队列卡加 q-dim、
+  // fresh 不加；在跑数（服务端算好的 q.running）只在 fresh / stale 且是数字时显示。
+  // / #1182: the ended state's copy and the dim wiring hide in the page — stale adds q-dim to the overview queue
+  // block (the table and the row container) and the issue page's queue card, fresh doesn't; the running count (the
+  // server-computed q.running) shows only when fresh / stale and actually a number.
+  it("#1182：ended 文案、在跑数与 q-dim 降灰的接线（stale 降、fresh 不降）", () => {
+    const html = consolePage();
+    expect(html).toContain('id="q-ended"');
+    expect(html).toContain('ended: label("q-ended")');
+    expect(html).toContain('ended: { icon: "i-check", cls: "t-idle" }');
+    expect(html).toContain('id="queue-running"');
+    expect(html).toContain('id="q-run-count"');
+    // 降灰只认 status === "stale"，表与行容器一起切。 / The dim keys on status === "stale" alone, toggling the table and the row container together.
+    expect(html).toMatch(/var dim = !!q && q\.status === "stale";/);
+    expect(html).toContain('document.getElementById("queue").classList.toggle("q-dim", dim);');
+    expect(html).toContain('document.getElementById("queue-body").classList.toggle("q-dim", dim);');
+    // 议题页队列卡同口径。 / The issue page's queue card follows the same rule.
+    expect(html).toContain('qEl.className = qp && qp.status === "stale" ? "lease q-dim" : "lease";');
+    // 在跑数只认数字、只在 fresh / stale 显示（none / corrupt 没有可信快照）。 / The running count only trusts a number and shows only when fresh / stale (none / corrupt has no trusted snapshot).
+    expect(html).toMatch(/typeof q\.running === "number" && listed/);
+  });
+
+  it("#1182：q-ended 与在跑数文案按终端语言出", () => {
+    setTermLanguage("zh", {});
+    expect(consolePage()).toContain("已结束（快照未更新）");
+    expect(consolePage()).toContain("在跑 {n}");
+    setTermLanguage("en", {});
+    expect(consolePage()).toContain("ended (snapshot not updated)");
+    expect(consolePage()).toContain("{n} running");
   });
 });

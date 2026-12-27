@@ -23,23 +23,24 @@ const MAX_BYTES = 1024 * 1024;
 /** 快照多久没更新算过期。 / How long without an update makes the snapshot stale. */
 const STALE_MS = 15 * 60_000;
 
-/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态、没开工的原因（scheduled / running 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）、标题（快照带非空 title 才有：过 sanitizeText → redact → clipText 到 200，#1109；没有为 null——不可信文本，页面只按纯文本渲染）、原因的种类（给运行环境页按类筛「在等」的跳过行用，#1113；没带 reason 是 null）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state, why it didn't start (an empty string for scheduled / running and reason-less skipped rows), the links for the issue numbers inside that reason (blockers / missingBlockers only), the title (only for a non-empty title in the snapshot: through sanitizeText → redact → clipText at 200, #1109; null otherwise — untrusted text, rendered as plain text only) and the reason's kind (how the infra page filters waiting skipped rows by class, #1113; null without a reason). */
+/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态（ended 是 #1182 交叉核对的派生态：快照还停在 running、交付记录已收尾或 PR 已合并）、没开工的原因（scheduled / running / ended 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）、标题（快照带非空 title 才有：过 sanitizeText → redact → clipText 到 200，#1109；没有为 null——不可信文本，页面只按纯文本渲染）、原因的种类（给运行环境页按类筛「在等」的跳过行用，#1113；没带 reason 是 null）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state ("ended" is the cross-check's derived state from #1182: the snapshot still says running while the delivery record has wrapped up or the PR has merged), why it didn't start (an empty string for scheduled / running / ended and reason-less skipped rows), the links for the issue numbers inside that reason (blockers / missingBlockers only), the title (only for a non-empty title in the snapshot: through sanitizeText → redact → clipText at 200, #1109; null otherwise — untrusted text, rendered as plain text only) and the reason's kind (how the infra page filters waiting skipped rows by class, #1113; null without a reason). */
 export type QueueRow = {
   issue: string;
   href: string | null;
-  state: "scheduled" | "running" | "skipped";
+  state: "scheduled" | "running" | "skipped" | "ended";
   reason: string;
   links: { text: string; href: string | null }[];
   title: string | null;
   kind: QueueReason["kind"] | null;
 };
 
-/** 一份队列面板：status 是快照的可用性（none 没有文件、corrupt 读不了、stale 过期、fresh 新鲜），at 是快照时刻（none / corrupt 为 null），note 是给页面的说明行（fresh 没有，为 null）。 / One queue panel: status is the snapshot's usability (none: no file, corrupt: unreadable, stale: expired, fresh: current), at is the snapshot instant (null for none / corrupt) and note is the line for the page (null when fresh). */
+/** 一份队列面板：status 是快照的可用性（none 没有文件、corrupt 读不了、stale 过期、fresh 新鲜），at 是快照时刻（none / corrupt 为 null），note 是给页面的说明行（fresh 没有，为 null），running 是服务端算好的在跑数——只数 state 仍是 running 的行（#1182：ended 的不算；none / corrupt 没有可信快照，是 0）。 / One queue panel: status is the snapshot's usability (none: no file, corrupt: unreadable, stale: expired, fresh: current), at is the snapshot instant (null for none / corrupt), note is the line for the page (null when fresh) and running is the server-computed running count — only rows whose state is still "running" (#1182: ended ones don't count; none / corrupt has no trusted snapshot and reads 0). */
 export type QueuePanel = {
   status: "none" | "corrupt" | "stale" | "fresh";
   at: string | null;
   note: string | null;
   rows: QueueRow[];
+  running: number;
 };
 
 /**
@@ -59,16 +60,22 @@ function numOf(issue: string): number {
   return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
 }
 
-/** 一句没开工的原因：每种 kind 都有一句中英说明（文案照 plan() 的跳过日志的口径）。staleIssues 是快照里判成遗留的交付议题号（#1161）：fileConflict 的占用方在集合里时不再说「正在做的」——那份交付已不算在跑，等控制器收尾。 / One line for why a ticket didn't start: every kind has its zh / en line (worded after plan()'s skip logs). staleIssues carries the issue numbers the snapshot judged leftover (#1161): when a fileConflict's holder is in the set, "in progress" is no longer said — that delivery stopped counting as running, and the controller still has to wrap it up. */
-function reasonText(r: QueueReason, staleIssues?: ReadonlySet<string>): string {
+/** 引用的议题号（可带 #）在已结束集合里吗：比对前剥掉 #——交付记录的 issue 不带（#1182）。 / Is a referenced issue number (a leading # allowed) in the ended set: the # is stripped before the lookup — a delivery record's issue has none (#1182). */
+const refEnded = (issue: string, ended?: ReadonlySet<string>): boolean => ended !== undefined && ended.has(issue.replace(/^#/, ""));
+
+/** 已结束的注语（#1182）：引用的议题实际已收尾，快照还停在旧状态；缀在原因句尾，中英各一份。 / The ended note (#1182): the referenced issue has actually wrapped up while the snapshot lags behind; appended after the reason line, one copy per language. */
+const endedNote = (hit: boolean): string => (hit ? t("（该议题已结束）", " (that ticket has ended)") : "");
+
+/** 一句没开工的原因：每种 kind 都有一句中英说明（文案照 plan() 的跳过日志的口径）。staleIssues 是快照里判成遗留的交付议题号（#1161）：fileConflict 的占用方在集合里时不再说「正在做的」——那份交付已不算在跑，等控制器收尾。endedIssues 是交付已收尾（或 PR 已合并）的议题号（#1182，调用方从交付记录算好传入）：四种引用议题号的 kind（blockers / missingBlockers 的 issues、fileConflict 的 owner、dependencyBranch 的 blocker）引用到集合里的议题时句尾加注语——那句「在等 / 冲突 / 依赖」说的局面已经翻篇；注语永远缀在最后，遗留改口（#1161）在前。 / One line for why a ticket didn't start: every kind has its zh / en line (worded after plan()'s skip logs). staleIssues carries the issue numbers the snapshot judged leftover (#1161): when a fileConflict's holder is in the set, "in progress" is no longer said — that delivery stopped counting as running, and the controller still has to wrap it up. endedIssues carries the issues whose delivery has wrapped up (or whose PR has merged) (#1182, computed by the caller from the delivery records): the four kinds referencing issue numbers (blockers / missingBlockers' issues, fileConflict's owner, dependencyBranch's blocker) append the note when a referenced issue is in the set — the "waiting / conflict / dependency" situation is already over; the note always comes last, after #1161's leftover rewording. */
+function reasonText(r: QueueReason, staleIssues?: ReadonlySet<string>, endedIssues?: ReadonlySet<string>): string {
   switch (r.kind) {
     case "blockers":
-      return t(`在等 ${r.issues.join("、")} 关闭`, `waiting on ${r.issues.join(", ")} to close`);
+      return t(`在等 ${r.issues.join("、")} 关闭`, `waiting on ${r.issues.join(", ")} to close`) + endedNote(r.issues.some((i) => refEnded(i, endedIssues)));
     case "missingBlockers":
-      return t(`blocker ${r.issues.join("、")} 不存在或无权访问`, `blocker ${r.issues.join(", ")} doesn't exist or isn't accessible`);
+      return t(`blocker ${r.issues.join("、")} 不存在或无权访问`, `blocker ${r.issues.join(", ")} doesn't exist or isn't accessible`) + endedNote(r.issues.some((i) => refEnded(i, endedIssues)));
     case "fileConflict": {
       if (r.ownerKind === "running" && staleIssues?.has(r.owner)) {
-        return t("占用方是遗留交付（控制器已重启），等控制器收尾", "the holder is a leftover delivery (controller restarted), waiting for the controller to wrap it up");
+        return t("占用方是遗留交付（控制器已重启），等控制器收尾", "the holder is a leftover delivery (controller restarted), waiting for the controller to wrap it up") + endedNote(refEnded(r.owner, endedIssues));
       }
       let ownerZh: string;
       let ownerEn: string;
@@ -82,12 +89,14 @@ function reasonText(r: QueueReason, staleIssues?: ReadonlySet<string>): string {
         ownerZh = `本轮刚排上的 #${r.owner}`;
         ownerEn = `#${r.owner}, picked this pass`;
       }
-      return t(`和${ownerZh} 都改 ${r.file}`, `it and ${ownerEn} both change ${r.file}`);
+      return t(`和${ownerZh} 都改 ${r.file}`, `it and ${ownerEn} both change ${r.file}`) + endedNote(refEnded(r.owner, endedIssues));
     }
-    case "dependencyBranch":
+    case "dependencyBranch": {
+      const note = endedNote(refEnded(r.blocker, endedIssues));
       return r.mergedOn === undefined
-        ? t(`查依赖 ${r.blocker} 的合并去向失败，这一轮不动`, `couldn't tell where dependency ${r.blocker} merged; leaving it this pass`)
-        : t(`依赖 ${r.blocker} 合在 \`${r.mergedOn}\`，本议题目标是 \`${r.target}\``, `dependency ${r.blocker} merged into \`${r.mergedOn}\` while this ticket targets \`${r.target}\``);
+        ? t(`查依赖 ${r.blocker} 的合并去向失败，这一轮不动`, `couldn't tell where dependency ${r.blocker} merged; leaving it this pass`) + note
+        : t(`依赖 ${r.blocker} 合在 \`${r.mergedOn}\`，本议题目标是 \`${r.target}\``, `dependency ${r.blocker} merged into \`${r.mergedOn}\` while this ticket targets \`${r.target}\``) + note;
+    }
     case "untrusted":
       return t("议题作者不可信，等人处理", "the ticket's author isn't trusted; left to a human");
     case "closed":
@@ -109,14 +118,14 @@ function reasonLinks(r: QueueReason | undefined, webBase: string | undefined): {
   return r.issues.map((issue) => ({ text: issue, href: issueHref(webBase, issue) }));
 }
 
-/** 快照的议题折成面板行：scheduled / running 在前、skipped 在后，组内按议题号数字升序。标题按固定顺序清洗（照 todo-panel）：先剥控制字符再脱敏（秘密中间夹控制字符时 redact 才认得出来），最后按码点截到 200；没有非空 title 的行为 null。staleIssues 透传给 reasonText 改遗留占用方的文案（#1161）。 / Folds the snapshot's tickets into panel rows: scheduled / running first, skipped after, each group ascending numerically by issue. Titles go through the fixed order (todo-panel's): strip control characters first so redact can match a secret with controls inside, then clip by code point at 200; a row without a non-empty title is null. staleIssues rides through to reasonText to reword a leftover holder's copy (#1161). */
-function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>): QueueRow[] {
+/** 快照的议题折成面板行：scheduled / running / ended 在前、skipped 在后，组内按议题号数字升序。标题按固定顺序清洗（照 todo-panel）：先剥控制字符再脱敏（秘密中间夹控制字符时 redact 才认得出来），最后按码点截到 200；没有非空 title 的行为 null。staleIssues 透传给 reasonText 改遗留占用方的文案（#1161）；endedIssues 交叉核对（#1182）：集合里的 running 行改成 ended——快照还停在 running、交付已收尾，只改状态、原因照旧（running 行本来就没有原因）。 / Folds the snapshot's tickets into panel rows: scheduled / running / ended first, skipped after, each group ascending numerically by issue. Titles go through the fixed order (todo-panel's): strip control characters first so redact can match a secret with controls inside, then clip by code point at 200; a row without a non-empty title is null. staleIssues rides through to reasonText to reword a leftover holder's copy (#1161); endedIssues is the cross-check (#1182): running rows in the set turn "ended" — the snapshot still says running while the delivery has wrapped up; only the state changes, the reason stays (a running row has none anyway). */
+function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>, endedIssues?: ReadonlySet<string>): QueueRow[] {
   return tickets
-    .map((tk) => ({
+    .map((tk): QueueRow => ({
       issue: tk.issue,
       href: issueHref(webBase, tk.issue),
-      state: tk.state,
-      reason: tk.reason === undefined ? "" : reasonText(tk.reason, staleIssues),
+      state: tk.state === "running" && refEnded(tk.issue, endedIssues) ? "ended" : tk.state,
+      reason: tk.reason === undefined ? "" : reasonText(tk.reason, staleIssues, endedIssues),
       links: reasonLinks(tk.reason, webBase),
       kind: tk.reason === undefined ? null : tk.reason.kind,
       title:
@@ -132,7 +141,10 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
  * 队列）；now 之前 15 分钟内没更新 stale（note 带快照时刻、行照常列出，at 晚于 now 按新鲜）；其余 fresh。文案按当前终端
  * 语言（控制台进程启动时已按项目配置定好）。redact 是控制台的脱敏器（server 启动时建），行标题经它遮掉
  * .env 与运行期登记的秘密（不传时只剥控制字符，测试用）。staleIssues 是快照判成遗留的交付议题号（#1161，
- * 调用方从 consoleSnapshot 传），fileConflict 的占用方在集合里时改口（见 reasonText）。
+ * 调用方从 consoleSnapshot 传），fileConflict 的占用方在集合里时改口（见 reasonText）；endedIssues 是交付已
+ * 收尾（或 PR 已合并）的议题号（#1182，同样由 consoleSnapshot 从交付记录算好传入）：集合里的 running 行改
+ * ended（fresh 与 stale 都核对——refreshRunning 每轮只刷 at、原样留上一轮的 running 行，fresh 快照里也有假
+ * 在跑），running 计数只数核对后仍是 running 的行。只读：绝不写回 queue.json（ADR 0009，控制台是派生视图）。
  * Reads a queue snapshot into the panel: a missing file is none; over 1 MB, unreadable or an unparseable at is
  * corrupt (fail-closed, never an empty queue); not updated within 15 minutes before now is stale (the note carries
  * the snapshot instant and the rows still list, an at after now counts as fresh); anything else is fresh. Copy follows the current
@@ -140,16 +152,21 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
  * redactor (built at server startup); row titles go through it to mask .env and runtime-registered secrets (when
  * omitted only control characters are stripped — tests only). staleIssues carries the issue numbers the snapshot
  * judged leftover (#1161, passed by the caller from consoleSnapshot); a fileConflict whose holder is in the set
- * rewords itself (see reasonText).
+ * rewords itself (see reasonText). endedIssues carries the issues whose delivery has wrapped up (or whose PR has
+ * merged) (#1182, likewise computed by consoleSnapshot from the delivery records): running rows in the set turn
+ * "ended" (the cross-check runs for fresh and stale alike — refreshRunning refreshes only at each pass and carries
+ * the previous snapshot's running rows over, so even a fresh snapshot holds phantom running rows), and the running
+ * count covers only the rows still running after it. Read-only: queue.json is never written back (ADR 0009, the
+ * console is a derived view).
  */
-export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>): QueuePanel {
+export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string, staleIssues?: ReadonlySet<string>, endedIssues?: ReadonlySet<string>): QueuePanel {
   let size: number;
   try {
     size = statSync(join(root, QUEUE_JSON)).size;
   } catch {
-    return { status: "none", at: null, note: t("还没有队列快照", "No queue snapshot yet"), rows: [] };
+    return { status: "none", at: null, note: t("还没有队列快照", "No queue snapshot yet"), rows: [], running: 0 };
   }
-  const unreadable = (): QueuePanel => ({ status: "corrupt", at: null, note: t("队列快照读不了（损坏）", "The queue snapshot can't be read (corrupt)"), rows: [] });
+  const unreadable = (): QueuePanel => ({ status: "corrupt", at: null, note: t("队列快照读不了（损坏）", "The queue snapshot can't be read (corrupt)"), rows: [], running: 0 });
   // 超大文件先按大小挡住，再读内容：两步都 fail-closed。 / The oversized file is stopped by size before reading: both steps fail closed.
   if (size > MAX_BYTES) return unreadable();
   const snap = readQueueSnapshot(root);
@@ -157,15 +174,18 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined,
   const atMs = Date.parse(snap.at);
   if (Number.isNaN(atMs)) return unreadable();
   if (now.getTime() - atMs > STALE_MS) {
+    const staleRows = panelRows(snap.tickets, webBase, redact, staleIssues, endedIssues);
     return {
       status: "stale",
       at: snap.at,
       note: t(`控制进程可能未运行，队列数据来自 ${snap.at}`, `the control process may not be running; queue data is from ${snap.at}`),
       // 数据照样列出：note 说的就是这些行来自 snap.at。 / The rows still list: the note says they're from snap.at.
-      rows: panelRows(snap.tickets, webBase, redact, staleIssues),
+      rows: staleRows,
+      running: staleRows.filter((r) => r.state === "running").length,
     };
   }
-  return { status: "fresh", at: snap.at, note: null, rows: panelRows(snap.tickets, webBase, redact, staleIssues) };
+  const rows = panelRows(snap.tickets, webBase, redact, staleIssues, endedIssues);
+  return { status: "fresh", at: snap.at, note: null, rows, running: rows.filter((r) => r.state === "running").length };
 }
 
 /**

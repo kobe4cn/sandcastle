@@ -146,6 +146,48 @@ describe("consoleSnapshot", () => {
     expect(s.queue.rows.map((r) => [r.issue, r.reason])).toEqual([["14", "占用方是遗留交付（控制器已重启），等控制器收尾"]]);
   });
 
+  // #1182：队列快照与交付记录交叉核对（服务端判好带来，ADR 0018）：快照里 running 的议题对应交付已 ended 或
+  // PR 已 merged 时行改 ended、队列面板的 running 计数（只数仍是 running 的行）不含它；没有交付记录、记录读不
+  // 了（坏 JSON）时照旧显示在跑，绝不判成已结束（fail-closed）。ended / merged 的记录本来就被 runningDeliveries
+  // 滤掉，所以这里用 listCurrentDeliveries 再读一遍（不动 run-panel）。
+  // / #1182: the queue snapshot cross-checks the delivery records (judged server-side, ADR 0018): a running ticket
+  // whose delivery has ended or whose PR has merged turns its row "ended" and drops out of the queue panel's running
+  // count (only rows still running); without a delivery record, or with an unreadable one (broken JSON), it still
+  // shows as running — never judged ended (fail-closed). ended / merged records are already filtered out by
+  // runningDeliveries, so listCurrentDeliveries reads them again here (run-panel untouched).
+  it("running 议题的交付已 ended / PR 已合并：队列行改 ended、running 计数不含它；坏记录与没记录的照旧在跑", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    // 12 的交付已收尾（ended / merged），13 还在 gate（owner 是当前持有者，#1161 口径，照旧在跑），15 阶段还在
+    // review 但 PR 已合并。 / 12's delivery has wrapped up (ended / merged), 13 still sits in gate (owner the
+    // current holder, #1161's rule, still running), 15's phase is still review but the PR has merged.
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223070000", phase: "ended", phaseResult: "merged", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080000", phase: "gate", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:30.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "15", delivery: "15-20261223080000", phase: "review", pr: { id: "3101", state: "merged" }, resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:40.000Z" } }));
+    // 16 的记录写坏（不是合法 JSON）：读不了按没结束。 / 16's record is written broken (not valid JSON): unreadable counts as not ended.
+    mkdirSync(join(root, ".sandcastle/logs/deliveries"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle/logs/deliveries/16.json"), "{ 坏的");
+    writeQueueSnapshot(root, {
+      at: "2026-12-23T08:00:00.000Z",
+      tickets: [
+        { issue: "12", state: "running" },
+        { issue: "13", state: "running" },
+        { issue: "15", state: "running" },
+        { issue: "16", state: "running" },
+        { issue: "17", state: "running" },
+      ],
+    });
+    const s = consoleSnapshot(root, here());
+    const states = new Map(s.queue.rows.map((r) => [r.issue, r.state]));
+    expect(states.get("12")).toBe("ended");
+    expect(states.get("13")).toBe("running");
+    expect(states.get("15")).toBe("ended");
+    expect(states.get("16")).toBe("running");
+    // 17 没有交付记录：照旧在跑，不判成已结束。 / 17 has no delivery record: still running, never judged ended.
+    expect(states.get("17")).toBe("running");
+    expect(s.queue.running).toBe(3);
+  });
+
   it("快照带 usage 和 limits（#684）：usage.jsonl / limits.json 的内容进快照", () => {
     const root = tempDir();
     mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
