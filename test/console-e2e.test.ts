@@ -27,6 +27,7 @@ import { startConsole } from "../src/console/server.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import type { CiConfig, CiRun } from "../src/console/infra-ci.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
+import type { DepsState } from "../src/console/deps-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
@@ -57,8 +58,8 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** 起一个随机端口的服务（todo / manage / maxParallel / pollIntervalMs / infra / ci 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel / pollIntervalMs / infra / ci all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number; pollIntervalMs?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }) => {
+/** 起一个随机端口的服务（todo / deps / manage / maxParallel / pollIntervalMs / infra / ci 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / deps / manage / maxParallel / pollIntervalMs / infra / ci all passed by hand — ui() stays out of it), registered for teardown. */
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; manage?: ManageDeps; maxParallel?: number; pollIntervalMs?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -401,6 +402,92 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(snapEn.queue.status).toBe("stale");
     expect(snapEn.queue.note).toBe("Queue snapshot is stale (180 min ago)");
     expect(snapEn.queue.rows.find((r) => r.issue === "258")?.state).toBe("ended");
+    expect(snapEn.queue.running).toBe(0);
+  });
+
+  // #1184 之二的整个场景：依赖面板拉取成功（error 为空）且 fetchedAt 晚于队列快照时，不在已开列表的在跑 258
+  // 反推成 gone（文案「可能已关闭」）、在跑计数不含它；等它的跳过 1102 句尾加「（该议题可能已关闭）」，等
+  // 1100（在列表里）的 1101 照旧；上一次拉取出错（error 非空、issues 被清空、fetchedAt 保留）时照旧显示在跑；
+  // 英文再断言一遍。
+  // / The whole scenario of #1184's part two: with a successful deps pull (an empty error) fetched later than the
+  // queue snapshot, the running 258 absent from the open list back-infers to "gone" (worded "possibly closed") and
+  // drops out of the running count; the skipped 1102 waiting on it gains "（该议题可能已关闭）" at the end of its
+  // reason, while 1101 waiting on 1100 (in the list) stays as-is; a failed last pull (a non-empty error, issues
+  // emptied, fetchedAt kept) keeps showing running; asserted again in English.
+  it("依赖面板反推整个场景（#1184 之二）：拉取成功且晚于快照、已开列表缺在跑的 258——行 gone、在跑数不含它、等它的跳过原因加注；出错照旧在跑；英文再断言一遍", async () => {
+    // 假面板工厂：state 原样回吐（server.ts 一帧只调一次，deps 字段与队列判定共用同一份）。 / The fake panel
+    // factory: state spits the same object back (server.ts calls it once per frame — the deps field and the queue
+    // judgment share one copy).
+    const panel = (s: DepsState): { state(): DepsState; close(): void } => ({ state: (): DepsState => s, close: (): void => {} });
+    const seeded = (): string => {
+      const root = tempDir();
+      writeFreshLease(root);
+      writeScenarioFiles(root);
+      // 队列在共享场景之后重写：在跑 258 之外补一条等 #258 的跳过 1102（原因要引用可能已关闭的议题）。
+      // / The queue is rewritten over the shared scenario's: on top of the running 258, a skipped 1102 waiting on
+      // #258 joins (a reason must reference the possibly-closed issue).
+      writeQueueSnapshot(root, {
+        at: new Date().toISOString(),
+        tickets: [
+          { issue: ISSUE, state: "scheduled" },
+          { issue: "1009", state: "scheduled" },
+          { issue: "258", state: "running", title: "队列快照的标题贯通到议题页" },
+          { issue: "1101", state: "skipped", reason: { kind: "blockers", issues: ["#1100"] } },
+          { issue: "1102", state: "skipped", reason: { kind: "blockers", issues: ["#258"] } },
+        ],
+      });
+      return root;
+    };
+    // 拉取成功、时刻在队列快照之后，但已开列表里没有 258（其他议题在，证明不是空表兜底）。
+    // / A successful pull after the queue instant, with 258 missing from the open list (other issues present —
+    // proving it isn't an empty-table fallback).
+    const okPanel = panel({ fetchedAt: new Date(Date.now() + 60_000).toISOString(), issues: [{ number: 1100, title: "", state: "queued", blockers: [] }], views: [] });
+    const c = await started({ root: seeded(), deps: okPanel });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.controller).toBe("online");
+    // deps 字段与队列判定共用一次 state()：首帧 deps 里确实没有 258。 / The deps field and the queue judgment
+    // share one state() call: the first frame's deps truly lacks 258.
+    expect(snap.deps?.issues.some((i) => i.number === 258)).toBe(false);
+    // 行序照既有排序：非跳过按号升序（258、953、1009），跳过垫底（1101、1102）。 / Row order per the existing
+    // sort: non-skipped ascending (258, 953, 1009), skipped last (1101, 1102).
+    expect(snap.queue.rows.map((r) => [r.issue, r.state])).toEqual([
+      ["258", "gone"],
+      [ISSUE, "scheduled"],
+      ["1009", "scheduled"],
+      ["1101", "skipped"],
+      ["1102", "skipped"],
+    ]);
+    expect(snap.queue.running).toBe(0);
+    const reasons = new Map(snap.queue.rows.map((r) => [r.issue, r.reason]));
+    // 等 1100（在列表里）的照旧；等 258（不在列表里）的句尾加注。 / Waiting on 1100 (in the list) stays; waiting
+    // on 258 (absent) gains the note at the end.
+    expect(reasons.get("1101")).toBe("在等 #1100 关闭");
+    expect(reasons.get("1102")).toBe("在等 #258 关闭（该议题可能已关闭）");
+    // 页面外壳带 gone 的隐藏文案与中文原文。 / The page shell carries the gone hidden span and the Chinese original.
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<span id="q-gone" hidden>');
+    expect(page.body).toContain("可能已关闭（不在已开议题列表里）");
+    // 出错变体：error 非空（issues 被清空、fetchedAt 保留）——不判，258 照旧在跑、原因不加注。 / The error
+    // variant: a non-empty error (issues emptied, fetchedAt kept) — no judgment, 258 stays running, no note.
+    const cErr = await started({ root: seeded(), deps: panel({ fetchedAt: new Date(Date.now() + 60_000).toISOString(), error: "拉取失败", issues: [], views: [] }) });
+    const snapErr = await firstFrame(cErr, await cookieFor(cErr));
+    expect(snapErr.queue.rows.map((r) => [r.issue, r.state])).toEqual([
+      ["258", "running"],
+      [ISSUE, "scheduled"],
+      ["1009", "scheduled"],
+      ["1101", "skipped"],
+      ["1102", "skipped"],
+    ]);
+    expect(snapErr.queue.running).toBe(1);
+    expect(snapErr.queue.rows.find((r) => r.issue === "1102")?.reason).toBe("在等 #258 关闭");
+    // 英文整份再跑一遍：gone 行与英文注语。 / The whole thing again in English: the gone row and the English note.
+    setTermLanguage("en", {});
+    const cEn = await started({ root: seeded(), deps: okPanel });
+    const snapEn = await firstFrame(cEn, await cookieFor(cEn));
+    expect(snapEn.queue.rows.find((r) => r.issue === "258")?.state).toBe("gone");
+    expect(snapEn.queue.rows.find((r) => r.issue === "1102")?.reason).toBe("waiting on #258 to close (that issue may be closed)");
     expect(snapEn.queue.running).toBe(0);
   });
 

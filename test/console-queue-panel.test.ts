@@ -206,6 +206,115 @@ describe("queuePanel", () => {
     expect(readFileSync(file).equals(before)).toBe(true);
   });
 
+  // #1184 之二：依赖面板已开列表反推「可能已关闭」——拉取成功（error 为空）且 fetchedAt 晚于快照时刻时，
+  // 快照里 running、不在已开列表也不在已结束集合（#1182 已结束优先）的行改画新状态 gone、不算在跑；
+  // 在列表里的照旧 running，scheduled 不动。
+  // / #1184's part two: the deps panel's open list back-infers "possibly closed" — with a successful pull (empty
+  // error) and a fetchedAt later than the snapshot instant, a snapshot-running row absent from the open list and
+  // the ended set (#1182, ended first) turns the new "gone" state and stops counting as running; rows in the list
+  // stay running, scheduled is untouched.
+  it("running 行的议题不在已开列表里判 gone（running 计数不含它），列表里的照旧、scheduled 不动、已结束优先", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "13", state: "running" },
+      { issue: "14", state: "scheduled" },
+      { issue: "15", state: "running" },
+    ]);
+    // fetchedAt 比 queue.at（NOW）晚 1 分钟：拉取时刻在快照之后，列表可信。 / fetchedAt a minute after queue.at (NOW): the pull postdates the snapshot, so the list is trusted.
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, new Set(["15"]), undefined, { fetchedAt: ago(-60_000), issues: [{ number: 13 }] });
+    const byIssue = new Map(panel.rows.map((r) => [r.issue, r.state]));
+    expect(byIssue.get("12")).toBe("gone");
+    expect(byIssue.get("13")).toBe("running");
+    expect(byIssue.get("14")).toBe("scheduled");
+    // 已结束优先（#1182）：在 endedIssues 里的判 ended，不判 gone。 / Ended takes priority (#1182): an issue in endedIssues judges ended, never gone.
+    expect(byIssue.get("15")).toBe("ended");
+    expect(panel.running).toBe(1);
+  });
+
+  // #1184 之二：跳过原因引用的议题被判可能已关闭时句尾加「（该议题可能已关闭）」，覆盖四种引用议题号的 kind；
+  // 引用还在已开列表里的议题不加。gone 集合只含快照里 running 的议题，所以引用行之外还要有它的 running 行。
+  // / #1184's part two: a skip reason referencing a possibly-closed issue gains the trailing note, covering all
+  // four issue-referencing kinds; references to issues still on the open list gain nothing. The gone set only
+  // holds the snapshot's running tickets, so the referenced issue needs its running row alongside.
+  it("跳过原因引用可能已关闭议题时句尾加「（该议题可能已关闭）」，四种 kind 逐个覆盖", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "20", state: "skipped", reason: { kind: "blockers", issues: ["#12", "#9"] } },
+      { issue: "21", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/a.ts" } },
+      { issue: "22", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", target: "main" } },
+      { issue: "23", state: "skipped", reason: { kind: "dependencyBranch", blocker: "#12", mergedOn: "main", target: "release" } },
+      { issue: "25", state: "skipped", reason: { kind: "blockers", issues: ["#9"] } },
+    ]);
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, { fetchedAt: ago(-60_000), issues: [{ number: 9 }] });
+    const byIssue = new Map(panel.rows.map((r) => [r.issue, r.reason]));
+    expect(byIssue.get("20")).toBe("在等 #12、#9 关闭（该议题可能已关闭）");
+    expect(byIssue.get("21")).toBe("和正在做的 #12 都改 src/a.ts（该议题可能已关闭）");
+    expect(byIssue.get("22")).toBe("查依赖 #12 的合并去向失败，这一轮不动（该议题可能已关闭）");
+    expect(byIssue.get("23")).toBe("依赖 #12 合在 `main`，本议题目标是 `release`（该议题可能已关闭）");
+    // 引用还在列表里的议题：照旧，不加注语。 / A reference to an issue still on the list: unchanged, no note.
+    expect(byIssue.get("25")).toBe("在等 #9 关闭");
+  });
+
+  // #1184 之二验收标准 2：读不到就不判（fail-open 的反面）——没接依赖面板、没拉过（fetchedAt null）、上一次
+  // 拉取出错（error 非空）、fetchedAt 不晚于快照时刻（相等也在内）、fetchedAt 解析成 NaN，都照旧显示在跑。
+  // / #1184's part two acceptance 2: unreadable never judges (the opposite of fail-open) — no panel wired, never
+  // pulled (a null fetchedAt), a failed last pull (non-empty error), fetchedAt not after the snapshot instant
+  // (equality included), a fetchedAt parsing to NaN — all keep showing running.
+  it("依赖面板没接、没拉过、出错、fetchedAt 不晚于快照（含相等）或解析不出时，照旧显示在跑", () => {
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "13", state: "running" },
+    ]);
+    // 没接面板（deps 缺省）。 / No panel wired (deps omitted).
+    const plain = queuePanel(root, NOW, undefined);
+    expect(plain.rows.map((r) => r.state)).toEqual(["running", "running"]);
+    expect(plain.running).toBe(2);
+    // 没拉过：fetchedAt 为 null。 / Never pulled: fetchedAt null.
+    const never = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, { fetchedAt: null, issues: [] });
+    expect(never.rows.map((r) => r.state)).toEqual(["running", "running"]);
+    // 上一次拉取出错：error 非空时列表不可信（issues 被清空是失败路径的常态）。 / A failed last pull: a non-empty error makes the list untrusted (emptied issues are the failure path's norm).
+    const errored = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, { fetchedAt: ago(-60_000), error: "拉取失败", issues: [] });
+    expect(errored.rows.map((r) => r.state)).toEqual(["running", "running"]);
+    // fetchedAt 等于快照时刻：不晚于，不判。 / fetchedAt equal to the snapshot instant: not after, no judgment.
+    const equal = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, { fetchedAt: ago(0), issues: [] });
+    expect(equal.rows.map((r) => r.state)).toEqual(["running", "running"]);
+    // fetchedAt 解析不出（NaN）：不判。 / fetchedAt unparseable (NaN): no judgment.
+    const nan = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, { fetchedAt: "not-a-date", issues: [] });
+    expect(nan.rows.map((r) => r.state)).toEqual(["running", "running"]);
+  });
+
+  // #1184 之二：gone 判定与 ended 一样跑满三个分支——过期与未来时钟的快照行同样反推（refreshRunning 原样
+  // 留上一轮的 running 行，旧快照里也有假在跑）；但条件始终是 fetchedAt 晚于 queue.at：未来时钟的快照要拿
+  // 更晚拉到的列表才判，拉取早于快照照旧显示在跑（fail-closed）。
+  // / #1184's part two: the gone judgment runs all three branches like ended — stale and future-clock snapshots
+  // back-infer the same way (refreshRunning carries the previous snapshot's running rows over, so old snapshots
+  // hold phantom running rows too); the condition stays "fetchedAt later than queue.at": a future-clock snapshot
+  // only judges against a list pulled even later — one pulled before it keeps showing running (fail-closed).
+  it("过期与未来时钟的快照同样反推 gone（fetchedAt 仍须晚于 queue.at）", () => {
+    const root = tempDir();
+    const deps = { fetchedAt: ago(-60_000), issues: [] };
+    seed(root, [{ issue: "12", state: "running" }], 60 * 60_000);
+    const stale = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, deps);
+    expect(stale.status).toBe("stale");
+    expect(stale.rows[0]?.state).toBe("gone");
+    expect(stale.running).toBe(0);
+    seed(root, [{ issue: "12", state: "running" }], -2 * 3600_000);
+    // 拉取早于「未来」的快照时刻：条件不成立，不判。 / The pull predates the "future" snapshot instant: the
+    // condition fails, no judgment.
+    const early = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, deps);
+    expect(early.status).toBe("stale");
+    expect(early.rows[0]?.state).toBe("running");
+    expect(early.running).toBe(1);
+    // 拉取晚于快照时刻（时钟不一致的另一侧）：照判。 / The pull postdates the snapshot instant (the other side of
+    // the clock mismatch): it judges all the same.
+    const late = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, { fetchedAt: ago(-2 * 3600_000 - 60_000), issues: [] });
+    expect(late.rows[0]?.state).toBe("gone");
+    expect(late.running).toBe(0);
+  });
+
   it("webBase 为 undefined：href 都是 null，只显示文本；非法议题号不给链接", () => {
     const root = tempDir();
     seed(root, [
@@ -490,6 +599,24 @@ describe("英文文案", () => {
     // ended 行不算在跑。 / An ended row doesn't count as running.
     expect(panel.running).toBe(0);
   });
+
+  // #1184 之二：可能已关闭的注语也是英文。 / #1184's part two: the possibly-closed note is English too.
+  it("SANDPIPE_LANG=en：跳过原因的可能已关闭注语也是英文（#1184 之二）", () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    seed(root, [
+      { issue: "12", state: "running" },
+      { issue: "20", state: "skipped", reason: { kind: "blockers", issues: ["#12"] } },
+      { issue: "22", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/a.ts" } },
+    ]);
+    const panel = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, { fetchedAt: ago(-60_000), issues: [] });
+    const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
+    expect(byIssue.get("20")?.reason).toBe("waiting on #12 to close (that issue may be closed)");
+    expect(byIssue.get("22")?.reason).toBe("it and #12, in progress both change src/a.ts (that issue may be closed)");
+    // gone 行不算在跑。 / A gone row doesn't count as running.
+    expect(byIssue.get("12")?.state).toBe("gone");
+    expect(panel.running).toBe(0);
+  });
 });
 
 describe("consolePage", () => {
@@ -555,6 +682,23 @@ describe("consolePage", () => {
     setTermLanguage("en", {});
     expect(consolePage()).toContain("ended (snapshot not updated)");
     expect(consolePage()).toContain("{n} running");
+  });
+
+  // #1184 之二：gone 状态的文案与接线藏在页面里——隐藏 span、QUEUE_LABEL / QUEUE_STATE 查表项（idle 灰 +
+  // 圆内问号），总览与议题页共用这两张表。中英文案按终端语言出。
+  // / #1184's part two: the gone state's copy and wiring hide in the page — the hidden span and the QUEUE_LABEL /
+  // QUEUE_STATE entries (idle gray + a question mark in a circle), shared by the overview and the issue page via
+  // the same two tables. Copy follows the terminal language.
+  it("#1184 之二：gone 文案、图标与查表接线（中英）", () => {
+    const html = consolePage();
+    expect(html).toContain('id="q-gone"');
+    expect(html).toContain('gone: label("q-gone")');
+    expect(html).toContain('gone: { icon: "i-unknown", cls: "t-idle" }');
+    expect(html).toContain('id="i-unknown"');
+    setTermLanguage("zh", {});
+    expect(consolePage()).toContain("可能已关闭（不在已开议题列表里）");
+    setTermLanguage("en", {});
+    expect(consolePage()).toContain("possibly closed (not in the open issue list)");
   });
 
   // #1183：队列卡显示快照生成时刻——总览骨架加 #queue-at，renderQueue 在 q.at 有值时写「快照 + fmtShort 短

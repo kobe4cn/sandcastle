@@ -405,16 +405,21 @@ export const writeTimelineFiles = (root: string, at = Date.now()): void => {
 };
 
 /**
- * 依赖图面板的演示数据（#1035 浏览器验收）：六个议题——父议题 1100 排队中；1101 是它的子议题、被它挡；
- * 1102 被它挡；1103 被子议题 1101 挡而自己的 parent 是 1100（隔两层 → 角标 ↖ #1100）；1104 ⇄ 1105 一对环。
- * views[0] 是整图（6 节点），views[1] 是按父议题 1100 的子图（1100/1101/1103，3 < 6，下拉筛选有变化可看）。
- * / The deps panel's demo data (browser check on #1035): six issues — parent 1100 queued; 1101 its child, blocked
- * by it; 1102 blocked by it; 1103 blocked by the child 1101 while its own parent is 1100 (two layers up → the
- * ↖ #1100 badge); and a 1104 ⇄ 1105 cycle. views[0] is the whole graph (6 nodes), views[1] the subtree under
- * parent 1100 (1100/1101/1103, 3 < 6 — the dropdown's filter visibly changes the picture).
+ * 依赖图面板的演示数据（#1035 浏览器验收）：七个议题——在跑 258（#1184 之二起必须列进来：演示的队列快照里
+ * 258 在跑，控制台会把「拉取成功且晚于快照、不在已开列表」的在跑行反推成「可能已关闭」）；父议题 1100 排队中；
+ * 1101 是它的子议题、被它挡；1102 被它挡；1103 被子议题 1101 挡而自己的 parent 是 1100（隔两层 → 角标 ↖ #1100）；
+ * 1104 ⇄ 1105 一对环。views[0] 是整图（7 节点），views[1] 是按父议题 1100 的子图（1100/1101/1103，3 < 7，
+ * 下拉筛选有变化可看）。
+ * / The deps panel's demo data (browser check on #1035): seven issues — the running 258 (from #1184's part two it
+ * must be listed: the demo's queue snapshot has 258 running, and the console back-infers a running row absent from
+ * a successfully-pulled, newer open list as "possibly closed"); parent 1100 queued; 1101 its child, blocked by it;
+ * 1102 blocked by it; 1103 blocked by the child 1101 while its own parent is 1100 (two layers up → the ↖ #1100
+ * badge); and a 1104 ⇄ 1105 cycle. views[0] is the whole graph (7 nodes), views[1] the subtree under parent 1100
+ * (1100/1101/1103, 3 < 7 — the dropdown's filter visibly changes the picture).
  */
 export const demoDepsPanel = (): { state(): DepsState; close(): void } => {
   const issues: DepsIssue[] = [
+    { number: 258, title: "队列快照的标题贯通到议题页", state: "running", blockers: [] },
     { number: 1100, title: "可视化二期：总议题", state: "queued", blockers: [] },
     { number: 1101, title: "时间线泳道", state: "blocked", blockers: [1100], parent: 1100 },
     { number: 1102, title: "依赖图分层", state: "blocked", blockers: [1100] },

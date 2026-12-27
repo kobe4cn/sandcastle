@@ -188,6 +188,36 @@ describe("consoleSnapshot", () => {
     expect(s.queue.running).toBe(3);
   });
 
+  // #1184 之二：consoleSnapshot 的 depsState 透传给 queuePanel（server.ts 一帧调一次 o.deps.state()，既进队列
+  // 判定也进 deps 字段，ADR 0020 判定在服务端）。拉取成功且晚于快照时刻时，不在已开列表的 running 行改 gone、
+  // 在跑数不含它；出错（error 非空，issues 被清空）时不判，照旧显示在跑；不传 depsState（控制台没接依赖面板）
+  // 同样照旧。
+  // / #1184's part two: consoleSnapshot passes depsState through to queuePanel (server.ts calls o.deps.state()
+  // once per frame — the same object feeds the queue judgment and the deps field, ADR 0020 keeps the judgment
+  // server-side). With a successful pull later than the snapshot instant, a running row absent from the open list
+  // turns "gone" and drops out of the running count; on error (a non-empty error, issues emptied) nothing judges
+  // and the row keeps showing as running; no depsState (the console without a deps panel) stays running alike.
+  it("depsState 接线（#1184 之二）：已开列表缺的在跑行判 gone，出错或不接面板照旧在跑", () => {
+    const root = tempDir();
+    writeQueueSnapshot(root, {
+      at: "2026-12-23T08:00:00.000Z",
+      tickets: [
+        { issue: "12", state: "running" },
+        { issue: "13", state: "running" },
+      ],
+    });
+    const open = { fetchedAt: "2026-12-23T08:00:10.000Z", issues: [{ number: 13, title: "", state: "running" as const, blockers: [] }], views: [] };
+    const judged = consoleSnapshot(root, here(), undefined, undefined, null, null, open);
+    expect(judged.queue.rows.map((r) => [r.issue, r.state])).toEqual([["12", "gone"], ["13", "running"]]);
+    expect(judged.queue.running).toBe(1);
+    // 出错：issues 已清空，不判（fail-closed）。 / On error: issues already emptied, no judgment (fail-closed).
+    const failed = consoleSnapshot(root, here(), undefined, undefined, null, null, { fetchedAt: "2026-12-23T08:00:10.000Z", error: "拉取失败", issues: [], views: [] });
+    expect(failed.queue.rows.map((r) => r.state)).toEqual(["running", "running"]);
+    // 没接依赖面板：照旧。 / No deps panel: unchanged.
+    const plain = consoleSnapshot(root, here());
+    expect(plain.queue.rows.map((r) => r.state)).toEqual(["running", "running"]);
+  });
+
   it("快照带 usage 和 limits（#684）：usage.jsonl / limits.json 的内容进快照", () => {
     const root = tempDir();
     mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
