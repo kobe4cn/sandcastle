@@ -498,7 +498,7 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // 段终点时发生，段终点恰好等于交付开工时照旧链、不压成 0 时长的点（#1168）；链不出起点时退到所属
   // 交付开工（同样要求早于段终点）。段终点早于所有交付开工时没有所属交付，照旧链、不钳。失败点不当
   // anchor（否则后一段会链到失败时刻而不是真实会话边界）：标了 failed 且没有起点的段不进 anchors；
-// awaiting 的点段（#1187）同样不当 anchor、不链起点。
+  // awaiting 的点段（#1187）同样不当 anchor、不链起点。
   // 链在标记 running 之后、失败认领之前做，终点已经齐了。
   // The start chain: a session segment's start = the nearest segment end strictly before its own end, the first
   // falls back to its owning delivery's start, and with neither it draws as a point. The owning delivery is the
