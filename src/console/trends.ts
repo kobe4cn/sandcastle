@@ -10,9 +10,10 @@
  * - 首次过门槛率：分母是窗口内合并的议题（按议题去重），分子是其中合并那次交付（该议题窗口内最后一次
  *   合并之前最近的交付）没有携带 gate 失败事件的议题；交付按 delivery id 去重——同一交付重试多次
  *   （历史里每次尝试一行）只算一次；议题的合并交付取不到时按不通过算（fail-closed，取不到不算它过）。
- * - 人工介入（按议题去重，#1156）：窗口内 notify 为 stuck / leftForHuman 的失败事件的议题，加上
- *   console-actions 里 action === "decide" && ok === true 行的 target，按议题去重取个数（同一议题只算一次；
- *   没有 issue / target 的行不计）。
+ * - 人工介入（按议题去重，#1156）：窗口内 notify 为 stuck、或 phase 不是 land 的 leftForHuman（policy 阻断、
+ *   rebase / 合并失败等）的失败事件的议题，加上 console-actions 里 action === "decide" && ok === true 行的
+ *   target，按议题去重取个数（同一议题只算一次；没有 issue / target 的行不计）。land 阶段的 leftForHuman
+ *   （PR 留给人合并）是日常的等人合并，不算介入（#1185）。
  * - 环比方向看好坏不看涨跌：合并的 PR 和首次过门槛率越高越好，中位周期和人工介入越低越好；
  *   better 为 null 是 value 或 prev 取不到，或者两窗相等。前一窗口里没有任何合并、非等人类失败事件、
  *   介入事件或 decide 行（没有可比数据）时，四张卡的 prev 都置 null（页面写「无前期数据」、不比方向，
@@ -42,8 +43,10 @@
  *   per attempt) counts once; an issue whose merging delivery is unknown counts as failing (fail-closed, unknown
  *   never counts as passed).
  * - Human interventions (deduplicated by issue, #1156): the issues of failure events in the window with notify
- *   stuck / leftForHuman, plus the target of console-actions rows with action === "decide" && ok === true,
- *   deduplicated by issue into a count (each issue once; rows without an issue / target don't count).
+ *   stuck, or a leftForHuman whose phase isn't land (a policy block, a failed rebase / merge), plus the target of
+ *   console-actions rows with action === "decide" && ok === true, deduplicated by issue into a count (each issue
+ *   once; rows without an issue / target don't count). A land leftForHuman (the PR left for a human to merge) is
+ *   everyday awaiting-a-merge and no intervention (#1185).
  * - The period-over-period direction reads good/bad, not up/down: merged PRs and the first-pass rate are better
  *   higher, the median cycle and interventions better lower; better is null when value or prev is unavailable, or
  *   the two windows are equal. When the previous window holds no merge, no non-awaiting failure event, no
@@ -167,13 +170,14 @@ const isActionRow = (v: unknown): v is TrendActionRow => {
 /** 等人类事件（#1156）：等人合并（prAwaitingMerge），或留给人审（leftForHuman）且 phase 是 land 或 class
  * 是 policy（落地留 PR、受保护路径 / 浏览器验收 / reviewer hold 等 policy 阻断）——不是失败，不进每日失败数与
  * 失败原因。同一 leaveForHuman 出口里 rebase / merge 阶段的非 policy 失败（rebase 补救失败、CI 失败、合并失败）
- * 是真失败，照旧计入（#1156 评审，人的决定）。leftForHuman 不论哪种都计人工介入，prAwaitingMerge 不计。
+ * 是真失败，照旧计入（#1156 评审，人的决定）。只有 phase 不是 land 的 leftForHuman 计人工介入（#1185），
+ * prAwaitingMerge 不计。
  * / An awaiting-a-human event (#1156): awaiting merge (prAwaitingMerge), or left for human review (leftForHuman)
  * with phase land or class policy (the PR left at landing, or a policy block such as protected paths / browser
  * acceptance / reviewer hold) — not a failure, kept out of the daily failure counts and the failure causes. A
  * non-policy rebase / merge failure through the same leaveForHuman exit (a failed rebase rescue, CI failure, merge
- * failure) is a real failure and still counts (#1156 review, a human's decision). Every leftForHuman still counts
- * toward interventions; prAwaitingMerge doesn't. */
+ * failure) is a real failure and still counts (#1156 review, a human's decision). Only a leftForHuman whose phase
+ * isn't land counts toward interventions (#1185); prAwaitingMerge doesn't. */
 const isAwaitingHuman = (e: FailureEvent): boolean =>
   e.notify === "prAwaitingMerge" || (e.notify === "leftForHuman" && (e.phase === "land" || e.class === "policy"));
 
@@ -366,7 +370,9 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     const at = parseIso(e.at);
     if (at === null) continue;
     const awaiting = isAwaitingHuman(e);
-    const isIntervention = e.notify === "stuck" || e.notify === "leftForHuman";
+    // 介入不算 land 阶段的 leftForHuman（#1185）：PR 留给人合并是日常的等人合并，与 prAwaitingMerge 一回事。
+    // / A land leftForHuman is no intervention (#1185): the PR left for a human to merge is everyday awaiting-a-merge, the same as prAwaitingMerge.
+    const isIntervention = e.notify === "stuck" || (e.notify === "leftForHuman" && e.phase !== "land");
     const inCur = at >= start && at <= now;
     const inPrev = at >= prevStart && at < start;
     if (isIntervention && inPrev) interventionPrev = true;

@@ -240,19 +240,19 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
 // 时刻），只写交付历史子目录（不写 deliveries/<n>.json，在跑面板不受影响）。days=7 下：当前窗合并 901 / 902 /
 // 903，前一窗合并 904 / 905——合并 3 比 2、中位周期 5h 比 11h、首次过门槛率 2/3 比 1/2（901 的交付重试两次、
 // 第一次挂过 gate，按交付去重只算一次）三张卡变好；人工介入按议题去重 2 比 1 变差（953 的 stuck 与 decide
-// 只算一次，加 959 的 leftForHuman；环比两个方向都看得到）；当前窗的失败事件五类齐全：门槛 1、审查 1、
-// 限额 1（带 profile 又是 transient，按限额算）、断连 1、其他 1——959 的 leftForHuman（land 阶段留 PR 给人审）是等人
-// 事件，不算失败也不占类（#1156）。窗口边界恰在 now − days×24h 依赖请求时刻，演示里摆不出来，由 test/console-trends.test.ts
+// 只算一次，加 959 的 leftForHuman——merge 阶段非 policy（合并失败留给人），land 阶段的留 PR 给人合并在
+// #1185 后不算介入了；环比两个方向都看得到）；当前窗的失败事件五类齐全：门槛 1、审查 1、
+// 限额 1（带 profile 又是 transient，按限额算）、断连 1、其他 2（953 的 stuck 与 959 的合并失败留给人）。窗口边界恰在 now − days×24h 依赖请求时刻，演示里摆不出来，由 test/console-trends.test.ts
 // 锁住。
 // —— Demo fixtures for the trends route (#1033 browser check): GET /api/trends has non-empty data in the demo.
 // Every time is relative to now (startup by default); only the delivery history subdirectories are written (no
 // deliveries/<n>.json, so the running panel is untouched). With days=7: 901 / 902 / 903 merge in the current
 // window, 904 / 905 in the previous one — merged 3 vs 2, median cycle 5h vs 11h, first-pass 2/3 vs 1/2 (901's
 // delivery retried twice with a gate failure on the first, deduped by delivery to one) all improve; interventions
-// dedupe by issue to 2 vs 1, worsening (953's stuck and decide once, plus 959's leftForHuman; both directions
-// visible); the current window's failures cover all five causes: gate 1, review 1, limit 1 (a profile on a
-// transient event counts as the limit), transient 1, other 1 — 959's leftForHuman (a PR left for human review at land) awaits a
-// human, so it counts as neither a failure nor any bucket (#1156). A window edge exactly at now − days×24h hinges on the request time,
+// dedupe by issue to 2 vs 1, worsening (953's stuck and decide once, plus 959's leftForHuman — merge phase,
+// non-policy, a merge failure left to a human; the land-phase PR left for a human to merge stopped counting after
+// #1185; both directions visible); the current window's failures cover all five causes: gate 1, review 1, limit 1 (a profile on a
+// transient event counts as the limit), transient 1, other 2 (953's stuck and 959's merge failure left to a human). A window edge exactly at now − days×24h hinges on the request time,
 // can't be staged in a demo, and is locked by test/console-trends.test.ts.
 
 const HOUR_MS = 3_600_000;
@@ -293,17 +293,19 @@ export const writeTrendFiles = (root: string, at = Date.now()): void => {
   writeFileSync(join(root, DELIVERIES_DIR, "901", "broken.json"), '{"issue":"901","delivery":');
   writeFileSync(join(root, MERGES_FILE), lines(runs.map(([issue, , merged]) => ({ issue, pr: String(Number(issue) + 200), at: iso(merged) })), { issue: 901, pr: "1101", at: iso(1) }));
   const events: FailureEvent[] = [
-    // 当前窗：门槛（901 第一次尝试）、审查、限额、断连、其他一条（stuck，算人工介入）；959 的 leftForHuman
-    // 在 land 阶段，是等人事件（#1156）——不算失败、不占失败原因的类，只计人工介入。
-    // / Current window: gate (901's first attempt), review, limit, transient, one other (the stuck — an
-    // intervention); 959's leftForHuman, at land, awaits a human (#1156) — no failure, no failure-cause bucket,
-    // interventions only.
+    // 当前窗：门槛（901 第一次尝试）、审查、限额、断连、其他两条（953 的 stuck 与 959 的 leftForHuman——
+    // merge 阶段非 policy 的合并失败留给人，#1156 评审；两者都算人工介入。#1185 后 land 阶段的 leftForHuman
+    // 即留 PR 给人合并不再算介入，夹具里不留这类事件）。
+    // / Current window: gate (901's first attempt), review, limit, transient, two others (953's stuck and 959's
+    // leftForHuman — a merge failure left to a human, non-policy, #1156 review; both count as interventions.
+    // After #1185 a land-phase leftForHuman, i.e. the PR left for a human to merge, is no intervention and the
+    // fixture keeps no such event).
     { at: iso(76), issue: "901", delivery: did.get("901"), attempt: 1, phase: "gate", class: "code", reason: "lint 不过 / lint failed" },
     { at: iso(31), issue: "903", delivery: did.get("903"), attempt: 1, phase: "review", class: "code", reason: "评审打回 / review rejected" },
     { at: iso(49), issue: "958", phase: "implement", class: "transient", reason: "撞用量限额 / usage limit hit", profile: "glm" },
     { at: iso(96), issue: "958", phase: "implement", class: "transient", reason: "连接被重置 / connection reset" },
     { at: iso(120), issue: ISSUE, phase: "implement", class: "code", reason: "要人拍板 / needs a human", notify: "stuck" },
-    { at: iso(12), issue: "959", phase: "land", class: "unknown", reason: "no signal", notify: "leftForHuman" },
+    { at: iso(12), issue: "959", phase: "merge", class: "code", reason: "合并冲突留给人 / merge conflict left to a human", notify: "leftForHuman" },
     // 前一窗：904 挂过 gate；一条 stuck。 / Previous window: 904's gate failure; one stuck.
     { at: iso(249), issue: "904", delivery: did.get("904"), attempt: 1, phase: "gate", class: "code", reason: "测试不过 / tests failed" },
     { at: iso(260), issue: "906", phase: "implement", class: "code", reason: "要人拍板 / needs a human", notify: "stuck" },

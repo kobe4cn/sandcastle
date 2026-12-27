@@ -3572,9 +3572,9 @@ describe("startConsole", () => {
     const helps = [...page.matchAll(/class="kpi-help"[^>]*?title="([^"]*)"/g)].map((m) => m[1]);
     expect(helps).toHaveLength(5);
     for (const t of helps) expect(t.length).toBeGreaterThan(0);
-    // 人工介入的口径用议题「决定」里给的那句（#1156：按议题去重）。 / Interventions carries the sentence the
-    // issue decided on (#1156: deduplicated by issue).
-    expect(page).toContain("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）");
+    // 人工介入的口径用议题「决定」里给的那句（#1156：按议题去重；#1185：等人合并不算）。 / Interventions carries
+    // the sentence the issue decided on (#1156: deduplicated by issue; #1185: awaiting a merge doesn't count).
+    expect(page).toContain("窗口里需要人介入过的议题数（卡住、land 阶段以外留给人——policy 阻断、rebase / 合并失败——、在控制台做过决定；等人合并不算，同一议题只算一次）");
     // 异常事件图例写明等人的事件不计（#1156）；「无前期数据」的隐藏 span 在。 / The anomalies legend says
     // awaiting-a-human events don't count (#1156); the "no prior data" hidden span is in.
     expect(page).toContain("落地留给人审、policy 阻断、等人合并的不算（rebase / 合并失败留给人的照算）");
@@ -3994,7 +3994,9 @@ describe("startConsole", () => {
       // full-sentence templates in English; #1156 rewords both hints.
       expect(page).toContain('<span id="tr-h-failures" hidden>Anomalies</span>');
       expect(page).toContain("Anomalies (dashed)");
-      expect(page).toContain("Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)");
+      // #1185：介入卡的英文口径提示同步改（不含等人合并）。 / #1185: the interventions card's English hint
+      // follows (awaiting a merge no longer in it).
+      expect(page).toContain("Issues a human had to step into within the window (stuck, left to a human outside the land stage — a policy block, a failed rebase / merge —, decided in the console; awaiting a merge does not count; each issue once)");
       expect(page).toContain("One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately");
       expect(page).toContain('<span id="tr-dir-up" hidden>up</span>');
       expect(page).toContain('<span id="tr-dir-down" hidden>down</span>');
