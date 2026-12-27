@@ -17,7 +17,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { judgeQueue, markLimit, QUEUE_JSON, queueRecorder, readQueueSnapshot, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueCtx, type QueueDeps, type QueueReason, type QueueSnapshot } from "../src/queue-snapshot.ts";
+import { carrySince, judgeQueue, markLimit, QUEUE_JSON, queueRecorder, readQueueSnapshot, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueCtx, type QueueDeps, type QueueReason, type QueueSnapshot } from "../src/queue-snapshot.ts";
 import { cancelledLocal } from "../src/delivery-state.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -485,6 +485,79 @@ describe("markLimit", () => {
   });
 });
 
+// carrySince（#1196 之一）：写盘前统一套的一层——next 里每条 running 行补 runningSince，上一份写出去的快照
+// （prev）里同一议题也是 running、带可解析的 runningSince 时沿用（首次变成 running 的时刻不随每轮刷新 at
+// 前移），否则取 next.at；非 running 行一律去掉 runningSince；prev 为空（控制器重启后第一轮）全部取 next.at。
+// / carrySince (#1196's part one): the uniform layer applied before writing — every running row in next gains a
+// runningSince, carried from prev (the previously written snapshot) when the same issue is running there with a
+// parseable runningSince (the first-turned-running instant must not advance with each pass's refreshed at),
+// otherwise next.at; non-running rows always drop runningSince; without a prev (the first pass after a controller
+// restart) everything takes next.at.
+describe("carrySince", () => {
+  it("上一份快照同议题在跑且带可解析的 runningSince 时沿用原串，reason / title 照旧（验收标准 2）", () => {
+    const prev: QueueSnapshot = { at: "2026-12-18T07:00:00.000Z", tickets: [{ issue: "811", state: "running", runningSince: "2026-12-18T06:30:00.000Z" }] };
+    const next: QueueSnapshot = { at: "2026-12-18T08:00:00.000Z", tickets: [{ issue: "811", state: "running", title: "还在跑" }] };
+    expect(carrySince(next, prev)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [{ issue: "811", state: "running", title: "还在跑", runningSince: "2026-12-18T06:30:00.000Z" }],
+    });
+  });
+
+  it("首次出现的 running 行取本份快照的 at；prev 的坏值（解析不出）与 prev 没有 running 行的都取 at（验收标准 2）", () => {
+    const prev: QueueSnapshot = {
+      at: "2026-12-18T07:00:00.000Z",
+      tickets: [
+        { issue: "812", state: "running", runningSince: "垃圾" },
+        { issue: "813", state: "scheduled", runningSince: "2026-12-18T06:00:00.000Z" },
+        { issue: "815", state: "running", runningSince: "2026-12-18T06:10:00.000Z" },
+      ],
+    };
+    const next: QueueSnapshot = {
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "812", state: "running" },
+        { issue: "813", state: "running" },
+        { issue: "814", state: "running" },
+      ],
+    };
+    // 812 的 prev runningSince 解析不出（不沿用）、813 在 prev 里不是 running（prev 的 runningSince 不算）、
+    // 814 是首次出现——三条都取本份的 at；815 在 next 里没有了，不参与。 / 812's prev runningSince is
+    // unparseable (no carry), 813 wasn't running in prev (prev's runningSince doesn't count), 814 is new — all
+    // three take this snapshot's at; 815 is gone from next and plays no part.
+    expect(carrySince(next, prev)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "812", state: "running", runningSince: "2026-12-18T08:00:00.000Z" },
+        { issue: "813", state: "running", runningSince: "2026-12-18T08:00:00.000Z" },
+        { issue: "814", state: "running", runningSince: "2026-12-18T08:00:00.000Z" },
+      ],
+    });
+  });
+
+  it("非 running 行去掉 runningSince（next 里带了的也剥掉），prev 为空时 running 行全取 next.at（验收标准 2）", () => {
+    const next: QueueSnapshot = {
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "816", state: "running" },
+        { issue: "817", state: "scheduled", runningSince: "2026-12-18T06:00:00.000Z" },
+        { issue: "818", state: "skipped", reason: { kind: "limit" }, runningSince: "2026-12-18T06:00:00.000Z" },
+      ],
+    };
+    expect(carrySince(next, undefined)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "816", state: "running", runningSince: "2026-12-18T08:00:00.000Z" },
+        { issue: "817", state: "scheduled" },
+        { issue: "818", state: "skipped", reason: { kind: "limit" } },
+      ],
+    });
+    // 键确实不存在（toEqual 忽略 undefined 值）。 / The keys are truly absent (toEqual ignores undefined values).
+    const out = carrySince(next, undefined).tickets;
+    expect(out[1]).not.toHaveProperty("runningSince");
+    expect(out[2]).not.toHaveProperty("runningSince");
+  });
+});
+
 describe("writeSnapshotsSeparately", () => {
   it("metrics 抛错时 queue 照样执行，只 warnMetrics 一次、warnQueue 不调（验收标准 3）", () => {
     let queueRan = false;
@@ -613,6 +686,37 @@ describe("writeQueueSnapshot / readQueueSnapshot", () => {
     ]);
     // title 键确实不存在（toEqual 忽略 undefined 值，键存在与否要单独断言）。 / The title key is truly absent (toEqual ignores undefined values, so key presence is asserted separately).
     for (const i of [1, 2, 3]) expect(tickets?.[i]).not.toHaveProperty("title");
+  });
+
+  // runningSince 是可选字段（#1196 之一）：是字符串且 Date.parse 解析得出才带上；缺失、非字符串、解析不出的
+  // 字符串都当没有、整条 ticket 照读——老快照没有这个键，坏值不能让整条议题消失。
+  // / runningSince is optional (#1196's part one): carried only when a string Date.parse resolves; missing,
+  // non-string or unparseable strings all count as absent with the ticket still reading whole — old snapshots lack
+  // the key, and a bad value must not make the ticket vanish.
+  it("runningSince 往返保留，坏值（非字符串、解析不出）丢弃但整条 ticket 照读（验收标准 2，#1196 之一）", () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    writeFileSync(
+      join(root, QUEUE_JSON),
+      JSON.stringify({
+        at: "2026-12-18T08:00:00.000Z",
+        tickets: [
+          { issue: "951", state: "running", runningSince: "2026-12-18T07:30:00.000Z" },
+          { issue: "952", state: "running", runningSince: 123 },
+          { issue: "953", state: "running", runningSince: "not-a-time" },
+          { issue: "954", state: "running" },
+        ],
+      }),
+    );
+    const tickets = readQueueSnapshot(root)?.tickets;
+    expect(tickets).toEqual([
+      { issue: "951", state: "running", runningSince: "2026-12-18T07:30:00.000Z" },
+      { issue: "952", state: "running" },
+      { issue: "953", state: "running" },
+      { issue: "954", state: "running" },
+    ]);
+    // 坏值的键确实不存在（toEqual 忽略 undefined 值，键存在与否要单独断言）。 / Bad values' keys are truly absent (toEqual ignores undefined values, so key presence is asserted separately).
+    for (const i of [1, 2, 3]) expect(tickets?.[i]).not.toHaveProperty("runningSince");
   });
 
   it("写失败只警告、不抛（验收标准 2）", () => {

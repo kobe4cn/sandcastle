@@ -1,7 +1,7 @@
 // 控制台快照：offline / online / otherHost 三种判定 + 脱敏 helper 把 .sandcastle/.env 里的秘密值换掉。
 // Console snapshot: the offline / online / otherHost judgments + the redaction helper swapping out a
 // .sandcastle/.env secret.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,6 +45,14 @@ const seeded = (root: string, over: Partial<DeliveryState> & Pick<DeliveryState,
   headSha: "a".repeat(40),
   ...over,
 });
+
+/** 把交付记录文件的 mtime 摆准（#1196 之一）：不依赖墙上时钟（记录是刚写的，快照 at 是写死的过去时刻）；
+ * utimesSync 的数字参数按秒算，用 Date 传。 / Pins the delivery-record file's mtime (#1196's part one): not
+ * leaning on the wall clock (the record was just written while the snapshot's at is a fixed past instant);
+ * utimesSync reads a number as seconds, so pass a Date. */
+const touchDelivery = (root: string, issue: string, at: string): void => {
+  utimesSync(join(root, ".sandcastle/logs/deliveries", `${issue}.json`), new Date(at), new Date(at));
+};
 
 describe("consoleSnapshot", () => {
   it("没有 run.lock：offline，租约为 null", () => {
@@ -164,6 +172,11 @@ describe("consoleSnapshot", () => {
     saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223070000", phase: "ended", phaseResult: "merged", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
     saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080000", phase: "gate", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:30.000Z" } }));
     saveDeliveryState(root, seeded(root, { issue: "15", delivery: "15-20261223080000", phase: "review", pr: { id: "3101", state: "merged" }, resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:40.000Z" } }));
+    // mtime 摆准（#1196 之一）：12、15 的记录写在快照 at（08:00）之后 10 / 20 秒，晚于基准才判已结束——不靠
+    // 墙上时钟。 / The mtimes are pinned (#1196's part one): 12 and 15's records land 10 / 20 seconds after the
+    // snapshot at (08:00) — later than the baseline is what judges ended — never leaning on the wall clock.
+    touchDelivery(root, "12", "2026-12-23T08:00:10.000Z");
+    touchDelivery(root, "15", "2026-12-23T08:00:20.000Z");
     // 16 的记录写坏（不是合法 JSON）：读不了按没结束。 / 16's record is written broken (not valid JSON): unreadable counts as not ended.
     mkdirSync(join(root, ".sandcastle/logs/deliveries"), { recursive: true });
     writeFileSync(join(root, ".sandcastle/logs/deliveries/16.json"), "{ 坏的");
@@ -186,6 +199,52 @@ describe("consoleSnapshot", () => {
     // 17 没有交付记录：照旧在跑，不判成已结束。 / 17 has no delivery record: still running, never judged ended.
     expect(states.get("17")).toBe("running");
     expect(s.queue.running).toBe(3);
+  });
+
+  // #1196 之一：交叉核对比较时间先后——记录 mtime 早于或等于基准照旧在跑（收尾后又重新排上的议题，旧收尾不
+  // 冤枉新的在跑行）；快照 at 晚于 mtime、但 running 行带早于 mtime 的 runningSince（控制器在线、每轮刷新 at
+  // 时 carrySince 沿用下来的值）时仍判已结束（#1182 不回退）；merged 同一口径。
+  // / #1196's part one: the cross-check compares times — a record mtime earlier than or equal to the baseline
+  // keeps the row running (a ticket re-scheduled after its wrap-up is not condemned by the old one); with the
+  // snapshot at later than the mtime but the running row carrying a runningSince earlier than it (the value
+  // carrySince carried over while the controller is up refreshing at every pass), it still judges ended (#1182
+  // doesn't regress); merged takes the same rule.
+  it("mtime 早于或等于基准照旧在跑；at 晚于 mtime 而 runningSince 早于 mtime 仍判已结束，merged 同口径", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    // 四条都是 ended / merged，mtime 全钉在 07:50（早于快照 at 08:00）。 / All four are ended / merged with
+    // their mtime pinned at 07:50 (before the snapshot at 08:00).
+    saveDeliveryState(root, seeded(root, { issue: "21", delivery: "21-20261223070000", phase: "ended", phaseResult: "ok", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "22", delivery: "22-20261223070000", phase: "ended", phaseResult: "ok", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "23", delivery: "23-20261223070000", phase: "ended", phaseResult: "ok", resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "24", delivery: "24-20261223070000", phase: "land", pr: { id: "3101", state: "merged" }, resource: { providerId: "podman", owner: "here:333:111", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    for (const i of ["21", "22", "23", "24"]) touchDelivery(root, i, "2026-12-23T07:50:00.000Z");
+    writeQueueSnapshot(root, {
+      at: "2026-12-23T08:00:00.000Z",
+      tickets: [
+        // 21 无 runningSince：基准退回 at（08:00）晚于 mtime → 照旧在跑。 / 21 without runningSince: the
+        // baseline falls back to at (08:00), later than the mtime → still running.
+        { issue: "21", state: "running" },
+        // 22 runningSince 07:40（早于 mtime 07:50）→ 判已结束——at 再怎么刷新也不回退（验收标准 2）。
+        // / 22 runningSince 07:40 (before the mtime 07:50) → ended — however at refreshes, no regression
+        // (acceptance 2).
+        { issue: "22", state: "running", runningSince: "2026-12-23T07:40:00.000Z" },
+        // 23 runningSince 07:55（晚于 mtime 07:50）：交付在它变 running 之后没再写过 → 照旧在跑。
+        // / 23 runningSince 07:55 (after the mtime 07:50): the delivery was never written after it turned
+        // running → still running.
+        { issue: "23", state: "running", runningSince: "2026-12-23T07:55:00.000Z" },
+        // 24 merged，runningSince 07:40 → 与 ended 同一口径判已结束。 / 24 merged, runningSince 07:40 → ended
+        // under the same rule.
+        { issue: "24", state: "running", runningSince: "2026-12-23T07:40:00.000Z" },
+      ],
+    });
+    const s = consoleSnapshot(root, here());
+    const states = new Map(s.queue.rows.map((r) => [r.issue, r.state]));
+    expect(states.get("21")).toBe("running");
+    expect(states.get("22")).toBe("ended");
+    expect(states.get("23")).toBe("running");
+    expect(states.get("24")).toBe("ended");
+    expect(s.queue.running).toBe(2);
   });
 
   // #1184 之二：consoleSnapshot 的 depsState 透传给 queuePanel（server.ts 一帧调一次 o.deps.state()，既进队列
