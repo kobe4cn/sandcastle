@@ -519,6 +519,7 @@ from /api/settings's notify. -->
 <span id="ib-live-pre" hidden>${label("新事项：", "New item: ")}</span>
 <span id="ib-live-wait" hidden>${label("，已等", ", waited")}</span>
 <span id="ib-pr-issue" hidden>${label("（议题 #{n}）", " (issue #{n}) ")}</span>
+<span id="ib-pr-noid" hidden>${label("议题 #{n} 等审 PR", "Issue #{n} awaiting PR review")}</span>
 <span id="ib-empty-none" hidden>${label("现在没有等人处理的事：议题卡住、PR 等审或 main 坏了时会出现在这里。", "Nothing is waiting on you: stuck tickets, PRs awaiting review or a broken main will show up here.")}</span>
 <span id="ib-empty-pending" hidden>${label("待办还没拉取过：等下一次拉取（每 2 分钟），或刷新页面。", "The to-do hasn't been fetched yet: wait for the next pull (every 2 minutes) or reload the page.")}</span>
 <span id="ib-empty-nodata" hidden>${label("还没有待办数据：控制台没带待办面板，用 sandpipe ui 启动后再看。", "No to-do data yet: the console runs without a to-do panel; start it with sandpipe ui and come back.")}</span>
@@ -676,6 +677,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="q-empty-act" hidden>${label("可以：检查范围 .sandcastle/only.txt、标签是否齐，或等下一轮调度。", "Try: check the scope in .sandcastle/only.txt and whether labels are set, or wait for the next scheduling round.")}</span>
 <span id="q-pr-open-pre" hidden>${label("已开 PR ", "PR ")}</span>
 <span id="q-pr-open-post" hidden>${label("，等人审", " is open, awaiting review")}</span>
+<span id="q-pr-noid" hidden>${label("已开 PR，等人审（暂时取不到 PR 号）", "PR is open, awaiting review (PR number not available yet)")}</span>
 <span id="l-issue" hidden>${label("议题", "Issue")}</span>
 <span id="u-h" hidden>${label("小时", "h")}</span>
 <span id="u-m" hidden>${label("分", "m")}</span>
@@ -1111,7 +1113,10 @@ var QUEUE_EMPTY = {
   // The queue card of an issue with an open PR (#1157): the sentence's two halves with the PR number between them
   // as the link (a bare-text number when safeUrl passes nothing).
   prOpenPre: label("q-pr-open-pre"),
-  prOpenPost: label("q-pr-open-post")
+  prOpenPost: label("q-pr-open-post"),
+  // 待办还没拉到 pr 字段（#1174）：整句兜底，不出 only.txt 提示。 / The to-do hasn't pulled the pr field yet
+  // (#1174): one whole-sentence fallback, never the only.txt advice.
+  prNoId: label("q-pr-noid")
 };
 var LOC = {
   run: label("loc-run"),
@@ -1364,14 +1369,24 @@ function safeUrl(url) {
 }
 function todoItem(it) {
   var li = document.createElement("li");
-  var kind = document.createElement("span");
-  kind.textContent = (TODO_LABEL[it.kind] || it.kind) + " ";
-  li.appendChild(kind);
-  var url = safeUrl(it.url);
+  // prOpen 行（#1174）直接用收件箱的同一句话（inboxSentence）：类别已在句首，不再单写一格；链接优先
+  // safeUrl 过的 PR 链接、没有退回议题链接（inboxRow 的 usePr 口径）。其余 kind 照旧「类别 #议题号 标题」，
+  // 类别单独一格。行键 todo:kind:issue 不动。
+  // / A prOpen row (#1174) reuses the inbox's own sentence (inboxSentence): the kind already leads the sentence,
+  // so no separate cell; the link prefers the safeUrl-screened PR link and falls back to the issue link
+  // (inboxRow's usePr rule). The other kinds keep "kind #issue title" with the kind in its own cell. The row
+  // key todo:kind:issue stays.
+  var isPr = !!it && it.kind === "prOpen";
+  var url = isPr ? (safeUrl(it.pr && it.pr.url) || safeUrl(it.url)) : safeUrl(it.url);
+  if (!isPr) {
+    var kind = document.createElement("span");
+    kind.textContent = (TODO_LABEL[it.kind] || it.kind) + " ";
+    li.appendChild(kind);
+  }
   var title = document.createElement(url ? "a" : "span");
   // textContent 只写值，不碰 innerHTML：标题里的 <script> 之类永远是文本。 / textContent only ever writes, never
   // innerHTML: a <script> inside a title stays text forever.
-  title.textContent = "#" + it.issue + " " + it.title;
+  title.textContent = isPr ? inboxSentence(it) : "#" + it.issue + " " + it.title;
   if (url) {
     title.href = url;
     title.target = "_blank";
@@ -1445,6 +1460,7 @@ var IB = {
   more: label("ib-more"),
   wait: label("ib-wait"),
   prIssue: label("ib-pr-issue"),
+  prNoId: label("ib-pr-noid"),
   livePre: label("ib-live-pre"),
   liveWait: label("ib-live-wait"),
   emptyNone: label("ib-empty-none"),
@@ -1692,21 +1708,37 @@ function inboxMenuItem(text, fn, disabled) {
   else b.onclick = fn;
   return b;
 }
+// 有没有 PR 号（#1174，kobe4cn 的决定）：只认 pr.id 是非空字符串。收件箱句子、队列卡、待办项三处共用这一个
+// 判法，不再各写一份（收件箱原来要求非空字符串、队列卡只看真值，两处不一致）。
+// Whether a PR number is available (#1174, kobe4cn's decision): only pr.id as a non-empty string counts. One
+// check shared by the inbox sentence, the queue card and the to-do item, no longer one each (the inbox used to
+// demand a non-empty string while the queue card took truthiness — the two disagreed).
+function hasPrId(it) {
+  return !!it && !!it.pr && typeof it.pr.id === "string" && it.pr.id !== "";
+}
 // 收件箱行与 aria-live 播报共用的一句话（纯函数，#1157）：prOpen 且带 PR 时写「等审 PR #PR号（议题 #议题号）
-// 标题」——总览写 PR 号、议题号另注，不把议题号冒充 PR 号；其余照旧「类别 #议题号 标题」。it 来自快照
-// （不可信）：这里只拼文本，写入走 textContent，标题里的 $ 序列不会被当成替换模式（IB.prIssue 的占位整串
-// split/join）。
+// 标题」——总览写 PR 号、议题号另注，不把议题号冒充 PR 号；prOpen 拿不到 PR 号时（#1174）写「议题 #议题号
+// 等审 PR 标题」，议题号不再跟在「PR」后面；其余照旧「类别 #议题号 标题」。it 来自快照（不可信）：这里只
+// 拼文本，写入走 textContent，标题里的 $ 序列不会被当成替换模式（占位整串 split/join）。
 // The sentence shared by the inbox row and the aria-live announcement (pure, #1157): a prOpen item carrying a PR
 // reads "PR awaiting review #PR (issue #issue) title" — the overview names the PR number and notes the issue
-// number separately, never passing the issue number off as the PR's; the rest stay "kind #issue title". it comes
-// from the snapshot (untrusted): this only builds text, written through textContent, so a $ sequence in a title
-// never reads as a replacement pattern (IB.prIssue's placeholder is swapped whole via split/join).
+// number separately, never passing the issue number off as the PR's; a prOpen item without a PR number (#1174)
+// reads "Issue #issue awaiting PR review title", the issue number no longer following "PR"; the rest stay
+// "kind #issue title". it comes from the snapshot (untrusted): this only builds text, written through
+// textContent, so a $ sequence in a title never reads as a replacement pattern (placeholders swapped whole via
+// split/join).
 function inboxSentence(it) {
-  if (it && it.kind === "prOpen" && it.pr && typeof it.pr.id === "string" && it.pr.id !== "") {
+  if (it && it.kind === "prOpen" && hasPrId(it)) {
     // 中文全角括号后不空格、英文的空格在模板里（「 (issue #n) 」尾带一格），标题直接接上。
     // No space after the full-width zh paren; the en template carries its own trailing space, so the title joins
     // straight on.
     return (TODO_LABEL.prOpen || it.kind) + " #" + it.pr.id + IB.prIssue.split("{n}").join(String(it.issue)) + (it.title || "");
+  }
+  if (it && it.kind === "prOpen") {
+    // 无 PR 号的兜底（#1174）：中英文模板都不带尾空格，标题前统一补一格。
+    // The fallback without a PR number (#1174): neither template carries a trailing space, one space before the
+    // title in both languages.
+    return IB.prNoId.split("{n}").join(String(it.issue)) + " " + (it.title || "");
   }
   return (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + " " + (it.title || "");
 }
@@ -3407,21 +3439,23 @@ function renderIssue(num) {
   } else {
     // 已开 PR 的等审议题（#1157）：交付已落地、PR 在等人审，本来就不在本轮队列里——队列卡写「已开 PR #号，
     // 等人审」，safeUrl 过的 PR 链接有就做 <a>、没有只写号码，不出「检查 only.txt」的提示（那是对没排上的
-    // 议题说的，对等审的 PR 是误导）。待办面板还没拉到数据（没有 it.pr）时退回原文案。判断只看待办的
+    // 议题说的，对等审的 PR 是误导）。待办还没拉到 pr 字段时（#1174，hasPrId 判）写整句兜底「已开 PR，
+    // 等人审（暂时取不到 PR 号）」，同样不出 only.txt 提示。查找只认 kind（不再要求 pr.id），判断只看待办的
     // kind 与 pr 字段，不读标签。全部走 createElement + textContent，不拼 HTML。
     // / An awaiting-review issue whose PR is open (#1157): the delivery has landed and the PR waits for human
     // review, so being out of this round's queue is expected — the queue card says "PR #n is open, awaiting
     // review" with the safeUrl-screened PR link as an <a> when there is one, the bare number when not, and never
     // the "check only.txt" advice (that speaks to tickets that never got scheduled — misleading for a PR under
-    // review). Falls back to the original copy before the to-do panel has data (no it.pr). The check reads only
-    // the to-do's kind and pr fields, never labels. Everything goes through createElement + textContent, never
-    // spliced HTML.
+    // review). Before the to-do has pulled the pr field (#1174, judged by hasPrId) a whole-sentence fallback
+    // reads "PR is open, awaiting review (PR number not available yet)", again without the only.txt advice. The
+    // lookup reads only kind (no pr.id demanded), the judgment only the to-do's kind and pr fields, never labels.
+    // Everything goes through createElement + textContent, never spliced HTML.
     var prOpenIt = null;
     for (var pi = 0; pi < todos.length; pi++) {
       var pit = todos[pi];
-      if (pit && pit.kind === "prOpen" && pit.pr && pit.pr.id) { prOpenIt = pit; break; }
+      if (pit && pit.kind === "prOpen") { prOpenIt = pit; break; }
     }
-    if (prOpenIt) {
+    if (prOpenIt && hasPrId(prOpenIt)) {
       var prUrlQ = safeUrl(prOpenIt.pr.url);
       qEl.appendChild(document.createTextNode(QUEUE_EMPTY.prOpenPre));
       var prNumQ = "#" + String(prOpenIt.pr.id);
@@ -3436,6 +3470,11 @@ function renderIssue(num) {
         qEl.appendChild(document.createTextNode(prNumQ));
       }
       qEl.appendChild(document.createTextNode(QUEUE_EMPTY.prOpenPost));
+    } else if (prOpenIt) {
+      // PR 号暂时取不到（#1174）：只写一句话。等审的 PR 本来就不在本轮队列里，only.txt 那条建议在这里同样
+      // 是误导。 / The PR number isn't available yet (#1174): one sentence only. A PR under review is out of
+      // this round's queue by design, so the only.txt advice misleads here just the same.
+      qEl.appendChild(document.createTextNode(QUEUE_EMPTY.prNoId));
     } else {
       // 空状态写 §6 的三件事：现状、为什么、可以做什么（不只写「无」）。为什么按快照的队列状态分两种：
       // fresh / stale 是「不在这个队列里」，none / corrupt / 没收到快照是「还没有队列快照」。全部走
@@ -5985,14 +6024,19 @@ var infraEnvSeq = 0;
 function loadInfra() {
   var seq = ++infraEnvSeq;
   // 首帧加载提示（#1158）：拉取前状态行先写「加载中…」并藏起两张表（组标题跟表走），拉到数据或失败后由
-  // renderInfraEnv 的原有绘制覆盖。 / The first-frame loading hint (#1158): before the fetch the status line
+  // renderInfraEnv 的原有绘制覆盖。遗留 worktree 组也一起藏（#1174）：重进本页时上次画的组还挂着，留在
+  // 「加载中…」下面会被当成当前状态。 / The first-frame loading hint (#1158): before the fetch the status line
   // reads "Loading…" with both tables hidden (their group titles follow), overwritten by renderInfraEnv's
-  // usual drawing once data arrives or fails.
+  // usual drawing once data arrives or fails. The leftover-worktrees group hides too (#1174): re-entering the
+  // page leaves the last draw's group hanging, and under "Loading…" it reads as the current state.
   document.getElementById("infra-env-status").textContent = INFRA.loading;
   document.getElementById("infra-sbx-table").hidden = true;
   document.getElementById("infra-svc-table").hidden = true;
   document.getElementById("infra-sbx-title").hidden = true;
   document.getElementById("infra-svc-title").hidden = true;
+  document.getElementById("infra-wt-title").hidden = true;
+  document.getElementById("infra-wt-error").hidden = true;
+  document.getElementById("infra-stale-wt").hidden = true;
   fetch("/api/infra").then(function (r) {
     return r.ok ? r.json() : null;
   }).then(function (data) {
@@ -6188,12 +6232,18 @@ function loadInfraCi(refresh) {
   var btn = document.getElementById("infra-ci-refresh");
   btn.disabled = true;
   // 首帧加载提示（#1158）：拉取前状态行先显「加载中…」，拉到数据或失败后由 renderInfraCi 的显隐逻辑覆盖
-  // （它开头就把状态行藏回）。 / The first-frame loading hint (#1158): before the fetch the status line reads
-  // "Loading…", overwritten by renderInfraCi's show / hide once data arrives or fails (it hides the line
-  // again at the top).
+  // （它开头就把状态行藏回）。上一次画的 CI 表与三行文案也一起藏（#1174）：重新拉取时旧表还挂着，会被
+  // 当成本次结果。 / The first-frame loading hint (#1158): before the fetch the status line reads "Loading…",
+  // overwritten by renderInfraCi's show / hide once data arrives or fails (it hides the line again at the
+  // top). The last draw's CI table and its three copy lines hide too (#1174): on a re-pull the old table
+  // still hanging reads as this round's result.
   var statusEl = document.getElementById("infra-ci-status");
   statusEl.textContent = INFRA.loading;
   statusEl.hidden = false;
+  document.getElementById("infra-ci-off").hidden = true;
+  document.getElementById("infra-ci-table").hidden = true;
+  document.getElementById("infra-ci-pending").hidden = true;
+  document.getElementById("infra-ci-note").hidden = true;
   fetch("/api/infra/ci" + (refresh === true ? "?refresh=1" : "")).then(function (r) {
     return r.ok ? r.json() : null;
   }).then(function (data) {
