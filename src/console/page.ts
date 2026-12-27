@@ -4111,11 +4111,12 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
     mark.textContent = "✕";
     parent.appendChild(mark);
   } else if (s.status === "awaiting") {
-    // 「等人」（#1187）：land / policy 类 leftForHuman 是中性的等人、不算失败，画灰色暂停标记（两根细
-    // rect，不用暂停 emoji 字符——有些系统把它渲染成彩色 emoji），位置与失败 ✕ 相同：点段贴菱形右侧、实心块在
-    // 块内左上。 / "Awaiting a human" (#1187): a land / policy leftForHuman is a neutral wait, not a failure
-    // — a grey pause mark (two thin rects, never a pause emoji character, which some systems render as a colour
-    // emoji), at the ✕'s spot: right of the diamond for a point, the block's top left for a span.
+    // 「等人」（#1187）：等人类事件（prAwaitingMerge，或 land / policy 类 leftForHuman）是中性的等人、不算失败，
+    // 画灰色暂停标记（两根细 rect，不用暂停 emoji 字符——有些系统把它渲染成彩色 emoji），位置与失败 ✕ 相同：
+    // 点段贴菱形右侧、实心块在块内左上。 / "Awaiting a human" (#1187): an awaiting-a-human event
+    // (prAwaitingMerge, or a land / policy leftForHuman) is a neutral wait, not a failure — a grey pause mark
+    // (two thin rects, never a pause emoji character, which some systems render as a colour emoji), at the ✕'s
+    // spot: right of the diamond for a point, the block's top left for a span.
     var px0 = point ? fx + 10 : fx + 8;
     var py0 = point ? cy - 5 : y + h - 15;
     for (var pi = 0; pi < 2; pi++) {
