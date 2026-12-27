@@ -687,6 +687,92 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
   });
 });
 
+describe("leftForHuman 的等人段（#1187 验收标准 1）", () => {
+  /** 留给人的事件：notify = leftForHuman，phase / class 按用例给。 / A left-to-a-human event: notify = leftForHuman, phase / class per case. */
+  const lfH = (at: number, phase: string, extra: Partial<FailureEvent> = {}): FailureEvent =>
+    ({ at: iso(at), issue: "7", phase, class: "code", reason: "留给人 / left to a human", notify: "leftForHuman", ...extra });
+
+  it("land 的 leftForHuman：merge 泳道单独画 awaiting 点段，不是 failed", () => {
+    // merge 泳道的段只有合并点段（无 start），窗口认领不上，所以一定落成单独的点段（#1187 指引）。
+    // / The merge lane only has merge points (no start), so the window never claims it — always a standalone
+    // point (#1187 guide).
+    const at = T(10);
+    const tl = timelineFor({ ...base(), events: [lfH(at, "land")] }, NOW);
+    const merge = laneOf(tl, "merge");
+    expect(merge.count).toBe(1);
+    expect(merge.segments[0]).toMatchObject({ end: at, status: "awaiting", approx: true });
+    expect(merge.segments[0].start).toBeUndefined();
+  });
+
+  it("gate 阶段 policy 的 leftForHuman：认领时间窗内的门槛段标 awaiting（不是 failed）", () => {
+    // 门槛段 [T(10), T(10, 40)]（文件名本地时间，用 UTC 时刻构造 Date）；policy 的 leftForHuman 落在窗内
+    // （±90s 认领窗同门槛失败）。policy 的 leftForHuman 可能出现在 gate 阶段，所以 gate 循环也要认 awaiting。
+    // / A gate segment [T(10), T(10, 40)] (local-time file name, built from the UTC moment); the policy
+    // leftForHuman lands inside the window (±90s claim slack, same as gate failures). A policy leftForHuman can
+    // appear in the gate phase, so the gate loop must mark awaiting too.
+    const start = new Date(T(10)), end = T(10, 40);
+    const tl = timelineFor({
+      ...base(),
+      logs: [{ name: `gate-7-${localStamp(start)}.log`, mtimeMs: end }],
+      events: [lfH(T(10, 30), "gate", { class: "policy" })],
+    }, NOW);
+    const gate = laneOf(tl, "gate");
+    expect(gate.count).toBe(1);
+    expect(gate.segments[0]).toMatchObject({ start: T(10), end, status: "awaiting" });
+    expect(gate.segments[0].approx).toBeUndefined();
+  });
+
+  it("rebase 阶段 code 的 leftForHuman：照旧是 failed 点段（真实失败不中性化）", () => {
+    const at = T(10);
+    const tl = timelineFor({ ...base(), events: [lfH(at, "rebase")] }, NOW);
+    const gate = laneOf(tl, "gate");
+    expect(gate.count).toBe(1);
+    expect(gate.segments[0]).toMatchObject({ end: at, status: "failed", approx: true });
+  });
+
+  it("同一段先 failed 后 awaiting：仍是 failed（awaiting 不降级失败）", () => {
+    const start = new Date(T(10));
+    const end = T(10, 40);
+    const logs = [{ name: `gate-7-${localStamp(start)}.log`, mtimeMs: end }];
+    // 门槛失败先认领（T(10, 20) 在窗内），policy leftForHuman 后认领（T(10, 30) 也在窗内）。
+    // / The gate failure claims first (T(10, 20) inside the window), the policy leftForHuman claims after
+    // (T(10, 30) also inside).
+    const after = timelineFor({
+      ...base(),
+      logs,
+      events: [fail(T(10, 20), "gate", { durationMs: 600_000 }), lfH(T(10, 30), "gate", { class: "policy" })],
+    }, NOW);
+    expect(laneOf(after, "gate").segments[0]).toMatchObject({ status: "failed" });
+    // 反过来：awaiting 先标，后面来的真实失败照旧覆盖成 failed。 / Reversed: awaiting marks first, a later
+    // real failure still overrides it to failed.
+    const before = timelineFor({
+      ...base(),
+      logs,
+      events: [lfH(T(10, 20), "gate", { class: "policy" }), fail(T(10, 30), "gate", { durationMs: 600_000 })],
+    }, NOW);
+    expect(laneOf(before, "gate").segments[0]).toMatchObject({ status: "failed" });
+  });
+
+  it("land 的 awaiting 点段不当起点链 anchor：后面会话段的起点链到上一段会话终点", () => {
+    const t0 = T(8), t1 = T(9), awaitingAt = T(9, 30), t3 = T(10);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(t0), phase: "implement", pr: false }],
+      usage: [
+        { at: iso(t1), phase: "implement", run: "implement-7-1" },
+        { at: iso(t3), phase: "implement", run: "implement-7-2" },
+      ],
+      events: [lfH(awaitingAt, "land")],
+    }, NOW);
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(2);
+    // 第 2 段起点链到第 1 段终点 t1，而不是 awaiting 点段的 at（失败点不当 anchor，awaiting 点段同规矩）。
+    // / The second segment chains to the first's end t1, never the awaiting point's at (failure points don't
+    // anchor; an awaiting point follows the same rule).
+    expect(impl.segments.find((s) => s.attempt === 2)).toMatchObject({ start: t1, end: t3, status: "done" });
+  });
+});
+
 describe("readTimelineInput", () => {
   /** 造 .sandcastle/logs 夹具：usage / events / merges 各两议题，日志四类。 / Builds a .sandcastle/logs fixture: usage / events / merges for two issues, four log kinds. */
   const writeFixture = (root: string): void => {

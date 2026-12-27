@@ -38,6 +38,7 @@ import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import type { ResolvedNotifyTarget } from "../src/notify-targets.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
+import { prLink } from "../src/leave-action.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import { buildTodo } from "../src/todo.ts";
@@ -162,9 +163,14 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
 };
 
 /** 待办面板的 gather：照 ui() 的 todoPanelFor 用同一个 forge 列四类议题，PR 与事件留空。 / The to-do panel's gather: lists the four issue kinds through the same forge like ui()'s todoPanelFor, with no PRs or events. */
-export const gatherFor = (forge: Forge) => (now: number): Parameters<typeof buildTodo>[0] =>
-  // 四类议题全列，stuck 之外都空。 / All four kinds listed, everything but stuck empty.
-  ({
+export const gatherFor = (forge: Forge) => (now: number): Parameters<typeof buildTodo>[0] => {
+  // 议题链接（#1082）：放行弹窗里的「议题 #{i}」链接靠快照项的 url（buildTodo 的 issueUrl 入参）；弹窗只认
+  // https，所以给假仓库域名。提出来给 prUrl 共用。 / The issue link (#1082): the allow dialog's "Issue #{i}"
+  // link rides the to-do item's url (buildTodo's issueUrl input); the dialog only takes https, hence the fake
+  // repo host. Lifted out so prUrl can reuse it.
+  const issueUrl = (id: string): string => `https://github.com/example/demo/issues/${id}`;
+  return {
+    // 四类议题全列，stuck 之外都空。 / All four kinds listed, everything but stuck empty.
     issues: {
       stuck: forge.listOpenIssues([DEFAULT_LABELS.stuck]),
       prOpen: forge.listOpenIssues([DEFAULT_LABELS.prOpen]),
@@ -176,13 +182,19 @@ export const gatherFor = (forge: Forge) => (now: number): Parameters<typeof buil
     // on #1059): buildTodo pairs it through the sandcastle/issue-<n> branch, so the to-do panel gets a
     // PR-carrying prOpen row (the allow dialog's entry).
     prs: [{ id: PR_OPEN_PR, branch: `sandcastle/issue-${PR_OPEN_ISSUE}` }],
-    // 议题链接（#1082）：放行弹窗里的「议题 #{i}」链接靠快照项的 url（buildTodo 的 issueUrl 入参）；弹窗只认
-    // https，所以给假仓库域名。 / The issue link (#1082): the allow dialog's "Issue #{i}" link rides the to-do
-    // item's url (buildTodo's issueUrl input); the dialog only takes https, hence the fake repo host.
-    issueUrl: (id) => `https://github.com/example/demo/issues/${id}`,
+    issueUrl,
+    // PR 链接照 gatherTodoInput 的接法从议题链接改写（#1186、#1187）：prLink 改写不出时退回「PR #n」
+    // 兜底——那不是 URL，剥成 undefined 让 PR 只带编号。 / The PR link is rewritten from the ticket link
+    // like gatherTodoInput does (#1186, #1187): prLink's "PR #n" fallback is not a URL, so it is stripped to
+    // undefined and the PR carries just its number.
+    prUrl: (prId, issueId) => {
+      const u = prLink(issueUrl(issueId), issueId, prId);
+      return u.startsWith("PR #") ? undefined : u;
+    },
     events: [],
     now,
-  });
+  };
+};
 
 /** 写新鲜租约（本进程、本机名、不写 procStart——快照按真实 Date.now() 和真实存活探测判 online）。 / Writes a fresh lease (this process, this host, no procStart — the snapshot judges online via the real Date.now() and liveness probes). */
 export const writeFreshLease = (root: string): void => {

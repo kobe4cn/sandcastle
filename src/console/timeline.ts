@@ -22,12 +22,14 @@
  *   走起点链。
  * - 门槛段：起点取门槛日志文件名里的本地时间，终点取 mtime，精确不标 `approx`；门槛失败事件若
  *   `at` 落在某个门槛段的时间窗附近则给那段标 failed（不另立段、多条只标一次），否则独立画
- *   `at - durationMs` 到 `at`。
+ *   `at - durationMs` 到 `at`。land / policy 类 leftForHuman（isAwaitingLeftForHuman，#1187）是中性的
+ *   等人、不算失败：命中的段标 awaiting 而不是 failed，已经是 failed 的段不被 awaiting 降级。
  * - 非 gate 失败（#1046）：`FailureEvent.durationMs` 默认是整个交付的已跑时长（src/main.ts），只有
  *   gate 失败才是它自己的时长，所以失败不猜长度。`at` 落在某次会话时间窗 `[start, end + 90s]` 内的认领那次
  *   会话、把它标 failed——失败计入包含它的那次运行、不另立段、次数不重复；几段窗口都包含时取终点最早的
  *   那段（起点链让相邻两段的窗口在前一段终点后的 90s 里重叠，会话结束几秒后写入的失败归刚结束的那次）；
- *   认领不上的才画成 `at` 处的点段，标 `approx`。失败点不当起点链的 anchor。
+ *   认领不上的才画成 `at` 处的点段，标 `approx`。失败点不当起点链的 anchor。leftForHuman 且 phase 是
+ *   land 或 class 是 policy 的（#1187）画成中性的 awaiting（认领或点段都一样），真失败照旧覆盖 awaiting。
  * - 开 PR：最后一次门槛结束的时刻，点段标 `approx`；PR 验收从开 PR 到 merges.jsonl 的 `at`（已合并、
  *   done）或到 now（没合并且交付还在、running）；交付结束了但没合并不画（不猜）。
  * - 合并：merges.jsonl 的 `at`，点段，精确。
@@ -65,14 +67,18 @@
  * - Gate segments: the start is the local time inside the gate log's file name, the end its mtime, exact with
  *   no `approx`; a gate failure whose `at` falls near a gate segment's window marks that segment failed (no
  *   extra segment, many failures still mark it once), otherwise it draws standalone from `at - durationMs` to
- *   `at`.
+ *   `at`. A land / policy leftForHuman (isAwaitingLeftForHuman, #1187) is a neutral wait, not a failure: the
+ *   segment it hits is marked awaiting rather than failed, and an already failed segment is never downgraded
+ *   to awaiting.
  * - Non-gate failures (#1046): `FailureEvent.durationMs` defaults to the whole delivery's age (src/main.ts)
  *   and only gate failures carry the gate's own duration, so no length is guessed. A failure whose `at` falls
  *   inside a session's window `[start, end + 90s]` claims that session and marks it failed — the failure
  *   belongs to the run that contains it, no extra segment, no double counting; when several windows contain
  *   it the earliest end wins (the start chain makes adjacent windows overlap for 90s after the earlier end, so
  *   a failure written seconds after a session ends goes to the one that just ended); only unclaimed ones draw
- *   as a point at `at`, marked `approx`. Failure points never anchor the start chain.
+ *   as a point at `at`, marked `approx`. Failure points never anchor the start chain. A leftForHuman whose
+ *   phase is land or whose class is policy (#1187) draws as a neutral awaiting instead — claimed or standalone
+ *   alike — and a real failure still overrides awaiting.
  * - Open PR: the moment the last gate ended, a point marked `approx`; PR acceptance runs from the PR opening
  *   to merges.jsonl's `at` (merged, done) or to now (unmerged with the delivery alive, running); an ended
  *   delivery that never merged draws nothing (no guessing).
@@ -91,13 +97,13 @@ import { clipText, sanitizeText } from "./redact.ts";
 export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
 export type Lane = (typeof LANES)[number];
 
-/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；resumed = 同一会话拆出的非首段（中断 / 重开后恢复，#1178，页面在段名后拼「（恢复）」）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 里同一会话（run 名 / 日志）的序号，不同会话按终点从旧到新从 1 起、同一会话拆出的各段同号（恢复不 +1，#1178；只有 implement / verify / revise 三种带，#1150——页面据此写「实现 #1 / 验收 #2 / 修改 #1」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); resumed = a non-first segment split from one session (recovered after an interrupt / reopen, #1178, the page appends " (resumed)"); kind = the session run name's prefix (from the usage row or the log file name); seq = the ordinal of one session (run name / log) within one lane and kind, distinct sessions count from 1 oldest to newest by end while segments split from one session share the number (resuming never increments, #1178; only implement / verify / revise carry it, #1150 — the page reads it as "Implement #1 / Verify #2 / Revise #1", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
+/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；status 的 awaiting = land / policy 类 leftForHuman 的中性与等人（#1187，不算失败，页面画灰色暂停标记，失败优先于它）；resumed = 同一会话拆出的非首段（中断 / 重开后恢复，#1178，页面在段名后拼「（恢复）」）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 里同一会话（run 名 / 日志）的序号，不同会话按终点从旧到新从 1 起、同一会话拆出的各段同号（恢复不 +1，#1178；只有 implement / verify / revise 三种带，#1150——页面据此写「实现 #1 / 验收 #2 / 修改 #1」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); status "awaiting" = a land / policy leftForHuman's neutral wait (#1187, not a failure, drawn as a grey pause mark, a real failure outranks it); resumed = a non-first segment split from one session (recovered after an interrupt / reopen, #1178, the page appends " (resumed)"); kind = the session run name's prefix (from the usage row or the log file name); seq = the ordinal of one session (run name / log) within one lane and kind, distinct sessions count from 1 oldest to newest by end while segments split from one session share the number (resuming never increments, #1178; only implement / verify / revise carry it, #1150 — the page reads it as "Implement #1 / Verify #2 / Revise #1", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
 export type Segment = {
   lane: Lane;
   attempt: number;
   start?: number;
   end?: number;
-  status: "done" | "running" | "failed" | "unknown";
+  status: "done" | "running" | "failed" | "unknown" | "awaiting";
   approx?: boolean;
   log?: string;
   interrupted?: true;
@@ -144,6 +150,15 @@ const SESSION_PHASE_LANE = new Map<string, Lane>(
     review: "review", "re-review": "review",
   } satisfies Record<string, Lane>),
 );
+
+/** 纯函数：land / policy 类 leftForHuman 是中性的「等人」、不是失败（#1187，与趋势页 isAwaitingHuman 里
+ * leftForHuman 那一半同口径；rebase / merge 阶段的非 policy leftForHuman 是真失败，不在内）。页面据此把
+ * 这样的段画成灰色暂停标记而不是 ✕。
+ * Pure: a land / policy leftForHuman is a neutral "awaiting a human", not a failure (#1187, the same rule as
+ * the leftForHuman half of the trends page's isAwaitingHuman; a non-policy leftForHuman in rebase / merge is a
+ * real failure and stays out). The page draws such segments as a grey pause mark instead of the ✕. */
+export const isAwaitingLeftForHuman = (e: FailureEvent): boolean =>
+  e.notify === "leftForHuman" && (e.phase === "land" || e.class === "policy");
 
 /** 会话日志 run 名前缀 → 泳道（usage 缺席时用来给 log-only 的会话定泳道；prep 的日志名剥掉 sandcastle-prep-base- 后同形）。verify / build 归实现泳道（#1150：验收会话也是交付真实干活的段；build 目前没有 build-* 的 run，只是对齐 LANE_OF_PHASE 的口径）。 / Session-log run-name prefix → lane (assigns a lane to log-only sessions when usage is absent; prep's log name is the same shape once sandcastle-prep-base- is stripped). verify / build land in implement (#1150: a verify session is a segment of real work the delivery did; no build-* run exists yet, build only aligns with LANE_OF_PHASE's rules). */
 const RUN_PREFIX_LANE = new Map<string, Lane>(
@@ -407,11 +422,13 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
 
   // 门槛段（精确，log-only）：全部先按 done 画，gate 失败认领时间窗内最近的门槛段把它标 failed（不另立段，
   // 同一段被多条失败认领也只标一次——旧版 push 两段等于重复计次），没认领上的才独立画（gate 失败的
-  // durationMs 是门槛自己的时长，decided 评论定案）。
+  // durationMs 是门槛自己的时长，decided 评论定案）。land / policy 类 leftForHuman 认领或独立画都标
+  // awaiting 而不是 failed（#1187，见下）。
   // Gate segments (exact, log-only): all drawn done first, then a gate failure claims the nearest gate segment
   // inside its window and marks it failed (no extra segment; many failures on one segment still mark it once —
   // the old code pushed two segments and counted twice), only unclaimed ones draw standalone (a gate failure's
-  // durationMs is the gate's own duration, per the decided comment).
+  // durationMs is the gate's own duration, per the decided comment). A land / policy leftForHuman marks
+  // awaiting rather than failed, claimed or standalone (#1187, see below).
   const gateSegOf = new Map<GateAgg, RawSeg>();
   for (const g of gateAggs) {
     const seg: RawSeg = { lane: "gate", start: g.start, end: g.end, status: "done", log: g.log };
@@ -423,16 +440,21 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     if (ev.phase !== "gate") continue;
     const at = parseIso(ev.at);
     if (at === null) continue;
+    // land / policy 类 leftForHuman 是中性的等人（#1187）：标 awaiting 而不是 failed；已经是 failed 的段
+    // 不被 awaiting 降级，后面的真失败照旧覆盖 awaiting。 / A land / policy leftForHuman is a neutral wait
+    // (#1187): marked awaiting rather than failed; an already failed segment is never downgraded to awaiting,
+    // and a later real failure still overrides awaiting.
+    const st = isAwaitingLeftForHuman(ev) ? "awaiting" : "failed";
     const hit = gateAggs
       .filter((g) => at >= g.start - GATE_MATCH_SLACK_MS && at <= g.end + GATE_MATCH_SLACK_MS)
       .sort((a, b) => b.end - a.end)[0];
     if (hit === undefined) {
       const dur = ev.durationMs;
       const start = typeof dur === "number" && Number.isFinite(dur) && dur > 0 ? at - dur : undefined;
-      segs.push({ lane: "gate", start: start !== undefined && start < at ? start : undefined, end: at, status: "failed" });
+      segs.push({ lane: "gate", start: start !== undefined && start < at ? start : undefined, end: at, status: st });
     } else {
       const seg = gateSegOf.get(hit);
-      if (seg !== undefined) seg.status = "failed";
+      if (seg !== undefined && seg.status !== "failed") seg.status = st;
     }
   }
 
@@ -465,7 +487,7 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   for (const s of liveCandidates) {
     if (s.status !== "done" || !liveLanes.has(s.lane)) continue;
     const newest = segs
-      .filter((x) => x.lane === s.lane && x.status !== "failed")
+      .filter((x) => x.lane === s.lane && x.status !== "failed" && x.status !== "awaiting")
       .sort((a, b) => (b.end ?? 0) - (a.end ?? 0))[0];
     if (newest === s) s.status = "running";
   }
@@ -475,7 +497,8 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // 交付开工前的排队等待不算进实现（#3073 的实现第 1 段曾被算进 2 小时 44 分排队）；钳制只在交付开工早于
   // 段终点时发生，段终点恰好等于交付开工时照旧链、不压成 0 时长的点（#1168）；链不出起点时退到所属
   // 交付开工（同样要求早于段终点）。段终点早于所有交付开工时没有所属交付，照旧链、不钳。失败点不当
-  // anchor（否则后一段会链到失败时刻而不是真实会话边界）：标了 failed 且没有起点的段不进 anchors。
+  // anchor（否则后一段会链到失败时刻而不是真实会话边界）：标了 failed 且没有起点的段不进 anchors；
+// awaiting 的点段（#1187）同样不当 anchor、不链起点。
   // 链在标记 running 之后、失败认领之前做，终点已经齐了。
   // The start chain: a session segment's start = the nearest segment end strictly before its own end, the first
   // falls back to its owning delivery's start, and with neither it draws as a point. The owning delivery is the
@@ -487,15 +510,16 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // the fallback (again only when earlier than the segment's end). A segment ending before every delivery started
   // has no owning delivery, keeps the chain's result and never clamps. Failure points don't anchor (the next
   // segment would chain to the failure moment instead of a real session boundary): segments marked failed with no
-  // start stay out of the anchors. The chain runs after the running marks and before failure claiming, when
+  // start stay out of the anchors, and so do awaiting points (#1187), which never take a chained start either.
+  // The chain runs after the running marks and before failure claiming, when
   // every end is in place.
   const anchors = segs
-    .filter((s) => !(s.status === "failed" && s.start === undefined))
+    .filter((s) => !((s.status === "failed" || s.status === "awaiting") && s.start === undefined))
     .map((s) => s.end)
     .filter((t): t is number => t !== undefined);
   for (const s of segs) {
     if (s.lane === "gate" || s.lane === "pr" || s.lane === "accept" || s.lane === "merge") continue;
-    if (s.start !== undefined || s.status === "failed") continue;
+    if (s.start !== undefined || s.status === "failed" || s.status === "awaiting") continue;
     let start: number | null = null;
     for (const a of anchors) if (a < (s.end ?? 0) && (start === null || a > start)) start = a;
     let own: number | null = null;
@@ -518,11 +542,16 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // 不另立段、不重复计次，同一段被多条失败认领也只标一次；认领不上的才独立画成 at 处的点段（不猜长度；
   // 不落泳道的 phase——schedule / start / resume / interrupt——不画）。链之后认领：会话段已有起点，窗口完整。
   // 多段候选取终点最早的：起点链让后一段的 start 等于前一段的 end，两窗在 [前段.end, 前段.end + 容差] 重叠，
-  // 失败一般在会话结束几秒后才写入，正落在这截里，应归刚结束的那次会话而不是下一次。
+  // 失败一般在会话结束几秒后才写入，正落在这截里，应归刚结束的那次会话而不是下一次。land / policy 类
+  // leftForHuman 认领或点段都标 awaiting（#1187）；认领已有段时只有不是 failed 才改（failed 优先，running /
+  // done 被覆盖成 awaiting），后面来的真失败照旧覆盖成 failed。
   // Other failures (#1046 acceptance 1): one landing inside a session's window (the same end slack as gates)
   // claims that segment and marks it failed — no extra segment, no double counting, many failures on one
   // segment still mark it once; only unclaimed ones draw standalone as a point at at (no length guessing;
-  // phases without a lane — schedule / start / resume / interrupt — draw nothing). Claiming runs after the
+  // phases without a lane — schedule / start / resume / interrupt — draw nothing). A land / policy leftForHuman
+  // marks awaiting, claimed or standalone (#1187); an existing segment is only overwritten while not failed
+  // (failed wins, running / done yield to awaiting), and a later real failure still overrides to failed.
+  // Claiming runs after the
   // chain: session segments have their starts by then, so their windows are complete. Among several candidates
   // the earliest end wins: the chain makes a later segment's start equal the earlier one's end, so the windows
   // overlap on [earlier.end, earlier.end + slack], and a failure written seconds after a session ends lands
@@ -533,11 +562,12 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     if (lane === undefined) continue;
     const at = parseIso(ev.at);
     if (at === null) continue;
+    const st = isAwaitingLeftForHuman(ev) ? "awaiting" : "failed";
     const hit = segs
       .filter((s) => s.lane === lane && s.start !== undefined && s.end !== undefined && at >= s.start && at <= s.end + GATE_MATCH_SLACK_MS)
       .sort((a, b) => (a.end ?? 0) - (b.end ?? 0))[0];
-    if (hit === undefined) segs.push({ lane, end: at, status: "failed", approx: true });
-    else hit.status = "failed";
+    if (hit === undefined) segs.push({ lane, end: at, status: st, approx: true });
+    else if (hit.status !== "failed") hit.status = st;
   }
 
   // 装配：段按终点从旧到新排、attempt 从 1 起、最新在前；totalMs 只累计有起止的段。实现 / 验收 / 修改三种
