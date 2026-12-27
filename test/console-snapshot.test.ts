@@ -297,7 +297,10 @@ describe("consoleSnapshot", () => {
   // pass, the whole-JSON redact on top is only a backstop.
   it("队列行 title 先过 redact 再进快照（#1109）：假密钥在服务端遮掉、控制符剥净", () => {
     const root = tempDir();
-    writeQueueSnapshot(root, { at: new Date().toISOString(), tickets: [{ issue: "12", state: "running", title: "标题\u202e夹\u0007密钥 sec99ret 尾" }] });
+    // at 用注入时钟的时刻（#1184）：真实墙上时刻对这份固定 now 是「未来 4 天」，会判成时钟不一致。
+    // / at rides the injected clock (#1184): a real wall-clock instant sits four days in this fixed now's
+    // future and would be judged a clock mismatch.
+    writeQueueSnapshot(root, { at: new Date("2026-12-23T08:00:00.000Z").toISOString(), tickets: [{ issue: "12", state: "running", title: "标题\u202e夹\u0007密钥 sec99ret 尾" }] });
     const s = consoleSnapshot(root, here(), consoleRedactor(root, [{ key: "T", value: "sec99ret" }]));
     expect(s.queue.status).toBe("fresh");
     expect(s.queue.rows[0]?.title).toBe("标题夹密钥 *** 尾");

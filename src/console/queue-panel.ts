@@ -20,8 +20,10 @@ import { clipText, sanitizeText } from "./redact.ts";
 
 /** 快照文件大小上限：超过按损坏处理（超大文件不能拖住每 2 秒一次的读取）。 / Size cap for the snapshot file: over it counts as corrupt (an oversized file must not slow down the read every 2 seconds). */
 const MAX_BYTES = 1024 * 1024;
-/** 兜底的调度周期（#1183）：项目配置读不到时，过期阈值按 2 个这样的周期算（40 分钟）。 / The fallback poll interval (#1183): with the project config unreadable, the staleness threshold is two of these (40 minutes). */
-const FALLBACK_POLL_MS = 20 * 60_000;
+/** 兜底的调度周期（#1183）：项目配置读不到时，过期阈值按 2 个这样的周期算（40 分钟）；导出给 snapshot.ts 复用（#1184），不再各写一遍。 / The fallback poll interval (#1183): with the project config unreadable, the staleness threshold is two of these (40 minutes); exported for snapshot.ts to reuse (#1184) instead of each writing its own. */
+export const FALLBACK_POLL_MS = 20 * 60_000;
+/** 快照时刻领先判定时刻超过这个值（时钟不一致，#1184）就不判新鲜，按不可信的 stale 处理；边界用 >，恰好这个值仍算新鲜。 / A snapshot stamped more than this far ahead of the judgment instant (a clock mismatch, #1184) stops counting as fresh and is handled as untrusted stale; the boundary uses >, exactly this much stays fresh. */
+const FUTURE_SKEW_MS = 5 * 60_000;
 
 /** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态（ended 是 #1182 交叉核对的派生态：快照还停在 running、交付记录已收尾或 PR 已合并）、没开工的原因（scheduled / running / ended 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）、标题（快照带非空 title 才有：过 sanitizeText → redact → clipText 到 200，#1109；没有为 null——不可信文本，页面只按纯文本渲染）、原因的种类（给运行环境页按类筛「在等」的跳过行用，#1113；没带 reason 是 null）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state ("ended" is the cross-check's derived state from #1182: the snapshot still says running while the delivery record has wrapped up or the PR has merged), why it didn't start (an empty string for scheduled / running / ended and reason-less skipped rows), the links for the issue numbers inside that reason (blockers / missingBlockers only), the title (only for a non-empty title in the snapshot: through sanitizeText → redact → clipText at 200, #1109; null otherwise — untrusted text, rendered as plain text only) and the reason's kind (how the infra page filters waiting skipped rows by class, #1113; null without a reason). */
 export type QueueRow = {
@@ -34,7 +36,7 @@ export type QueueRow = {
   kind: QueueReason["kind"] | null;
 };
 
-/** 一份队列面板：status 是快照的可用性（none 没有文件、corrupt 读不了、stale 过期、fresh 新鲜），at 是快照时刻（none / corrupt 为 null，页面拿它画「快照 HH:MM」、完整 ISO 放 title），note 是给页面的说明行（fresh 没有，为 null；stale 写「队列快照已过期（N 分钟前）」，N 服务端算好、不带 ISO 原文，#1183），running 是服务端算好的在跑数——只数 state 仍是 running 的行（#1182：ended 的不算；none / corrupt 没有可信快照，是 0）。 / One queue panel: status is the snapshot's usability (none: no file, corrupt: unreadable, stale: expired, fresh: current), at is the snapshot instant (null for none / corrupt; the page draws "Snapshot HH:MM" from it with the full ISO on the title), note is the line for the page (null when fresh; stale reads "Queue snapshot is stale (N min ago)" with N computed server-side and no raw ISO, #1183) and running is the server-computed running count — only rows whose state is still "running" (#1182: ended ones don't count; none / corrupt has no trusted snapshot and reads 0). */
+/** 一份队列面板：status 是快照的可用性（none 没有文件、corrupt 读不了、stale 不可信——过期或时刻在未来、fresh 新鲜），at 是快照时刻（none / corrupt 为 null，页面拿它画「快照 HH:MM」、完整 ISO 放 title），note 是给页面的说明行（fresh 没有，为 null；stale 写「队列快照已过期（N 分钟前）」，N 服务端算好、不带 ISO 原文，#1183，快照时刻晚于判定时刻 5 分钟以上时改写「队列快照时刻在未来（时钟不一致）」，#1184），running 是服务端算好的在跑数——只数 state 仍是 running 的行（#1182：ended 的不算；none / corrupt 没有可信快照，是 0）。 / One queue panel: status is the snapshot's usability (none: no file, corrupt: unreadable, stale: untrusted — expired or stamped in the future, fresh: current), at is the snapshot instant (null for none / corrupt; the page draws "Snapshot HH:MM" from it with the full ISO on the title), note is the line for the page (null when fresh; stale reads "Queue snapshot is stale (N min ago)" with N computed server-side and no raw ISO, #1183 — or, when the instant sits more than 5 minutes ahead of the judgment, "Queue snapshot is timestamped in the future (clock mismatch)", #1184) and running is the server-computed running count — only rows whose state is still "running" (#1182: ended ones don't count; none / corrupt has no trusted snapshot and reads 0). */
 export type QueuePanel = {
   status: "none" | "corrupt" | "stale" | "fresh";
   at: string | null;
@@ -145,9 +147,10 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
 
 /**
  * 读一份队列快照成面板：文件不存在 none；超过 1 MB、读不回或 at 解析不出 corrupt（fail-closed，绝不当成空
- * 队列）；now 之前 staleMs（#1183：2 个调度周期，缺省按兜底周期 20 分钟算即 40 分钟；相等算新鲜，at 晚于
- * now 也新鲜）没更新 stale——note 写「队列快照已过期（N 分钟前）」（N = now − 快照时刻向下取整的分钟数，
- * 不带 ISO 原文）、行照常列出；其余 fresh。文案按当前终端语言（控制台进程启动时已按项目配置定好）。redact
+ * 队列）；at 比 now 晚 5 分钟以上（时钟不一致，#1184——快照时刻戳到了未来，不可信）判 stale——note 写
+ * 「队列快照时刻在未来（时钟不一致）」、行照常列出；now 之前 staleMs（#1183：2 个调度周期，缺省按兜底周期
+ * 20 分钟算即 40 分钟；相等算新鲜）没更新 stale——note 写「队列快照已过期（N 分钟前）」（N = now − 快照
+ * 时刻向下取整的分钟数，不带 ISO 原文）、行照常列出；其余 fresh。文案按当前终端语言（控制台进程启动时已按项目配置定好）。redact
  * 是控制台的脱敏器（server 启动时建），行标题经它遮掉 .env 与运行期登记的秘密（不传时只剥控制字符，测试用）。
  * staleIssues 是快照判成遗留的交付议题号（#1161，调用方从 consoleSnapshot 传），fileConflict 的占用方在集合
  * 里时改口（见 reasonText）；endedIssues 是交付已收尾（或 PR 已合并）的议题号（#1182，同样由
@@ -155,9 +158,11 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?:
  * refreshRunning 每轮只刷 at、原样留上一轮的 running 行，fresh 快照里也有假在跑），running 计数只数核对后
  * 仍是 running 的行。只读：绝不写回 queue.json（ADR 0009，控制台是派生视图）。
  * Reads a queue snapshot into the panel: a missing file is none; over 1 MB, unreadable or an unparseable at is
- * corrupt (fail-closed, never an empty queue); not updated for staleMs (#1183: two poll intervals, off the
- * 20-minute fallback period by default — 40 minutes; equality counts as fresh, an at after now too) before now is
- * stale — the note reads "Queue snapshot is stale (N min ago)" (N = the minutes from the snapshot instant to now,
+ * corrupt (fail-closed, never an empty queue); an at more than 5 minutes after now (a clock mismatch, #1184 —
+ * the snapshot is stamped in the future, untrusted) is stale — the note reads "Queue snapshot is timestamped in
+ * the future (clock mismatch)" and the rows still list; not updated for staleMs (#1183: two poll intervals, off
+ * the 20-minute fallback period by default — 40 minutes; equality counts as fresh) before now is stale — the
+ * note reads "Queue snapshot is stale (N min ago)" (N = the minutes from the snapshot instant to now,
  * floored, no raw ISO) and the rows still list; anything else is fresh. Copy follows the current terminal language
  * (the console process pins it from the project config at startup). redact is the console's redactor (built at
  * server startup); row titles go through it to mask .env and runtime-registered secrets (when omitted only control
@@ -184,9 +189,25 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined,
   if (snap === undefined) return unreadable();
   const atMs = Date.parse(snap.at);
   if (Number.isNaN(atMs)) return unreadable();
+  // 快照时刻戳到了未来（时钟不一致，#1184，kobe4cn 决定）：这份快照不可信，不判新鲜——按过期同一口径处理
+  // （status stale、页面整块降灰、行照常列出），note 说时钟不一致；5 分钟以内的偏差不当回事（边界用 >，
+  // 恰好 5 分钟仍算新鲜）。 / The snapshot is stamped in the future (a clock mismatch, #1184, kobe4cn's call):
+  // untrusted, so it never counts as fresh — handled exactly like the stale branch (status stale, the page dims
+  // the block, rows still list) with a note saying the clocks disagree; skew within 5 minutes is ignored (the
+  // boundary uses >, exactly 5 minutes stays fresh).
+  if (atMs - now.getTime() > FUTURE_SKEW_MS) {
+    const futureRows = panelRows(snap.tickets, webBase, redact, staleIssues, endedIssues);
+    return {
+      status: "stale",
+      at: snap.at,
+      note: t("队列快照时刻在未来（时钟不一致）", "Queue snapshot is timestamped in the future (clock mismatch)"),
+      rows: futureRows,
+      running: futureRows.filter((r) => r.state === "running").length,
+    };
+  }
   if (now.getTime() - atMs > staleMs) {
     const staleRows = panelRows(snap.tickets, webBase, redact, staleIssues, endedIssues);
-    // N 向下取整；过期分支里 now − at 必大于 staleMs（≥ 40 分钟），N 不会为负。 / N floors down; in the stale branch now − at always exceeds staleMs (≥ 40 minutes), so N never goes negative.
+    // N 向下取整；过期分支里 now − at 必大于 staleMs（2 个调度周期），N 不会为负。 / N floors down; in the stale branch now − at always exceeds staleMs (two poll intervals), so N never goes negative.
     const mins = Math.floor((now.getTime() - atMs) / 60_000);
     return {
       status: "stale",

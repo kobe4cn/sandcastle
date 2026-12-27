@@ -13,7 +13,7 @@ import { infraView, type InfraView } from "./infra-slots.ts";
 import { clipText, sanitizeText } from "./redact.ts";
 import { isStaleRecord, runningDeliveries, stripOwner, type RunningDelivery } from "./run-panel.ts";
 import { readLimitsPanel, readUsagePanel, type LimitRow, type UsageRow } from "./usage-panel.ts";
-import { queuePanel, type QueuePanel } from "./queue-panel.ts";
+import { FALLBACK_POLL_MS, queuePanel, type QueuePanel } from "./queue-panel.ts";
 import type { TodoState } from "./todo-panel.ts";
 import type { DepsState } from "./deps-panel.ts";
 
@@ -129,13 +129,15 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // refreshRunning refreshes only at each pass and carries the previous snapshot's running rows over, so even a
   // fresh snapshot holds phantom running rows.
   const endedIssues = new Set(listCurrentDeliveries(root).filter((d) => d.phase === "ended" || d.pr?.state === "merged").map((d) => d.issue));
-  // 过期阈值 = 2 个调度周期（#1183）：项目配置读不到（pollIntervalMs 为 null）按兜底周期 20 分钟算（阈值 40
-  // 分钟）。额度低时控制器把周期加倍（#870），阈值仍按配置的周期算，可能提前报过期——#1179 决定的口径。
+  // 过期阈值 = 2 个调度周期（#1183）：项目配置读不到（pollIntervalMs 为 null）按兜底周期（queue-panel 导出的
+  // FALLBACK_POLL_MS，20 分钟，#1184 起不再各写一遍）算（阈值 40 分钟）。额度低时控制器把周期加倍（#870），
+  // 阈值仍按配置的周期算，可能提前报过期——#1179 决定的口径。
   // / The staleness threshold = two poll intervals (#1183): with the project config unreadable (a null
-  // pollIntervalMs) the 20-minute fallback period applies (a 40-minute threshold). With quota low the controller
+  // pollIntervalMs) the fallback period (queue-panel's exported FALLBACK_POLL_MS, 20 minutes — not written
+  // twice any more as of #1184) applies (a 40-minute threshold). With quota low the controller
   // doubles its period (#870) while the threshold stays on the configured one, possibly flagging stale early —
   // #1179's decided rule.
-  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues, 2 * (pollIntervalMs ?? 20 * 60_000));
+  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues, 2 * (pollIntervalMs ?? FALLBACK_POLL_MS));
   // 运行环境页（#1113）的执行槽位视图：格子数、占槽位数、等 CI 的交付（#1155 评审决定，占用照控制器写的
   // slotState 算）与空槽原因在快照里一次算好，页面只画（在跑只数 live，遗留不算占格）。 / The infra page's
   // (#1113) execution-slots view: the slot count, the slot-holding count, the CI-waiting deliveries (#1155's review

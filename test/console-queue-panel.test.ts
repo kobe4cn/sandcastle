@@ -280,6 +280,35 @@ describe("queuePanel", () => {
     expect(corrupt.rows).toEqual([]);
   });
 
+  // #1184（kobe4cn 决定）：快照时刻比判定时刻晚 5 分钟以上（时钟不一致）时不判新鲜——快照时刻戳到了未来，
+  // 不可信，按过期同一口径处理：status 仍是 stale（页面照 stale 整块降灰）、行照常列出（同过期分支）、
+  // note 写「队列快照时刻在未来（时钟不一致）」；恰好 5 分钟（判定用 >）与未来 1 分钟仍算新鲜。
+  // / #1184 (kobe4cn's call): a snapshot more than 5 minutes ahead of the judgment instant (a clock mismatch)
+  // stops counting as fresh — the instant is stamped in the future, untrusted, so it is handled exactly like
+  // the stale branch: status still "stale" (the page dims the block as stale), the rows still list (the stale
+  // branch's way) and the note reads "Queue snapshot is timestamped in the future (clock mismatch)"; exactly
+  // 5 minutes (judged by >) and one minute ahead still count as fresh.
+  it("快照时刻在未来 2 小时判 stale、note 写时钟不一致、行照常列出；未来 5 分钟以内仍新鲜", () => {
+    const root = tempDir();
+    const tickets: QueueTicket[] = [
+      { issue: "12", state: "running" },
+      { issue: "14", state: "skipped", reason: { kind: "blockers", issues: ["#7"] } },
+    ];
+    seed(root, tickets, -2 * 3600_000);
+    const future = queuePanel(root, NOW, undefined);
+    expect(future.status).toBe("stale");
+    expect(future.at).toBe(ago(-2 * 3600_000));
+    expect(future.note).toBe("队列快照时刻在未来（时钟不一致）");
+    // 行照常列出，running 计数照算。 / The rows still list, the running count computed the same way.
+    expect(future.rows.map((r) => r.issue)).toEqual(["12", "14"]);
+    expect(future.running).toBe(1);
+    // 边界：恰好 5 分钟与未来 1 分钟都算新鲜。 / The boundary: exactly 5 minutes ahead and 1 minute ahead both stay fresh.
+    seed(root, tickets, -5 * 60_000);
+    expect(queuePanel(root, NOW, undefined).status).toBe("fresh");
+    seed(root, tickets, -60_000);
+    expect(queuePanel(root, NOW, undefined).status).toBe("fresh");
+  });
+
   it("文件不存在 none、坏 JSON corrupt、超过 1 MB corrupt，都不抛错", () => {
     const none = queuePanel(tempDir(), NOW, undefined);
     expect(none.status).toBe("none");
@@ -384,6 +413,21 @@ describe("consoleSnapshot.queue", () => {
     expect(snap.queue.status).toBe("none");
     expect(snap.queue.rows).toEqual([]);
   });
+
+  // #1184：snapshot.ts 的兜底调度周期复用 queue-panel 导出的 FALLBACK_POLL_MS，不再自己写一遍
+  // 20 * 60_000；queue-panel.ts 过期分支的注释写「2 个调度周期」。正则锁源码。
+  // / #1184: snapshot.ts's fallback poll interval reuses queue-panel's exported FALLBACK_POLL_MS instead of
+  // writing 20 * 60_000 again; queue-panel.ts's stale-branch comment reads "2 个调度周期". Locked by regex
+  // on the sources.
+  it("snapshot.ts 复用 FALLBACK_POLL_MS、queue-panel.ts 注释写「2 个调度周期」（锁源码）", () => {
+    const snap = readFileSync(new URL("../src/console/snapshot.ts", import.meta.url), "utf8");
+    expect(snap).toMatch(/import \{ FALLBACK_POLL_MS, queuePanel/);
+    expect(snap).toMatch(/pollIntervalMs \?\? FALLBACK_POLL_MS/);
+    expect(snap).not.toContain("20 * 60_000");
+    const panel = readFileSync(new URL("../src/console/queue-panel.ts", import.meta.url), "utf8");
+    expect(panel).toContain("2 个调度周期");
+    expect(panel).not.toContain("≥ 40 分钟");
+  });
 });
 
 describe("英文文案", () => {
@@ -403,6 +447,16 @@ describe("英文文案", () => {
     const stale = queuePanel(root, NOW, undefined);
     expect(stale.status).toBe("stale");
     expect(stale.note).toBe("Queue snapshot is stale (60 min ago)");
+  });
+
+  // #1184：快照时刻在未来的 note 也是英文。 / #1184: the future-instant note is English too.
+  it("SANDPIPE_LANG=en：快照时刻在未来的 note 写时钟不一致（英文）", () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    seed(root, [], -2 * 3600_000);
+    const future = queuePanel(root, NOW, undefined);
+    expect(future.status).toBe("stale");
+    expect(future.note).toBe("Queue snapshot is timestamped in the future (clock mismatch)");
   });
 
   it("SANDPIPE_LANG=en：遗留占用方的冲突行也是英文（#1161）", () => {
@@ -523,5 +577,26 @@ describe("consolePage", () => {
     expect(consolePage()).toContain("<span id=\"q-at\" hidden>快照</span>");
     setTermLanguage("en", {});
     expect(consolePage()).toContain('<span id="q-at" hidden>Snapshot</span>');
+  });
+
+  // #1184：议题页队列卡在快照 stale 且带 note 时画服务端的说明行（「已过期（N 分钟前）」或时钟不一致，
+  // 和总览同一份文案）——textContent、不拼 HTML，样式沿用总览说明行的琥珀（t-warn），画在快照生成时刻
+  // 那一行之前；页面只画不判时钟（ADR 0020）。
+  // / #1184: the issue page's queue card draws the server's note line while the snapshot is stale with one
+  // ("N min ago" or the clock mismatch, the same copy as the overview) — textContent, never spliced HTML,
+  // styled amber like the overview's note line (t-warn), placed before the snapshot-instant line; the page
+  // draws only and never judges clocks (ADR 0020).
+  it("#1184：议题页队列卡画服务端的 stale 说明行（textContent + t-warn、在生成时刻之前）", () => {
+    const html = consolePage();
+    expect(html).toMatch(/qp && qp\.status === "stale" && qp\.note/);
+    expect(html).toMatch(/qNote\.className = "t-warn";/);
+    expect(html).toMatch(/qNote\.textContent = qp\.note;/);
+    expect(html).not.toMatch(/qNote\.innerHTML/);
+    // 说明行接线在生成时刻那一行之前（总览口径：note 在前、快照时刻在后）。 / The note wiring precedes the snapshot-instant line (overview order: note first, instant after).
+    const noteAt = html.indexOf('qp && qp.status === "stale" && qp.note');
+    const atLine = html.indexOf("if (qp && qp.at)");
+    expect(noteAt).toBeGreaterThan(-1);
+    expect(atLine).toBeGreaterThan(-1);
+    expect(noteAt).toBeLessThan(atLine);
   });
 });
