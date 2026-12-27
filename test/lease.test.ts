@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { leaseOwner, leaseValid, lockHeldMessage, machineId, procStartTime, readLease, refreshHeartbeat, writeLease, type Lease } from "../src/lease.ts";
+import { leaseOwner, leaseValid, lockHeldMessage, machineId, ownerStale, procStartTime, readLease, refreshHeartbeat, writeLease, type Lease } from "../src/lease.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sandpipe-lease-"));
@@ -211,6 +211,50 @@ describe("leaseOwner", () => {
   it("host:pid，带 procStart 时再拼上", () => {
     expect(leaseOwner(lease())).toBe("here:333:111");
     expect(leaseOwner(lease({ procStart: undefined }))).toBe("here:333");
+  });
+});
+
+describe("ownerStale (#1159)", () => {
+  const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined; machineId?: () => string | undefined } = {}) => ({
+    hostname: () => "here",
+    alive: over.alive ?? (() => true),
+    procStart: over.procStart ?? (() => "111"),
+    machineId: over.machineId ?? (() => undefined),
+  });
+
+  it("有效租约、owner 是当前控制器：不失效", () => {
+    expect(ownerStale(leaseOwner(lease()), lease(), deps())).toBe(false);
+    // 没有 procStart 的 owner（host:pid）同样整串比。 / An owner without procStart (host:pid) also compares whole-string.
+    expect(ownerStale(leaseOwner(lease({ procStart: undefined })), lease({ procStart: undefined }), deps())).toBe(false);
+  });
+
+  it("有效租约、owner 是别的控制器：失效（pid 或 procStart 不同都算）", () => {
+    expect(ownerStale("here:333:999", lease(), deps())).toBe(true);
+    expect(ownerStale("here:444:111", lease(), deps())).toBe(true);
+  });
+
+  it("owner 带空格和冒号（macOS 的 lstart 串）：整串比较，不按冒号拆", () => {
+    const lstart = "Mon Nov 28 09:00:00 2026";
+    const mac = lease({ procStart: lstart });
+    const sameDeps = deps({ procStart: () => lstart });
+    expect(ownerStale(leaseOwner(mac), mac, sameDeps)).toBe(false);
+    expect(ownerStale("here:333:111", mac, sameDeps)).toBe(true);
+    // host:pid 相同、procStart 多了尾段：整串不等即失效，按前两段拆会错判成同一个控制器。
+    // Same host:pid with an extra procStart tail: whole-string inequality means stale — splitting on the first
+    // two segments would wrongly call it the same controller.
+    expect(ownerStale("here:333:111:extra", lease(), deps())).toBe(true);
+  });
+
+  it("owner 是 undefined（没有 resource 字段的老记录）：有有效租约即失效", () => {
+    expect(ownerStale(undefined, lease(), deps())).toBe(true);
+  });
+
+  it("没有有效租约（current 为 null 或租约已失效）：不失效——交给只读视图的 24 小时规则", () => {
+    expect(ownerStale("here:1:1", null, deps())).toBe(false);
+    expect(ownerStale(undefined, null, deps())).toBe(false);
+    expect(ownerStale("here:1:1", lease(), deps({ alive: () => false }))).toBe(false);
+    // PID 重用（活着但启动时间不同）：租约失效，不收尾。 / PID reuse (alive but a different start time): the lease is invalid, no close-out.
+    expect(ownerStale("here:1:1", lease(), deps({ procStart: () => "999" }))).toBe(false);
   });
 });
 

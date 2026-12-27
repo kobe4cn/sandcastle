@@ -141,19 +141,46 @@ export function parseDeliveries(comments: readonly string[]): { id: string; ende
 /**
  * 交付结束后的本地状态补写（#851，纯函数）：议题上的标记和本地状态都在、交付 ID 对得上且本地还没标 ended 时，
  * 返回 phase=ended、phaseResult=outcome 的新状态；结束标记已在议题上（重启前写过、resume 路径没经过 land）而本地
- * 状态停在半路时，同样用这个结果补——`endDeliveryMark` 的幂等补写。其余（无标记、无本地状态、ID 不符、已 ended）
- * 返回 null，调用方不写盘（ADR 0009：本地状态只记录，缺了就当没有）。
+ * 状态停在半路时，同样用这个结果补——`endDeliveryMark` 的幂等补写。唯一的例外是已 ended 但 phaseResult 是
+ * interrupted（#1159 启动收尾标的「中断」）的记录：带 merging 标签的议题重启后由 resumeMerging / resumeLand 接着
+ * 做完，endDeliveryMark 拿最终结果（ok / failed）来补，就该以最终结果为准，不再停在「中断」上。其余（无标记、
+ * 无本地状态、ID 不符、其他已 ended 的记录）返回 null，调用方不写盘（ADR 0009：本地状态只记录，缺了就当没有）。
  * The local-state patch after a delivery ends (#851, pure): when both the ticket's mark and the local state exist, the
  * delivery ids match and the local phase isn't ended yet, a new state with phase=ended and phaseResult=outcome is
  * returned; an end mark already on the ticket (written before a restart, on a resume path that never goes through
  * land) with a local state stuck halfway is patched with the same result — `endDeliveryMark`'s idempotent rewrite.
- * Everything else (no marks, no local state, a mismatched id, already ended) returns null and the caller writes
- * nothing (ADR 0009: the local state is a record only, a missing one counts as none).
+ * The one exception is a record already ended with phaseResult interrupted (the "interrupted" mark left by #1159's
+ * startup close-out): a merging-labelled ticket resumes through resumeMerging / resumeLand after a restart, and
+ * endDeliveryMark patches it with the final result (ok / failed) — the final outcome wins over "interrupted".
+ * Everything else (no marks, no local state, a mismatched id, any other already-ended record) returns null and the
+ * caller writes nothing (ADR 0009: the local state is a record only, a missing one counts as none).
  */
 export function endedLocal(marks: { id: string; ended: boolean } | null, local: DeliveryState | null, outcome: DeliveryOutcome): DeliveryState | null {
   if (marks === null || local === null) return null;
-  if (local.delivery !== marks.id || local.phase === "ended") return null;
+  if (local.delivery !== marks.id) return null;
+  if (local.phase === "ended" && local.phaseResult !== "interrupted") return null;
   return { ...local, phase: "ended", phaseResult: outcome };
+}
+
+/**
+ * 本地已取消的判定（S10c，#280；#1159 评审抽成纯函数）：phaseResult 为 cancelled 就算取消，phase 不再看——#1159
+ * 起启动收尾会把遗留记录标成 ended / interrupted，之后恢复合并途中被取消时，取消路径只改 phaseResult
+ * （src/main.ts 的 land 取消分支），记录落在 {ended, cancelled}，一样要被跳过（用户取消的交付不自动重跑；没有结束
+ * 的记录照旧由 retry / resume 换掉状态后重新排上，ended 的记录按 consumeRequests 的既有规则不认请求、保持跳过）；
+ * 交付正常走完的记录 phaseResult 是 ok / failed / interrupted，不会命中。本地状态读不回（null）按没取消——本地
+ * 状态可丢，丢了只会导向多跑、不会导向放行合并（ADR 0009）。
+ * Whether a local state is cancelled (S10c, #280; extracted as a pure function in the #1159 review): phaseResult
+ * cancelled counts, regardless of phase — since #1159 the startup close-out marks leftover records ended /
+ * interrupted, and a cancel during the resumed merge only rewrites phaseResult (the land cancel branch in
+ * src/main.ts), leaving the record {ended, cancelled}, which must still be skipped (a cancelled delivery is never
+ * rerun automatically; unfinished records get rescheduled as before once retry / resume replaces the state, while an
+ * ended record takes no requests under consumeRequests's existing rule and stays skipped); a delivery that ran to its
+ * end has phaseResult ok / failed / interrupted and never matches. An unreadable local state (null)
+ * counts as not cancelled — local state is disposable, and losing it can only lead to an extra run, never to a
+ * merged gate bypass (ADR 0009).
+ */
+export function cancelledLocal(local: Pick<DeliveryState, "phaseResult"> | null): boolean {
+  return local !== null && local.phaseResult === "cancelled";
 }
 
 /**
@@ -448,6 +475,38 @@ export function abandonClosedDeliveries(root: string, running: ReadonlySet<strin
   for (const s of listCurrentDeliveries(root)) {
     if (s.phase === "ended" || running.has(s.issue) || !isClosed(s.issue)) continue;
     saveDeliveryState(root, { ...s, phase: "ended", phaseResult: "abandoned" });
+    closedOut.push(s.issue);
+  }
+  return closedOut;
+}
+
+/**
+ * 收尾旧控制器名下未结束的交付记录（#1159，#1154 之一）：启动拿到运行锁后调用一次，owner 不是本控制器（含没有
+ * resource 字段的老记录）、phase 不是 ended、phaseResult 是 running、也不在本进程 running 表里的记录改成 ended /
+ * interrupted。本地已取消（phaseResult 为 cancelled，sandpipe cancel）的记录不收尾，留给 retry / resume：收尾成
+ * ended 会让 cancelledLocally 不再跳过、议题被自动重新排上，consumeRequests 也不再认 resume / retry 请求。结果不用
+ * cancelled：cancelledLocally 会把议题一直跳过、回不了队列。其他字段保留、saveDeliveryState 照常另存历史副本
+ * （ADR 0009：本地状态可丢，只改 JSON 里两个字段；ADR 0014：拿到锁后一个目录只有一个控制器，owner ≠ 自己即失效，
+ * 不与别的控制器冲突）。不删文件、不写 events。返回被收尾的议题号（按 listCurrentDeliveries 的排序）；读不了
+ * 目录返回空数组，不抛。
+ * Close out unfinished delivery records left under an old controller's name (#1159, one of #1154): called once at
+ * startup after taking the run lock, a record whose owner isn't this controller (including old records without a
+ * resource field), whose phase isn't ended, whose phaseResult is running and which isn't in this process's running
+ * table becomes ended / interrupted. Locally cancelled records (phaseResult cancelled, sandpipe cancel) are not closed
+ * out and are left for retry / resume: ending them would stop cancelledLocally from skipping the ticket so it gets
+ * rescheduled automatically, and consumeRequests would no longer accept resume / retry requests. The result is never
+ * cancelled: cancelledLocally would keep the ticket skipped, never back into the
+ * queue. Every other field is kept and saveDeliveryState saves the history copy as usual (ADR 0009: local state may
+ * be lost, so only two JSON fields change; ADR 0014: with the lock held one directory has one controller, so an
+ * owner ≠ self is stale and no other controller conflicts). No files deleted, no events written. Returns the
+ * closed-out issue numbers (in listCurrentDeliveries's order); an unreadable directory gives an empty array, never
+ * a throw.
+ */
+export function interruptForeignDeliveries(root: string, selfOwner: string, running: ReadonlySet<string>): string[] {
+  const closedOut: string[] = [];
+  for (const s of listCurrentDeliveries(root)) {
+    if (s.phase === "ended" || s.phaseResult !== "running" || running.has(s.issue) || s.resource?.owner === selfOwner) continue;
+    saveDeliveryState(root, { ...s, phase: "ended", phaseResult: "interrupted" });
     closedOut.push(s.issue);
   }
   return closedOut;
