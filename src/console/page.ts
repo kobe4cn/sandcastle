@@ -4039,13 +4039,13 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
   }
   // 重试叠放才标段名（#1178 起块外标签写短段名 segShortName，不再写裸「#N」；最新一条在上、旧的更矮更淡，
   // 同一 run 拆出的各段短名相同——靠叠放次序、状态样式与 title / aria 区分）。位置见 tlLabelPos：块内放不下
-// 的标签同样挪块外（#1178 浏览器验收）。失败块的标签挪到块外右侧
+  // 的标签同样挪块外（#1178 浏览器验收）。失败块的标签挪到块外右侧
   // （贴右边界翻到块左侧），不压斜纹和 ✕；点段的标签贴着菱形（失败点排在 ✕ 后），靠右边界时只挪标签到
   // 左侧（菱形半对角线约 7px，左翻留 10px 才压不到）——菱形本身不动。
   // / The labels appear only on a retry stack (from #1178 the outside label reads the short segment name via
   // segShortName, never a bare "#N"; the newest on top, the older ones shorter and fainter, segments split from
   // one run share the short name — told apart by stack order, status styling and title / aria). Placement lives
-// in tlLabelPos: a label that doesn't fit inside its block moves outside too (#1178 browser check). A failed
+  // in tlLabelPos: a label that doesn't fit inside its block moves outside too (#1178 browser check). A failed
   // block's label moves outside the block on the right (flipping to the block's left near the right boundary),
   // never over the hatch or the ✕; a point's label sits beside its diamond (after the ✕ when failed), and only
   // the label flips left near the boundary (the diamond's half-diagonal is ~7px, so the flip keeps 10px — the
