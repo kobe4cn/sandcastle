@@ -1,4 +1,5 @@
-# 推 v* 标签时：类型检查、测试、打包，把同一个包发到 npm 和公开的 releases 仓库（package.json 的 sandcastle.releases）。
+# 推 v* 标签时：类型检查、测试、打包，把同一个包发到 npm 和公开的 releases 仓库（package.json 的 sandcastle.releases），
+# 最后在源码仓库本身也建一个同名 release（同一份 CHANGELOG 说明和附件，用自带的 GITHUB_TOKEN）。
 # 需要：
 #   仓库 secret RELEASES_TOKEN：对 releases 仓库有 Contents 读写权限的 fine-grained token
 #   npm 上这个包配好 Trusted Publisher（GitHub Actions，本仓库，workflow 文件 release.yml），走 OIDC，不用 npm token
@@ -8,7 +9,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: read
+  contents: write # 最后一步在源码仓库建 release
   id-token: write # npm Trusted Publishing 用 OIDC 换发布凭据
 
 jobs:
@@ -74,3 +75,10 @@ jobs:
           # 源码仓库公开时 npm 会自动生成 provenance，并要求 repository.url 指向源码仓库；
           # repository 有意指向 releases 仓库（源码仓库可能改回私有），所以关掉 provenance
           npm publish "$name.tgz" --access public --provenance=false
+      - name: 在源码仓库也建 release（放在 npm 之后，这步失败不影响已发出的包；重跑时已建过就跳过）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "已建过"; exit 0; fi
+          gh release create "$GITHUB_REF_NAME" "$(node -p 'require("./package.json").name').tgz" deploy/aws/ecs-sandbox.yaml \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
