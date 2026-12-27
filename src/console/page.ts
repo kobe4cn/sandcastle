@@ -5638,7 +5638,7 @@ function infraStaleCell(r) {
 // 下注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。#1138 起在跑格子之后画遗留记录格子（快照
 // 的 stale，判定在服务端）；#1155 评审决定起格子按控制器写的 slotState 分三类画——working（含旧快照缺字段的，
 // fail-closed 到「占着」）画占用格，gate-queued 占槽位、画灰字「排队等门槛」紧跟占用格之后，ci-waiting 不占
-// 槽位、画灰字「等 CI（不占空位）」排在遗留之后（判定都在服务端，页面只按字段分类）；空格子数只扣占用与
+// 槽位、画灰字「等 CI（不占空位）」排在遗留与空闲格子之后、整页最后（判定都在服务端，页面只按字段分类）；空格子数只扣占用与
 // 遗留（ci-waiting 不扣）。占槽位数真的超过 max 时显示 infra-over 提示（#1155：服务端 infra.over 算好，不再
 // 取较大值掩盖超额）。空槽的原因整页共用一条（服务端 infra-slots.ts 按优先级算好），只在有空槽或一张在跑的
 // 都没有时显示；waiting 的那条带去议题页的链接；limit 的恢复时刻走 fmtShort（#1130：当天 HH:MM、跨天
@@ -5650,7 +5650,7 @@ function infraStaleCell(r) {
 // the cells split three ways by the controller-written slotState — working (old snapshots without the field
 // included, fail-closed toward "occupied") draws an occupied cell, gate-queued holds a slot and draws a gray
 // "queued for the gate" right after the occupied ones, and ci-waiting holds no slot and draws a gray "waiting for
-// CI (no slot)" after the leftover ones (all judged server-side — the page only sorts by the field); the empty-cell
+// CI (no slot)" after the leftover and idle ones, at the very end (all judged server-side — the page only sorts by the field); the empty-cell
 // count subtracts the occupied and the leftover only (ci-waiting never subtracts). When the slot-holders really
 // exceed max the infra-over note shows (#1155: computed server-side as infra.over — no more masking the overshoot
 // under a larger max). The empty slots' reason is one line for the whole page (computed server-side by
@@ -5714,12 +5714,6 @@ function renderInfra(snap) {
   }
   // 遗留记录格子（#1138）：跟在占用格子后面。 / Leftover-record cells (#1138): they follow the occupied cells.
   for (var j = 0; j < stale.length; j++) list.appendChild(infraStaleCell(stale[j]));
-  // 等 CI 的格子（#1155 评审决定）：跟在遗留后面、整页最后，按 running 的顺序画，不占任何槽位。
-  // / CI-waiting cells (#1155's review decision): after the leftover ones at the very end of the page, drawn in
-  // running's order, occupying no slot.
-  for (var w = 0; w < running.length; w++) {
-    if (ciWaiting.indexOf(String(running[w].delivery)) >= 0) list.appendChild(infraHoldCell(running[w], snap, titles[String(running[w].issue)], INFRA.ciWait));
-  }
   // 空格子扣掉占用与遗留的个数（不小于 0；等 CI 的不扣——不占实现槽位）：只剩还空着的槽位画「空闲」。
   // / Empty cells subtract the occupied and leftover ones (never below zero; the CI-waiting ones don't subtract —
   // they occupy no implementation slot): only the slots still open draw idle.
@@ -5733,6 +5727,13 @@ function renderInfra(snap) {
     st.appendChild(document.createTextNode(" " + INFRA.idle));
     empty.appendChild(st);
     list.appendChild(empty);
+  }
+  // 等 CI 的格子（#1155 评审决定）：排在空闲格子后面、整页最后（槽位格子连成一片，不占槽位的另列在后），按
+  // running 的顺序画，不占任何槽位。 / CI-waiting cells (#1155's review decision): after the idle cells at the
+  // very end of the page (the slot cells stay together, the slotless ones come after), drawn in running's order,
+  // occupying no slot.
+  for (var w = 0; w < running.length; w++) {
+    if (ciWaiting.indexOf(String(running[w].delivery)) >= 0) list.appendChild(infraHoldCell(running[w], snap, titles[String(running[w].issue)], INFRA.ciWait));
   }
   var hasEmpty = count === 0 || count > busy + stale.length;
   reasonEl.hidden = !hasEmpty;

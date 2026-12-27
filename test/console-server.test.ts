@@ -388,6 +388,9 @@ describe("startConsole", () => {
     expect(fn).toContain('running[i].slotState === "gate-queued"');
     expect(fn.indexOf("infraHoldCell(queued[q]")).toBeGreaterThan(fn.indexOf("infraBusyCell(live["));
     expect(fn.indexOf("infraHoldCell(running[w]")).toBeGreaterThan(fn.indexOf("infraStaleCell(stale[j])"));
+    // 「整页最后」连空闲格子也排在前面（浏览器验收：空闲格子曾排在等 CI 之后）。 / "Very last" means after the
+    // idle cells too (browser check: idle cells used to follow the CI-waiting ones).
+    expect(fn.indexOf("infraHoldCell(running[w]")).toBeGreaterThan(fn.indexOf('empty.className = "slot slot-empty"'));
     expect(fn).toContain("Math.max(0, count - busy - stale.length)");
     // 超额提示照服务端算好的 infra.over 显隐（页面不重算）。 / The over note shows and hides by the server's
     // infra.over (never recomputed here).
