@@ -103,7 +103,7 @@ try {
 <div class="brand"><span class="brand-mark" aria-hidden="true">s</span>sandpipe</div>
 <div class="status-strip" id="strip" aria-label="${label("全局状态", "Global status")}">
 <span class="stat" id="stat-controller"><svg class="i" aria-hidden="true"><use id="controller-use" href="#i-ok"/></svg><span id="controller">…</span></span>
-<span class="stat" id="stat-running"><svg class="i" aria-hidden="true"><use href="#i-running"/></svg><span>${label("运行中", "Running")} <b id="run-count">0</b>/<span id="run-max">—</span></span></span>
+<span class="stat" id="stat-running"><svg class="i" aria-hidden="true"><use href="#i-running"/></svg><span>${label("运行中", "Running")} <b id="run-count">0</b>/<span id="run-max">—</span></span><span class="lease" id="run-ci" hidden></span></span>
 <span class="stat" id="stat-limits"><svg class="i" aria-hidden="true"><use id="limits-use" href="#i-check"/></svg><span id="limits-stat"></span></span>
 <span class="stat" id="stat-ago"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>${label("刷新于", "Refreshed")} <b id="ago">–</b> ${label("秒前", "s ago")}</span></span>
 <span class="stat" id="stat-sse"><svg class="i" aria-hidden="true"><use id="sse-use" href="#i-signal"/></svg><span id="sse">…</span></span>
@@ -371,6 +371,7 @@ snapshot, no extra polling. -->
 <p class="lease" id="infra-reason" hidden></p>
 <ul class="slots" id="infra-slots"></ul>
 <p class="lease" id="infra-max-note" hidden></p>
+<p class="lease t-warn" id="infra-over" hidden></p>
 </div>
 </section>
 <!-- 「沙箱与服务」（#1121）的骨架：状态行放后端名与在跑交付数（或未知带原因），两张表分别列沙箱容器
@@ -721,12 +722,14 @@ tl-att 的「第 {n} 次」。 / Segment names for implement / verify / revise r
 <span id="log-paused" hidden>${label("已暂停跟随", "Following paused")}</span>
 <span id="log-more-n" hidden>${label("↓ 有 {n} 行新输出", "↓ {n} new lines")}</span>
 <span id="log-pruned" hidden>${label("日志已被清理", "Log pruned")}</span>
-<!-- 运行环境页（#1113）「执行槽位」的文案：两种格子状态、阶段与已跑时长前缀、格子数未知注记、四种空槽原因
-（limit 的 {t}、waiting 的 {n} 整串换）、waiting 原因带去的议题页链接文字，与遗留记录格子（#1138）的
-「上次记录 #n」（{n} 整串换）。 / The infra page's (#1113) execution-slots copy: both slot states, the phase
-and elapsed prefixes, the unknown-slot-count note, the four empty-slot reasons (limit's {t} and waiting's {n}
-swapped whole), the waiting reason's link text to the issues page, and a leftover-record cell's (#1138) "last
-record #n" ({n} swapped whole). -->
+<!-- 运行环境页（#1113）「执行槽位」的文案：几种格子状态、阶段与已跑时长前缀、格子数未知注记、四种空槽原因
+（limit 的 {t}、waiting 的 {n} 整串换）、waiting 原因带去的议题页链接文字、遗留记录格子（#1138）的
+「上次记录 #n」（{n} 整串换），与排队等门槛 / 等 CI 格子、超额提示（#1155 评审决定，{n} / {max} 整串换）。
+/ The infra page's (#1113) execution-slots copy: the cell states, the phase and elapsed prefixes, the
+unknown-slot-count note, the four empty-slot reasons (limit's {t} and waiting's {n} swapped whole), the waiting
+reason's link text to the issues page, a leftover-record cell's (#1138) "last record #n" ({n} swapped whole), and
+the queued-for-the-gate / waiting-for-CI cells plus the over-max note (#1155's review decision, {n} / {max}
+swapped whole). -->
 <span id="if-busy" hidden>${label("运行中", "Running")}</span>
 <span id="if-idle" hidden>${label("空闲", "Idle")}</span>
 <span id="if-phase" hidden>${label("阶段", "Phase")}</span>
@@ -738,6 +741,10 @@ record #n" ({n} swapped whole). -->
 <span id="if-r-waiting-link" hidden>${label("去议题页看在等的票", "See the waiting tickets under Issues")}</span>
 <span id="if-r-idle" hidden>${label("没有可开工的票", "No ticket ready to start")}</span>
 <span id="if-stale" hidden>${label("上次记录 #{n} · 控制器不在线", "Last record #{n} · controller offline")}</span>
+<span id="if-gate-queued" hidden>${label("排队等门槛", "Queued for the gate")}</span>
+<span id="if-ci-wait" hidden>${label("等 CI（不占空位）", "Waiting for CI (no slot)")}</span>
+<span id="if-ci-strip" hidden>${label("等 CI {n}", "Waiting for CI {n}")}</span>
+<span id="if-over" hidden>${label("占槽位 {n} 个，超过最大并行数 {max}", "{n} slots taken, above max parallelism {max}")}</span>
 <!-- 「沙箱与服务」（#1121）的文案：状态行两段、未知原因、空状态与远端提示（#1123）、后端名，与两张表的表头。 / The
 sandboxes-and-services (#1121) copy: the status line's two halves, the unknown reason, the empty state and the
 remote note (#1123), the backend names, and both tables' headers. -->
@@ -1009,6 +1016,12 @@ var INFRA = {
   rIdle: label("if-r-idle"),
   // 遗留记录格子（#1138）的文案键。 / The copy key for a leftover-record cell (#1138).
   stale: label("if-stale"),
+  // 排队等门槛 / 等 CI 格子与超额提示（#1155 评审决定）的文案键。 / The copy keys for the queued-for-the-gate and
+  // waiting-for-CI cells and the over-max note (#1155's review decision).
+  gateQueued: label("if-gate-queued"),
+  ciWait: label("if-ci-wait"),
+  ciWaitStrip: label("if-ci-strip"),
+  over: label("if-over"),
   // 「沙箱与服务」（#1121）的文案键。 / The copy keys for sandboxes-and-services (#1121).
   envBackend: label("if-env-backend"),
   envRunning: label("if-env-running"),
@@ -4125,8 +4138,26 @@ function renderStrip(snap) {
   var leaseText = lease ? "pid " + lease.pid + " @ " + (lease.host || "-") : "";
   document.getElementById("stat-controller").setAttribute("title", leaseText);
   document.getElementById("lease").textContent = leaseText;
-  document.getElementById("run-count").textContent = String((snap.running || []).length);
-  document.getElementById("run-max").textContent = snap.maxParallel == null ? "—" : String(snap.maxParallel);
+  // 「运行中 N/max」读服务端算好的 infra（#1155 评审决定）：N 是 busy（占槽位数，working + 排门槛队；等 CI 的
+  // 不算，快照缺 infra 字段时回退在跑总数），max 照 maxParallel（读不到写 —）；busy 超过 max 时把超额提示放 N
+  // 的悬停 title（数字本身不缩水）。等 CI 的个数在 N 旁单独画「等 CI Y」（0 或缺字段时隐藏）。
+  // / The "running N/max" reads the server-computed infra (#1155's review decision): N is busy (slot holders,
+  // working + gate-queued; CI-waiting ones don't count, falling back to the raw running count when the snapshot
+  // carries no infra field), max shows maxParallel verbatim (— when unreadable); with busy above max the over note
+  // rides the hover title on N (the number itself never shrinks). The CI-waiting count draws beside N as
+  // "waiting for CI Y" (hidden when 0 or when the field is missing).
+  var infra = snap.infra || null;
+  var busyCount = infra && typeof infra.busy === "number" ? infra.busy : (snap.running || []).length;
+  var maxShown = infra && typeof infra.max === "number" ? infra.max : null;
+  var countEl = document.getElementById("run-count");
+  countEl.textContent = String(busyCount);
+  if (infra && infra.over) countEl.setAttribute("title", INFRA.over.split("{n}").join(String(busyCount)).split("{max}").join(String(maxShown)));
+  else countEl.removeAttribute("title");
+  document.getElementById("run-max").textContent = maxShown === null ? "—" : String(maxShown);
+  var ciEl = document.getElementById("run-ci");
+  var ciCount = infra && Array.isArray(infra.ciWaiting) ? infra.ciWaiting.length : 0;
+  ciEl.hidden = ciCount === 0;
+  ciEl.textContent = ciCount === 0 ? "" : INFRA.ciWaitStrip.split("{n}").join(String(ciCount));
   var active = (snap.limits || []).filter(function (r) { return !r.expired; });
   var ls = document.getElementById("limits-stat");
   if (active.length === 0) {
@@ -5563,6 +5594,54 @@ function infraBusyCell(r, snap, title) {
   }
   return li;
 }
+// 运行环境页（#1155 评审决定）的一个非在跑格子：排队等门槛（占槽位、画在占用格之后）或等 CI（不占槽位，
+// 画在最后）——判定在服务端（快照 infra.ciWaiting 与 slotState 字段，控制器写的槽位状态照读，页面不判）。
+// 灰字（样式复用 slot-stale），状态行写 stateText（「排队等门槛」/「等 CI（不占空位）」）不写「运行中」；
+// 议题号 + 标题与阶段、已跑时长照画，门槛日志尾不画——排队 / 等 CI 都还没在跑，摆尾行会看着像在跑。
+// 可聚焦（focusRow），点击 / Enter 跳该议题的时间线，行键与占用格子同款。
+// / A not-running cell on the infra page (#1155's review decision): queued for the gate (holds a slot, drawn right
+// after the occupied cells) or waiting for CI (holds none, drawn last) — judged server-side (the snapshot's
+// infra.ciWaiting and the slotState field, the controller-written slot states read verbatim; the page never
+// judges). Muted gray (the slot-stale style reused), the state line reads stateText ("queued for the gate" /
+// "waiting for CI (no slot)"), never "running"; the issue number + title and the phase / elapsed still draw, while
+// the gate log's tail does not — neither one is running, and a tail would look like running. Focusable (focusRow);
+// click / Enter jumps to that issue's timeline, the row key matching a busy cell's.
+function infraHoldCell(r, snap, title, stateText) {
+  var li = document.createElement("li");
+  li.className = "slot slot-stale";
+  var state = document.createElement("div");
+  state.className = "slot-state";
+  state.appendChild(icon("i-idle"));
+  state.appendChild(document.createTextNode(" " + stateText));
+  li.appendChild(state);
+  var head = document.createElement("div");
+  head.className = "slot-head";
+  var num = document.createElement("b");
+  num.textContent = "#" + r.issue;
+  head.appendChild(num);
+  var ttl = document.createElement("span");
+  ttl.className = "slot-title";
+  ttl.textContent = title || "—";
+  head.appendChild(ttl);
+  li.appendChild(head);
+  var meta = document.createElement("div");
+  meta.className = "slot-meta";
+  var phase = document.createElement("span");
+  phase.textContent = INFRA.phase + " " + r.phase;
+  meta.appendChild(phase);
+  var el = document.createElement("span");
+  el.textContent = INFRA.elapsed + " " + elapsed(r.startedAt, snap.at);
+  meta.appendChild(el);
+  li.appendChild(meta);
+  if (isIssueNum(r.issue)) {
+    var jump = function () {
+      location.hash = "#/issue/" + r.issue;
+    };
+    li.onclick = jump;
+    focusRow(li, jump, "infra:" + r.issue);
+  }
+  return li;
+}
 // 运行环境页（#1138）的一个遗留记录格子：控制器不在线且开始时间超过 24 小时的交付记录——判定在服务端
 // （快照的 stale 字段，isStaleRecord），页面不算 24 小时。灰字一行「上次记录 #n · 控制器不在线」（{n} 换成
 // 议题号，不可信文本只走 textContent），可聚焦（focusRow），点击 / Enter 跳该议题的时间线，行键与占用格子同款。
@@ -5588,32 +5667,50 @@ function infraStaleCell(r) {
   }
   return li;
 }
-// 运行环境页（#1113）的执行槽位：格子数按 infra.max（maxParallel 与在跑取大；null 只画在跑的格子并在列表下
-// 注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。#1138 起在跑格子之后画遗留记录格子（快照的
-// stale，判定在服务端），空格子数与空槽判断都把它们的个数扣掉（不小于 0），遗留的不占执行槽位。空槽的原因
-// 整页共用一条（服务端 infra-slots.ts 按优先级算好），只在有空槽或一张在跑的都没有时显示；waiting 的那条带去
-// 议题页的链接；limit 的恢复时刻走 fmtShort（#1130：当天 HH:MM、跨天 MM/DD HH:MM，与顶部状态条一致）。每次
-// 重画先清空列表和原因行。
-// / The infra page's (#1113) execution slots: the cell count follows infra.max (maxParallel vs running, the
-// larger; null draws only the running cells plus an unknown-max note under the list). An empty cell just says
-// "idle" (its dashed border comes from the styles). Since #1138 the running cells are followed by the
-// leftover-record cells (the snapshot's stale, judged server-side), and both the empty-cell count and the
-// why-empty judgment subtract them (never below zero) — a leftover record occupies no execution slot. The empty
-// slots' reason is one line for the whole page (computed server-side by infra-slots.ts's priority), shown only
-// while an empty cell exists or nothing runs at all; the waiting one carries a link to the issues page; a limit's
-// reset time rides fmtShort (#1130: HH:MM the same day, MM/DD HH:MM across days, matching the status strip). The
-// list and the reason line both clear before every redraw.
+// 运行环境页（#1113）的执行槽位：格子数照 infra.max（#1155 起不再与在跑数取大；null 只画在跑的格子并在列表
+// 下注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。#1138 起在跑格子之后画遗留记录格子（快照
+// 的 stale，判定在服务端）；#1155 评审决定起格子按控制器写的 slotState 分三类画——working（含旧快照缺字段的，
+// fail-closed 到「占着」）画占用格，gate-queued 占槽位、画灰字「排队等门槛」紧跟占用格之后，ci-waiting 不占
+// 槽位、画灰字「等 CI（不占空位）」排在遗留与空闲格子之后、整页最后（判定都在服务端，页面只按字段分类）；空格子数只扣占用与
+// 遗留（ci-waiting 不扣）。占槽位数真的超过 max 时显示 infra-over 提示（#1155：服务端 infra.over 算好，不再
+// 取较大值掩盖超额）。空槽的原因整页共用一条（服务端 infra-slots.ts 按优先级算好），只在有空槽或一张在跑的
+// 都没有时显示；waiting 的那条带去议题页的链接；limit 的恢复时刻走 fmtShort（#1130：当天 HH:MM、跨天
+// MM/DD HH:MM，与顶部状态条一致）。每次重画先清空列表和原因行。
+// / The infra page's (#1113) execution slots: the cell count follows infra.max verbatim (never the larger of it
+// and the running count since #1155; null draws only the running cells plus an unknown-max note under the list).
+// An empty cell just says "idle" (its dashed border comes from the styles). Since #1138 the running cells are
+// followed by the leftover-record cells (the snapshot's stale, judged server-side); since #1155's review decision
+// the cells split three ways by the controller-written slotState — working (old snapshots without the field
+// included, fail-closed toward "occupied") draws an occupied cell, gate-queued holds a slot and draws a gray
+// "queued for the gate" right after the occupied ones, and ci-waiting holds no slot and draws a gray "waiting for
+// CI (no slot)" after the leftover and idle ones, at the very end (all judged server-side — the page only sorts by the field); the empty-cell
+// count subtracts the occupied and the leftover only (ci-waiting never subtracts). When the slot-holders really
+// exceed max the infra-over note shows (#1155: computed server-side as infra.over — no more masking the overshoot
+// under a larger max). The empty slots' reason is one line for the whole page (computed server-side by
+// infra-slots.ts's priority), shown only while an empty cell exists or nothing runs at all; the waiting one
+// carries a link to the issues page; a limit's reset time rides fmtShort (#1130: HH:MM the same day, MM/DD HH:MM
+// across days, matching the status strip). The list and the reason line both clear before every redraw.
 function renderInfra(snap) {
   var list = document.getElementById("infra-slots");
   var reasonEl = document.getElementById("infra-reason");
   var noteEl = document.getElementById("infra-max-note");
-  var infra = snap.infra || { max: null, reason: { kind: "idle" } };
+  var overEl = document.getElementById("infra-over");
+  var infra = snap.infra || { max: null, busy: (snap.running || []).length, ciWaiting: [], over: false, reason: { kind: "idle" } };
   var running = snap.running || [];
   var stale = snap.stale || [];
+  var ciWaiting = infra.ciWaiting || [];
   var max = infra.max;
-  var count = max === null ? running.length : Math.max(max, running.length);
   noteEl.hidden = max !== null;
   if (max === null) noteEl.textContent = INFRA.maxUnknown;
+  // 超额提示（#1155）照服务端算好的 infra.over / infra.busy 画（{n} / {max} 整串换，页面不重算）。 / The
+  // over-max note (#1155) draws straight from the server's infra.over / infra.busy ({n} / {max} swapped whole,
+  // never recomputed here).
+  if (infra.over) {
+    overEl.textContent = INFRA.over.split("{n}").join(String(infra.busy)).split("{max}").join(String(max));
+    overEl.hidden = false;
+  } else {
+    overEl.hidden = true;
+  }
   // 标题从议题索引取一次（待办 → 队列行 → 依赖图，服务端已清洗）；键用无原型对象防 __proto__ 这类键。
   // / Titles come off the issue index once (to-do → queue row → deps graph, cleaned server-side); the lookup is
   // a prototype-less object keeping __proto__-like keys out.
@@ -5622,14 +5719,37 @@ function renderInfra(snap) {
     titles[s.num] = s.title;
   });
   list.textContent = "";
-  var busy = Math.min(count, running.length);
-  for (var i = 0; i < busy; i++) {
-    list.appendChild(infraBusyCell(running[i], snap, titles[String(running[i].issue)]));
+  // 按 slotState 分三类（#1155 评审决定）：working / 缺字段（旧快照）画占用格；gate-queued 占槽位、灰字紧跟
+  // 占用格；ci-waiting 不占槽位、灰字排最后。busy 是占槽位的个数（working + gate-queued，也是空格子与空槽
+  // 判断的扣减基数）。 / Three ways by slotState (#1155's review decision): working / missing field (old
+  // snapshots) draw occupied cells; gate-queued holds a slot and draws gray right after them; ci-waiting holds none
+  // and draws last. busy is the slot-holding count (working + gate-queued — also what the empty-cell and why-empty
+  // judgments subtract).
+  var live = [];
+  var queued = [];
+  for (var i = 0; i < running.length; i++) {
+    if (ciWaiting.indexOf(String(running[i].delivery)) >= 0) continue;
+    if (running[i].slotState === "gate-queued") queued.push(running[i]);
+    else live.push(running[i]);
   }
-  // 遗留记录格子（#1138）：跟在在跑格子后面。 / Leftover-record cells (#1138): they follow the running cells.
+  var busy = live.length + queued.length;
+  // 格子数照 max（null 时照旧只按占用的画——没有空格子，原因行只在一张在跑的都没有时出现）。
+  // / The cell count follows max (null keeps drawing by the occupied ones only — no empty cells, and the reason
+  // line shows only when nothing runs at all).
+  var count = max === null ? busy : max;
+  for (var i2 = 0; i2 < live.length; i2++) {
+    list.appendChild(infraBusyCell(live[i2], snap, titles[String(live[i2].issue)]));
+  }
+  // 排队等门槛的格子（#1155 评审决定）：占着槽位、灰字，紧跟占用格后面。 / Queued-for-the-gate cells (#1155's
+  // review decision): they hold a slot, gray, right behind the occupied cells.
+  for (var q = 0; q < queued.length; q++) {
+    list.appendChild(infraHoldCell(queued[q], snap, titles[String(queued[q].issue)], INFRA.gateQueued));
+  }
+  // 遗留记录格子（#1138）：跟在占用格子后面。 / Leftover-record cells (#1138): they follow the occupied cells.
   for (var j = 0; j < stale.length; j++) list.appendChild(infraStaleCell(stale[j]));
-  // 空格子扣掉遗留的个数（不小于 0）：只剩还空着的槽位画「空闲」。 / Empty cells subtract the leftover ones
-  // (never below zero): only the slots still open draw idle.
+  // 空格子扣掉占用与遗留的个数（不小于 0；等 CI 的不扣——不占实现槽位）：只剩还空着的槽位画「空闲」。
+  // / Empty cells subtract the occupied and leftover ones (never below zero; the CI-waiting ones don't subtract —
+  // they occupy no implementation slot): only the slots still open draw idle.
   var empties = Math.max(0, count - busy - stale.length);
   for (var k = 0; k < empties; k++) {
     var empty = document.createElement("li");
@@ -5640,6 +5760,13 @@ function renderInfra(snap) {
     st.appendChild(document.createTextNode(" " + INFRA.idle));
     empty.appendChild(st);
     list.appendChild(empty);
+  }
+  // 等 CI 的格子（#1155 评审决定）：排在空闲格子后面、整页最后（槽位格子连成一片，不占槽位的另列在后），按
+  // running 的顺序画，不占任何槽位。 / CI-waiting cells (#1155's review decision): after the idle cells at the
+  // very end of the page (the slot cells stay together, the slotless ones come after), drawn in running's order,
+  // occupying no slot.
+  for (var w = 0; w < running.length; w++) {
+    if (ciWaiting.indexOf(String(running[w].delivery)) >= 0) list.appendChild(infraHoldCell(running[w], snap, titles[String(running[w].issue)], INFRA.ciWait));
   }
   var hasEmpty = count === 0 || count > busy + stale.length;
   reasonEl.hidden = !hasEmpty;

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal,
   interruptForeignDeliveries,
-  listCurrentDeliveries, listDeliveryHistory, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
+  listCurrentDeliveries, listDeliveryHistory, markSlotState, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
   type CrashPoint, type DeliveryState,
 } from "../src/delivery-state.ts";
 import { messages } from "../src/i18n.ts";
@@ -343,6 +343,50 @@ describe("delivery-state", () => {
     const state: DeliveryState = { ...full(dir), targetBranch: "feature/x" };
     saveDeliveryState(dir, state);
     expect(readDeliveryState(dir, "258")).toEqual(state);
+  });
+
+  // 槽位状态（#1155 评审决定）：控制器把每个在跑交付此刻占不占执行槽位、以什么名义占，写进它已有的状态快照
+  // （working 会话或门槛在跑 / gate-queued 排门槛队 / ci-waiting 等 CI，等 CI 不占槽位）。只记录、不拦截（ADR 0009）。
+  // The slot state (#1155 review decision): the controller writes, into the delivery-state snapshot it already keeps,
+  // whether each running delivery currently holds an execution slot and on what grounds (working = session or gate
+  // running / gate-queued = waiting in the gate queue / ci-waiting = waiting for CI, which holds no slot). Recorded,
+  // never enforced (ADR 0009).
+  it("markSlotState（#1155）：三种槽位状态各写一次，读得回、历史副本同步（同 saveDeliveryState 的约定）", () => {
+    for (const slotState of ["working", "gate-queued", "ci-waiting"] as const) {
+      saveDeliveryState(dir, full(dir));
+      markSlotState(dir, "258", slotState);
+      expect(readDeliveryState(dir, "258")).toMatchObject({ phase: "gate", phaseResult: "running", slotState });
+      expect(listDeliveryHistory(dir, "258").every((h) => h.slotState === slotState)).toBe(true);
+    }
+  });
+
+  it("markSlotState（#1155）：已结束（ended）的记录不动——结束交付不占槽位，收尾记录保持原样", () => {
+    const ended = { ...full(dir), phase: "ended", phaseResult: "ok", slotState: "ci-waiting" as const };
+    saveDeliveryState(dir, ended);
+    markSlotState(dir, "258", "working");
+    expect(readDeliveryState(dir, "258")).toEqual(ended);
+  });
+
+  it("markSlotState（#1155）：状态文件不存在不抛、也不新建状态（本地状态可丢，ADR 0009）", () => {
+    expect(() => markSlotState(dir, "258", "working")).not.toThrow();
+    expect(readDeliveryState(dir, "258")).toBeNull();
+    expect(existsSync(join(dir, ".sandcastle/logs/deliveries"))).toBe(false);
+  });
+
+  it("slotState 字段可校验往返：合法值读得回，别的值按坏状态返回 null（fail-closed）", () => {
+    saveDeliveryState(dir, { ...full(dir), slotState: "ci-waiting" });
+    expect(readDeliveryState(dir, "258")).toMatchObject({ slotState: "ci-waiting" });
+    const file = join(dir, ".sandcastle/logs/deliveries/258.json");
+    writeFileSync(file, JSON.stringify({ ...full(dir), slotState: "paused" }));
+    expect(readDeliveryState(dir, "258")).toBeNull();
+  });
+
+  it("endedLocal（#1155）：写 ended 时去掉 slotState——结束的交付不占槽位，残留字段不让控制台误算占用", () => {
+    const marked = { ...full(dir), slotState: "gate-queued" as const };
+    const ended = endedLocal({ id: marked.delivery, ended: false }, marked, "ok");
+    expect(ended).toMatchObject({ phase: "ended", phaseResult: "ok" });
+    expect(ended?.slotState).toBeUndefined();
+    expect(JSON.parse(JSON.stringify(ended))).not.toHaveProperty("slotState");
   });
 
   it("readDeliveryState：文件不存在、JSON 损坏、缺字段、类型不对、议题号对不上都返回 null", () => {

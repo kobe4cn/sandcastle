@@ -87,7 +87,21 @@ export type DeliveryState = {
    * claims its attempt number and drops the field.
    */
   pending?: "retry" | "resume";
+  /**
+   * 此刻的槽位占用（#1155 评审决定）：working 会话或门槛在跑、gate-queued 排门槛队（都占一个执行槽位）、
+   * ci-waiting 等 CI（PR 已开、等 forge 检查，不占槽位）。控制器在状态变化时写，控制台读它算执行槽位占用；
+   * 结束的记录不带（endedLocal 去掉），旧记录没有这个键，读旧记录照样能用。只记录、不拦截（ADR 0009）。
+   * / The current slot occupancy (#1155 review decision): working = session or gate running, gate-queued = waiting in
+   * the gate queue (both hold one execution slot), ci-waiting = waiting for CI (PR opened, forge checks pending — no
+   * slot). The controller writes it as the state changes, the console reads it to compute slot occupancy; ended
+   * records don't carry it (endedLocal strips it), old records lack the key and still read fine. Recorded, never
+   * enforced (ADR 0009).
+   */
+  slotState?: SlotState;
 };
+
+/** 在跑交付此刻的槽位占用（#1155 评审决定）。 / A running delivery's current slot occupancy (#1155 review decision). */
+export type SlotState = "working" | "gate-queued" | "ci-waiting";
 
 /** 交付结束标记的结果：走完落地（合并或留给人审）为 ok，失败或退回为 failed。 / The end marker's outcome: ok when landing ran through (merged or left for a human), failed otherwise. */
 export type DeliveryOutcome = "ok" | "failed";
@@ -159,7 +173,23 @@ export function endedLocal(marks: { id: string; ended: boolean } | null, local: 
   if (marks === null || local === null) return null;
   if (local.delivery !== marks.id) return null;
   if (local.phase === "ended" && local.phaseResult !== "interrupted") return null;
-  return { ...local, phase: "ended", phaseResult: outcome };
+  // 结束的交付不占槽位：顺手去掉 slotState，免得残留字段让控制台把已结束的交付算成在占（#1155）。
+  // An ended delivery holds no slot: drop slotState along the way, so a stale field can't make the console count an
+  // ended delivery as occupying (#1155).
+  return { ...local, phase: "ended", phaseResult: outcome, slotState: undefined };
+}
+
+/**
+ * 把在跑交付此刻的槽位占用写进它已有的状态快照（#1155 评审决定）：working / gate-queued / ci-waiting 三选一。
+ * 没有状态文件、已结束的记录直接跳过；写不进 saveDeliveryState 自己只警告（ADR 0009，本地状态可丢）。
+ * Write a running delivery's current slot occupancy into the delivery-state snapshot it already keeps (#1155 review
+ * decision): one of working / gate-queued / ci-waiting. A missing file or an already-ended record is skipped; write
+ * failures only warn inside saveDeliveryState (ADR 0009, local state may be lost).
+ */
+export function markSlotState(root: string, issueId: string, slotState: SlotState): void {
+  const local = readDeliveryState(root, issueId);
+  if (local === null || local.phase === "ended") return;
+  saveDeliveryState(root, { ...local, slotState });
 }
 
 /**
@@ -340,6 +370,7 @@ function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
   if (s.services !== undefined && (!Array.isArray(s.services) || !s.services.every((x) => isStr(x)))) return false;
   if (s.targetBranch !== undefined && !isStr(s.targetBranch)) return false;
   if (s.pending !== undefined && s.pending !== "retry" && s.pending !== "resume") return false;
+  if (s.slotState !== undefined && s.slotState !== "working" && s.slotState !== "gate-queued" && s.slotState !== "ci-waiting") return false;
   return true;
 }
 

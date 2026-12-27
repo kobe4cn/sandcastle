@@ -135,8 +135,8 @@ import { redactKnown, redactingForge, redactingNotifier, registerSecret, setReda
 import { knownSecrets } from "./report-scan.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, newDeliveryId,
-  parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
+  abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, markSlotState, newDeliveryId,
+  parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState, type SlotState,
 } from "./delivery-state.ts";
 import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
@@ -824,6 +824,8 @@ const ERROR_LOG = ".sandcastle/logs/errors.log";
  * Run the gate once: all gates share one queue, PR acceptance (prio "accept") ahead of tickets ("ticket"), both ahead of the main fallback ("fallback"); the time taken (and time queued) is logged and appended as a GATE_TIME line at the end of the output (goes into the PR's Gate section).
  * While running, output is written live to .sandcastle/logs/gate-*.log and a heartbeat is printed periodically (HEARTBEAT_MS in gate-progress.ts).
  * opts.hostDir 是 worktree 的宿主机路径：门槛命令被包进单条 sh，跑完把真实退出码写进 worktree 下的结果文件（#922 之一，src/gate-result.ts）；exec 返回 125 / 255 时先读它，按真实退出码判通过 / 失败，不再当基础设施故障整段重跑（读不到仍按基础设施故障）。不传时命令仍被包（无害），但不读文件。
+ * opts.onSlot 是槽位状态回调（#1155 评审决定）：入队前标 gate-queued、真开跑标 working，调用方拿它写交付状态快照（gateAndCollect 传 delivery.bump）。不传不打扰。
+ * opts.onSlot is the slot-state callback (#1155 review decision): gate-queued on enqueue, working once the gate actually starts; callers use it to write the delivery-state snapshot (gateAndCollect passes delivery.bump). Absent = untouched.
  * opts.hostDir is the worktree's host path: the gate command is wrapped in a single sh that writes the real exit code into a result file under the worktree (part of #922, src/gate-result.ts); when exec returns 125 / 255 the file is read first and the verdict follows the real exit code instead of an infrastructure-failure rerun of the whole step (unreadable still means infrastructure failure). Without it the command is still wrapped (harmless) but the file is never read.
  */
 async function runGate<R extends ExecResult>(
@@ -832,10 +834,15 @@ async function runGate<R extends ExecResult>(
   env: Record<string, string>,
   prio: GatePriority = "ticket",
   label?: string,
-  opts: { blankToken?: boolean; hostDir?: string } = {},
+  opts: { blankToken?: boolean; hostDir?: string; onSlot?: (slotState: SlotState) => void } = {},
 ): Promise<R & { unverifiedPass?: GateUnverifiedPass }> {
   const queued = Date.now();
+  // 排队就算占着槽位（#1155 评审决定）：入队前把槽位状态标成 gate-queued，真开跑（go）改回 working。
+  // Queueing still occupies the slot (#1155 review decision): mark the slot state gate-queued before enqueueing, back
+  // to working once the gate actually starts (go).
+  opts.onSlot?.("gate-queued");
   const go = async () => {
+    opts.onSlot?.("working");
     const waited = Date.now() - queued;
     if (waited > 5_000) console.log(t(`  ⏳ #${issueId} 排队 ${duration(waited)}后开始跑门槛`, `  ⏳ #${issueId} starting the gate after queueing ${duration(waited)}`));
     const started = Date.now();
@@ -3016,6 +3023,10 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
     attempts: n,
     phase: "implement",
     phaseResult: "running",
+    // 开工即占槽位（#1155 评审决定）：交付生下来就是 working，之后随门槛排队 / 等 CI 在原记录上改。
+    // Working from birth (#1155 review decision): a delivery starts occupied, later transitions (gate queue / CI wait)
+    // rewrite this field in place.
+    slotState: "working",
     baseSha: head,
     headSha: head,
     // 锁文件哈希按本议题 worktree 算（整体验收 E2）：inspect 的环境行能看出锁文件变了。 / Lock hash from this ticket's worktree (acceptance E2): inspect's environment line shows a lockfile change.
@@ -3424,7 +3435,14 @@ async function gateAndCollect(
   issue: Issue, sandbox: Sandbox, run: RunAgent, env: Record<string, string>, implement: Sessions, reviewed: Reviewed, usage: UsageRecord[],
   delivery?: { current: () => DeliveryState; bump: (patch: Partial<DeliveryState>) => void },
 ) {
-  const gate = () => runGate((c, o) => sandbox.exec(c, o), issue.id, env, "ticket", undefined, { hostDir: sandbox.worktreePath });
+  // 槽位状态随门槛排队 / 开跑写进交付状态快照（#1155 评审决定）：走 delivery.bump（与 phase 同一条闭包），
+  // 别绕过闭包直接写盘——那会被下一次 bump 用旧内存值盖掉（丢更新）。delivery 不在（PR 验收等没有交付状态的调用方）就不标。
+  // The slot state rides the gate's queueing / start into the delivery-state snapshot (#1155 review decision): through
+  // delivery.bump (the same closure as phase), never a direct disk write — that would be clobbered by the next bump
+  // writing the stale in-memory value back (a lost update). Without delivery (PR acceptance and other callers with no
+  // delivery state) there's nothing to mark.
+  const gate = () => runGate((c, o) => sandbox.exec(c, o), issue.id, env, "ticket", undefined,
+    { hostDir: sandbox.worktreePath, ...(delivery ? { onSlot: (s: SlotState) => delivery.bump({ slotState: s }) } : {}) });
   // 门槛这次从发起到跑多久（失败事件的 durationMs，S09a #273）：排队在 runGate 内部，从外面分不开，所以含排队时间（GATE_TIME 那行才是纯跑动用时）。
   // How long from requesting this gate run to its end (the failure event's durationMs, S09a #273): queueing happens inside runGate and can't be split out here, so it's included (the GATE_TIME line is the pure run time).
   const gateStartedAt = Date.now();
@@ -6167,8 +6185,28 @@ const running = new Map<string, Issue>();
 /**
  * 在等 forge 检查的议题：仍在 running 里（不被重新开工、文件照样占着），但不算空位。
  * Tickets waiting for forge checks: still in running (not started again, their files still claimed), but not counted as slots.
+ * 进出这里顺手把槽位状态写进交付状态快照（#1155 评审决定：ci-waiting 不占槽位、回来接着落地记回 working）——标记
+ * 长在 Set 上，merge-flow（保护路径）照旧 add / delete 就能写快照。markSlotState 写不进只警告，不影响调度。
+ * Entering / leaving this set also writes the slot state into the delivery-state snapshot (#1155 review decision:
+ * ci-waiting holds no slot, back to working once landing resumes) — the marking lives on the Set itself, so
+ * merge-flow (a protected path) keeps calling add / delete and the snapshot still gets written. markSlotState only
+ * warns when it can't write; scheduling is unaffected.
  */
-const ciWaiting = new Set<string>();
+const ciWaiting = new class extends Set<string> {
+  override add(issueId: string): this {
+    markSlotState(process.cwd(), issueId, "ci-waiting");
+    return super.add(issueId);
+  }
+
+  override delete(issueId: string): boolean {
+    const gone = super.delete(issueId);
+    // 没进来过的议题没有 ci-waiting 可去（delete 返回 false），不写——避免把别的来源的状态误标成 working。
+    // A ticket never added has no ci-waiting to leave (delete returns false) and skips the write — so this can't
+    // clobber a state set elsewhere back to working.
+    if (gone) markSlotState(process.cwd(), issueId, "working");
+    return gone;
+  }
+}();
 /**
  * 占着空位的议题数：在 build / 落地的议题，加上开关打开且正在跑的 PR 验收会话占的一个（acceptSlotsTaken，#664、
  * ADR 0017「调度」：与交付抢资源时 PR 验收优先——验收在 plan 之前先占空位，占着时交付少开一个，MAX_PARALLEL=1 时验收
@@ -6325,6 +6363,12 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
   // Claim before starting (#370, ADR 0014): resuming a merge claims too. Someone else's claim returns false and the ticket doesn't start this pass.
   if (!claimTicket(issue.id, quiet)) return false;
   running.set(issue.id, issue);
+  // 开工即占槽位（#1155 评审决定）：把槽位状态写进交付状态快照（working）。开工的记录不是 ended，markSlotState 会写；
+  // 写不进只警告（ADR 0009）。这一笔盖住 resume 的续跑——它不经 startDelivery 的新开路径。
+  // Working from the first claim (#1155 review decision): write the slot state into the delivery-state snapshot
+  // (working). A starting ticket's record isn't ended, so markSlotState writes it; failures only warn (ADR 0009).
+  // This also covers a resumed run, which never goes through startDelivery's fresh path.
+  markSlotState(process.cwd(), issue.id, "working");
   // 取消控制器随议题建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
   // The cancel controller is created with the ticket (S10c, #280): build's timeoutScope takes it as parent, and scanCancelRequests aborts it once a request file matches.
   cancels.set(issue.id, new AbortController());

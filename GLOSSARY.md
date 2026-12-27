@@ -168,6 +168,14 @@ _Avoid_: 任务列表、TODO
 在本机查看和操作流水线状态的界面（`sandpipe ui`）。它不保存任何状态，以本地运行记录和平台为准；页面上的操作只是现有命令（取消、重试、恢复、清除限额等）的另一个入口。和 `sandpipe report` 不同：report 生成可以存档、转发的静态快照，控制台是实时的。
 _Avoid_: 仪表盘、dashboard、看板
 
+**槽位状态（slotState）**:
+控制器写给交付状态快照（`.sandcastle/logs/deliveries/<议题>.json`）的占用口径字段（#1155 评审决定）：`working` 会话或门槛正在跑、`gate-queued` 排在门槛队里（**占槽位**）、`ci-waiting` PR 已开、在等 forge 检查（不占）。控制台的「运行中」计数与执行槽位占用只数 working + gate-queued；状态文件没写这个字段的旧快照一律照占槽位算，控制台只读、不做任何推断（不凭日志 mtime 猜）。控制器在开工 / 排门槛 / 门槛开跑 / 开 PR / CI 过了这几个点落盘（`src/delivery-state.ts` 的 `markSlotState`）。
+_Avoid_: 槽位推断、运行状态猜测
+
+**等 CI**:
+交付的 PR 已开出、在等 forge 检查（`slotState: "ci-waiting"`，#1155 评审决定）。等 CI 的交付还活着（对应的沙箱与 worktree 不标遗留），但**不占实现槽位**：顶栏在「运行中 N / max」旁边单独显「等 CI N」，槽位卡里灰字格子「等 CI（不占空位）」排整页最后。
+_Avoid_: 等门槛（那是指 gate 队列）、CI 排队
+
 **人工决定**:
 人对一个卡住的议题拍板：从 agent 列出的选项里选一个（或自己写），议题上留一条「决定：X」评论，议题随之回到队列。和 **代拍板** 不同：代拍板是 agent 在实现时替人做的设计决定，议题上记为 `sandcastle:decided`。
 _Avoid_: 人工审批、人工确认

@@ -1,8 +1,8 @@
-// 控制台运行状态面板：快照带在跑的交付（议题号、交付 ID、阶段、开始时间、门槛日志尾部）、日志尾部脱敏、
-// 坏状态文件跳过、尾部截断与最新一份选取、页面含面板骨架。
+// 控制台运行状态面板：快照带在跑的交付（议题号、交付 ID、阶段、开始时间、门槛日志尾部、控制器写的槽位状态）、
+// 日志尾部脱敏、坏状态文件跳过、尾部截断与最新一份选取、页面含面板骨架。
 // The console's run panel: the snapshot carries running deliveries (issue, delivery, phase, startedAt, gate log
-// tail), the tail is redacted, broken state files are skipped, the tail truncates and the latest log wins, and the
-// page carries the panel skeleton.
+// tail, the controller-written slot state), the tail is redacted, broken state files are skipped, the tail
+// truncates and the latest log wins, and the page carries the panel skeleton.
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { consolePage } from "../src/console/page.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
-import { gateTail, isStaleRecord, runningDeliveries, type RunningDelivery } from "../src/console/run-panel.ts";
+import { gateTail, isStaleRecord, latestGateLog, runningDeliveries, type RunningDelivery } from "../src/console/run-panel.ts";
 import { DELIVERIES_DIR, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 
@@ -68,7 +68,7 @@ describe("runningDeliveries", () => {
 
 describe("isStaleRecord", () => {
   // 一条最小在跑记录：只带判定要用的 startedAt。 / One minimal running record: only the startedAt the judgment reads.
-  const rec = (issue: string, startedAt: string | null): RunningDelivery => ({ issue, delivery: `${issue}-20261221070000`, phase: "gate", startedAt, gateTail: [] });
+  const rec = (issue: string, startedAt: string | null): RunningDelivery => ({ issue, delivery: `${issue}-20261221070000`, phase: "gate", startedAt, gateTail: [], slotState: null });
   const now = Date.parse("2026-12-23T08:00:00.000Z");
 
   it("控制器不在线且开始时间超过 24 小时：遗留（#1138）", () => {
@@ -88,6 +88,38 @@ describe("isStaleRecord", () => {
 
   it("startedAt 解析不出（老格式交付 ID）：不判遗留", () => {
     expect(isStaleRecord(rec("12", null), now, false)).toBe(false);
+  });
+});
+
+describe("latestGateLog", () => {
+  it("取最新一份（按 mtime，不是文件名字典序）gate-<议题号>-*.log，带 mtime；没有日志为 null", () => {
+    const root = tempDir();
+    writeGateLog(root, "gate-12-20261222-080000.log", "older name");
+    writeGateLog(root, "gate-12-20261223-080000.log", "newer content");
+    // 字典序更靠前的旧文件 mtime 更晚：按 mtime 取，拿到的应是 old 命名的那份。 / The older-named file has the later mtime: picking by mtime takes the "old"-named one.
+    utimesSync(join(root, ".sandcastle/logs", "gate-12-20261222-080000.log"), new Date(2000), new Date(2000));
+    const newest = new Date(Date.parse("2026-12-23T08:00:00.000Z"));
+    utimesSync(join(root, ".sandcastle/logs", "gate-12-20261223-080000.log"), newest, newest);
+    expect(latestGateLog(root, "12")).toEqual({ name: "gate-12-20261223-080000.log", mtimeMs: newest.getTime() });
+    expect(latestGateLog(root, "99")).toBeNull();
+  });
+
+  it("gate-12- 不误中 gate-123- 的日志；目录不在为 null", () => {
+    const root = tempDir();
+    expect(latestGateLog(tempDir(), "12")).toBeNull();
+    writeGateLog(root, "gate-123-20261223-080000.log", "belongs to 123");
+    expect(latestGateLog(root, "12")).toBeNull();
+  });
+
+  it("runningDeliveries 把状态文件里控制器写的 slotState 照带出来，没写的记 null（#1155 评审决定）", () => {
+    const root = tempDir();
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate", slotState: "gate-queued" }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "implement" }));
+    saveDeliveryState(root, seeded(root, { issue: "14", delivery: "14-20261223080002", phase: "pr", slotState: "ci-waiting" }));
+    const [twelve, thirteen, fourteen] = runningDeliveries(root);
+    expect(twelve?.slotState).toBe("gate-queued");
+    expect(thirteen?.slotState).toBeNull();
+    expect(fourteen?.slotState).toBe("ci-waiting");
   });
 });
 
@@ -192,6 +224,19 @@ describe("consoleSnapshot.running", () => {
     const root = tempDir();
     saveDeliveryState(root, seeded(root, { issue: "14", delivery: "14-20261223080002", phase: "ended" }));
     expect(consoleSnapshot(root).running).toEqual([]);
+  });
+
+  it("快照的占用照控制器写的 slotState 算：working / gate-queued 都占槽位，ci-waiting 不占、单独进 ciWaiting（#1155 评审决定）", () => {
+    const root = tempDir();
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate", slotState: "working" }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "gate", slotState: "gate-queued" }));
+    saveDeliveryState(root, seeded(root, { issue: "14", delivery: "14-20261223080002", phase: "gate", slotState: "gate-queued" }));
+    saveDeliveryState(root, seeded(root, { issue: "15", delivery: "15-20261223080003", phase: "pr", slotState: "ci-waiting", pr: { id: "15", state: "open" } }));
+    const snap = consoleSnapshot(root, { now: () => new Date("2026-12-23T08:05:00.000Z") });
+    expect(snap.running).toHaveLength(4);
+    expect(snap.infra.busy).toBe(3);
+    expect(snap.infra.ciWaiting).toEqual(["15-20261223080003"]);
+    expect(snap.infra.over).toBe(false);
   });
 
   it("gateTail 在序列化前逐行脱敏：秘密值带引号、反斜杠时 JSON 整串脱敏漏掉的，快照里也被遮住", () => {
