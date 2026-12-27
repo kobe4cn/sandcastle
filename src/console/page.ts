@@ -321,7 +321,7 @@ an aria-label and their own data table. -->
 <div class="card kpi" id="tr-card-merged"><span class="kpi-label">${label("合并的 PR", "Merged PRs")}<span class="kpi-help" tabindex="0" title="${label("窗口内 merges.jsonl 的合并条数；同一张票重开后再合并，每条都算一次", "Merges recorded in merges.jsonl within the window; a reopened issue re-merging counts again")}" aria-label="${label("窗口内 merges.jsonl 的合并条数；同一张票重开后再合并，每条都算一次", "Merges recorded in merges.jsonl within the window; a reopened issue re-merging counts again")}">?</span></span><span class="kpi-value"><b id="tr-val-merged">—</b><span class="kpi-unit" id="tr-unit-merged"></span></span><span class="kpi-delta" id="tr-delta-merged"></span><span class="spark" id="tr-spark-merged"></span></div>
 <div class="card kpi" id="tr-card-cycle"><span class="kpi-label">${label("中位周期", "Median cycle")}<span class="kpi-help" tabindex="0" title="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}" aria-label="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}">?</span></span><span class="kpi-value"><b id="tr-val-cycle">—</b><span class="kpi-unit" id="tr-unit-cycle"></span></span><span class="kpi-delta" id="tr-delta-cycle"></span><span class="spark" id="tr-spark-cycle"></span></div>
 <div class="card kpi" id="tr-card-firstPass"><span class="kpi-label">${label("首次过门槛率", "First-pass rate")}<span class="kpi-help" tabindex="0" title="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}" aria-label="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}">?</span></span><span class="kpi-value"><b id="tr-val-firstPass">—</b><span class="kpi-unit" id="tr-unit-firstPass"></span></span><span class="kpi-delta" id="tr-delta-firstPass"></span><span class="spark" id="tr-spark-firstPass"></span></div>
-<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("人工介入次数", "Human interventions")}<span class="kpi-help" tabindex="0" title="${label("卡住等人决定 + PR 留给人合并 + 在控制台做的决定", "Stuck waiting on a decision + PRs left for a human to merge + decisions made in the console")}" aria-label="${label("卡住等人决定 + PR 留给人合并 + 在控制台做的决定", "Stuck waiting on a decision + PRs left for a human to merge + decisions made in the console")}">?</span></span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
+<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("需人工介入的议题", "Issues needing a human")}<span class="kpi-help" tabindex="0" title="${label("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）", "Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)")}" aria-label="${label("窗口里需要人介入过的议题数（卡住、留给人审、在控制台做过决定，同一议题只算一次）", "Issues a human had to step into within the window (stuck, left for review, decided in the console; each issue once)")}">?</span></span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
 </div>
 <p class="tr-loading" id="tr-loading-note" role="status" hidden></p>
 <section class="card" id="tr-daily-card">
@@ -333,7 +333,7 @@ an aria-label and their own data table. -->
 </div>
 </div>
 <div class="card-body" id="tr-daily-body">
-<div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("异常事件（虚线）", "Anomalies (dashed)")}<span class="kpi-help" tabindex="0" title="${label("每次门槛不过、审查打回、断连重试、限额、留给人处理都记一条；同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, limit hit, or hand-off to a human; retries of the same issue count separately")}" aria-label="${label("每次门槛不过、审查打回、断连重试、限额、留给人处理都记一条；同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, limit hit, or hand-off to a human; retries of the same issue count separately")}">?</span></span></div>
+<div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("异常事件（虚线）", "Anomalies (dashed)")}<span class="kpi-help" tabindex="0" title="${label("每次门槛不过、审查打回、断连重试、限额都记一条；落地留给人审、policy 阻断、等人合并的不算（rebase / 合并失败留给人的照算），同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately")}" aria-label="${label("每次门槛不过、审查打回、断连重试、限额都记一条；落地留给人审、policy 阻断、等人合并的不算（rebase / 合并失败留给人的照算），同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately")}">?</span></span></div>
 <div id="tr-daily-chart"></div>
 <details id="tr-daily-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-daily-tbody"></tbody></table></details>
 </div>
@@ -625,17 +625,17 @@ column headers, the two empty-state reasons, the four state names, and both fetc
 <span id="dp-fetched-fail" hidden>${label("上次成功 {t}", "Last succeeded at {t}")}</span>
 <!-- 趋势页（#1034）的文案（四张卡的名字直接写在骨架里）：计数单位两态、首次过门槛率的百分号、环比「较前 {n} 天」、
 首次过门槛率环比的百分点单位、五类失败名、两图的整图 aria（迷你走势线装饰性 aria-hidden，不配文案）、结论句模板（{c} 类别 / {p} 百分比整串换）、
-空状态两个标题与两种原因、加载中提示、环比 sr-only 的变好 / 变差、环比方向三档与完整句模板（#1112）、不满一周注记（括号随语言）、数据表四列表头。
+空状态两个标题与两种原因、加载中提示、环比 sr-only 的变好 / 变差、环比方向三档与完整句模板（#1112）、无前期数据（#1156）、不满一周注记（括号随语言）、数据表四列表头。
 分类颜色 --chart-1…5 的顺序固定为门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy (the four cards' names sit
 in the skeleton itself): the two count units, the first-pass percent sign, the "vs previous {n} days" delta tail,
 the first-pass delta's percentage-point unit, the five failure-cause names, both figures' whole-figure aria
 (the sparklines are decorative aria-hidden and carry no copy), the verdict template
 ({c} category / {p} percent swapped whole), both empty-state titles and reasons, the loading note, the delta's
-sr-only better / worse, the delta's three direction words and the full-sentence templates (#1112), the partial-week
-note (parentheses follow the language) and the tables' four headers. The --chart-1…5 color order is fixed as
+sr-only better / worse, the delta's three direction words and the full-sentence templates (#1112), the no-prior-data
+word (#1156), the partial-week note (parentheses follow the language) and the tables' four headers. The --chart-1…5 color order is fixed as
 gate / review / limit / transient / other (§5). -->
 <span id="tr-u-count" hidden>${label("个", "")}</span>
-<span id="tr-u-times" hidden>${label("次", "")}</span>
+<span id="tr-u-issues" hidden>${label("个", "")}</span>
 <span id="tr-u-pct" hidden>${label("%", "%")}</span>
 <span id="tr-u-pt" hidden>${label("个百分点", "pt")}</span>
 <span id="tr-ctx" hidden>${label("较前 {n} 天", "vs previous {n} days")}</span>
@@ -654,6 +654,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="tr-title-fail" hidden>${label("趋势数据暂不可用", "Trends unavailable")}</span>
 <span id="tr-better" hidden>${label("变好", "Better")}</span>
 <span id="tr-worse" hidden>${label("变差", "Worse")}</span>
+<span id="tr-noprev" hidden>${label("无前期数据", "no prior data")}</span>
 <span id="tr-dir-up" hidden>${label("增加", "up")}</span>
 <span id="tr-dir-down" hidden>${label("减少", "down")}</span>
 <span id="tr-dir-flat" hidden>${label("持平", "unchanged")}</span>
@@ -4810,13 +4811,13 @@ var TR = null;
 function trLabels() {
   if (TR === null) {
     TR = {
-      ctx: label("tr-ctx"), pct: label("tr-u-pct"), count: label("tr-u-count"), times: label("tr-u-times"), pt: label("tr-u-pt"),
+      ctx: label("tr-ctx"), pct: label("tr-u-pct"), count: label("tr-u-count"), issues: label("tr-u-issues"), pt: label("tr-u-pt"),
       cats: { gate: label("tr-cat-gate"), review: label("tr-cat-review"), limit: label("tr-cat-limit"), transient: label("tr-cat-transient"), other: label("tr-cat-other") },
       dailyAria: label("tr-daily-aria"), failAria: label("tr-fail-aria"),
       verdict: label("tr-verdict"), emptyNone: label("tr-empty-none"), emptyFail: label("tr-empty-fail"),
       partial: label("tr-partial"),
       titleNone: label("tr-title-none"), titleFail: label("tr-title-fail"),
-      better: label("tr-better"), worse: label("tr-worse"), loading: label("tr-loading"),
+      better: label("tr-better"), worse: label("tr-worse"), noprev: label("tr-noprev"), loading: label("tr-loading"),
       dirUp: label("tr-dir-up"), dirDown: label("tr-dir-down"), dirFlat: label("tr-dir-flat"),
       full: label("tr-full"), fullVerdict: label("tr-full-verdict"),
     };
@@ -4901,7 +4902,7 @@ function trValue(L, key, v) {
     return { text: String(Math.round(v / 1000)), unit: UNITS.s };
   }
   if (key === "firstPass") return { text: String(Math.round(v * 100)), unit: L.pct };
-  if (key === "interventions") return { text: String(Math.round(v)), unit: L.times };
+  if (key === "interventions") return { text: String(Math.round(v)), unit: L.issues };
   return { text: String(Math.round(v)), unit: L.count };
 }
 // 差值的绝对值按卡片自己的单位格式化（计数差 / 比率百分点差 / 时长差），不带符号——完整句的 {v} 也用它。
@@ -4925,7 +4926,7 @@ function trDeltaText(L, key, v, prev) {
   if (d === 0) return "—";
   return (d > 0 ? "+" : "−") + trAmount(L, key, d);
 }
-// 环比的完整句：较前 N 天 方向 数值，再接好坏（如「较前 7 天减少 347 次，变好」）；持平无数值（模板里的
+// 环比的完整句：较前 N 天 方向 数值，再接好坏（如「较前 7 天减少 347 个，变好」）；持平无数值（模板里的
 // 尾空格剪掉），好坏取不到就只说到方向。 / The delta's full sentence: vs previous N days direction amount,
 // then the verdict (e.g. "down 347, better"); tied carries no amount (the template's trailing space is cut),
 // and with no verdict the sentence stops at the direction.
@@ -4997,10 +4998,12 @@ function trSpark(vals) {
 }
 // 一张指标卡：值与单位（null 写「—」）、环比（#1112：箭头跟数值的正负——涨 i-up、跌 i-down、持平写「—」；
 // 颜色才看好坏——变好 trend-up 绿、变差 trend-down 红、持平或取不到 trend-flat 中性；完整句进 title 与
-// aria-label，好坏不只靠颜色传达）、迷你走势线。 / One metric card: value and unit (null reads "—"), the delta
+// aria-label，好坏不只靠颜色传达；前窗没有可比数据时只写「无前期数据」，#1156）、迷你走势线。
+// / One metric card: value and unit (null reads "—"), the delta
 // (#1112: the arrow follows the amount's sign — up i-up, down i-down, tied reads "—"; the color reads good/bad —
 // better in green trend-up, worse in red trend-down, tied or unknown in neutral trend-flat; the full sentence
-// goes into title and aria-label, so good/bad never rides on color alone), the sparkline.
+// goes into title and aria-label, so good/bad never rides on color alone; with nothing comparable in the
+// previous window it reads only "no prior data", #1156), the sparkline.
 function trCard(L, c, days) {
   var key = c.key;
   var val = trValue(L, key, c.value);
@@ -5052,6 +5055,15 @@ function trCard(L, c, days) {
     var sentence = trSentence(L, days, dir, amount, verdict);
     de.setAttribute("title", sentence);
     de.setAttribute("aria-label", sentence);
+  } else if (typeof c.value === "number" && isFinite(c.value) && !(typeof c.prev === "number" && isFinite(c.prev))) {
+    // 前窗没有可比数据（#1156）：环比行只写「无前期数据」——class 保持中性 kpi-delta，不带箭头、
+    // 不带好坏色与 sr-only 方向，这句话也进 title 与 aria-label；value 也取不到时整行照旧留空。
+    // / Nothing comparable in the previous window (#1156): the delta row reads only "no prior data" — the
+    // class stays the neutral kpi-delta, no arrow, no good/bad color or sr-only direction, and the same words
+    // go into title and aria-label; with the value unknown too the row still empties as before.
+    de.textContent = L.noprev;
+    de.setAttribute("title", L.noprev);
+    de.setAttribute("aria-label", L.noprev);
   }
   var host = document.getElementById("tr-spark-" + key);
   host.textContent = "";

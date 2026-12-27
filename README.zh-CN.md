@@ -128,7 +128,7 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 
 ![依赖图](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/deps.zh.png)
 
-**趋势**：7 / 30 / 90 天的合并 PR 数、中位周期、首次过门槛率、人工介入次数（环比箭头跟数值涨跌，颜色表示变好还是变差），每日合并 PR 与异常事件的折线，以及按周的失败原因。
+**趋势**：7 / 30 / 90 天的合并 PR 数、中位周期、首次过门槛率、需人工介入的议题数（环比箭头跟数值涨跌，颜色表示变好还是变差），每日合并 PR 与异常事件的折线，以及按周的失败原因。
 
 ![趋势](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/trends.zh.png)
 
