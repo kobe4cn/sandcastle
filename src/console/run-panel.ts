@@ -16,9 +16,13 @@ import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync, type D
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { deliveryTimestamp, listCurrentDeliveries, type SlotState } from "../delivery-state.ts";
+import { leaseValid, ownerStale, type Lease, type LeaseDeps } from "../lease.ts";
 import { clipText, sanitizeText } from "./redact.ts";
 
-/** 一条在跑的交付：议题号、交付 ID、阶段、开始时间（交付 ID 推不出为 null）、最新门槛日志尾部（没有为空）和控制器写的槽位状态（#1155 评审决定；缺失或不是三个合法值之一为 null——旧快照 / 坏记录照旧算占槽位，不推断）。 / One running delivery: the issue, delivery id, phase, start time (null when the id gives none), the latest gate log's tail (empty when there is none) and the controller-written slot state (#1155 review decision; null when missing or not one of the three legal values — old snapshots and broken records still count as occupying a slot, no inference). */
+/** 遗留的原因（#1161）：restarted 是 owner 记着已失效的控制器（ADR 0014），old 是 #1138 的 24 小时规则（控制器不在线且开始时间太久）。 / Why a record counts as leftover (#1161): "restarted" is an owner recorded under a defunct controller (ADR 0014), "old" is #1138's 24-hour rule (the controller down and the start time too far back). */
+export type StaleReason = "restarted" | "old";
+
+/** 一条在跑的交付：议题号、交付 ID、阶段、开始时间（交付 ID 推不出为 null）、最新门槛日志尾部（没有为空）、控制器写的槽位状态（#1155 评审决定；缺失或不是三个合法值之一为 null——旧快照 / 坏记录照旧算占槽位，不推断），遗留的记录再多一个 staleReason（#1161，服务端判好）。 / One running delivery: the issue, delivery id, phase, start time (null when the id gives none), the latest gate log's tail (empty when there is none), the controller-written slot state (#1155 review decision; null when missing or not one of the three legal values — old snapshots and broken records still count as occupying a slot, no inference); leftover records add a staleReason on top (#1161, judged server-side). */
 export type RunningDelivery = {
   issue: string;
   delivery: string;
@@ -26,7 +30,18 @@ export type RunningDelivery = {
   startedAt: string | null;
   gateTail: string[];
   slotState: SlotState | null;
+  /** 为什么算遗留（#1161，服务端判）：restarted 是 owner 记着已失效的控制器、old 是 24 小时规则；在跑的记录没有这个键。 / Why it counts as leftover (#1161, judged server-side): "restarted" is an owner under a defunct controller, "old" the 24-hour rule; running records carry no key. */
+  staleReason?: StaleReason;
 };
+
+/** 服务端判遗留用的在跑交付（#1161）：RunningDelivery 加交付记录里的 resource.owner（租约标识整串）。只活在服务端判定，组装快照 / API 响应前经 stripOwner 剥掉——owner 原串不进页面（snapshot.ts 的约定）。 / A running delivery for the server-side leftover judgment (#1161): RunningDelivery plus the delivery record's resource.owner (the whole lease-identity string). Server-side only — stripOwner drops it before a snapshot / API response is assembled, so the raw owner never reaches the page (snapshot.ts's rule). */
+export type OwnedRunningDelivery = RunningDelivery & { owner?: string };
+
+/** 剥掉服务端判定用的 owner 字段，得到进快照 / API 的 RunningDelivery。 / Drops the server-side owner field, leaving the RunningDelivery a snapshot / API response carries. */
+export function stripOwner(r: OwnedRunningDelivery): RunningDelivery {
+  const { owner, ...rest } = r;
+  return rest;
+}
 
 /** 日志尾部保留的行数。 / How many lines the log tail keeps. */
 const TAIL_LINES = 200;
@@ -42,7 +57,7 @@ const TAIL_BYTES = 256 * 1024;
  * read, and a non-ended state left by a crash still shows as running). startedAt converts the delivery id's tail
  * UTC timestamp to ISO; null when it doesn't parse (an old format).
  */
-export function runningDeliveries(root: string, redact?: (s: string) => string): RunningDelivery[] {
+export function runningDeliveries(root: string, redact?: (s: string) => string): OwnedRunningDelivery[] {
   return listCurrentDeliveries(root)
     .filter((d) => d.phase !== "ended" && d.pr?.state !== "merged")
     .map((d) => {
@@ -59,6 +74,12 @@ export function runningDeliveries(root: string, redact?: (s: string) => string):
         // legal values (old snapshots without the key, broken records) reads null, and upper layers count it as
         // slot-holding (#1155 review decision: no inference).
         slotState: d.slotState ?? null,
+        // 服务端判遗留用的 owner（#1161）：resource 里的租约标识整串（isDeliveryState 已验过是字符串）；老记录
+        // 没有 resource 字段、键整个不写——ownerStale 在租约有效时把缺失也判成失效（ADR 0014）。
+        // / The owner for the server-side leftover judgment (#1161): the whole lease identity from resource
+        // (isDeliveryState already validated it as a string); old records lack the resource field and write no key
+        // at all — ownerStale judges the absence stale too while the lease is valid (ADR 0014).
+        ...(d.resource === undefined ? {} : { owner: d.resource.owner }),
       };
     });
 }
@@ -67,19 +88,29 @@ export function runningDeliveries(root: string, redact?: (s: string) => string):
 const STALE_AFTER_MS = 24 * 3600_000;
 
 /**
- * 遗留的交付记录（#1136 决定 2，#1138）：控制器不在线（leaseOk 为假——offline，或没有租约）、开始时间能解析出
- * （老格式交付 ID 得 null 的不判）且距今超过 24 小时。控制器在线（含其他机器上的有效租约）时以记录为准照旧
- * 算在跑，收尾由控制器自己负责（#1137）。startedAt 是 isoAt 给的合法 ISO，Date.parse 解析不出时比较得 NaN、
+ * 遗留的交付记录（#1136 决定 2，#1138，#1161 加 restarted）：先判 owner（ownerStale）——租约有效时 owner 不是
+ * 当前租约持有者（记着别的控制器，或老记录没有 resource 字段）即遗留 restarted，拿锁后一个目录只有一个控制器
+ * （ADR 0014）；owner 判不上再走 #1138 的 24 小时规则——控制器不在线（lease 为 null 或 leaseValid 判失效）、
+ * 开始时间能解析出（老格式交付 ID 得 null 的不判）且距今超过 24 小时才算 old。两条判定不合并：没有有效租约时
+ * ownerStale 恒为假，绝不能把「没有租约」当成「owner 失效」。控制器在线且 owner 对得上时以记录为准照旧算在跑
+ * （null），收尾由控制器自己负责（#1137）。startedAt 是 isoAt 给的合法 ISO，Date.parse 解析不出时比较得 NaN、
  * 按「不超时」落回不判遗留。
- * A leftover delivery record (#1136's decision 2, #1138): the controller is down (leaseOk false — offline, or no
- * lease), the start time parses (an old-format delivery id giving null never judges) and it is over 24 hours old.
- * While the controller is up (a valid lease on another machine included) the record rules and still counts as
- * running; wrapping it up is the controller's own job (#1137). startedAt is the valid ISO isoAt returns — an
- * unparseable one makes the comparison NaN, which falls back to not judging.
+ * A leftover delivery record (#1136's decision 2, #1138, plus "restarted" since #1161): the owner is judged first
+ * (ownerStale) — while the lease is valid, an owner other than the current lease holder (one recorded under another
+ * controller, or an old record without a resource field) is leftover "restarted", since holding run.lock means one
+ * controller per directory (ADR 0014). When the owner doesn't judge, #1138's 24-hour rule follows: the controller
+ * down (lease null or leaseValid says invalid), a parseable start time (an old-format delivery id giving null never
+ * judges) and over 24 hours old makes it "old". The two judgments never merge: without a valid lease ownerStale is
+ * always false, and "no lease" must never read as "the owner is stale". With the controller up and the owner
+ * matching, the record rules and still counts as running (null); wrapping it up is the controller's own job
+ * (#1137). startedAt is the valid ISO isoAt returns — an unparseable one makes the comparison NaN, which falls
+ * back to not judging.
  */
-export function isStaleRecord(r: RunningDelivery, nowMs: number, leaseOk: boolean): boolean {
-  if (leaseOk || r.startedAt === null) return false;
-  return nowMs - Date.parse(r.startedAt) > STALE_AFTER_MS;
+export function isStaleRecord(r: RunningDelivery, owner: string | undefined, lease: Lease | null, nowMs: number, deps: LeaseDeps = {}): StaleReason | null {
+  if (ownerStale(owner, lease, deps)) return "restarted";
+  const leaseOk = lease !== null && leaseValid(lease, deps);
+  if (leaseOk || r.startedAt === null) return null;
+  return nowMs - Date.parse(r.startedAt) > STALE_AFTER_MS ? "old" : null;
 }
 
 /**

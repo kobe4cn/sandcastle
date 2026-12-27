@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { consolePage } from "../src/console/page.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
-import { gateTail, isStaleRecord, latestGateLog, runningDeliveries, type RunningDelivery } from "../src/console/run-panel.ts";
+import { gateTail, isStaleRecord, latestGateLog, runningDeliveries, stripOwner, type RunningDelivery } from "../src/console/run-panel.ts";
 import { DELIVERIES_DIR, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 
@@ -64,30 +64,59 @@ describe("runningDeliveries", () => {
     saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-old", phase: "implement" }));
     expect(runningDeliveries(root).map((r) => r.startedAt)).toEqual(["2026-11-30T12:00:00.000Z", null]);
   });
+
+  it("resource.owner 供服务端判遗留（#1161）：带 resource 的带出来，没带的缺 owner（不进输出 RunningDelivery）", () => {
+    const root = tempDir();
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate", resource: { providerId: "podman", owner: "here:222:999", heartbeatAt: "2026-12-23T07:59:00.000Z" } }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "implement" }));
+    const [twelve, thirteen] = runningDeliveries(root);
+    expect(twelve?.owner).toBe("here:222:999");
+    expect(thirteen?.owner).toBeUndefined();
+    // stripOwner 剥掉 owner：少剥（owner 还在）或返回里混进别的键都会被这里抓住——输出的 RunningDelivery 不含 owner 原串。 / stripOwner strips owner: under-stripping (owner still there) or any extra key trips this — the output RunningDelivery never carries the raw owner string.
+    expect(stripOwner(twelve!)).toEqual({ issue: "12", delivery: "12-20261223080000", phase: "gate", startedAt: "2026-12-23T08:00:00.000Z", gateTail: [], slotState: null });
+  });
 });
 
 describe("isStaleRecord", () => {
   // 一条最小在跑记录：只带判定要用的 startedAt。 / One minimal running record: only the startedAt the judgment reads.
   const rec = (issue: string, startedAt: string | null): RunningDelivery => ({ issue, delivery: `${issue}-20261221070000`, phase: "gate", startedAt, gateTail: [], slotState: null });
   const now = Date.parse("2026-12-23T08:00:00.000Z");
+  // 有效租约（holder 是 here:333:111）与它的注入探测。 / A valid lease (holder here:333:111) and its injected probes.
+  const lease = { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" };
+  const deps = { alive: () => true, procStart: () => "111", hostname: () => "here" };
 
-  it("控制器不在线且开始时间超过 24 小时：遗留（#1138）", () => {
-    expect(isStaleRecord(rec("12", "2026-12-21T07:00:00.000Z"), now, false)).toBe(true);
-    expect(isStaleRecord(rec("12", "2026-12-22T07:00:01.000Z"), now, false)).toBe(true);
+  it("没有租约且开始时间超过 24 小时：遗留 old（#1138 的 24 小时规则不变）", () => {
+    expect(isStaleRecord(rec("12", "2026-12-21T07:00:00.000Z"), undefined, null, now)).toBe("old");
+    expect(isStaleRecord(rec("12", "2026-12-22T07:00:01.000Z"), undefined, null, now)).toBe("old");
   });
 
-  it("控制器不在线但开始时间没超过 24 小时：不算遗留（恰好 24 小时也在内）", () => {
-    expect(isStaleRecord(rec("12", "2026-12-23T07:00:00.000Z"), now, false)).toBe(false);
+  it("没有租约但开始时间没超过 24 小时：不算遗留（恰好 24 小时也在内）", () => {
+    expect(isStaleRecord(rec("12", "2026-12-23T07:00:00.000Z"), undefined, null, now)).toBeNull();
     // 恰好整 24 小时（nowMs − startedAt == 阈值）按「超过」的字面不算。 / Exactly 24 hours (nowMs − startedAt == the threshold) is not "past" it, by the word.
-    expect(isStaleRecord(rec("12", "2026-12-22T08:00:00.000Z"), now, false)).toBe(false);
+    expect(isStaleRecord(rec("12", "2026-12-22T08:00:00.000Z"), undefined, null, now)).toBeNull();
   });
 
-  it("控制器在线（含其他机器上的有效租约）时再老的记录也照旧算在跑", () => {
-    expect(isStaleRecord(rec("12", "2026-12-01T07:00:00.000Z"), now, true)).toBe(false);
+  it("有效租约下 owner 是别的控制器：遗留 restarted，记录多老都判（#1161，ADR 0014）", () => {
+    expect(isStaleRecord(rec("12", "2026-12-01T07:00:00.000Z"), "here:222:999", lease, now, deps)).toBe("restarted");
+    expect(isStaleRecord(rec("12", "2026-12-23T07:59:00.000Z"), "here:222:999", lease, now, deps)).toBe("restarted");
+  });
+
+  it("有效租约下 owner 缺失（没有 resource 字段的老记录）：也算 restarted", () => {
+    expect(isStaleRecord(rec("12", "2026-12-23T07:59:00.000Z"), undefined, lease, now, deps)).toBe("restarted");
+  });
+
+  it("有效租约下 owner 就是当前持有者：再老的记录也照旧算在跑（null）", () => {
+    expect(isStaleRecord(rec("12", "2026-12-01T07:00:00.000Z"), "here:333:111", lease, now, deps)).toBeNull();
+  });
+
+  it("租约失效（同机 pid 死了）时 owner 不同不算 restarted：退回 #1138 的 24 小时规则，两条判定不合并", () => {
+    const down = { alive: () => false, procStart: () => "111", hostname: () => "here" };
+    expect(isStaleRecord(rec("12", "2026-12-23T07:59:00.000Z"), "here:222:999", lease, now, down)).toBeNull();
+    expect(isStaleRecord(rec("12", "2026-12-21T07:00:00.000Z"), "here:222:999", lease, now, down)).toBe("old");
   });
 
   it("startedAt 解析不出（老格式交付 ID）：不判遗留", () => {
-    expect(isStaleRecord(rec("12", null), now, false)).toBe(false);
+    expect(isStaleRecord(rec("12", null), undefined, null, now)).toBeNull();
   });
 });
 

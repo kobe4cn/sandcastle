@@ -730,12 +730,13 @@ tl-att 的「第 {n} 次」。 / Segment names for implement / verify / revise r
 <span id="log-pruned" hidden>${label("日志已被清理", "Log pruned")}</span>
 <!-- 运行环境页（#1113）「执行槽位」的文案：几种格子状态、阶段与已跑时长前缀、格子数未知注记、四种空槽原因
 （limit 的 {t}、waiting 的 {n} 整串换）、waiting 原因带去的议题页链接文字、遗留记录格子（#1138）的
-「上次记录 #n」（{n} 整串换），与排队等门槛 / 等 CI 格子、超额提示（#1155 评审决定，{n} / {max} 整串换）。
+「上次记录 #n」（{n} 整串换）、遗留记录格子（#1161）的「遗留 #n（控制器已重启）」，与排队等门槛 / 等 CI 格子、
+超额提示（#1155 评审决定，{n} / {max} 整串换）。
 / The infra page's (#1113) execution-slots copy: the cell states, the phase and elapsed prefixes, the
 unknown-slot-count note, the four empty-slot reasons (limit's {t} and waiting's {n} swapped whole), the waiting
-reason's link text to the issues page, a leftover-record cell's (#1138) "last record #n" ({n} swapped whole), and
-the queued-for-the-gate / waiting-for-CI cells plus the over-max note (#1155's review decision, {n} / {max}
-swapped whole). -->
+reason's link text to the issues page, a leftover-record cell's (#1138) "last record #n" ({n} swapped whole), a
+leftover-record cell's (#1161) "leftover #n (controller restarted)", and the queued-for-the-gate /
+waiting-for-CI cells plus the over-max note (#1155's review decision, {n} / {max} swapped whole). -->
 <span id="if-busy" hidden>${label("运行中", "Running")}</span>
 <span id="if-idle" hidden>${label("空闲", "Idle")}</span>
 <span id="if-phase" hidden>${label("阶段", "Phase")}</span>
@@ -747,6 +748,7 @@ swapped whole). -->
 <span id="if-r-waiting-link" hidden>${label("去议题页看在等的票", "See the waiting tickets under Issues")}</span>
 <span id="if-r-idle" hidden>${label("没有可开工的票", "No ticket ready to start")}</span>
 <span id="if-stale" hidden>${label("上次记录 #{n} · 控制器不在线", "Last record #{n} · controller offline")}</span>
+<span id="if-stale-restarted" hidden>${label("遗留 #{n}（控制器已重启）", "Leftover #{n} (controller restarted)")}</span>
 <span id="if-gate-queued" hidden>${label("排队等门槛", "Queued for the gate")}</span>
 <span id="if-ci-wait" hidden>${label("等 CI（不占空位）", "Waiting for CI (no slot)")}</span>
 <span id="if-ci-strip" hidden>${label("等 CI {n}", "Waiting for CI {n}")}</span>
@@ -1037,8 +1039,10 @@ var INFRA = {
   rWaiting: label("if-r-waiting"),
   rWaitingLink: label("if-r-waiting-link"),
   rIdle: label("if-r-idle"),
-  // 遗留记录格子（#1138）的文案键。 / The copy key for a leftover-record cell (#1138).
+  // 遗留记录格子（#1138 加 #1161）的两个文案键：按服务端判好的 staleReason 二选一。 / The two copy keys for a
+  // leftover-record cell (#1138 plus #1161): one is picked by the server-judged staleReason.
   stale: label("if-stale"),
+  staleRestarted: label("if-stale-restarted"),
   // 排队等门槛 / 等 CI 格子与超额提示（#1155 评审决定）的文案键。 / The copy keys for the queued-for-the-gate and
   // waiting-for-CI cells and the over-max note (#1155's review decision).
   gateQueued: label("if-gate-queued"),
@@ -5819,13 +5823,17 @@ function infraHoldCell(r, snap, title, stateText) {
   }
   return li;
 }
-// 运行环境页（#1138）的一个遗留记录格子：控制器不在线且开始时间超过 24 小时的交付记录——判定在服务端
-// （快照的 stale 字段，isStaleRecord），页面不算 24 小时。灰字一行「上次记录 #n · 控制器不在线」（{n} 换成
-// 议题号，不可信文本只走 textContent），可聚焦（focusRow），点击 / Enter 跳该议题的时间线，行键与占用格子同款。
-// / A leftover-record cell on the infra page (#1138): a delivery record with the controller down and a start time
-// over 24 hours old — the judgment is server-side (the snapshot's stale field, isStaleRecord), the page never
-// computes the 24 hours. One muted-gray line "last record #n · controller offline" ({n} replaced with the issue
-// number, untrusted text only ever through textContent). Focusable (focusRow); click / Enter jumps to that issue's
+// 运行环境页（#1138 加 #1161）的一个遗留记录格子：owner 记着已失效控制器的（staleReason restarted）与控制器
+// 不在线且开始时间超过 24 小时的（old）交付记录——判定在服务端（快照的 stale 字段，isStaleRecord），页面不算
+// 24 小时、不比对 owner。灰字一行按 staleReason 二选一：restarted 是「遗留 #n（控制器已重启）」，其余照旧
+// 「上次记录 #n · 控制器不在线」（{n} 换成议题号，不可信文本只走 textContent），可聚焦（focusRow），点击 /
+// Enter 跳该议题的时间线，行键与占用格子同款。
+// / A leftover-record cell on the infra page (#1138 plus #1161): a delivery record whose owner names a defunct
+// controller (staleReason "restarted") or one with the controller down and a start time over 24 hours old ("old")
+// — the judgment is server-side (the snapshot's stale field, isStaleRecord), the page never computes the 24 hours
+// or compares owners. One muted-gray line picked by staleReason: "restarted" reads "leftover #n (controller
+// restarted)", anything else keeps "last record #n · controller offline" ({n} replaced with the issue number,
+// untrusted text only ever through textContent). Focusable (focusRow); click / Enter jumps to that issue's
 // timeline, the row key matching a busy cell's.
 function infraStaleCell(r) {
   var li = document.createElement("li");
@@ -5833,7 +5841,8 @@ function infraStaleCell(r) {
   var state = document.createElement("div");
   state.className = "slot-state";
   state.appendChild(icon("i-idle"));
-  state.appendChild(document.createTextNode(" " + INFRA.stale.split("{n}").join(String(r.issue))));
+  var staleText = (r.staleReason === "restarted" ? INFRA.staleRestarted : INFRA.stale).split("{n}").join(String(r.issue));
+  state.appendChild(document.createTextNode(" " + staleText));
   li.appendChild(state);
   if (isIssueNum(r.issue)) {
     var jump = function () {
