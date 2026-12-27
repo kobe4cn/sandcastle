@@ -2285,6 +2285,7 @@ describe("startConsole", () => {
     for (const id of ["tl-aria", "tl-none", "tl-att", "tl-times", "tl-approx", "tl-at",
       "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
       "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted", "tl-seg-unknown",
+      "tl-kind-implement", "tl-kind-verify", "tl-kind-revise",
       "h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]) {
       expect(page).toContain(`id="${id}"`);
     }
@@ -2390,6 +2391,44 @@ describe("startConsole", () => {
     try {
       expect(consolePage()).toContain('id="tl-seg-interrupted"');
       expect(consolePage()).toContain("Interrupted");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("议题时间线段名：实现 / 验收 / 修改按 run 前缀带序号，kind / seq 校验透传（#1150 验收标准 3）", () => {
+    const page = consolePage();
+    // 隐藏文案 span 在页面里；vitest 固定中文：「实现 #{n}」等（英文另测）。 / The hidden spans sit in the
+    // page; vitest pins Chinese: "实现 #{n}" and friends (English tested separately).
+    expect(page).toContain('id="tl-kind-implement"');
+    expect(page).toContain('id="tl-kind-verify"');
+    expect(page).toContain('id="tl-kind-revise"');
+    expect(page).toContain('id="tl-kind-implement" hidden>实现 #{n}</span>');
+    expect(page).toContain('id="tl-kind-verify" hidden>验收 #{n}</span>');
+    expect(page).toContain('id="tl-kind-revise" hidden>修改 #{n}</span>');
+    // tlLabels 读进 L.kind。 / tlLabels reads them into L.kind.
+    expect(page).toContain('kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise") }');
+    // tlSegs 按白名单透传 kind、只收正整数 seq（响应按不可信校验，其余值折叠成 null、退回「第 N 次」）。
+    // / tlSegs passes kind through a whitelist and only accepts positive-integer seq (the response is
+    // validated as untrusted; anything else folds to null and falls back to "attempt N").
+    expect(page).toContain('s.kind === "implement" || s.kind === "verify" || s.kind === "revise"');
+    expect(page).toContain("sq !== null && sq > 0 && sq % 1 === 0 ? sq : null");
+    // segName：两种都合法才查表，否则「泳道 第 N 次」；数据表第 2 列、drawSeg 的 title/aria、日志标题都走它。
+    // / segName: only both-valid fields reach the lookup, otherwise "lane attempt N"; the table's second
+    // column, drawSeg's title/aria and the log title all go through it.
+    expect(page).toContain("function segName(L, s)");
+    expect(page).toContain("var att2 = s.kind !== null && s.seq !== null ? segName(L, s) : L.att.replace(\"{n}\", String(s.attempt))");
+    expect(page).toContain('var line = segName(L, s) + " · "');
+    expect(page).toContain('segName(L, seg) + " · " + L.logCap');
+  });
+
+  it("议题时间线段名英文文案（#1150）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain('id="tl-kind-implement" hidden>Implement #{n}</span>');
+      expect(page).toContain('id="tl-kind-verify" hidden>Verify #{n}</span>');
+      expect(page).toContain('id="tl-kind-revise" hidden>Revise #{n}</span>');
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }

@@ -704,6 +704,12 @@ gate / review / limit / transient / other (§5). -->
 <span id="tl-seg-interrupted" hidden>${label("已中断", "Interrupted")}</span>
 <span id="tl-seg-unknown" hidden>${label("已结束（结果未知）", "Ended (result unknown)")}</span>
 <span id="tl-att" hidden>${label("第 {n} 次", "attempt {n}")}</span>
+<!-- 实现 / 验收 / 修改三种 run 的段名（#1150）：按前缀各自从 1 编号；fix / review / prep 与门槛等照旧用
+tl-att 的「第 {n} 次」。 / Segment names for implement / verify / revise runs (#1150): each prefix counts from
+1; fix / review / prep, gates and friends keep tl-att's "attempt {n}". -->
+<span id="tl-kind-implement" hidden>${label("实现 #{n}", "Implement #{n}")}</span>
+<span id="tl-kind-verify" hidden>${label("验收 #{n}", "Verify #{n}")}</span>
+<span id="tl-kind-revise" hidden>${label("修改 #{n}", "Revise #{n}")}</span>
 <span id="tl-times" hidden>${label("{n} 次", "{n} runs")}</span>
 <span id="tl-approx" hidden>${label("（近似时刻）", " (approximate)")}</span>
 <span id="tl-at" hidden>${label("时刻 ", "at ")}</span>
@@ -3369,6 +3375,7 @@ function tlLabels() {
       approx: label("tl-approx"), at: label("tl-at"),
       logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logPruned: label("log-pruned"),
       lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
+      kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise") },
       status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted"), unknown: label("tl-seg-unknown") },
     };
   }
@@ -3381,6 +3388,17 @@ function tlNum(v) {
 }
 function tlLaneName(L, lane) {
   return L.lanes[lane] || lane;
+}
+// 段名（#1150）：实现 / 验收 / 修改三种 run 用各自的序号文案（「验收 #2」），其余照旧「泳道 第 N 次」。
+// kind / seq 是响应里的不可信字段：tlSegs 已按白名单与正整数校验（不认就为 null），这里两种都合法才查表，
+// 查不到值也不会走进模板串以外的 DOM 属性——fail-closed。 / Segment name (#1150): implement / verify / revise
+// runs use their per-prefix numbered copy ("Verify #2"), everything else keeps "lane attempt-N". kind / seq are
+// untrusted response fields: tlSegs already validated them against a whitelist and positive integers (null when
+// unrecognized), so both must be valid before the lookup — nothing but DOM text ever sees a raw value,
+// fail-closed.
+function segName(L, s) {
+  if (s.kind !== null && s.seq !== null) return L.kind[s.kind].replace("{n}", String(s.seq));
+  return tlLaneName(L, s.lane) + " " + L.att.replace("{n}", String(s.attempt));
 }
 // 时刻一律手拼 24 小时（秒非零才带）：两种控制台语言都用 24 小时制，所以不问浏览器 locale——语言跟着
 // 控制台走（#1046 验收标准 3）。 / Times are always hand-built 24-hour (seconds only when nonzero): both
@@ -3442,9 +3460,15 @@ function tlSegs(tl) {
       var start = tlNum(s.start), end = tlNum(s.end);
       if (start === null && end === null) return;
       var an = tlNum(s.attempt);
+      // kind 只认三个字面值（白名单，其余折叠成 null）、seq 只收正整数（#1150，不可信校验同其余字段）。
+      // / kind only takes the three literals (whitelist, everything else folds to null) and seq only positive
+      // integers (#1150, untrusted validation like every other field).
+      var kind = s.kind === "implement" || s.kind === "verify" || s.kind === "revise" ? s.kind : null;
+      var sq = tlNum(s.seq);
       segs.push({ lane: lane, start: start, end: end !== null ? end : start,
         status: s.status === "failed" || s.status === "running" || s.status === "unknown" ? s.status : "done",
         approx: s.approx === true, point: start === null || start === end, attempt: an === null ? 1 : an,
+        kind: kind, seq: sq !== null && sq > 0 && sq % 1 === 0 ? sq : null,
         interrupted: s.interrupted === true,
         log: typeof s.log === "string" && s.log !== "" ? s.log : null,
         total: tlNum(ln.totalMs), count: tlNum(ln.count) });
@@ -3470,7 +3494,12 @@ function drawTimeline(num, tl) {
     // 点段（无时长）起止合成一个时刻、耗时写单个「—」（#1046 验收标准 3）；有起止的照旧写区间。
     // / A point (no duration) folds its start and end into one moment with a single "—" for the duration
     // (#1046 acceptance 3); a span keeps the range as before.
-    var tds = [tlLaneName(L, s.lane), L.att.replace("{n}", String(s.attempt)),
+    // 第 2 列（#1150）：实现 / 验收 / 修改写各自的段名（「验收 #2」），其余照旧「第 N 次」——第 1 列已是
+    // 泳道名，segName 带泳道名的 fallback 在这里只会重复一遍，不用。 / Column 2 (#1150): implement / verify /
+    // revise write their own segment names ("Verify #2"), the rest keep "attempt N" — column 1 is already the
+    // lane name, so segName's lane-bearing fallback would only repeat it here.
+    var att2 = s.kind !== null && s.seq !== null ? segName(L, s) : L.att.replace("{n}", String(s.attempt));
+    var tds = [tlLaneName(L, s.lane), att2,
       s.point ? fmtT(s.end) : (s.start !== null ? fmtT(s.start) : "—") + " – " + fmtT(s.end),
       s.point || s.start === null ? "—" : dur(s.end - s.start)];
     tds.forEach(function (v) {
@@ -3680,14 +3709,16 @@ function s0Span(rows) {
 // 画一段：实心块（最小宽 48——时间轴在轨道右端留出一个块宽（SPAN_W），贴右边界也保有 48、不收窄，更不挪
 // 标记本身：轴上的位置是数据）或点段菱形（10px 方块转 45°，不占 48 实心块，#1046 验收标准 2）+ 左 3px 状态条
 // （点段没有）+ 失败 ✕ + 重试 #N（失败块挪块外右侧，贴右边界翻到左侧，不压斜纹和 ✕）+ 进行中右端虚线；
-// title 与 aria-label 写「泳道 第N次 · 状态 · 耗时/时刻（近似）」。
+// title 与 aria-label 写「段名 · 状态 · 耗时/时刻（近似）」（#1150 起段名走 segName：实现 / 验收 / 修改写
+// 「验收 #2」，其余「泳道 第N次」）。
 // / Draws one segment: a solid block (48 minimum — the time axis keeps one block width at the track's right
 // end (SPAN_W), so even a segment hugging the boundary holds its 48px, never narrowed, and the marker itself
 // never moves: its axis position is the data) or a point diamond (a 10px square rotated 45°, never a 48px
 // solid block, #1046 acceptance 2) + the left 3px status bar (no bar on points) + the failure ✕ + the retry #N
 // (a failed block's goes outside the block on the right, flipping left near the boundary, never over the hatch
-// or the ✕) + the running segment's dashed right edge; title and aria-label carry "lane attempt-N · status ·
-// duration/moment (approx)".
+// or the ✕) + the running segment's dashed right edge; title and aria-label carry "segment name · status ·
+// duration/moment (approx)" (from #1150 the name goes through segName: implement / verify / revise read
+// "Verify #2", the rest "lane attempt-N").
 // 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
 // tables, no nested ternaries).
 var SEG_CLS = { failed: "fail", running: "running", done: "done", unknown: "unknown" };
@@ -3736,7 +3767,7 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
   // SIGTERM-interrupted attempt (#1149) swaps the status copy for the interrupted label while keeping failed's
   // styling (hatch + ✕, SEG_FILL / SEG_CLS unchanged); an "ended, result unknown" attempt goes through the
   // regular status lookup (#1149 review: unknown carries its own copy and style class, kept apart from done).
-  var line = tlLaneName(L, s.lane) + " " + L.att.replace("{n}", String(s.attempt)) + " · " + (s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtT(s.end)) + (s.approx ? L.approx : "");
+  var line = segName(L, s) + " · " + (s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtT(s.end)) + (s.approx ? L.approx : "");
   var title = document.createElementNS(SVGNS, "title");
   title.textContent = line;
   r.appendChild(title);
@@ -3894,7 +3925,9 @@ function openLog(num, seg, el) {
   el.setAttribute("aria-expanded", "true");
   logSegEl = el;
   var L = tlLabels();
-  document.getElementById("log-title").textContent = tlLaneName(L, seg.lane) + " " + L.att.replace("{n}", String(seg.attempt)) + " · " + L.logCap;
+  // 标题走 segName（#1150）：实现 / 验收 / 修改写「验收 #2」，其余「泳道 第N次」。 / The title goes through
+  // segName (#1150): implement / verify / revise read "Verify #2", the rest "lane attempt-N".
+  document.getElementById("log-title").textContent = segName(L, seg) + " · " + L.logCap;
   document.getElementById("log-pre").textContent = "";
   document.getElementById("log-area").hidden = false;
   setLogState();
