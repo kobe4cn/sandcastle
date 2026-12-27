@@ -79,7 +79,7 @@ function reasonText(r: QueueReason): string {
         ownerZh = `本轮刚排上的 #${r.owner}`;
         ownerEn = `#${r.owner}, picked this pass`;
       }
-      return t(`和${ownerZh}都改 ${r.file}`, `it and ${ownerEn} both change ${r.file}`);
+      return t(`和${ownerZh} 都改 ${r.file}`, `it and ${ownerEn} both change ${r.file}`);
     }
     case "dependencyBranch":
       return r.mergedOn === undefined

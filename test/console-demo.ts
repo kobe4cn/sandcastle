@@ -559,14 +559,16 @@ const fakeGhExecRun = (root: string): CiRun => {
  * 演示的 CI 依赖（#1125 浏览器验收）：假 gh / glab，不碰网络，每次调用打一行 fake-ci 到 stdout（缓存命中不打、
  * refresh=1 重打，日志里看得出 60 秒缓存）。输出照宿主机实测的 JSON 形状拼。github 档：PR #1042 四种状态各一项、
  * 最早排队的等了 12 分钟（warn）；#1043 排队检查的 startedAt 是零值（等待未知）；#1044 没有检查；#1045 查询失败
- * （只这条 unknown）；另有一条非 sandcastle/ 分支、一条跨仓库 PR，都会
+ * （只这条 unknown）；#1048 只有运行中的检查（已等写「等待时长未知」不写 —，#1158）；另有一条非 sandcastle/ 分支、
+ * 一条跨仓库 PR，都会
  * 被筛掉。gitlab 档：项目 / 群组 / 共享三台 Runner（只有项目那台带 sandpipe 标签，群组那台暂停、共享那台离线）、
  * 3 个排队 job；Runner 带 description / token 字段，响应里不应出现。off 档：checks: "none"。失败档见 DemoCiKind。
  * The demo's CI deps (browser check on #1125): fake gh / glab, no network, each call printing one
  * fake-ci line to stdout (a cache hit prints none, refresh=1 prints again, so the log shows the 60-second cache).
  * Output mimics the JSON shapes measured on the host. github: PR #1042 has one check in each of the four states
  * with the oldest queued one 12 minutes old (warn); #1043's queued check has a zero startedAt (wait unknown); #1044
- * has no checks; #1045's query fails (only that row is unknown); one
+ * has no checks; #1045's query fails (only that row is unknown); #1048 carries running-only checks (the wait cell
+ * reads "wait unknown", never "—", #1158); one
  * non-sandcastle/ branch and one cross-repository PR are filtered out. gitlab: project / group / instance runners
  * (only the project one tagged sandpipe, the group one paused, the instance one offline) and 3 pending jobs; the
  * runners carry description / token fields that must not reach the response. off: checks: "none". The fail-closed
@@ -590,6 +592,7 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
         { number: 1043, headRefName: "sandcastle/issue-1060", isCrossRepository: false },
         { number: 1044, headRefName: `sandcastle/issue-${ISSUE}`, isCrossRepository: false },
         { number: 1045, headRefName: "sandcastle/issue-1120", isCrossRepository: false },
+        { number: 1048, headRefName: "sandcastle/issue-1062", isCrossRepository: false },
         { number: 1046, headRefName: "feature/manual-work", isCrossRepository: false },
         { number: 1047, headRefName: "sandcastle/issue-1", isCrossRepository: true },
       ]);
@@ -610,6 +613,11 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
           ]);
         case "1044":
           return { ok: false, out: `no checks reported on the 'sandcastle/issue-${ISSUE}' branch` };
+        case "1048":
+          // 只有运行中的检查（queued 0、running 为正，#1158）：已等格写「等待时长未知」，不写 —。
+          // / Running-only checks (queued 0, running positive, #1158): the wait cell reads "wait unknown",
+          // never "—".
+          return ok([{ bucket: "pending", name: "gate", startedAt: iso(90), state: "IN_PROGRESS" }]);
         default:
           return { ok: false, out: "HTTP 502: Bad Gateway (https://api.github.com/graphql)" };
       }

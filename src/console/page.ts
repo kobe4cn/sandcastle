@@ -767,6 +767,23 @@ remote note (#1123), the backend names, and both tables' headers. -->
 <span id="if-env-stale" hidden>${label("遗留", "Leftover")}</span>
 <span id="if-env-stalewt" hidden>${label("遗留 worktree", "Leftover worktrees")}</span>
 <span id="if-env-wtunknown" hidden>${label("未知：{r}", "Unknown: {r}")}</span>
+<!-- #1158：加载中提示、两处时长口径的悬停说明与沙箱 / 服务状态翻译（podman State.Status 取值，认不出的原样
+显示）。 / #1158: the loading hint, the two duration wordings' hover notes and the sandbox / service status
+translations (podman State.Status values; an unrecognized one shows as-is). -->
+<span id="if-loading" hidden>${label("加载中…", "Loading…")}</span>
+<span id="if-busy-since" hidden>${label("从交付开工算", "Since the delivery started")}</span>
+<span id="if-env-since-start" hidden>${label("从沙箱启动算", "Since the sandbox started")}</span>
+<span id="if-sbx-created" hidden>${label("已创建", "Created")}</span>
+<span id="if-sbx-running" hidden>${label("运行中", "Running")}</span>
+<span id="if-sbx-paused" hidden>${label("已暂停", "Paused")}</span>
+<span id="if-sbx-exited" hidden>${label("已退出", "Exited")}</span>
+<span id="if-sbx-stopped" hidden>${label("已停止", "Stopped")}</span>
+<span id="if-sbx-stopping" hidden>${label("正在停止", "Stopping")}</span>
+<span id="if-sbx-removing" hidden>${label("正在删除", "Removing")}</span>
+<span id="if-sbx-configured" hidden>${label("已配置", "Configured")}</span>
+<span id="if-sbx-initialized" hidden>${label("已初始化", "Initialized")}</span>
+<span id="if-sbx-dead" hidden>${label("僵死", "Dead")}</span>
+<span id="if-sbx-unknown" hidden>${label("未知", "Unknown")}</span>
 <span id="h-ie-issue" hidden>${label("议题", "Issue")}</span>
 <span id="h-ie-status" hidden>${label("状态", "Status")}</span>
 <span id="h-ie-dur" hidden>${label("运行时长", "Runtime")}</span>
@@ -1043,6 +1060,24 @@ var INFRA = {
   envStale: label("if-env-stale"),
   envStaleWt: label("if-env-stalewt"),
   envWtUnknown: label("if-env-wtunknown"),
+  // 加载中提示、槽位卡与沙箱表的时长口径悬停说明（#1158）。 / The loading hint and the slot card's and the
+  // sandbox table's duration-wording hover notes (#1158).
+  loading: label("if-loading"),
+  busySince: label("if-busy-since"),
+  envSinceStart: label("if-env-since-start"),
+  // 沙箱 / 服务状态（podman State.Status 取值）的翻译键（#1158）。 / The translation keys for the sandbox /
+  // service status (podman State.Status values, #1158).
+  sbxCreated: label("if-sbx-created"),
+  sbxRunning: label("if-sbx-running"),
+  sbxPaused: label("if-sbx-paused"),
+  sbxExited: label("if-sbx-exited"),
+  sbxStopped: label("if-sbx-stopped"),
+  sbxStopping: label("if-sbx-stopping"),
+  sbxRemoving: label("if-sbx-removing"),
+  sbxConfigured: label("if-sbx-configured"),
+  sbxInitialized: label("if-sbx-initialized"),
+  sbxDead: label("if-sbx-dead"),
+  sbxUnknown: label("if-sbx-unknown"),
   // CI 卡片（#1126）的文案键。 / The copy keys for the CI card (#1126).
   ciUnknown: label("if-ci-unknown"),
   ciWaitUnknown: label("if-ci-wait-unknown"),
@@ -3215,6 +3250,22 @@ function issueIndex(snap) {
   }
   return order.map(function (k) { return map[k]; });
 }
+// 议题详情页标题的第二级（#1158）：不在待办里的议题从 issueIndex 的结果取标题——队列行（快照带标题）/
+// 依赖图同号议题已带，槽位卡的标题本来也取自它（快照 running[] 不带标题字段，服务端不加）；按议题号找到行
+// 且标题不是「—」才用，取不到返回 null（调用方只写议题号）。
+// / The issue detail page's title's second leg (#1158): an issue missing from the to-dos takes its title from
+// issueIndex's result — the queue row (the snapshot's title) / the deps graph's same-numbered issue already
+// carry one, and the slot cards draw theirs from it too (the snapshot's running[] has no title field, and the
+// server stays as-is). The row found by number and a title that isn't "—" both count; anything else returns
+// null (the caller writes the bare number).
+function issueTitle(snap, num) {
+  if (!snap || typeof snap !== "object") return null;
+  var rows = issueIndex(snap);
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].num === String(num) && rows[i].title !== "—") return rows[i].title;
+  }
+  return null;
+}
 // 议题页（#/issues）：议题号、标题、状态（三重编码）、所在位置四列；行可聚焦，Enter / 点击进 #/issue/<n>。
 // The issues page (#/issues): issue, title, state (triple-encoded) and location columns; rows are focusable and
 // both Enter and a click open #/issue/<n>.
@@ -3266,13 +3317,14 @@ function renderIssues(snap) {
   document.getElementById("issues").hidden = list.length === 0;
   document.getElementById("issues-empty").hidden = list.length !== 0;
 }
-// 单个议题页（#/issue/<n>）：队列状态和原因、对应待办、在跑交付三块，标题从待补；时间线卡片另有数据来源
-// （/api/timeline/<n>，取回过就显示）。议题号不合规且没有时间线数据时显示空状态。议题号来自 URL（不可信），
-// 先正则校验才进文本。
+// 单个议题页（#/issue/<n>）：队列状态和原因、对应待办、在跑交付三块，标题按 待办 → issueIndex（队列行 /
+// 依赖图，#1158）取，都取不到只写议题号；时间线卡片另有数据来源（/api/timeline/<n>，取回过就显示）。议题号
+// 不合规且没有时间线数据时显示空状态。议题号来自 URL（不可信），先正则校验才进文本。
 // The single-issue page (#/issue/<n>): the queue state and reason, matching to-dos and running deliveries; the
-// title fills in from the to-dos. The timeline card has its own source (/api/timeline/<n>, shown once fetched).
-// A malformed number with no timeline data shows the empty state. The number comes from the URL (untrusted) and
-// is regex-checked before it joins any text.
+// title comes as to-do → issueIndex (queue row / deps graph, #1158), falling back to the bare number when none
+// has it. The timeline card has its own source (/api/timeline/<n>, shown once fetched). A malformed number with
+// no timeline data shows the empty state. The number comes from the URL (untrusted) and is regex-checked before
+// it joins any text.
 function renderIssue(num) {
   // 换议题收起上一个议题的日志（#1031）：定时器与展开段都跟着议题走。 / Switching issues collapses the
   // previous issue's log (#1031): both the timer and the expanded segment ride the issue.
@@ -3299,6 +3351,13 @@ function renderIssue(num) {
       if (String(r.issue) === num) runs.push(r);
     });
     if (todos.length > 0 && todos[0].title) title.textContent = "#" + num + " " + todos[0].title;
+    else {
+      // 待办没给标题时按 issueIndex 的结果取（队列行 / 依赖图已带，#1158），取不到保持裸议题号。
+      // / When the to-do gave no title, take issueIndex's result (the queue row / deps graph already carry
+      // one, #1158); with none, the bare number stays.
+      var t = issueTitle(snap, num);
+      if (t !== null) title.textContent = "#" + num + " " + t;
+    }
   }
   var found = ok && !!snap && (!!q || todos.length > 0 || runs.length > 0);
   // 时间线卡片（#1030）：快照里找得到的议题，取到过数据就显示（哪怕七条全空）；不在快照里的要真有段——
@@ -5690,6 +5749,10 @@ function infraBusyCell(r, snap, title) {
   meta.appendChild(phase);
   var el = document.createElement("span");
   el.textContent = INFRA.elapsed + " " + elapsed(r.startedAt, snap.at);
+  // 已跑时长从交付开工算（startedAt 是交付开工时刻，#1158）：悬停说明口径，与沙箱表「从沙箱启动算」区分。
+  // / The elapsed counts since the delivery started (startedAt is the delivery's start, #1158): the wording
+  // rides the hover note, distinct from the sandbox table's "since the sandbox started".
+  el.title = INFRA.busySince;
   meta.appendChild(el);
   li.appendChild(meta);
   var lines = r.gateTail || [];
@@ -5912,6 +5975,15 @@ function renderInfra(snap) {
 var infraEnvSeq = 0;
 function loadInfra() {
   var seq = ++infraEnvSeq;
+  // 首帧加载提示（#1158）：拉取前状态行先写「加载中…」并藏起两张表（组标题跟表走），拉到数据或失败后由
+  // renderInfraEnv 的原有绘制覆盖。 / The first-frame loading hint (#1158): before the fetch the status line
+  // reads "Loading…" with both tables hidden (their group titles follow), overwritten by renderInfraEnv's
+  // usual drawing once data arrives or fails.
+  document.getElementById("infra-env-status").textContent = INFRA.loading;
+  document.getElementById("infra-sbx-table").hidden = true;
+  document.getElementById("infra-svc-table").hidden = true;
+  document.getElementById("infra-sbx-title").hidden = true;
+  document.getElementById("infra-svc-title").hidden = true;
   fetch("/api/infra").then(function (r) {
     return r.ok ? r.json() : null;
   }).then(function (data) {
@@ -5931,23 +6003,52 @@ function infraBackendName(b) {
   if (b === "custom") return INFRA.envCustom;
   return INFRA.envBUnknown;
 }
+// 沙箱 / 服务的状态照 podman State.Status 的取值翻成文案（只是文案映射，不算判断逻辑，ADR 0018）；没见过
+// 的原始值原样显示（podman 以后加新状态也不会画出错误信息），空值仍写 —。共享服务的状态来自 podman ps 的
+// State，取值同一族，同一张表共用。
+// / A sandbox / service's status translates podman's State.Status values into words (a copy mapping only, no
+// judgment logic — ADR 0018); an unrecognized raw value shows as-is (a state podman adds later won't draw
+// wrong information either), an empty one still reads —. A shared service's status comes from podman ps's
+// State, the same value family, so one table serves both.
+function sbxStatus(s) {
+  if (typeof s !== "string" || s === "") return "—";
+  // 无原型对象：状态来自 podman 输出（服务端清洗过仍是外部文本），__proto__ / constructor 这类键撞不上
+  // 原型链。 / A prototype-less map: the status comes from podman's output (cleaned server-side, still
+  // outside text), so __proto__ / constructor-like keys never hit the prototype chain.
+  var map = Object.create(null);
+  map.created = INFRA.sbxCreated;
+  map.running = INFRA.sbxRunning;
+  map.paused = INFRA.sbxPaused;
+  map.exited = INFRA.sbxExited;
+  map.stopped = INFRA.sbxStopped;
+  map.stopping = INFRA.sbxStopping;
+  map.removing = INFRA.sbxRemoving;
+  map.configured = INFRA.sbxConfigured;
+  map.initialized = INFRA.sbxInitialized;
+  map.dead = INFRA.sbxDead;
+  map.unknown = INFRA.sbxUnknown;
+  return map[s] || s;
+}
 // 画「沙箱与服务」：状态行先给结论——未知（podman 报错、拉取失败）带原因整块露出，fail-visible 不留白；
-// 正常是「后端 X · 在跑交付 n」。Podman 下两张表照数据画（沙箱议题取不到写「非议题沙箱」、时长用 elapsed，
-// 服务健康取不到写「未配置健康检查」），stale 的行在状态格后带「⚠ 遗留」小标（#1122，图标加文字），空表
+// 正常是「后端 X · 在跑交付 n」。Podman 下两张表照数据画（状态照 podman State.Status 走 sbxStatus 翻译、
+// 沙箱议题取不到写「非议题沙箱」、时长用 elapsed 且悬停注明「从沙箱启动算」（#1158），服务健康取不到写
+// 「未配置健康检查」），stale 的行在状态格后带「⚠ 遗留」小标（#1122，图标加文字），空表
 // 隐藏，两组全空露空状态；表后再画「遗留 worktree」组（读出错显「未知：<原因>」，正常列
 // sandcastle-issue-<n>，没有整组藏，只提醒没有删除按钮）；非 Podman（ECS / Daytona / 自定义 / 未知，#1114
 // 第三片）只报后端名与在跑数，状态行下加「远端沙箱详情暂不显示」的提示——不调 podman、不调远端 API。每次
-// 重画先清两张表与遗留 worktree 组。
+// 重画先清两张表与遗留 worktree 组。拉取前的「加载中…」由 loadInfra 写。
 // Draws sandboxes-and-services: the status line states the verdict first — unknown (podman errors, fetch
 // failures) surfaces as a block with its reason, fail-visible, never blank; normally "Backend X · n deliveries
-// running". Under Podman both tables draw from the data (a sandbox without an issue prints "not an issue
-// sandbox", runtime via elapsed, a service without a health check prints "no health check configured"), stale
-// rows carry the "⚠ leftover" mark after their status cell (#1122, icon plus text), empty tables hide, both
-// empty shows the empty state; after the tables the leftover-worktrees group draws (a read error shows
-// "unknown: <reason>", normally it lists sandcastle-issue-<n>, nothing hides the whole group — a reminder with
-// no delete button); a non-Podman backend (ECS / Daytona / custom / unknown, #1114's third slice) reports only
-// its name and running count, under the status line a "remote sandbox details are not shown yet" note — no
-// podman calls, no remote API calls. Both tables and the leftover-worktrees group clear before every redraw.
+// running". Under Podman both tables draw from the data (statuses go through sbxStatus's podman
+// State.Status translation, a sandbox without an issue prints "not an issue sandbox", runtime via elapsed
+// with the hover note "since the sandbox started" (#1158), a service without a health check prints "no health
+// check configured"), stale rows carry the "⚠ leftover" mark after their status cell (#1122, icon plus text),
+// empty tables hide, both empty shows the empty state; after the tables the leftover-worktrees group draws (a
+// read error shows "unknown: <reason>", normally it lists sandcastle-issue-<n>, nothing hides the whole
+// group — a reminder with no delete button); a non-Podman backend (ECS / Daytona / custom / unknown, #1114's
+// third slice) reports only its name and running count, under the status line a "remote sandbox details are
+// not shown yet" note — no podman calls, no remote API calls. Both tables and the leftover-worktrees group
+// clear before every redraw. loadInfra writes the pre-fetch "Loading…".
 function renderInfraEnv(data) {
   var statusEl = document.getElementById("infra-env-status");
   var noneEl = document.getElementById("infra-env-none");
@@ -6044,8 +6145,11 @@ function renderInfraEnv(data) {
       else if (r.name) issueText = INFRA.envNonIssue + " · " + r.name;
       row(sbxEl, [
         { text: issueText },
-        { text: r.status || "—", tag: r.stale === true ? "⚠ " + INFRA.envStale : "" },
-        { text: elapsed(r.startedAt, new Date().toISOString()) }
+        { text: sbxStatus(r.status), tag: r.stale === true ? "⚠ " + INFRA.envStale : "" },
+        // 运行时长从沙箱启动算（podman State.StartedAt，#1158）：悬停说明口径，槽位卡是「从交付开工算」。
+        // / The runtime counts since the sandbox started (podman State.StartedAt, #1158): the wording rides
+        // the hover note, the slot card's is "since the delivery started".
+        { text: elapsed(r.startedAt, new Date().toISOString()), title: INFRA.envSinceStart }
       ]);
     });
   }
@@ -6054,7 +6158,7 @@ function renderInfraEnv(data) {
     svcs.forEach(function (r) {
       row(svcEl, [
         { text: r.name || "—" },
-        { text: r.status || "—", tag: r.stale === true ? "⚠ " + INFRA.envStale : "" },
+        { text: sbxStatus(r.status), tag: r.stale === true ? "⚠ " + INFRA.envStale : "" },
         { text: r.health === null || r.health === undefined || r.health === "" ? INFRA.envNoHealth : r.health }
       ]);
     });
@@ -6074,6 +6178,13 @@ function loadInfraCi(refresh) {
   var seq = ++infraCiSeq;
   var btn = document.getElementById("infra-ci-refresh");
   btn.disabled = true;
+  // 首帧加载提示（#1158）：拉取前状态行先显「加载中…」，拉到数据或失败后由 renderInfraCi 的显隐逻辑覆盖
+  // （它开头就把状态行藏回）。 / The first-frame loading hint (#1158): before the fetch the status line reads
+  // "Loading…", overwritten by renderInfraCi's show / hide once data arrives or fails (it hides the line
+  // again at the top).
+  var statusEl = document.getElementById("infra-ci-status");
+  statusEl.textContent = INFRA.loading;
+  statusEl.hidden = false;
   fetch("/api/infra/ci" + (refresh === true ? "?refresh=1" : "")).then(function (r) {
     return r.ok ? r.json() : null;
   }).then(function (data) {
@@ -6189,9 +6300,11 @@ function renderInfraCi(data) {
           row(tbl, [{ text: "—" }, { text: "—", span: 6 }]);
           return;
         }
-        // 没有排队检查（queued 为 0）时等待格写「—」（没有可等的），有排队但时长取不到才写「等待时长未知」。 /
-        // With no queued check (queued 0) the wait cell reads "—" (nothing waiting); only a queued check whose
-        // wait is unreadable reads "wait unknown".
+        // 没有排队也没有运行中的检查（queued 为 0 且 running 不为正数）时等待格写「—」（没有可等的）；有
+        // 排队或运行中的照写时长，时长取不到（服务端给 null，常见于只有运行中的检查，#1158）写「等待时长
+        // 未知」，不写 —。 / With neither a queued nor a running check (queued 0 and running not positive) the
+        // wait cell reads "—" (nothing waiting); with either, the wait shows — unreadable there (the server
+        // answers null, usually when only running checks exist, #1158) reading "wait unknown", never "—".
         row(tbl, [
           { text: num },
           { text: br },
@@ -6199,7 +6312,7 @@ function renderInfraCi(data) {
           { text: ciNum(o.running), cls: "num" },
           { text: ciNum(o.failed), cls: "num" },
           { text: ciNum(o.passed), cls: "num" },
-          { text: o.queued === 0 ? "—" : ciWait(o.oldestQueuedSec), cls: "num", tag: o.warn === true ? "⚠ " + INFRA.ciWarn : "" }
+          { text: o.queued === 0 && !(o.running > 0) ? "—" : ciWait(o.oldestQueuedSec), cls: "num", tag: o.warn === true ? "⚠ " + INFRA.ciWarn : "" }
         ]);
         if (o.warn === true) tbl.lastChild.className = "ci-warn";
       });
