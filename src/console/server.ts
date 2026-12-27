@@ -227,7 +227,13 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // couldn't be read, the page shows —). pollIntervalMs rides along too (the queue snapshot's staleness threshold
   // = two poll intervals, #1183; absent = the project config couldn't be read, the 20-minute fallback period
   // applies).
-  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null, o.pollIntervalMs ?? null), ...(o.todo ? { todo: o.todo.state() } : {}), ...(o.deps ? { deps: o.deps.state() } : {}) }));
+  // deps.state() 一帧只调一次（#1184 之二）：同一个缓存对象既进快照的队列判定（depsState），也原样进 deps 字段，
+  // 两处看到的数据严格一致。 / deps.state() runs once per frame (#1184's part two): the same cached object feeds
+  // both the snapshot's queue judgment (depsState) and the deps field verbatim, so both see exactly the same data.
+  const line = (): string => {
+    const deps = o.deps?.state();
+    return redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null, o.pollIntervalMs ?? null, deps), ...(o.todo ? { todo: o.todo.state() } : {}), ...(o.deps ? { deps } : {}) }));
+  };
   const clients = new Set<Client>();
   const deny = (res: ServerResponse, status: number, message: string): void => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });

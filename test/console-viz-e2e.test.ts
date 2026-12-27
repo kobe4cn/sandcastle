@@ -167,7 +167,7 @@ describe("控制台可视化场景 e2e（#1035）", () => {
     const cookie = await cookieFor(c);
     const snap = await firstFrame(c, cookie);
     const whole = snap.deps?.views[0]?.layout;
-    // 1103 的父议题 1100 隔两层 → badge；整图 6 个节点。 / 1103's parent 1100 sits two layers up → badge; 6 nodes on the whole graph.
+    // 1103 的父议题 1100 隔两层 → badge；整图 7 个节点（#1184 之二起含在跑的 258）。 / 1103's parent 1100 sits two layers up → badge; 7 nodes on the whole graph (the running 258 included since #1184's part two).
     expect(whole?.nodes.some((n) => n.badge !== undefined)).toBe(true);
     expect(whole?.parents).toEqual([1100]);
     const sub = snap.deps?.views.find((v) => v.parent !== null);

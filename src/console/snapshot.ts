@@ -41,7 +41,7 @@ export type ConsoleSnapshot = {
   usage: { today: UsageRow[]; week: UsageRow[] };
   /** 限额面板：每个撞了限额的档案与恢复 / 记录时间（没有为空）。 / The limits panel: each profile that hit a limit with its reset / record times (empty when none). */
   limits: LimitRow[];
-  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）；行状态经交付记录交叉核对（#1182，running 但交付已收尾 / PR 已合并的改 ended），running 是核对后仍算在跑的行数。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error); row states pass the delivery-record cross-check (#1182, a running ticket whose delivery has wrapped up or whose PR has merged turns "ended"), and running counts the rows still running after it. */
+  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）；行状态经交付记录交叉核对（#1182，running 但交付已收尾 / PR 已合并的改 ended）与依赖面板已开列表反推（#1184 之二，拉取成功且晚于快照时不在列表的 running 改 gone，文案「可能已关闭」），running 是核对后仍算在跑的行数。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error); row states pass the delivery-record cross-check (#1182, a running ticket whose delivery has wrapped up or whose PR has merged turns "ended") and the deps-panel open-list back-inference (#1184's part two — with a pull later than the snapshot, a running ticket absent from the list turns "gone", worded "possibly closed"), and running counts the rows still running after it. */
   queue: QueuePanel;
   /** 项目配置的 maxParallel（控制台进程读不到项目配置时为 null，页面状态条显示 —）。 / The project's maxParallel (null when the console process can't read the project config; the page's status strip shows —). */
   maxParallel: number | null;
@@ -73,9 +73,11 @@ export type ConsoleSnapshot = {
  * to-do titles. maxParallel is the project's configured parallelism, passed through for the status strip's
  * "running N / max" (null — the default — when the caller couldn't read the project config). pollIntervalMs is the
  * project's scheduling period: the queue snapshot counts as stale after two of it without an update (#1183), the
- * 20-minute fallback period (a 40-minute threshold) when null — the default.
+ * 20-minute fallback period (a 40-minute threshold) when null — the default. depsState is the deps panel's cache
+ * (#1184's part two): with a successful pull fetched later than the queue snapshot, running tickets absent from its
+ * open list turn "possibly closed" (gone) — the judgment lives in queue-panel, this is only the pass-through.
  */
-export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string, webBase?: string, maxParallel: number | null = null, pollIntervalMs: number | null = null): ConsoleSnapshot {
+export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string, webBase?: string, maxParallel: number | null = null, pollIntervalMs: number | null = null, depsState?: DepsState): ConsoleSnapshot {
   const localHost = deps.hostname?.() ?? hostname();
   const now = deps.now?.() ?? new Date();
   let lease: ReturnType<typeof readLease> = null;
@@ -137,7 +139,7 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // twice any more as of #1184) applies (a 40-minute threshold). With quota low the controller
   // doubles its period (#870) while the threshold stays on the configured one, possibly flagging stale early —
   // #1179's decided rule.
-  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues, 2 * (pollIntervalMs ?? FALLBACK_POLL_MS));
+  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues, 2 * (pollIntervalMs ?? FALLBACK_POLL_MS), depsState);
   // 运行环境页（#1113）的执行槽位视图：格子数、占槽位数、等 CI 的交付（#1155 评审决定，占用照控制器写的
   // slotState 算）与空槽原因在快照里一次算好，页面只画（在跑只数 live，遗留不算占格）。 / The infra page's
   // (#1113) execution-slots view: the slot count, the slot-holding count, the CI-waiting deliveries (#1155's review

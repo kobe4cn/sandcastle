@@ -93,6 +93,7 @@ try {
 <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
 <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" style="fill:currentColor;stroke:none"/></symbol>
 <symbol id="i-idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></symbol>
+<symbol id="i-unknown" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.4 2.4 0 1 1 3.4 2.2c-.8.4-1 .9-1 1.8M12 16.5v.01"/></symbol>
 <symbol id="i-blocked" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6.5 6.5 11 11"/></symbol>
 <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
 <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
@@ -674,6 +675,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-ended" hidden>${label("已结束（快照未更新）", "ended (snapshot not updated)")}</span>
+<span id="q-gone" hidden>${label("可能已关闭（不在已开议题列表里）", "possibly closed (not in the open issue list)")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
 <span id="q-run-count" hidden>${label("在跑 {n}", "{n} running")}</span>
 <span id="q-empty-none" hidden>${label("还没有队列快照，或队列文件读不了", "No queue snapshot yet, or the queue file is unreadable")}</span>
@@ -970,6 +972,7 @@ var QUEUE_LABEL = {
   scheduled: label("q-scheduled"),
   running: label("q-running"),
   ended: label("q-ended"),
+  gone: label("q-gone"),
   skipped: label("q-skipped")
 };
 var ACT = {
@@ -1132,11 +1135,14 @@ var LOC = {
   todo: label("loc-todo"),
   queue: label("loc-queue")
 };
-// 状态三重编码（§4）的图标 + 颜色类两重：待办四类与队列四态（文字一重走 TODO_LABEL / QUEUE_LABEL；ended 是
-// #1182 的派生态：对勾 + 灰——交付已收尾只是快照没跟上，不用 running 蓝也不算失败红）。
-// The icon + color-class legs of the state triple encoding (§4): the four to-do kinds and the four queue states
+// 状态三重编码（§4）的图标 + 颜色类两重：待办四类与队列五态（文字一重走 TODO_LABEL / QUEUE_LABEL；ended 是
+// #1182 的派生态：对勾 + 灰——交付已收尾只是快照没跟上，不用 running 蓝也不算失败红；gone 是 #1184 之二的
+// 派生态：圆内问号 + 灰——「可能」已关闭只是从依赖面板反推的疑点，不能说成确定的已结束）。
+// The icon + color-class legs of the state triple encoding (§4): the four to-do kinds and the five queue states
 // (the text leg rides TODO_LABEL / QUEUE_LABEL; "ended" is #1182's derived state: a check in gray — the delivery
-// has wrapped up and only the snapshot lags, so neither running's blue nor a failure's red).
+// has wrapped up and only the snapshot lags, so neither running's blue nor a failure's red; "gone" is #1184's part
+// two, derived too: a question mark in a circle in gray — "possibly" closed is only an inference from the deps
+// panel and must never read as a confirmed end).
 var TODO_STATE = {
   stuck: { icon: "i-action", cls: "t-action" },
   prOpen: { icon: "i-clock", cls: "t-warn" },
@@ -1147,6 +1153,7 @@ var QUEUE_STATE = {
   running: { icon: "i-running", cls: "t-running" },
   scheduled: { icon: "i-clock", cls: "" },
   ended: { icon: "i-check", cls: "t-idle" },
+  gone: { icon: "i-unknown", cls: "t-idle" },
   skipped: { icon: "i-idle", cls: "t-idle" }
 };
 // 展开着的门槛日志尾部按议题号记住，SSE 刷新后保持；用无原型对象避免 __proto__ 这类键。 / Gate-log tails stay open by issue across SSE refreshes; a prototype-less object keeps __proto__-like keys out.
