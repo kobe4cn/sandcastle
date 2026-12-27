@@ -712,10 +712,12 @@ gate / review / limit / transient / other (§5). -->
 <span id="tl-seg-failed" hidden>${label("失败", "Failed")}</span>
 <span id="tl-seg-interrupted" hidden>${label("已中断", "Interrupted")}</span>
 <span id="tl-seg-unknown" hidden>${label("已结束（结果未知）", "Ended (result unknown)")}</span>
-<span id="tl-att" hidden>${label("第 {n} 次", "attempt {n}")}</span>
-<!-- 实现 / 验收 / 修改三种 run 的段名（#1150）：按前缀各自从 1 编号；fix / review / prep 与门槛等照旧用
-tl-att 的「第 {n} 次」。 / Segment names for implement / verify / revise runs (#1150): each prefix counts from
-1; fix / review / prep, gates and friends keep tl-att's "attempt {n}". -->
+<span id="tl-resumed" hidden>${label("（恢复）", " (resumed)")}</span>
+<!-- 段名一律用实现 / 验收 / 修改的「{kind} #{n}」（#1150）或「泳道名 #N」（#1178，N 是泳道内第几条段，
+「第 N 次」的旧写法退场）；同一会话中断后恢复的段段名拼（恢复）后缀。 / Segment names are always
+"{kind} #{n}" for implement / verify / revise (#1150) or "lane name #N" (#1178, N = the segment's index
+within the lane; the old per-attempt copy is gone); a segment resumed after an interruption within the same
+session appends the (resumed) suffix. -->
 <span id="tl-kind-implement" hidden>${label("实现 #{n}", "Implement #{n}")}</span>
 <span id="tl-kind-verify" hidden>${label("验收 #{n}", "Verify #{n}")}</span>
 <span id="tl-kind-revise" hidden>${label("修改 #{n}", "Revise #{n}")}</span>
@@ -723,7 +725,7 @@ tl-att 的「第 {n} 次」。 / Segment names for implement / verify / revise r
 <span id="tl-approx" hidden>${label("（近似时刻）", " (approximate)")}</span>
 <span id="tl-at" hidden>${label("时刻 ", "at ")}</span>
 <span id="h-tl-lane" hidden>${label("泳道", "Lane")}</span>
-<span id="h-tl-att" hidden>${label("第几次", "Attempt")}</span>
+<span id="h-tl-att" hidden>${label("段", "Segment")}</span>
 <span id="h-tl-span" hidden>${label("起止", "Start – end")}</span>
 <span id="h-tl-dur" hidden>${label("耗时", "Duration")}</span>
 <span id="log-cap" hidden>${label("日志尾部 200 行 · 已脱敏", "log tail, 200 lines · redacted")}</span>
@@ -3530,26 +3532,26 @@ function dur(ms) {
 // 议题时间线（#1030）：进 #/issue/<n> 时向 /api/timeline/<n> 取一次（服务端请求时现算、整串脱敏），按议题号
 // 缓存；取回后重放 renderIssue（快照里没这个议题也显示卡片）再画 SVG。取不到（接口失败）不动卡片。SVG 全程
 // createElementNS + setAttribute / textContent，不拼 HTML；颜色只写 token，不写 hex；版式按 docs/design/console.md
-// §5（#1046 修订）：七条泳道、整步长刻度、SVG 按容器实际宽出图（宽度拿不到退 760，ResizeObserver 补画）、
-// 实心块最小宽 48（点段画菱形不占块）、失败红斜纹加 ✕、失败块的 #N 挪块外、重试最新在上旧的更矮更淡标 #N、
-// 右侧合计耗时和次数、时刻一律 24 小时手拼。
+// §5（#1046 修订，#1178 再修订）：七条泳道、整步长刻度、SVG 按容器实际宽出图（宽度拿不到退 760，
+// ResizeObserver 补画）、实心块最小宽 48（点段画菱形不占块）、失败红斜纹加 ✕、失败块与放不下的短段名挪块外、
+// 重试最新在上旧的更矮更淡标短段名、右侧合计耗时和次数、时刻一律 24 小时手拼。
 // The issue timeline (#1030): entering #/issue/<n> fetches /api/timeline/<n> once (computed fresh per request
 // server-side, the whole string redacted), cached by issue number; on arrival it replays renderIssue (the card
 // shows even when the snapshot lacks this issue) and then draws the SVG. Without one (the endpoint failing) the
 // card stays as it was. The SVG goes through createElementNS + setAttribute / textContent throughout, never
 // spliced HTML; colors are tokens only, never hex; the layout follows docs/design/console.md §5 (as revised by
-// #1046): seven lanes, whole-step ticks, the SVG drawn at the container's real width (falling back to 760 when
-// no width is available, a ResizeObserver catching up later), solid blocks at a 48px minimum (points draw as
-// diamonds, never blocks), failures in the red hatch plus ✕ with a failed block's #N moved outside, retries
-// stacked newest-first with older ones shorter and fainter labeled #N, the right column with total time and
-// count, and times always hand-built 24-hour.
+// #1046, again by #1178): seven lanes, whole-step ticks, the SVG drawn at the container's real width (falling
+// back to 760 when no width is available, a ResizeObserver catching up later), solid blocks at a 48px minimum
+// (points draw as diamonds, never blocks), failures in the red hatch plus ✕ with a failed block's (or a
+// non-fitting) short segment name moved outside, retries stacked newest-first with older ones shorter and fainter labeled with
+// the short segment name, the right column with total time and count, and times always hand-built 24-hour.
 var SVGNS = "http://www.w3.org/2000/svg";
 var tlCache = Object.create(null);
 var TL = null;
 function tlLabels() {
   if (TL === null) {
     TL = {
-      aria: label("tl-aria"), none: label("tl-none"), att: label("tl-att"), times: label("tl-times"),
+      aria: label("tl-aria"), none: label("tl-none"), resumed: label("tl-resumed"), times: label("tl-times"),
       approx: label("tl-approx"), at: label("tl-at"),
       logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logPruned: label("log-pruned"),
       lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
@@ -3567,25 +3569,34 @@ function tlNum(v) {
 function tlLaneName(L, lane) {
   return L.lanes[lane] || lane;
 }
-// 段名（#1150）：实现 / 验收 / 修改三种 run 用各自的序号文案（「验收 #2」），其余照旧「泳道 第 N 次」。
+// 段名（#1178）：短段名不带（恢复）——色块最小宽度 48px 放不下「实现 #1（恢复）」，块外标签与悬停点共用；
+// 完整段名在短名后拼（恢复）后缀，给数据表、title / aria 与日志标题。实现 / 验收 / 修改三种 run 用各自的
+// 序号文案（「验收 #2」），其余写「泳道名 #N」（N 是泳道内的段号 attempt，不再有「第 N 次」）。
 // kind / seq 是响应里的不可信字段：tlSegs 已按白名单与正整数校验（不认就为 null），这里两种都合法才查表，
-// 查不到值也不会走进模板串以外的 DOM 属性——fail-closed。 / Segment name (#1150): implement / verify / revise
-// runs use their per-prefix numbered copy ("Verify #2"), everything else keeps "lane attempt-N". kind / seq are
-// untrusted response fields: tlSegs already validated them against a whitelist and positive integers (null when
-// unrecognized), so both must be valid before the lookup — nothing but DOM text ever sees a raw value,
-// fail-closed.
-function segName(L, s) {
+// 查不到值也不会走进模板串以外的 DOM 属性——fail-closed。 / Segment names (#1178): the short name drops the
+// (resumed) suffix — the 48px minimum block width cannot fit "Implement #1 (resumed)" — shared by the
+// outside-block label and the hover point; the full name appends the (resumed) suffix for the table, title /
+// aria and the log title. Implement / verify / revise runs use their per-prefix numbered copy ("Verify #2"),
+// everything else reads "lane name #N" (N = the segment's attempt within the lane; the old per-attempt copy is gone).
+// kind / seq are untrusted response fields: tlSegs already validated them against a whitelist and positive
+// integers (null when unrecognized), so both must be valid before the lookup — nothing but DOM text ever sees
+// a raw value, fail-closed.
+function segShortName(L, s) {
   if (s.kind !== null && s.seq !== null) return L.kind[s.kind].replace("{n}", String(s.seq));
-  return tlLaneName(L, s.lane) + " " + L.att.replace("{n}", String(s.attempt));
+  return tlLaneName(L, s.lane) + " #" + String(s.attempt);
 }
-// 时刻一律手拼 24 小时（秒非零才带）：两种控制台语言都用 24 小时制，所以不问浏览器 locale——语言跟着
-// 控制台走（#1046 验收标准 3）。 / Times are always hand-built 24-hour (seconds only when nonzero): both
-// console languages are 24-hour, so the browser's locale is never consulted — the language follows the
-// console's (#1046 acceptance 3).
-function fmtT(t) {
+function segName(L, s) {
+  return segShortName(L, s) + (s.resumed === true ? L.resumed : "");
+}
+// 时刻一律手拼 24 小时（秒非零才带，alwaysSec 强制带秒——时间线数据表的「起止」列与悬停时刻用，#1178）：
+// 两种控制台语言都用 24 小时制，所以不问浏览器 locale——语言跟着控制台走（#1046 验收标准 3）。
+// / Times are always hand-built 24-hour (seconds only when nonzero, alwaysSec forces them — the timeline
+// table's start–end column and the hover moment use it, #1178): both console languages are 24-hour, so the
+// browser's locale is never consulted — the language follows the console's (#1046 acceptance 3).
+function fmtT(t, alwaysSec) {
   var d = new Date(t);
   if (isNaN(d.getTime())) return "—";
-  return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + (d.getSeconds() > 0 ? ":" + pad2(d.getSeconds()) : "");
+  return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + (alwaysSec === true || d.getSeconds() > 0 ? ":" + pad2(d.getSeconds()) : "");
 }
 // 限额恢复时刻的短格式（#1130）：和 now 同一个本地日期只出 HH:MM（fmtT），跨天补「MM/DD 」前缀——状态条
 // 「最早恢复 20:03」、跨天「最早恢复 12/27 20:03」，不再露 ISO 原文；完整的 ISO 放 title 悬停可见。不调
@@ -3594,13 +3605,13 @@ function fmtT(t) {
 // the "MM/DD " prefix — the strip reads "reset 20:03", across days "reset 12/27 20:03", never the raw ISO; the
 // full ISO rides the hover title. No toLocale* — same reason as fmtT: the time format never asks the browser's
 // locale. An unreadable now counts as another day.
-function fmtShort(t, now) {
+function fmtShort(t, now, alwaysSec) {
   var d = new Date(t);
   if (isNaN(d.getTime())) return "—";
   var n = new Date(now);
   var same = !isNaN(n.getTime()) && d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
-  if (same) return fmtT(t);
-  return pad2(d.getMonth() + 1) + "/" + pad2(d.getDate()) + " " + fmtT(t);
+  if (same) return fmtT(t, alwaysSec);
+  return pad2(d.getMonth() + 1) + "/" + pad2(d.getDate()) + " " + fmtT(t, alwaysSec);
 }
 function fetchTimeline(num) {
   fetch("/api/timeline/" + num).then(function (r) {
@@ -3648,6 +3659,7 @@ function tlSegs(tl) {
         approx: s.approx === true, point: start === null || start === end, attempt: an === null ? 1 : an,
         kind: kind, seq: sq !== null && sq > 0 && sq % 1 === 0 ? sq : null,
         interrupted: s.interrupted === true,
+        resumed: s.resumed === true,
         log: typeof s.log === "string" && s.log !== "" ? s.log : null,
         total: tlNum(ln.totalMs), count: tlNum(ln.count) });
     });
@@ -3672,13 +3684,15 @@ function drawTimeline(num, tl) {
     // 点段（无时长）起止合成一个时刻、耗时写单个「—」（#1046 验收标准 3）；有起止的照旧写区间。
     // / A point (no duration) folds its start and end into one moment with a single "—" for the duration
     // (#1046 acceptance 3); a span keeps the range as before.
-    // 第 2 列（#1150）：实现 / 验收 / 修改写各自的段名（「验收 #2」），其余照旧「第 N 次」——第 1 列已是
-    // 泳道名，segName 带泳道名的 fallback 在这里只会重复一遍，不用。 / Column 2 (#1150): implement / verify /
-    // revise write their own segment names ("Verify #2"), the rest keep "attempt N" — column 1 is already the
-    // lane name, so segName's lane-bearing fallback would only repeat it here.
-    var att2 = s.kind !== null && s.seq !== null ? segName(L, s) : L.att.replace("{n}", String(s.attempt));
+    // 第 2 列（#1178）：一律写完整段名 segName（实现 / 验收 / 修改「验收 #2」、其余「泳道名 #N」、恢复段拼
+    // （恢复）），不再有「第 N 次」；起止时刻强制带秒（#1178——15:38 这种整分时刻看不出会话边界）。
+    // / Column 2 (#1178): always the full segment name via segName ("Verify #2" for implement / verify /
+    // revise, "lane name #N" for the rest, the (resumed) suffix appended when resumed) — no more "attempt N";
+    // the start–end times always carry seconds (#1178 — a whole-minute moment like 15:38 hides the session
+    // boundary).
+    var att2 = segName(L, s);
     var tds = [tlLaneName(L, s.lane), att2,
-      s.point ? fmtT(s.end) : (s.start !== null ? fmtT(s.start) : "—") + " – " + fmtT(s.end),
+      s.point ? fmtShort(s.end, Date.now(), true) : (s.start !== null ? fmtShort(s.start, Date.now(), true) : "—") + " – " + fmtShort(s.end, Date.now(), true),
       s.point || s.start === null ? "—" : dur(s.end - s.start)];
     tds.forEach(function (v) {
       var td = document.createElement("td");
@@ -3886,20 +3900,51 @@ function s0Span(rows) {
 }
 // 画一段：实心块（最小宽 48——时间轴在轨道右端留出一个块宽（SPAN_W），贴右边界也保有 48、不收窄，更不挪
 // 标记本身：轴上的位置是数据）或点段菱形（10px 方块转 45°，不占 48 实心块，#1046 验收标准 2）+ 左 3px 状态条
-// （点段没有）+ 失败 ✕ + 重试 #N（失败块挪块外右侧，贴右边界翻到左侧，不压斜纹和 ✕）+ 进行中右端虚线；
-// title 与 aria-label 写「段名 · 状态 · 耗时/时刻（近似）」（#1150 起段名走 segName：实现 / 验收 / 修改写
-// 「验收 #2」，其余「泳道 第N次」）。
+// （点段没有）+ 失败 ✕ + 块外短段名（失败块挪块外右侧，贴右边界翻到左侧，不压斜纹和 ✕；#1178 起块外标签
+// 写短段名 segShortName——「实现 #1」「审查 #2」，不再写裸「#N」）+ 进行中右端虚线；title 与 aria-label 写
+// 「段名 · 状态 · 耗时/时刻（近似）」（#1178 起段名走 segName：实现 / 验收 / 修改写「验收 #2」，其余
+// 「泳道名 #N」，恢复段拼（恢复））。
 // / Draws one segment: a solid block (48 minimum — the time axis keeps one block width at the track's right
 // end (SPAN_W), so even a segment hugging the boundary holds its 48px, never narrowed, and the marker itself
 // never moves: its axis position is the data) or a point diamond (a 10px square rotated 45°, never a 48px
-// solid block, #1046 acceptance 2) + the left 3px status bar (no bar on points) + the failure ✕ + the retry #N
-// (a failed block's goes outside the block on the right, flipping left near the boundary, never over the hatch
-// or the ✕) + the running segment's dashed right edge; title and aria-label carry "segment name · status ·
-// duration/moment (approx)" (from #1150 the name goes through segName: implement / verify / revise read
-// "Verify #2", the rest "lane attempt-N").
+// solid block, #1046 acceptance 2) + the left 3px status bar (no bar on points) + the failure ✕ + the
+// outside-block short segment name (a failed block's moves outside on the right, flipping left near the
+// boundary, never over the hatch or the ✕; from #1178 the label reads the short name via segShortName —
+// "Implement #1" / "Review #2", never a bare "#N") + the running segment's dashed right edge; title and
+// aria-label carry "segment name · status · duration/moment (approx)" (from #1178 the name goes through
+// segName: implement / verify / revise read "Verify #2", the rest "lane name #N", a resumed segment appends
+// " (resumed)").
 // 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
 // tables, no nested ternaries).
 var SEG_CLS = { failed: "fail", running: "running", done: "done", unknown: "unknown" };
+// 块标签宽度估算（#1178 浏览器验收：短段名「Implement #1」比 48px 最小块宽，原先照旧写在块内会超出色块
+// 右边）：.tl-att-num 字号 12px，CJK 全角按 12px、其余按 7px 估——不调 getComputedTextLength（重画前
+// 未挂上文档时量不到），宁可估宽一点、多挪块外。 / Label width estimate (#1178 browser check: the short
+// name "Implement #1" is wider than the 48px minimum block and used to spill past the block's right edge):
+// .tl-att-num is 12px, so CJK full-width counts 12px and everything else 7px — no getComputedTextLength (it
+// can't measure before the node is attached), erring wide so the label moves outside more often.
+function tlTextW(text) {
+  var w = 0;
+  for (var i = 0; i < text.length; i++) w += text.charCodeAt(i) >= 0x2e80 ? 12 : 7;
+  return w;
+}
+// 块标签位置：点段贴菱形（失败点排在 ✕ 后）；实心块放得下（左 8 + 标签宽 + 右 4 不超块宽）且不是失败块
+// 才写在块内，否则挪块外右侧（不压斜纹和 ✕，也不超出色块）；块外标签越过轨道右端就翻到左侧（点段留
+// 10px 躲开菱形，实心块留 4px）。越界判定按估出的标签宽，不再写死 24（那是裸「#N」的宽度）。
+// / Label placement: a point sits by its diamond (after the ✕ when failed); a solid block keeps the label
+// inside only when it fits (8 left + label width + 4 right within the block) and the block isn't failed,
+// otherwise it moves outside on the right (never over the hatch or the ✕, never spilling past the block);
+// an outside label crossing the track end flips to the left (10px for a point to clear the diamond, 4px
+// for a block). The overflow check uses the estimated width instead of the hardcoded 24 (a bare "#N").
+function tlLabelPos(w, fx, fw, point, failed, trackEnd) {
+  if (point) {
+    var px = failed ? fx + 26 : fx + 10;
+    return px + w > trackEnd ? { x: fx - 10, anchor: "end" } : { x: px, anchor: "start" };
+  }
+  if (!failed && 8 + w + 4 <= fw) return { x: fx + 8, anchor: "start" };
+  var bx = fx + fw + 4;
+  return bx + w > trackEnd ? { x: fx - 4, anchor: "end" } : { x: bx, anchor: "start" };
+}
 var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)", unknown: "var(--idle)" };
 function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trackEnd, num) {
   var t0 = s.start !== null ? s.start : s.end;
@@ -3945,7 +3990,9 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
   // SIGTERM-interrupted attempt (#1149) swaps the status copy for the interrupted label while keeping failed's
   // styling (hatch + ✕, SEG_FILL / SEG_CLS unchanged); an "ended, result unknown" attempt goes through the
   // regular status lookup (#1149 review: unknown carries its own copy and style class, kept apart from done).
-  var line = segName(L, s) + " · " + (s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtT(s.end)) + (s.approx ? L.approx : "");
+  // 悬停时刻强制带秒（#1178，与数据表同口径）。 / The hover moment always carries seconds (#1178, same rule
+  // as the table).
+  var line = segName(L, s) + " · " + (s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtShort(s.end, Date.now(), true)) + (s.approx ? L.approx : "");
   var title = document.createElementNS(SVGNS, "title");
   title.textContent = line;
   r.appendChild(title);
@@ -3990,34 +4037,28 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
     mark.textContent = "✕";
     parent.appendChild(mark);
   }
-  // 重试叠放才标 #N（最新 #2 在上、旧的 #1 更矮更淡）。失败块的 #N 挪到块外右侧（贴右边界翻到块左侧），
-  // 不压斜纹和 ✕；点段的 #N 贴着菱形（失败点排在 ✕ 后），靠右边界时只挪标签到左侧（菱形半对角线约 7px，
-  // 左翻留 10px 才压不到）——菱形本身不动。
-  // / The #N labels appear only on a retry stack (the newest #2 on top, the older #1 shorter and fainter). A
-  // failed block's #N moves outside the block on the right (flipping to the block's left near the right
-  // boundary), never over the hatch or the ✕; a point's #N sits beside its diamond (after the ✕ when failed),
-  // and only the label flips left near the boundary (the diamond's half-diagonal is ~7px, so the flip keeps
-  // 10px — the first gap that clears it) — the diamond itself never moves.
+  // 重试叠放才标段名（#1178 起块外标签写短段名 segShortName，不再写裸「#N」；最新一条在上、旧的更矮更淡，
+  // 同一 run 拆出的各段短名相同——靠叠放次序、状态样式与 title / aria 区分）。位置见 tlLabelPos：块内放不下
+  // 的标签同样挪块外（#1178 浏览器验收）。失败块的标签挪到块外右侧
+  // （贴右边界翻到块左侧），不压斜纹和 ✕；点段的标签贴着菱形（失败点排在 ✕ 后），靠右边界时只挪标签到
+  // 左侧（菱形半对角线约 7px，左翻留 10px 才压不到）——菱形本身不动。
+  // / The labels appear only on a retry stack (from #1178 the outside label reads the short segment name via
+  // segShortName, never a bare "#N"; the newest on top, the older ones shorter and fainter, segments split from
+  // one run share the short name — told apart by stack order, status styling and title / aria). Placement lives
+  // in tlLabelPos: a label that doesn't fit inside its block moves outside too (#1178 browser check). A failed
+  // block's label moves outside the block on the right (flipping to the block's left near the right boundary),
+  // never over the hatch or the ✕; a point's label sits beside its diamond (after the ✕ when failed), and only
+  // the label flips left near the boundary (the diamond's half-diagonal is ~7px, so the flip keeps 10px — the
+  // first gap that clears it) — the diamond itself never moves.
   if (count > 1) {
     var rn = document.createElementNS(SVGNS, "text");
-    var nx, ny, na = "start";
-    if (point) {
-      nx = s.status === "failed" ? fx + 26 : fx + 10;
-      ny = cy + 4;
-      if (nx + 24 > trackEnd) { nx = fx - 10; na = "end"; }
-    } else if (s.status === "failed") {
-      nx = fx + fw + 4;
-      ny = y + h - 6;
-      if (nx + 24 > trackEnd) { nx = fx - 4; na = "end"; }
-    } else {
-      nx = fx + 8;
-      ny = y + h - 6;
-    }
-    rn.setAttribute("x", String(nx));
-    rn.setAttribute("y", String(ny));
-    rn.setAttribute("text-anchor", na);
+    var rnText = segShortName(L, s);
+    var pos = tlLabelPos(tlTextW(rnText), fx, fw, point, s.status === "failed", trackEnd);
+    rn.setAttribute("x", String(pos.x));
+    rn.setAttribute("y", String(point ? cy + 4 : y + h - 6));
+    rn.setAttribute("text-anchor", pos.anchor);
     rn.setAttribute("class", "tl-att-num" + (old ? " tl-att-old" : ""));
-    rn.textContent = "#" + s.attempt;
+    rn.textContent = rnText;
     parent.appendChild(rn);
   }
   if (s.status === "running" && !point) {
@@ -4103,8 +4144,9 @@ function openLog(num, seg, el) {
   el.setAttribute("aria-expanded", "true");
   logSegEl = el;
   var L = tlLabels();
-  // 标题走 segName（#1150）：实现 / 验收 / 修改写「验收 #2」，其余「泳道 第N次」。 / The title goes through
-  // segName (#1150): implement / verify / revise read "Verify #2", the rest "lane attempt-N".
+  // 标题走 segName（#1150 编号，#1178 起其余泳道写「泳道名 #N」）：实现 / 验收 / 修改写「验收 #2」，恢复段
+  // 拼（恢复）。 / The title goes through segName (#1150 numbering; from #1178 other lanes read "lane name
+  // #N"): implement / verify / revise read "Verify #2", a resumed segment appends " (resumed)".
   document.getElementById("log-title").textContent = segName(L, seg) + " · " + L.logCap;
   document.getElementById("log-pre").textContent = "";
   document.getElementById("log-area").hidden = false;

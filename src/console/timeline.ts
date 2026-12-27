@@ -7,12 +7,19 @@
  *   起点取同一议题里这段终点之前最近一段的终点，第一段取交付开工时间（交付 ID 尾部时间戳），且不早于
  *   本段所属交付（开工时间不晚于段终点的最晚交付）的开工时间——交付开工前的排队等待不算进实现（#1150）；
  *   钳制只在交付开工早于段终点时发生，段终点恰好等于交付开工时照旧链、不压成 0 时长的点（#1168）；
- *   都取不到画成点；这类段一律标 `approx`。实现 / 验收 / 修改三种 run（#1150）带 kind 与按前缀各自从 1
- *   起的 seq，页面据此写「实现 #1 / 验收 #2 / 修改 #1」，其余泳道照旧「第 N 次」。带 `--- Run started:` 头的
- *   log-only 会话段（#1149）按头拆段：
+ *   都取不到画成点；这类段一律标 `approx`。实现 / 验收 / 修改三种 run（#1150）带 kind 与 seq，seq 按
+ *   kind + 会话计：同一会话（run 名 / 日志）拆出的各段同号、恢复不 +1（#1178），不同会话按终点从旧到新
+ *   从 1 起，页面据此写「实现 #1 / 验收 #2 / 修改 #1」，其余泳道写「泳道名 #N」（不再有「第 N 次」，#1178）。
+ *   带 `--- Run started:` 头的会话段（#1149 立拆段、只拆 log-only；#1178 起有 usage 收尾的也拆——
+ *   labors #3032 的实现被 SIGTERM 中断几小时后恢复、恢复后写了 usage，以前整段起点链到交付开工，
+ *   中断到恢复的空档全被算进实现）按头拆段：
  *   每段起点直接取各自的开工时刻（排队等待不进任何泳道），中断的尝试以两次开工之间 interrupt / cancelled
  *   事件的时刻收尾、标 failed + interrupted；认领不上中断事件的非末次尝试标 unknown（已结束、结果未知
- *   ——多个头也可能是撞限额换档案或原地重试，前一次未必正常完成）；没有这种头的老日志照旧一段、走起点链。
+ *   ——多个头也可能是撞限额换档案或原地重试，前一次未必正常完成）；非首段标 resumed（同一会话恢复 / 重开，
+ *   页面在段名后拼「（恢复）」，#1178）；usage 收尾的末段终点取 usage 的 `at`、不进「进行中」候选（已
+ *   结束），log-only 的末段终点取 mtime（还在被写 = 会话还活着）、进候选；usage 的 `at` 早于最后一个
+ *   开工头时整组作废、退回单段起点链（不画倒挂段，fail-closed，#1178）；没有这种头的老日志照旧一段、
+ *   走起点链。
  * - 门槛段：起点取门槛日志文件名里的本地时间，终点取 mtime，精确不标 `approx`；门槛失败事件若
  *   `at` 落在某个门槛段的时间窗附近则给那段标 failed（不另立段、多条只标一次），否则独立画
  *   `at - durationMs` 到 `at`。
@@ -38,13 +45,23 @@
  *   delivery started strictly before the segment's end, so a segment ending right at it keeps the chain's
  *   result instead of collapsing into a 0-duration point (#1168); when nothing is available it
  *   draws as a point — such segments always carry `approx`. Implement / verify / revise runs (#1150) carry a
- *   kind and a per-prefix ordinal seq counted from 1, the page reads them as "Implement #1 / Verify #2 /
- *   Revise #1" while other lanes keep "attempt N". Log-only session segments carrying `--- Run
- *   started:` headers (#1149) split per header: each segment starts at its own start time (queueing enters no
+ *   kind and a seq counted per kind + session: segments split from one session (run name / log) share the
+ *   number and resuming never increments it (#1178), distinct sessions count from 1 oldest to newest by end,
+ *   the page reads them as "Implement #1 / Verify #2 / Revise #1" while other lanes read "lane name #N"
+ *   ("attempt N" is gone, #1178). Session segments carrying `--- Run started:` headers split per header
+ *   (#1149 introduced the split for log-only sessions; #1178 extends it to usage-closed ones — labors #3032's
+ *   implement run was SIGTERM-interrupted for hours before resuming and writing usage, and the whole span
+ *   used to chain to the delivery's start, billing the interrupt-to-resume gap to the lane):
+ *   each segment starts at its own start time (queueing enters no
  *   lane), an interrupted attempt ends at the interrupt / cancelled event between two starts, marked
  *   failed + interrupted; a non-final attempt that claims no interrupt event is `unknown` ("ended, result
  *   unknown" — several headers can also come from quota profile switches or in-place retries, where the
- *   earlier attempt never finished normally); old logs without the headers keep one segment on the start chain.
+ *   earlier attempt never finished normally); every non-first segment carries `resumed` (the same session
+ *   resumed / reopened, the page appends " (resumed)", #1178); a usage-closed tail ends at usage's `at` and
+ *   never joins the running candidates (the session has ended), a log-only tail ends at the mtime (still
+ *   being written = alive) and joins them; a usage `at` earlier than the last start voids the whole group
+ *   back to one chain segment (never a start-after-end segment, fail-closed, #1178); old logs without the
+ *   headers keep one segment on the start chain.
  * - Gate segments: the start is the local time inside the gate log's file name, the end its mtime, exact with
  *   no `approx`; a gate failure whose `at` falls near a gate segment's window marks that segment failed (no
  *   extra segment, many failures still mark it once), otherwise it draws standalone from `at - durationMs` to
@@ -74,7 +91,7 @@ import { clipText, sanitizeText } from "./redact.ts";
 export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
 export type Lane = (typeof LANES)[number];
 
-/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 按终点从旧到新从 1 起的序号（只有 implement / verify / revise 三种带，#1150——页面据此写「实现 #1 / 验收 #2 / 修改 #1」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); kind = the session run name's prefix (from the usage row or the log file name); seq = the per-kind ordinal within one lane, counted from 1 oldest to newest by end (only implement / verify / revise carry it, #1150 — the page reads it as "Implement #1 / Verify #2 / Revise #1", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
+/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；resumed = 同一会话拆出的非首段（中断 / 重开后恢复，#1178，页面在段名后拼「（恢复）」）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 里同一会话（run 名 / 日志）的序号，不同会话按终点从旧到新从 1 起、同一会话拆出的各段同号（恢复不 +1，#1178；只有 implement / verify / revise 三种带，#1150——页面据此写「实现 #1 / 验收 #2 / 修改 #1」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); resumed = a non-first segment split from one session (recovered after an interrupt / reopen, #1178, the page appends " (resumed)"); kind = the session run name's prefix (from the usage row or the log file name); seq = the ordinal of one session (run name / log) within one lane and kind, distinct sessions count from 1 oldest to newest by end while segments split from one session share the number (resuming never increments, #1178; only implement / verify / revise carry it, #1150 — the page reads it as "Implement #1 / Verify #2 / Revise #1", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
 export type Segment = {
   lane: Lane;
   attempt: number;
@@ -84,6 +101,7 @@ export type Segment = {
   approx?: boolean;
   log?: string;
   interrupted?: true;
+  resumed?: true;
   kind?: string;
   seq?: number;
 };
@@ -201,7 +219,75 @@ export const deliveryStartMs = (delivery: string): number | null => {
   return Date.UTC(part(0, 4), mo - 1, d, h, mi, s);
 };
 
-type RawSeg = Omit<Segment, "attempt">;
+/** 装配前的段：run 只做 seq 同号的锚点（同一 run / 日志拆出的各段同号，#1178），装配时剥掉、不进响应。 / A segment before assembly: run only anchors the shared seq (segments split from one run / log share the number, #1178), stripped at assembly and never in the response. */
+type RawSeg = Omit<Segment, "attempt"> & { run?: string };
+
+/** 拆段（#1178 从 #1149 的 log-only 循环抽出，usage 收尾与 log-only 的会话共用）：按开工头逐次建段，起点
+ * 各取开工时刻（有起点的段天然跳过起点链、不再被钳回交付开工）、终点到下一次开工；非末段在 [本次开工,
+ * 下一次开工] 里认领 interrupt / cancelled 事件——找到就以事件 at 收尾、标 failed + interrupted（终点不取
+ * durationMs——那是整个交付已跑时长，也不取下一次开工——那会把重启空档算进前一次），认领不上标 unknown
+ * （已结束、结果未知——多个头也可能是撞限额换档案或原地重试，前一次未必正常完成）。末段终点取 tailEnd，
+ * live 时进「进行中」候选（仅 log-only——usage 收尾的会话已结束）；非首段标 resumed（同一会话恢复 / 重开）。
+ * / Splits one session into attempts (#1178, extracted from #1149's log-only loop; shared by usage-closed and
+ * log-only sessions): one segment per start header, each starting at its own start moment (a segment with a
+ * start skips the start chain by itself and is never clamped back to the delivery's start), ending at the next
+ * start; non-final attempts claim an interrupt / cancelled event inside [this start, the next start] — found,
+ * the event's at ends it, marked failed + interrupted (the end is not durationMs — that is the whole delivery's
+ * age — and not the next start, which would bill the restart gap to the earlier attempt); unclaimed reads
+ * unknown ("ended, result unknown" — several headers can also come from quota profile switches / in-place
+ * retries, where the earlier attempt never finished normally). The last segment ends at tailEnd and joins the
+ * running candidates when live (log-only only — a usage-closed session has ended); every non-first segment is
+ * marked resumed (the same session resumed / reopened). */
+type SplitSpec = {
+  lane: Lane;
+  run: string;
+  starts: readonly number[];
+  tailEnd: number;
+  live: boolean;
+  kind?: string;
+  log?: string;
+};
+const splitAttempts = (segs: RawSeg[], liveCandidates: RawSeg[], events: FailureEvent[], spec: SplitSpec): void => {
+  for (let i = 0; i < spec.starts.length; i++) {
+    const start = spec.starts[i];
+    const last = i === spec.starts.length - 1;
+    const next = last ? spec.tailEnd : spec.starts[i + 1];
+    const seg: RawSeg = {
+      lane: spec.lane,
+      start,
+      end: next,
+      status: last ? "done" : "unknown",
+      approx: true,
+      ...(spec.kind !== undefined ? { kind: spec.kind } : {}),
+      ...(spec.log !== undefined ? { log: spec.log } : {}),
+      run: spec.run,
+      ...(i > 0 ? { resumed: true } : {}),
+    };
+    if (last) {
+      if (spec.live) liveCandidates.push(seg);
+    } else {
+      // 在 [本次开工, 下一次开工] 里认领 interrupt / cancelled 事件：多条取最早的一条。
+      // Claims an interrupt / cancelled event inside [this start, the next start]: several take the earliest.
+      let end = next;
+      let interrupted = false;
+      for (const ev of events) {
+        if (ev.phase !== "interrupt" || ev.class !== "cancelled") continue;
+        const at = parseIso(ev.at);
+        if (at === null || at < start || at > next) continue;
+        if (!interrupted || at < end) {
+          end = at;
+          interrupted = true;
+        }
+      }
+      if (interrupted) {
+        seg.end = end;
+        seg.status = "failed";
+        seg.interrupted = true;
+      }
+    }
+    segs.push(seg);
+  }
+};
 
 /**
  * 纯函数：把观测数据划分成七条泳道的段（见模块头注释的口径）。
@@ -261,25 +347,48 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     if (rm !== null && !logRuns.has(rm[1] ?? rm[2])) logRuns.set(rm[1] ?? rm[2], { mtimeMs: f.mtimeMs, log: f.name, runStarts: f.runStarts });
   }
 
-  // 会话段（一律 approx）。 / Session segments (always approx).
-  for (const [run, agg] of runs) {
-    segs.push({ lane: agg.lane, end: agg.end, status: "done", approx: true, log: logRuns.get(run)?.log, ...(agg.kind !== undefined ? { kind: agg.kind } : {}) });
-  }
-  // log-only 的会话段：泳道从 run 名前缀认。日志带合法的 `Run started` 头时按次拆段（#1149），每段起点直接
-  // 取各自的开工时刻——上一段终点到第一次开工之间的排队等待不进任何泳道、时间线留白（设了 start 的段天然
-  // 跳过起点链）。中断的尝试在两次开工之间认领 interrupt / cancelled 事件：找到就以事件 at 收尾、标
-  // failed + interrupted（终点不取 durationMs——那是整个交付已跑时长，也不取下一次开工——那会把重启空档算进
-  // 前一次）；认领不上以下一次开工收尾。最后一段终点照旧 mtime（还在被写 = 会话还活着），只有它进「进行中」
-  // 候选。没有头的老日志照旧一段、不设起点、走起点链。
-  // Log-only session segments: the lane comes from the run-name prefix. With valid `Run started` headers the
-  // log splits per attempt (#1149), each segment starting at its own start time — queueing between the previous
-  // segment's end and the first start enters no lane and stays blank on the timeline (a segment with a start
-  // skips the start chain by itself). An interrupted attempt claims an interrupt / cancelled event between the
-  // two starts: found, the event's at ends it, marked failed + interrupted (the end is not durationMs — that is
-  // the whole delivery's age — and not the next start, which would bill the restart gap to the earlier attempt);
-  // unclaimed, the next start ends it. The last segment keeps the mtime end (still being written = alive) and is
-  // the only running candidate. Old logs without headers keep one segment with no start on the start chain.
+  // 会话段（一律 approx）：日志带合法开工头时也按次拆段（#1178——usage 只观测「终点」，拆段靠日志里的
+  // 开工头与中断事件；#3032 一次实现中断几小时后恢复、恢复后写了 usage，以前整段起点链到交付开工，空档
+  // 全被算进实现）。末段终点取 usage 的 at（不是 mtime），不进「进行中」候选（会话已结束）；最后一个
+  // 开工头晚于 usage 终点时数据矛盾，照 runStarts 整组校验的口径整组作废、退回单段起点链（不画倒挂段）。
+  // 没有头的照旧一段、走起点链。
+  // Session segments (always approx): logs with valid start headers split per attempt too (#1178 — usage only
+  // observes the end, splitting leans on the log's headers and interrupt events; #3032's implement run was
+  // interrupted for hours before resuming and writing usage, and the whole span used to chain to the delivery's
+  // start, billing the gap to the lane). The tail ends at usage's at (not the mtime) and never joins the
+  // running candidates (the session has ended); a last start later than usage's at contradicts the data, and
+  // per runStarts' whole-group rule the group voids back to one chain segment (never a start-after-end one).
+  // Without headers, one chain segment as before.
   const liveCandidates: RawSeg[] = [];
+  for (const [run, agg] of runs) {
+    const lr = logRuns.get(run);
+    const starts = lr?.runStarts;
+    if (lr !== undefined && starts !== undefined && validRunStarts(starts, lr.mtimeMs) && starts[starts.length - 1] <= agg.end) {
+      splitAttempts(segs, liveCandidates, input.events, {
+        lane: agg.lane,
+        run,
+        starts,
+        tailEnd: agg.end,
+        live: false,
+        ...(agg.kind !== undefined ? { kind: agg.kind } : {}),
+        log: lr.log,
+      });
+      continue;
+    }
+    segs.push({ lane: agg.lane, end: agg.end, status: "done", approx: true, ...(lr?.log !== undefined ? { log: lr.log } : {}), ...(agg.kind !== undefined ? { kind: agg.kind } : {}), run });
+  }
+  // log-only 的会话段：泳道从 run 名前缀认。日志带合法的 `Run started` 头时按次拆段（#1149，#1178 起拆段
+  // 循环抽成 splitAttempts 与 usage 收尾的会话共用）：每段起点直接取各自的开工时刻——上一段终点到第一次开工
+  // 之间的排队等待不进任何泳道、时间线留白（设了 start 的段天然跳过起点链）；中断的尝试认领 interrupt /
+  // cancelled 事件、末段终点照旧 mtime（还在被写 = 会话还活着）、只有它进「进行中」候选。没有头的老日志照旧
+  // 一段、不设起点、走起点链。
+  // Log-only session segments: the lane comes from the run-name prefix. With valid `Run started` headers the
+  // log splits per attempt (#1149; #1178 extracts the loop into splitAttempts, shared with usage-closed
+  // sessions): each segment starting at its own start time — queueing between the previous
+  // segment's end and the first start enters no lane and stays blank on the timeline (a segment with a start
+  // skips the start chain by itself); interrupted attempts claim an interrupt / cancelled event, and the last
+  // segment keeps the mtime end (still being written = alive) as the only running candidate. Old logs without
+  // headers keep one segment with no start on the start chain.
   for (const [run, agg] of logRuns) {
     if (runs.has(run)) continue;
     const prefix = runPrefix(run);
@@ -288,47 +397,12 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     const kind = prefix;
     const starts = agg.runStarts !== undefined && validRunStarts(agg.runStarts, agg.mtimeMs) ? agg.runStarts : undefined;
     if (starts === undefined) {
-      const seg: RawSeg = { lane, end: agg.mtimeMs, status: "done", approx: true, log: agg.log, kind };
+      const seg: RawSeg = { lane, end: agg.mtimeMs, status: "done", approx: true, log: agg.log, kind, run };
       segs.push(seg);
       liveCandidates.push(seg);
       continue;
     }
-    for (let i = 0; i < starts.length; i++) {
-      const last = i === starts.length - 1;
-      const next = last ? agg.mtimeMs : starts[i + 1];
-      // 非末次尝试默认「已结束（结果未知）」而不是完成：多个头不只是控制器重启，撞限额换模型档案
-      // （main.ts 的 runWithProfile）、#863 的原地重试也往同名日志追加头，这类前一次并没有正常完成，
-      // 标 done 是误导；只有认领到中断事件才改判 failed + interrupted，末次交给下面的进行中判定。
-      // A non-final attempt defaults to "unknown" ("ended, result unknown") instead of done: several headers
-      // aren't only controller restarts — quota profile switches (main.ts's runWithProfile) and #863's
-      // in-place retries append headers to the same file too, and those earlier attempts never finished
-      // normally, so done would mislead; only a claimed interrupt event upgrades it to failed + interrupted,
-      // and the last attempt goes to the running pass below.
-      const seg: RawSeg = { lane, start: starts[i], end: next, status: last ? "done" : "unknown", approx: true, log: agg.log, kind };
-      if (last) {
-        liveCandidates.push(seg);
-      } else {
-        // 在 [本次开工, 下一次开工] 里认领 interrupt / cancelled 事件：多条取最早的一条。
-        // Claims an interrupt / cancelled event inside [this start, the next start]: several take the earliest.
-        let end = next;
-        let interrupted = false;
-        for (const ev of input.events) {
-          if (ev.phase !== "interrupt" || ev.class !== "cancelled") continue;
-          const at = parseIso(ev.at);
-          if (at === null || at < starts[i] || at > next) continue;
-          if (!interrupted || at < end) {
-            end = at;
-            interrupted = true;
-          }
-        }
-        if (interrupted) {
-          seg.end = end;
-          seg.status = "failed";
-          seg.interrupted = true;
-        }
-      }
-      segs.push(seg);
-    }
+    splitAttempts(segs, liveCandidates, input.events, { lane, run, starts, tailEnd: agg.mtimeMs, live: true, kind, log: agg.log });
   }
 
   // 门槛段（精确，log-only）：全部先按 done 画，gate 失败认领时间窗内最近的门槛段把它标 failed（不另立段，
@@ -467,23 +541,39 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   }
 
   // 装配：段按终点从旧到新排、attempt 从 1 起、最新在前；totalMs 只累计有起止的段。实现 / 验收 / 修改三种
-  // kind 在泳道内各自按终点从旧到新从 1 编号写进 seq（#1150），attempt 不变（日志展开按 lane+attempt 找段）；
-  // 不取 run 名里的数字：revise-<id>-v1（验收后修改）和 revise-<id>-1（审查后修改）会撞号。
+  // kind 在泳道内按「同一种类 + 同一会话」从终点从旧到新从 1 编号写进 seq（#1150 编号、#1178 改按会话）：
+  // 同一 run / 日志拆出的各段同号——恢复不 +1，不同会话才 +1；attempt 照旧按泳道递增（日志展开按
+  // lane+attempt 找段）。不取 run 名里的数字：revise-<id>-v1（验收后修改）和 revise-<id>-1（审查后修改）
+  // 会撞号。run 只做编号锚点，装配时剥掉、不进响应。
   // Assembly: segments sorted oldest to newest by end, attempts from 1, newest first; totalMs sums only spans.
-  // The implement / verify / revise kinds each number from 1 within a lane, oldest to newest by end, into seq
-  // (#1150); attempt stays untouched (log expansion finds a segment by lane+attempt). Never the digits inside
-  // the run name: revise-<id>-v1 (post-acceptance revise) and revise-<id>-1 (post-review revise) would collide.
+  // The implement / verify / revise kinds number from 1 per "kind + session", oldest to newest by end, into
+  // seq (#1150 numbering, #1178 re-keys it to the session): segments split from one run / log share the
+  // number — resuming never +1, only a different session does; attempt stays per-lane as before (log
+  // expansion finds a segment by lane+attempt). Never the digits inside the run name: revise-<id>-v1
+  // (post-acceptance revise) and revise-<id>-1 (post-review revise) would collide. run only anchors the
+  // numbering and is stripped here, never in the response.
   return {
     lanes: LANES.map((lane) => {
       const inLane = segs
         .filter((s) => s.lane === lane)
         .sort((a, b) => (a.end ?? 0) - (b.end ?? 0) || (a.start ?? 0) - (b.start ?? 0));
       const seqs = new Map<string, number>();
+      const runSeq = new Map<string, number>();
       const withAttempt = inLane.map((s, i) => {
         const kind = s.kind;
-        const seq = kind !== undefined && KIND_SEQ.has(kind) ? (seqs.get(kind) ?? 0) + 1 : undefined;
-        if (kind !== undefined && seq !== undefined) seqs.set(kind, seq);
-        return { ...s, lane, attempt: i + 1, ...(seq !== undefined ? { seq } : {}) };
+        let seq: number | undefined;
+        if (kind !== undefined && KIND_SEQ.has(kind)) {
+          const key = s.run ?? `#${i}`;
+          const known = runSeq.get(key);
+          if (known !== undefined) seq = known;
+          else {
+            seq = (seqs.get(kind) ?? 0) + 1;
+            seqs.set(kind, seq);
+            runSeq.set(key, seq);
+          }
+        }
+        const { run: _run, ...base } = s;
+        return { ...base, lane, attempt: i + 1, ...(seq !== undefined ? { seq } : {}) };
       });
       const totalMs = withAttempt.reduce((acc, s) => acc + (s.start !== undefined && s.end !== undefined ? Math.max(0, s.end - s.start) : 0), 0);
       return { lane, segments: withAttempt.reverse(), totalMs, count: withAttempt.length };
