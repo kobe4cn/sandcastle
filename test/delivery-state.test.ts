@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   abandonClosedDeliveries, applyRequest, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal,
+  interruptForeignDeliveries,
   listCurrentDeliveries, listDeliveryHistory, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
   type CrashPoint, type DeliveryState,
 } from "../src/delivery-state.ts";
@@ -446,6 +447,56 @@ describe("delivery-state", () => {
     expect(statSync(endedFile).mtimeMs).toBe(0); // 没被重新写。 / Not rewritten.
     // 目录不在时返回空数组，不抛。 / A missing directory gives an empty array, never a throw.
     expect(abandonClosedDeliveries(join(dir, "empty"), new Set(), () => true)).toEqual([]);
+  });
+
+  it("interruptForeignDeliveries：旧控制器名下的未结束记录标 ended / interrupted 且历史副本同步，自己、在跑、已 ended 的不动，没有 resource 的老记录也收尾（#1159）", () => {
+    const minimal: DeliveryState = { ...full(dir), env: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
+    const foreignOwner = "other-host:222:999";
+    const selfOwner = "here:333:111";
+    const seed = (issue: string, extra: Partial<DeliveryState> = {}) =>
+      saveDeliveryState(dir, { ...minimal, issue, delivery: `${issue}-20261129040735`, attempt: 1, attempts: 1, ...extra });
+    seed("311", { resource: { providerId: "podman", owner: foreignOwner, heartbeatAt: "2026-11-29T04:07:35Z" } }); // 旧控制器：收尾。 / Old controller: closed out.
+    seed("312", { resource: { providerId: "podman", owner: selfOwner, heartbeatAt: "2026-11-29T04:07:35Z" } }); // 自己的：不动。 / Own: untouched.
+    seed("313", { resource: { providerId: "podman", owner: foreignOwner, heartbeatAt: "2026-11-29T04:07:35Z" } }); // 本进程在跑：不动。 / Running in this process: untouched.
+    seed("314", { phase: "ended", phaseResult: "ok", resource: { providerId: "podman", owner: foreignOwner, heartbeatAt: "2026-11-29T04:07:35Z" } }); // 已结束：不重写。 / Already ended: not rewritten.
+    seed("315", { resource: undefined }); // 没有 resource 的老记录：按失效收尾。 / Old record without resource: stale, closed out.
+    // 把已结束记录的 mtime 定到纪元，用「文件没被重新写」断言不重写。 / Pin the ended record's mtime to the epoch
+    // and assert "file not rewritten" via it.
+    const endedFile = join(dir, ".sandcastle/logs/deliveries/314.json");
+    utimesSync(endedFile, new Date(0), new Date(0));
+
+    expect(interruptForeignDeliveries(dir, selfOwner, new Set(["313"]))).toEqual(["311", "315"]);
+
+    const done = readDeliveryState(dir, "311")!;
+    expect(done.phase).toBe("ended");
+    // 不是 cancelled：cancelledLocally 会让议题一直被跳过、回不了队列。 / Not cancelled: cancelledLocally would
+    // keep the ticket skipped, never back into the queue.
+    expect(done.phaseResult).toBe("interrupted");
+    expect(done.phaseResult).not.toBe("cancelled");
+    // 其他字段保留（含旧控制器的 resource）。 / Every other field kept (including the old controller's resource).
+    expect(done.delivery).toBe("311-20261129040735");
+    expect(done.attempt).toBe(1);
+    expect(done.headSha).toBe(minimal.headSha);
+    expect(done.resource?.owner).toBe(foreignOwner);
+    // 历史副本也更新（saveDeliveryState 同时另存）。 / The history copy is updated too (saveDeliveryState's side file).
+    const history = JSON.parse(readFileSync(join(dir, ".sandcastle/logs/deliveries/311/311-20261129040735-1.json"), "utf8")) as DeliveryState;
+    expect(history.phase).toBe("ended");
+    expect(history.phaseResult).toBe("interrupted");
+
+    const noResource = readDeliveryState(dir, "315")!;
+    expect(noResource.phase).toBe("ended");
+    expect(noResource.phaseResult).toBe("interrupted");
+    expect(noResource.resource).toBeUndefined();
+
+    const own = readDeliveryState(dir, "312")!;
+    expect(own.phase).toBe("gate");
+    expect(own.phaseResult).toBe("running");
+    const inProgress = readDeliveryState(dir, "313")!;
+    expect(inProgress.phase).toBe("gate");
+    expect(inProgress.phaseResult).toBe("running");
+    expect(statSync(endedFile).mtimeMs).toBe(0); // 没被重新写。 / Not rewritten.
+    // 目录不在时返回空数组，不抛。 / A missing directory gives an empty array, never a throw.
+    expect(interruptForeignDeliveries(join(dir, "empty"), selfOwner, new Set())).toEqual([]);
   });
 
   it("saveDeliveryState 写不进只警告不抛（本地状态可丢），终恢复语言为中文", () => {

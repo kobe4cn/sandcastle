@@ -259,6 +259,25 @@ export function leaseOwner(lease: Lease): string {
 }
 
 /**
+ * 交付记录的 owner 是不是已失效（#1159）：有有效租约时，owner 不是当前租约持有者即失效——拿到 run.lock 后一个
+ * 目录只有一个控制器（ADR 0014），owner 记着别的控制器（它的进程已退出）或没有 resource 字段的老记录（undefined）
+ * 都该收尾。整串比较，不按冒号拆：macOS 的 procStart 是带空格和冒号的 lstart 串，拆开就比不出整串相等。没有有效
+ * 租约（current 为 null，或 leaseValid 判失效）时返回 false——这一种交给只读视图沿用 #1138 的 24 小时规则，控制器
+ * 侧不凭「没有租约」收尾。
+ * Whether a delivery record's owner is stale (#1159): with a valid lease, any owner other than the current lease
+ * holder is stale — holding run.lock means one controller per directory (ADR 0014), so an owner recorded under another
+ * controller (its process exited) or an old record without a resource field (undefined) should be closed out.
+ * Whole-string comparison, never split on colons: macOS's procStart is an lstart string with spaces and colons, and
+ * splitting would lose the whole-string equality. Without a valid lease (current null, or leaseValid says invalid) it
+ * returns false — that case belongs to the read-only views' #1138 24-hour rule; the controller never closes out on a
+ * missing lease alone.
+ */
+export function ownerStale(owner: string | undefined, current: Lease | null, deps: LeaseDeps = {}): boolean {
+  if (current === null || !leaseValid(current, deps)) return false;
+  return owner !== leaseOwner(current);
+}
+
+/**
  * 交付状态里的 resource（S10a，#278）：沙箱 provider、租约标识和这份租约的心跳。调用方每次都要传现取的租约
  * （`runLock.lease`），心跳会换掉租约对象，留启动时的快照会让 heartbeatAt 停在启动那一刻。
  * The delivery state's resource (S10a, #278): the sandbox provider, the lease identity and this lease's heartbeat.

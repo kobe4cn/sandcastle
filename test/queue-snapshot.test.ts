@@ -193,6 +193,32 @@ describe("judgeQueue", () => {
     ]);
   });
 
+  it("启动收尾成 interrupted 的遗留交付重新排进 scheduled，不被 cancelledLocally 跳过、也不当成在跑或文件冲突的占用方（#1159）", () => {
+    // 收尾后的记录：phase ended、phaseResult interrupted。cancelledLocally（src/main.ts）只认
+    // phaseResult === "cancelled" 且 phase 不是 ended，两者都不满足——这就是收尾不用 cancelled 的原因。
+    // A closed-out record: phase ended, phaseResult interrupted. cancelledLocally (src/main.ts) only matches
+    // phaseResult === "cancelled" with a phase that isn't ended — neither holds, which is why the close-out
+    // never uses cancelled.
+    const records: Record<number, { phase: string; phaseResult: string }> = {
+      801: { phase: "ended", phaseResult: "interrupted" },
+      // 对照：仍是 cancelled 的记录照旧被跳过。 / Contrast: a record still cancelled is skipped as usual.
+      802: { phase: "gate", phaseResult: "cancelled" },
+    };
+    const verdicts = judgeQueue(
+      [801, 802].map(issue),
+      2,
+      { ...baseDeps(), isCancelled: (c) => records[c.number]?.phaseResult === "cancelled" && records[c.number]?.phase !== "ended" },
+      // 新进程内存 running 是空的、没人审 PR 占文件：收尾的议题不是在跑或文件冲突的占用方。
+      // A new process's in-memory running is empty and no PR is under review: a closed-out ticket is neither a
+      // running nor a file-conflict occupier.
+      baseCtx(),
+    );
+    expect(verdicts).toEqual([
+      { issue: issue(802), state: "skipped", reason: { kind: "cancelledLocally" } },
+      { issue: issue(801), state: "scheduled" },
+    ]);
+  });
+
   it("fileConflict 的 ownerKind 三种：等人审、正在做、本轮刚 picked——同一轮里编号小的先占文件（验收标准 1）", () => {
     const verdicts = judgeQueue(
       [501, 502, 503, 504].map(issue),

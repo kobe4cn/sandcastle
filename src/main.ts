@@ -118,7 +118,7 @@ import {
 } from "./lifecycle.ts";
 import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, retryGitSetup, withGitSetupRetry } from "./git-setup-retry.ts";
 import { completeReason, completedDespiteLoss, completionTracker, sessionCompleteLine, settledByAgent, trackAgent } from "./session-complete.ts";
-import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
+import { LEASE_HEARTBEAT_MS, leaseOwner, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
@@ -135,7 +135,7 @@ import { redactKnown, redactingForge, redactingNotifier, registerSecret, setReda
 import { knownSecrets } from "./report-scan.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  abandonClosedDeliveries, applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, listCurrentDeliveries, newDeliveryId,
+  abandonClosedDeliveries, applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
@@ -7534,6 +7534,20 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 {
   const problem = await servicesProblem(project.gate.services ?? [], probeTcp);
   if (problem) throw new Error(problem);
+}
+// 旧控制器名下的遗留交付记录收尾（#1159，ADR 0009 / 0014）：拿到运行锁后启动时一次，owner 不是本控制器（含没有
+// resource 字段的老记录）的未结束记录标成 ended / interrupted——不用 cancelled，cancelledLocally 会把议题一直
+// 跳过、回不了队列；议题下一轮排期照现有规则重新排上。本进程 running 表里的（重连的交付）和已 ended 的不动；
+// 不删文件、不写 events。位置在服务可达检查之后：连不上服务的启动直接退出，不收尾任何东西。
+// Close-out of leftover delivery records under an old controller (#1159, ADR 0009 / 0014): once at startup after
+// taking the run lock, unfinished records owned by someone other than this controller (including old records
+// without a resource field) become ended / interrupted — never cancelled, which would keep cancelledLocally
+// skipping the ticket forever; the ticket re-enters the next scheduling pass under the existing rules. Records in
+// this process's running table (reconnected deliveries) and already-ended ones are untouched; no files deleted, no
+// events written. It sits after the service reachability check: a startup that can't reach its services exits
+// without closing anything out.
+for (const n of interruptForeignDeliveries(process.cwd(), leaseOwner(currentLease()), new Set(running.keys()))) {
+  console.log(t(`🧹 #${n} 的交付记录属于已退出的控制器，标为中断`, `🧹 #${n}'s delivery record belongs to an exited controller, marked interrupted`));
 }
 // 遗留服务容器回收（S07d、#317、ADR 0011）：拿到运行锁之后、ensureServices 起新容器之前，按 label 认出本仓库遗留的
 // 服务容器并删掉。旧容器还挂在同一张项目网络上、用同样的 postgres / redis 别名，不删的话新沙箱按别名可能解析到旧
