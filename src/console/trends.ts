@@ -21,8 +21,10 @@
  * - 每日折线：按本地日期从 now 往回数恰好 days 个点（窗口起点可能比最早的点早半天，指标卡与折线
  *   因此不必逐点相等）；合并的 PR 一条，失败事件数一条（虚线由 #1034 画；等人类事件不计，#1156）。
  * - 失败分类按优先级：带 profile 的算限额；class 是 transient 的算断连；phase 是 gate 的算门槛；
- *   phase 是 review / re-review 的算审查；其余算其他。等人类事件（notify 是 leftForHuman /
- *   prAwaitingMerge，同一个 leaveForHuman 出口写出）不是失败，不进每日失败数与失败原因（#1156）。
+ *   phase 是 review / re-review 的算审查；其余算其他。等人类事件（notify 是 prAwaitingMerge，或 notify 是
+ *   leftForHuman 且 phase 是 land 或 class 是 policy）不是失败，不进每日失败数与失败原因（#1156）；同一
+ *   leaveForHuman 出口里 rebase / merge 阶段的非 policy 失败（rebase 补救失败、CI 失败、合并失败）照旧计入、
+ *   归进现有分类（#1156 评审）。
  *   按周汇总，周从本地时间的周一开始，窗口覆盖到的每周都占一行（空周补 0，图上才对得齐）；窗口没盖满
  *   7 天的首周与末周标 partial（#1034 在页面注明）。
  * The trends aggregation (#1033, split out of #973): when a request arrives, local run records (merges.jsonl,
@@ -56,8 +58,10 @@
  *   count, #1156).
  * - Failure classification by priority: one carrying a profile counts as a limit; class transient counts as
  *   transient; phase gate counts as the gate; phase review / re-review counts as review; everything else counts
- *   as other. Awaiting-a-human events (notify leftForHuman / prAwaitingMerge, both written by the same
- *   leaveForHuman exit) are not failures and stay out of the daily failure counts and the failure causes (#1156).
+ *   as other. Awaiting-a-human events (notify prAwaitingMerge, or notify leftForHuman with phase land or class
+ *   policy) are not failures and stay out of the daily failure counts and the failure causes (#1156); a non-policy
+ *   rebase / merge failure through the same leaveForHuman exit (a failed rebase rescue, CI failure, merge failure)
+ *   still counts, under the existing causes (#1156 review).
  *   Aggregated by week, weeks starting Monday local time, every week the window covers takes a row
  *   (empty weeks pad 0 so the chart lines up); the edge weeks the window doesn't cover fully are marked partial
  *   (noted on the page by #1034).
@@ -160,12 +164,18 @@ const isActionRow = (v: unknown): v is TrendActionRow => {
   return typeof r.at === "string" && typeof r.action === "string" && typeof r.ok === "boolean" && (r.target === undefined || typeof r.target === "string");
 };
 
-/** 等人类事件（#1156）：PR 留给人审（leftForHuman）或等人合并（prAwaitingMerge），同一个 leaveForHuman
- * 出口写出，都不是失败——不进每日失败数与失败原因；leftForHuman 仍计人工介入，prAwaitingMerge 不计。
- * / An awaiting-a-human event (#1156): the PR left for human review (leftForHuman) or awaiting merge
- * (prAwaitingMerge), both written by the same leaveForHuman exit and neither a failure — kept out of the daily
- * failure counts and the failure causes; leftForHuman still counts toward interventions, prAwaitingMerge doesn't. */
-const isAwaitingHuman = (e: FailureEvent): boolean => e.notify === "leftForHuman" || e.notify === "prAwaitingMerge";
+/** 等人类事件（#1156）：等人合并（prAwaitingMerge），或留给人审（leftForHuman）且 phase 是 land 或 class
+ * 是 policy（落地留 PR、受保护路径 / 浏览器验收 / reviewer hold 等 policy 阻断）——不是失败，不进每日失败数与
+ * 失败原因。同一 leaveForHuman 出口里 rebase / merge 阶段的非 policy 失败（rebase 补救失败、CI 失败、合并失败）
+ * 是真失败，照旧计入（#1156 评审，人的决定）。leftForHuman 不论哪种都计人工介入，prAwaitingMerge 不计。
+ * / An awaiting-a-human event (#1156): awaiting merge (prAwaitingMerge), or left for human review (leftForHuman)
+ * with phase land or class policy (the PR left at landing, or a policy block such as protected paths / browser
+ * acceptance / reviewer hold) — not a failure, kept out of the daily failure counts and the failure causes. A
+ * non-policy rebase / merge failure through the same leaveForHuman exit (a failed rebase rescue, CI failure, merge
+ * failure) is a real failure and still counts (#1156 review, a human's decision). Every leftForHuman still counts
+ * toward interventions; prAwaitingMerge doesn't. */
+const isAwaitingHuman = (e: FailureEvent): boolean =>
+  e.notify === "prAwaitingMerge" || (e.notify === "leftForHuman" && (e.phase === "land" || e.class === "policy"));
 
 /**
  * 纯函数：把观测数据现算成四张指标卡、每日折线和按周的失败原因（口径见模块头）。单遍扫描——merges、
@@ -360,7 +370,7 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     const inCur = at >= start && at <= now;
     const inPrev = at >= prevStart && at < start;
     if (isIntervention && inPrev) interventionPrev = true;
-    else if (!awaiting && inPrev) failurePrev = true;
+    if (!awaiting && inPrev) failurePrev = true;
     if (!inCur && !inPrev) continue;
     const issue = typeof e.issue === "string" && e.issue !== "" ? e.issue : null;
     if (isIntervention && issue !== null) {

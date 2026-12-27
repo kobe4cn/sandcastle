@@ -4,8 +4,8 @@
  * 的优先级与按周汇总、同一交付重试多次首次过门槛率只算一次；再加 readTrendsInput 的读盘口径（缺文件、
  * 坏行、maxBytes）。评审修复（#1033 复验）也在这里：中位周期从上一次合并之后最早一次开工算起（重开不跨
  * 前次合并）、spark 里周期与首次过门槛率当天没有样本写 null、周汇总行带 partial、周期起点全用本地钟点
- * 夹具锁住。#1156 的新口径也锁在这里：等人类事件（leftForHuman / prAwaitingMerge）不进失败原因与异常
- * 事件、人工介入按议题去重、前窗没有可比数据时四张卡的 prev 全为 null。全部用直构的窄输入与 tempDir
+ * 夹具锁住。#1156 的新口径也锁在这里：等人类事件（prAwaitingMerge，以及 phase 为 land 或 class 为 policy 的
+ * leftForHuman）不进失败原因与异常事件（rebase / merge 阶段的非 policy leftForHuman 照旧计失败）、人工介入按议题去重、前窗没有可比数据时四张卡的 prev 全为 null。全部用直构的窄输入与 tempDir
  * 夹具，不依赖网络与真实仓库。
  * Unit tests for src/console/trends.ts (#1033 acceptance 1): the pure trendsFor computes the four kinds of
  * observational data into the four metric cards, the daily polyline and the weekly failure causes — empty data
@@ -15,8 +15,9 @@
  * maxBytes). The rework findings (#1033 re-review) are locked here too: the median cycle starts at the earliest
  * delivery begun after the previous merge (a reopen never reaches past it), the cycle and first-pass sparks read
  * null on days without samples, the weekly rows carry partial, the cycle-start fixtures built fully in local
- * clock time. #1156's new rules lock here as well: awaiting-a-human events (leftForHuman / prAwaitingMerge) stay
- * out of the failure causes and the anomalies, interventions dedupe by issue, and a previous window with nothing
+ * clock time. #1156's new rules lock here as well: awaiting-a-human events (prAwaitingMerge, and leftForHuman
+ * with phase land or class policy) stay out of the failure causes and the anomalies (a non-policy rebase / merge
+ * leftForHuman still counts as a failure), interventions dedupe by issue, and a previous window with nothing
  * comparable reads null prev on every card. Everything uses directly constructed narrow inputs and tempDir
  * fixtures, no network and no real repo.
  */
@@ -367,6 +368,23 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     // → prev null。 / Interventions dedupe by issue: the three leftForHuman rows are all issue 7 → 1
     // (prAwaitingMerge is no intervention); the previous window holds nothing → prev null.
     expect(card(t, "interventions")).toMatchObject({ value: 1, prev: null, better: null });
+  });
+
+  it("#1156 评审：leftForHuman 只有 phase 为 land 或 class 为 policy 才算等人——rebase 阶段的 code 失败计失败也计介入，merge 阶段的 policy 不计失败但计介入", () => {
+    // (a) rebase 补救失败（class code）留给人：是真失败，进每日失败数与失败原因（phase rebase 归其他），同时计人工介入。
+    // / (a) A failed rebase rescue (class code) left for a human: a real failure, counted in the daily failures and
+    // the causes (phase rebase falls under other), and still an intervention.
+    const a = trendsFor({ ...emptyInput(), events: [fail(T(10), "rebase", { notify: "leftForHuman", class: "code" })] }, 7, NOW);
+    expect(a.daily.reduce((s, d) => s + d.failures, 0)).toBe(1);
+    expect(a.failures.reduce((s, w) => s + w.other, 0)).toBe(1);
+    expect(a.failures.reduce((s, w) => s + w.gate + w.review + w.limit + w.transient, 0)).toBe(0);
+    expect(card(a, "interventions")).toMatchObject({ value: 1 });
+    // (b) merge 阶段被 policy 挡下留给人：是等人，不计失败，但计人工介入。 / (b) Held by policy at merge and left
+    // for a human: awaiting a human, no failure, yet an intervention.
+    const b = trendsFor({ ...emptyInput(), events: [fail(T(10), "merge", { notify: "leftForHuman", class: "policy" })] }, 7, NOW);
+    expect(b.daily.reduce((s, d) => s + d.failures, 0)).toBe(0);
+    expect(b.failures.reduce((s, w) => s + w.gate + w.review + w.limit + w.transient + w.other, 0)).toBe(0);
+    expect(card(b, "interventions")).toMatchObject({ value: 1 });
   });
 
   it("验收 #1156：前一窗口没有可比数据时四张卡的 prev 与 better 都是 null；前窗只有 prAwaitingMerge 也算没有，前窗有活动但介入为 0 仍按数字比较", () => {
