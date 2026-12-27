@@ -3533,7 +3533,7 @@ function dur(ms) {
 // 缓存；取回后重放 renderIssue（快照里没这个议题也显示卡片）再画 SVG。取不到（接口失败）不动卡片。SVG 全程
 // createElementNS + setAttribute / textContent，不拼 HTML；颜色只写 token，不写 hex；版式按 docs/design/console.md
 // §5（#1046 修订，#1178 再修订）：七条泳道、整步长刻度、SVG 按容器实际宽出图（宽度拿不到退 760，
-// ResizeObserver 补画）、实心块最小宽 48（点段画菱形不占块）、失败红斜纹加 ✕、失败块的短段名挪块外、
+// ResizeObserver 补画）、实心块最小宽 48（点段画菱形不占块）、失败红斜纹加 ✕、失败块与放不下的短段名挪块外、
 // 重试最新在上旧的更矮更淡标短段名、右侧合计耗时和次数、时刻一律 24 小时手拼。
 // The issue timeline (#1030): entering #/issue/<n> fetches /api/timeline/<n> once (computed fresh per request
 // server-side, the whole string redacted), cached by issue number; on arrival it replays renderIssue (the card
@@ -3542,8 +3542,8 @@ function dur(ms) {
 // spliced HTML; colors are tokens only, never hex; the layout follows docs/design/console.md §5 (as revised by
 // #1046, again by #1178): seven lanes, whole-step ticks, the SVG drawn at the container's real width (falling
 // back to 760 when no width is available, a ResizeObserver catching up later), solid blocks at a 48px minimum
-// (points draw as diamonds, never blocks), failures in the red hatch plus ✕ with a failed block's short
-// segment name moved outside, retries stacked newest-first with older ones shorter and fainter labeled with
+// (points draw as diamonds, never blocks), failures in the red hatch plus ✕ with a failed block's (or a
+// non-fitting) short segment name moved outside, retries stacked newest-first with older ones shorter and fainter labeled with
 // the short segment name, the right column with total time and count, and times always hand-built 24-hour.
 var SVGNS = "http://www.w3.org/2000/svg";
 var tlCache = Object.create(null);
@@ -3917,6 +3917,34 @@ function s0Span(rows) {
 // 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
 // tables, no nested ternaries).
 var SEG_CLS = { failed: "fail", running: "running", done: "done", unknown: "unknown" };
+// 块标签宽度估算（#1178 浏览器验收：短段名「Implement #1」比 48px 最小块宽，原先照旧写在块内会超出色块
+// 右边）：.tl-att-num 字号 12px，CJK 全角按 12px、其余按 7px 估——不调 getComputedTextLength（重画前
+// 未挂上文档时量不到），宁可估宽一点、多挪块外。 / Label width estimate (#1178 browser check: the short
+// name "Implement #1" is wider than the 48px minimum block and used to spill past the block's right edge):
+// .tl-att-num is 12px, so CJK full-width counts 12px and everything else 7px — no getComputedTextLength (it
+// can't measure before the node is attached), erring wide so the label moves outside more often.
+function tlTextW(text) {
+  var w = 0;
+  for (var i = 0; i < text.length; i++) w += text.charCodeAt(i) >= 0x2e80 ? 12 : 7;
+  return w;
+}
+// 块标签位置：点段贴菱形（失败点排在 ✕ 后）；实心块放得下（左 8 + 标签宽 + 右 4 不超块宽）且不是失败块
+// 才写在块内，否则挪块外右侧（不压斜纹和 ✕，也不超出色块）；块外标签越过轨道右端就翻到左侧（点段留
+// 10px 躲开菱形，实心块留 4px）。越界判定按估出的标签宽，不再写死 24（那是裸「#N」的宽度）。
+// / Label placement: a point sits by its diamond (after the ✕ when failed); a solid block keeps the label
+// inside only when it fits (8 left + label width + 4 right within the block) and the block isn't failed,
+// otherwise it moves outside on the right (never over the hatch or the ✕, never spilling past the block);
+// an outside label crossing the track end flips to the left (10px for a point to clear the diamond, 4px
+// for a block). The overflow check uses the estimated width instead of the hardcoded 24 (a bare "#N").
+function tlLabelPos(w, fx, fw, point, failed, trackEnd) {
+  if (point) {
+    var px = failed ? fx + 26 : fx + 10;
+    return px + w > trackEnd ? { x: fx - 10, anchor: "end" } : { x: px, anchor: "start" };
+  }
+  if (!failed && 8 + w + 4 <= fw) return { x: fx + 8, anchor: "start" };
+  var bx = fx + fw + 4;
+  return bx + w > trackEnd ? { x: fx - 4, anchor: "end" } : { x: bx, anchor: "start" };
+}
 var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)", unknown: "var(--idle)" };
 function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trackEnd, num) {
   var t0 = s.start !== null ? s.start : s.end;
@@ -4010,36 +4038,27 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
     parent.appendChild(mark);
   }
   // 重试叠放才标段名（#1178 起块外标签写短段名 segShortName，不再写裸「#N」；最新一条在上、旧的更矮更淡，
-  // 同一 run 拆出的各段短名相同——靠叠放次序、状态样式与 title / aria 区分）。失败块的标签挪到块外右侧
+  // 同一 run 拆出的各段短名相同——靠叠放次序、状态样式与 title / aria 区分）。位置见 tlLabelPos：块内放不下
+// 的标签同样挪块外（#1178 浏览器验收）。失败块的标签挪到块外右侧
   // （贴右边界翻到块左侧），不压斜纹和 ✕；点段的标签贴着菱形（失败点排在 ✕ 后），靠右边界时只挪标签到
   // 左侧（菱形半对角线约 7px，左翻留 10px 才压不到）——菱形本身不动。
   // / The labels appear only on a retry stack (from #1178 the outside label reads the short segment name via
   // segShortName, never a bare "#N"; the newest on top, the older ones shorter and fainter, segments split from
-  // one run share the short name — told apart by stack order, status styling and title / aria). A failed
+  // one run share the short name — told apart by stack order, status styling and title / aria). Placement lives
+// in tlLabelPos: a label that doesn't fit inside its block moves outside too (#1178 browser check). A failed
   // block's label moves outside the block on the right (flipping to the block's left near the right boundary),
   // never over the hatch or the ✕; a point's label sits beside its diamond (after the ✕ when failed), and only
   // the label flips left near the boundary (the diamond's half-diagonal is ~7px, so the flip keeps 10px — the
   // first gap that clears it) — the diamond itself never moves.
   if (count > 1) {
     var rn = document.createElementNS(SVGNS, "text");
-    var nx, ny, na = "start";
-    if (point) {
-      nx = s.status === "failed" ? fx + 26 : fx + 10;
-      ny = cy + 4;
-      if (nx + 24 > trackEnd) { nx = fx - 10; na = "end"; }
-    } else if (s.status === "failed") {
-      nx = fx + fw + 4;
-      ny = y + h - 6;
-      if (nx + 24 > trackEnd) { nx = fx - 4; na = "end"; }
-    } else {
-      nx = fx + 8;
-      ny = y + h - 6;
-    }
-    rn.setAttribute("x", String(nx));
-    rn.setAttribute("y", String(ny));
-    rn.setAttribute("text-anchor", na);
+    var rnText = segShortName(L, s);
+    var pos = tlLabelPos(tlTextW(rnText), fx, fw, point, s.status === "failed", trackEnd);
+    rn.setAttribute("x", String(pos.x));
+    rn.setAttribute("y", String(point ? cy + 4 : y + h - 6));
+    rn.setAttribute("text-anchor", pos.anchor);
     rn.setAttribute("class", "tl-att-num" + (old ? " tl-att-old" : ""));
-    rn.textContent = segShortName(L, s);
+    rn.textContent = rnText;
     parent.appendChild(rn);
   }
   if (s.status === "running" && !point) {

@@ -2797,8 +2797,10 @@ describe("startConsole", () => {
     // 评审 3：点段的 #N 左翻留 10px——菱形半对角线约 7.07px，原来的 fx - 6 会压上约 1px。 / Review 3: a
     // point's flipped #N leaves 10px — the diamond's half-diagonal is ~7.07px and the old fx - 6 overlapped
     // it by about 1px.
-    expect(page).toContain("nx = fx - 10");
-    expect(page).not.toContain("nx = fx - 6");
+    // #1178 起标签位置挪进 tlLabelPos，左翻仍留 10px。 / From #1178 placement lives in tlLabelPos, the flip
+    // still leaves 10px.
+    expect(page).toContain('{ x: fx - 10, anchor: "end" }');
+    expect(page).not.toContain("fx - 6");
   });
 
   it("议题时间线中断段：interrupted 透传与「已中断」文案，样式沿用 failed（#1149 验收标准 1）", () => {
@@ -2893,7 +2895,45 @@ describe("startConsole", () => {
     expect(page).toContain("fmtShort(s.end, Date.now(), true)");
     // 块外标签不再写裸「#N」，改短段名。 / The outside-block label drops the bare "#N" for the short name.
     expect(page).not.toContain('"#" + s.attempt');
-    expect(page).toContain("rn.textContent = segShortName(L, s)");
+    expect(page).toContain("var rnText = segShortName(L, s)");
+    expect(page).toContain("rn.textContent = rnText");
+  });
+
+  it("议题时间线块上标签放不下就挪块外，不超出色块（#1178 浏览器验收）", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const fns = new Function(grab("tlTextW") + grab("tlLabelPos") + "return { tlTextW: tlTextW, tlLabelPos: tlLabelPos };")() as {
+      tlTextW(t: string): number;
+      tlLabelPos(w: number, fx: number, fw: number, point: boolean, failed: boolean, trackEnd: number): { x: number; anchor: string };
+    };
+    // 宽度估算：CJK 全角按 12px（字号），其余按 7px；「实现 #1」比 "#1" 宽。 / Width estimate: CJK at 12px (the
+    // font size), the rest at 7px.
+    expect(fns.tlTextW("#1")).toBe(14);
+    expect(fns.tlTextW("实现 #1")).toBe(12 * 2 + 7 * 3);
+    expect(fns.tlTextW("Implement #1")).toBe(7 * 12);
+    const w = fns.tlTextW("Implement #1");
+    // 48px 最小块放不下 "Implement #1"：挪到块外右侧。 / A 48px block can't fit it: moved outside on the right.
+    expect(fns.tlLabelPos(w, 100, 48, false, false, 1000)).toEqual({ x: 152, anchor: "start" });
+    // 宽块放得下：照旧块内左侧 fx + 8。 / A wide block fits it: inside at fx + 8 as before.
+    expect(fns.tlLabelPos(w, 100, 200, false, false, 1000)).toEqual({ x: 108, anchor: "start" });
+    // 块外右侧会越过轨道右端：翻到块左侧。 / Outside on the right would pass the track end: flip left of the block.
+    expect(fns.tlLabelPos(w, 900, 48, false, false, 1000)).toEqual({ x: 896, anchor: "end" });
+    // 失败块一律块外（不压斜纹和 ✕），越界判定按真实标签宽而不是 24。 / A failed block always goes outside,
+    // the overflow check uses the real label width, not 24.
+    expect(fns.tlLabelPos(w, 100, 200, false, true, 1000)).toEqual({ x: 304, anchor: "start" });
+    expect(fns.tlLabelPos(w, 880, 48, false, true, 1000)).toEqual({ x: 876, anchor: "end" });
+    // 点段贴菱形，失败点排在 ✕ 后；靠右翻到左侧。 / A point sits by its diamond, after the ✕ when failed;
+    // flips left near the boundary.
+    expect(fns.tlLabelPos(w, 100, 0, true, false, 1000)).toEqual({ x: 110, anchor: "start" });
+    expect(fns.tlLabelPos(w, 100, 0, true, true, 1000)).toEqual({ x: 126, anchor: "start" });
+    expect(fns.tlLabelPos(w, 950, 0, true, false, 1000)).toEqual({ x: 940, anchor: "end" });
+    // drawSeg 接线。 / drawSeg wiring.
+    expect(page).toContain("tlLabelPos(tlTextW(rnText), fx, fw, point, s.status === \"failed\", trackEnd)");
+    expect(page).not.toContain("nx + 24 > trackEnd");
   });
 
   it("议题时间线段名统一英文文案（#1178）", () => {
