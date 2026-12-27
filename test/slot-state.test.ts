@@ -3,7 +3,7 @@
 // The three disk-writing entry points of the slot state (#1155 review decision, extracted from main.ts in #1170):
 // ciWaiting's self-marking Set, the gate queue / start callback, and start()'s working write for resumes only.
 // src/main.ts has top-level side effects and tests can't import it, so the logic lives in src/slot-state.ts first.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -136,6 +136,5 @@ describe("markSlotOnStart", () => {
   it("没有状态文件时不抛、也不新建状态（本地状态可丢，ADR 0009）", () => {
     expect(() => markSlotOnStart(dir, "258", true)).not.toThrow();
     expect(readDeliveryState(dir, "258")).toBeNull();
-    expect(() => mkdirSync(dir, { recursive: true })).not.toThrow();
   });
 });
