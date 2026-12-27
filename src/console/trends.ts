@@ -394,7 +394,7 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     if (typeof a.target === "string" && a.target !== "") {
       if (inCur) interventionsCur.add(a.target);
       else interventionsPrev.add(a.target);
-      const i = dayIndex.get(dayKey(new Date(at)));
+      const i = inCur ? dayIndex.get(dayKey(new Date(at))) : undefined;
       if (i !== undefined) interventionsPerDay[i].add(a.target);
     }
   }
