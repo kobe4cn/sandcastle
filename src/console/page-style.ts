@@ -313,6 +313,10 @@ tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { backgr
    mixed 16% into --surface (reads on both themes); the stroke uses the pure status color. */
 .seg.done { fill:color-mix(in srgb,var(--ok) 16%,var(--surface)); stroke:var(--ok); }
 .seg.running { fill:color-mix(in srgb,var(--running) 16%,var(--surface)); stroke:var(--running); }
+/* 已结束（结果未知）（#1149 评审）：多次开工里认领不上中断事件的前几次不是完成，灰装与 done 区分。
+   "Ended, result unknown" (#1149 review): earlier attempts without a claimable interrupt event are not done,
+   greyed out to stay apart from done. */
+.seg.unknown { fill:color-mix(in srgb,var(--idle) 16%,var(--surface)); stroke:var(--idle); }
 /* 失败：红斜纹（pattern 在客户端脚本里，底 --surface、纹 --action）。 / Failures: the red hatch (the pattern
    lives in the client script, --surface ground, --action stripes). */
 .seg.fail { fill:url(#tl-hatch); stroke:var(--action); }

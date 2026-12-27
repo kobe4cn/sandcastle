@@ -702,6 +702,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="tl-seg-running" hidden>${label("进行中", "Running")}</span>
 <span id="tl-seg-failed" hidden>${label("失败", "Failed")}</span>
 <span id="tl-seg-interrupted" hidden>${label("已中断", "Interrupted")}</span>
+<span id="tl-seg-unknown" hidden>${label("已结束（结果未知）", "Ended (result unknown)")}</span>
 <span id="tl-att" hidden>${label("第 {n} 次", "attempt {n}")}</span>
 <span id="tl-times" hidden>${label("{n} 次", "{n} runs")}</span>
 <span id="tl-approx" hidden>${label("（近似时刻）", " (approximate)")}</span>
@@ -3368,7 +3369,7 @@ function tlLabels() {
       approx: label("tl-approx"), at: label("tl-at"),
       logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logPruned: label("log-pruned"),
       lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
-      status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted") },
+      status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted"), unknown: label("tl-seg-unknown") },
     };
   }
   return TL;
@@ -3442,7 +3443,7 @@ function tlSegs(tl) {
       if (start === null && end === null) return;
       var an = tlNum(s.attempt);
       segs.push({ lane: lane, start: start, end: end !== null ? end : start,
-        status: s.status === "failed" || s.status === "running" ? s.status : "done",
+        status: s.status === "failed" || s.status === "running" || s.status === "unknown" ? s.status : "done",
         approx: s.approx === true, point: start === null || start === end, attempt: an === null ? 1 : an,
         interrupted: s.interrupted === true,
         log: typeof s.log === "string" && s.log !== "" ? s.log : null,
@@ -3686,8 +3687,8 @@ function s0Span(rows) {
 // duration/moment (approx)".
 // 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
 // tables, no nested ternaries).
-var SEG_CLS = { failed: "fail", running: "running", done: "done" };
-var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)" };
+var SEG_CLS = { failed: "fail", running: "running", done: "done", unknown: "unknown" };
+var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)", unknown: "var(--idle)" };
 function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trackEnd, num) {
   var t0 = s.start !== null ? s.start : s.end;
   var fx = TRACK_X + ((t0 - min) / (max - min)) * SPAN_W;
@@ -3726,10 +3727,12 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
   }
   r.setAttribute("class", cls);
   // 点段没有可靠时长，写时刻；有起止写精确耗时。被 SIGTERM 打断的尝试（#1149）状态文案换成中断状态，
-  // 样式沿用 failed（斜纹 + ✕，SEG_FILL / SEG_CLS 不改）。
+  // 样式沿用 failed（斜纹 + ✕，SEG_FILL / SEG_CLS 不改）；「已结束（结果未知）」的尝试走常规的状态查表
+  // （#1149 评审：unknown 有自己的文案与样式类，与完成区分开）。
   // / A point has no trustworthy duration and shows its moment; a span shows the exact duration. A
   // SIGTERM-interrupted attempt (#1149) swaps the status copy for the interrupted label while keeping failed's
-  // styling (hatch + ✕, SEG_FILL / SEG_CLS unchanged).
+  // styling (hatch + ✕, SEG_FILL / SEG_CLS unchanged); an "ended, result unknown" attempt goes through the
+  // regular status lookup (#1149 review: unknown carries its own copy and style class, kept apart from done).
   var line = tlLaneName(L, s.lane) + " " + L.att.replace("{n}", String(s.attempt)) + " · " + (s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtT(s.end)) + (s.approx ? L.approx : "");
   var title = document.createElementNS(SVGNS, "title");
   title.textContent = line;
