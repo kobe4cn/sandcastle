@@ -135,7 +135,7 @@ import { redactKnown, redactingForge, redactingNotifier, registerSecret, setReda
 import { knownSecrets } from "./report-scan.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, newDeliveryId,
+  abandonClosedDeliveries, applyRequest, cancelledLocal, controllerExitAt, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, interruptForeignDeliveries, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState, type SlotState,
 } from "./delivery-state.ts";
 import { markSlotOnStart, queueWithSlot, SlotMarkingSet } from "./slot-state.ts";
@@ -144,6 +144,10 @@ import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, veri
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
+// 时间线的开工时刻与日志观测（#1200）：deliveryStartMs / readTimelineInput 是纯读取，console/ 不回导入 main.ts，无环。
+// The timeline's start moment and log observations (#1200): deliveryStartMs / readTimelineInput are pure reads, and
+// console/ never imports main.ts back, so no cycle.
+import { deliveryStartMs, readTimelineInput } from "./console/timeline.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { judgeQueue, markLimit, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
@@ -7584,18 +7588,69 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 // resource 字段的老记录）的未结束记录标成 ended / interrupted——不用 cancelled，cancelledLocally 会把议题一直
 // 跳过、回不了队列；议题下一轮排期照现有规则重新排上。已 ended 的不动；running 集合此刻必为空（进程刚拿到锁、
 // 还没接手任何交付），照函数签名传入。本地已取消（phaseResult 为 cancelled）的记录不收尾，留给 retry / resume，
-// 用户的取消不因重启丢失；不删文件、不写 events。位置在服务可达检查之后：连不上服务的启动直接退出，不收尾任何东西。
+// 用户的取消不因重启丢失；不删文件、events 由收尾循环里的补写块按会话日志 mtime 补（#1200）。位置在服务可达检查
+// 之后：连不上服务的启动直接退出，不收尾任何东西。
 // Close-out of leftover delivery records under an old controller (#1159, ADR 0009 / 0014): once at startup after
 // taking the run lock, unfinished records owned by someone other than this controller (including old records
 // without a resource field) become ended / interrupted — never cancelled, which would keep cancelledLocally
 // skipping the ticket forever; the ticket re-enters the next scheduling pass under the existing rules. Already-ended
 // ones are untouched; the running set is necessarily empty here (the process just took the lock and hasn't picked up
 // any delivery yet), passed to match the function's signature. Locally cancelled records (phaseResult cancelled) are
-// not closed out but left for retry / resume, so a restart never drops the user's cancellation; no files deleted, no
-// events written. It sits after the service reachability check: a startup that can't reach its services exits
-// without closing anything out.
-for (const n of interruptForeignDeliveries(process.cwd(), leaseOwner(currentLease()), new Set(running.keys()))) {
-  console.log(t(`🧹 #${n} 的交付记录属于已退出的控制器，标为中断`, `🧹 #${n}'s delivery record belongs to an exited controller, marked interrupted`));
+// not closed out but left for retry / resume, so a restart never drops the user's cancellation; no files deleted;
+// events are backfilled inside the close-out loop from the session logs' mtimes (#1200). It sits after the service
+// reachability check: a startup that can't reach its services exits without closing anything out.
+const foreignEvents = readEvents(process.cwd());
+for (const s of interruptForeignDeliveries(process.cwd(), leaseOwner(currentLease()), new Set(running.keys()))) {
+  console.log(t(`🧹 #${s.issue} 的交付记录属于已退出的控制器，标为中断`, `🧹 #${s.issue}'s delivery record belongs to an exited controller, marked interrupted`));
+  // 控制器没写 SIGTERM 事件就消失（kill -9、断电、容器被收走）时，时间线没有可认领的中断、前一次会话会照
+  // #1149 标成「已结束（结果未知）」。这里按本议题会话日志的最大 mtime（旧控制器最后一次确定还活着的时刻）
+  // 补一条与 SIGTERM 同形状的 interrupt / cancelled 事件（#1200，#1198 之二），#1178 / #1199 的认领窗直接认出、
+  // 前一段标「已中断」。收尾在恢复之前跑，这个时刻一定早于恢复的开工头、落在认领窗里；不用 now（那晚于真实
+  // 中断，可能落出窗外）。只取本议题的会话日志（readTimelineInput 的 logs 还含门槛 / prep 日志，它们的 mtime
+  // 不是控制器的存活时刻）；拿不到可靠时刻（日志被清理、mtime 落在开工之前或未来、90 秒内已有 SIGTERM 事件
+  // ——正常退出已记过）就不写，照旧「结果未知」。整个块包在 try/catch 里：补事件只是观测数据，出错只警告、
+  // 不写事件，绝不能挡住启动。
+  // When a controller vanished without writing its SIGTERM event (kill -9, power loss, a reaped container), the
+  // timeline has no interrupt to claim and the previous session reads "ended, result unknown" per #1149. Here one
+  // SIGTERM-shaped interrupt / cancelled event is backfilled from the largest mtime among the issue's session logs
+  // (the last moment the old controller was certainly alive; #1200, one of #1198), which the #1178 / #1199 claim
+  // windows recognize and mark the earlier segment "interrupted". Closeout runs before the resume, so the moment
+  // always predates the resumed run's start header and sits inside the claim window; never now (later than the
+  // real exit, possibly outside the window). Only this issue's session logs count (readTimelineInput's logs also
+  // carry gate / prep logs, whose mtimes aren't the controller's alive moment); without a reliable moment (logs
+  // pruned, mtime before the start or in the future, or a SIGTERM event already within 90s — a normal exit
+  // recorded it) no event is written and the view stays "result unknown". The whole block sits in try/catch:
+  // backfilling is observational data, a failure only warns and writes nothing, and startup must never be blocked.
+  try {
+    const mtimes = readTimelineInput(process.cwd(), s.issue)
+      .logs
+      .filter((l) => new RegExp(`^sandcastle-issue-${s.issue}-.+\\.log$`).test(l.name))
+      .map((l) => l.mtimeMs);
+    const started = deliveryStartMs(s.delivery);
+    // 去重不能用 failureRecorded：它不看 at，同一 attempt 以前有过 SIGTERM 就会误判成已记录；controllerExitAt
+    // 只认「at ≥ mtime − 90 秒」的旧事件。事件不带 notify：免得触发通知或待办；at 是过去的时刻却追加在文件
+    // 末尾，events 从此不再严格按时间排序，cancelled 类的失败统计会多算这一条（口径可接受，#1200）。
+    // The dedup must not use failureRecorded: it ignores at, so an earlier SIGTERM under the same attempt would
+    // read as already recorded; controllerExitAt only honours events with at ≥ mtime − 90s. The event carries no
+    // notify, so nothing is notified or queued; its at is a past moment appended at the file's end, so events are
+    // no longer strictly time-ordered, and the cancelled class's failure stats count this one too (an acceptable
+    // reading, #1200).
+    const exitAt = controllerExitAt(mtimes, started, Date.now(), foreignEvents, s.issue, s.delivery);
+    if (exitAt !== null && started !== null) {
+      appendEvent({
+        at: new Date(exitAt).toISOString(),
+        issue: s.issue,
+        delivery: s.delivery,
+        attempt: s.attempt,
+        phase: "interrupt",
+        class: "cancelled",
+        reason: REASON.controllerExited,
+        durationMs: exitAt - started,
+      });
+    }
+  } catch (e) {
+    console.warn(t(`  ⚠ #${s.issue} 的接管中断事件没补：`, `  ⚠ The takeover interrupt event for #${s.issue} wasn't backfilled: `) + String(e));
+  }
 }
 // 遗留服务容器回收（S07d、#317、ADR 0011）：拿到运行锁之后、ensureServices 起新容器之前，按 label 认出本仓库遗留的
 // 服务容器并删掉。旧容器还挂在同一张项目网络上、用同样的 postgres / redis 别名，不删的话新沙箱按别名可能解析到旧

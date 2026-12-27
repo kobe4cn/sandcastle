@@ -19,9 +19,15 @@
 // retry / resume 的状态变换（S10d，#281）也在这里：applyRequest 是纯函数，控制进程消费请求只动本地尝试层，不碰 forge。
 // The retry / resume state transform (S10d, #281) lives here too: applyRequest is pure, and consuming a request touches
 // only the local attempt layer, never the forge.
+// 接管中断时刻（#1200）也在这里：controllerExitAt 是纯函数、只算时刻，读日志和写事件都在 main.ts。
+// The takeover interrupt moment (#1200) lives here too: controllerExitAt is a pure function that only picks the
+// moment — reading the logs and writing the event both stay in main.ts.
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, type Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { byCodePoint } from "./artifacts.ts";
+// 只能 import type：events.ts 在运行时反过来导入本文件的 deliveryTimestamp，导值会成环（#1200）。
+// Type-only import only: events.ts imports this file's deliveryTimestamp at runtime, so a value import would cycle (#1200).
+import type { FailureEvent } from "./events.ts";
 import type { EnvRecord } from "./env-fingerprint.ts";
 import type { Messages } from "./i18n.ts";
 import { t } from "./term.ts";
@@ -518,8 +524,9 @@ export function abandonClosedDeliveries(root: string, running: ReadonlySet<strin
  * ended 会让 cancelledLocally 不再跳过、议题被自动重新排上，consumeRequests 也不再认 resume / retry 请求。结果不用
  * cancelled：cancelledLocally 会把议题一直跳过、回不了队列。其他字段保留、saveDeliveryState 照常另存历史副本
  * （ADR 0009：本地状态可丢，只改 JSON 里两个字段；ADR 0014：拿到锁后一个目录只有一个控制器，owner ≠ 自己即失效，
- * 不与别的控制器冲突）。不删文件、不写 events。返回被收尾的议题号（按 listCurrentDeliveries 的排序）；读不了
- * 目录返回空数组，不抛。
+ * 不与别的控制器冲突）。不删文件、不在这里写 events——由调用方按 controllerExitAt 补中断事件（#1200）。返回被收尾的
+ * 交付记录（收尾前的原样，含 issue / delivery / attempt；按 listCurrentDeliveries 的排序）；读不了目录返回空数组，
+ * 不抛。
  * Close out unfinished delivery records left under an old controller's name (#1159, one of #1154): called once at
  * startup after taking the run lock, a record whose owner isn't this controller (including old records without a
  * resource field), whose phase isn't ended, whose phaseResult is running and which isn't in this process's running
@@ -529,16 +536,70 @@ export function abandonClosedDeliveries(root: string, running: ReadonlySet<strin
  * cancelled: cancelledLocally would keep the ticket skipped, never back into the
  * queue. Every other field is kept and saveDeliveryState saves the history copy as usual (ADR 0009: local state may
  * be lost, so only two JSON fields change; ADR 0014: with the lock held one directory has one controller, so an
- * owner ≠ self is stale and no other controller conflicts). No files deleted, no events written. Returns the
- * closed-out issue numbers (in listCurrentDeliveries's order); an unreadable directory gives an empty array, never
- * a throw.
+ * owner ≠ self is stale and no other controller conflicts). No files deleted, no events written here — the caller
+ * backfills the interrupt event from controllerExitAt. Returns the closed-out records as they were before closing
+ * (issue / delivery / attempt included, #1200), in listCurrentDeliveries's order; an unreadable directory gives an
+ * empty array, never a throw.
  */
-export function interruptForeignDeliveries(root: string, selfOwner: string, running: ReadonlySet<string>): string[] {
-  const closedOut: string[] = [];
+export function interruptForeignDeliveries(root: string, selfOwner: string, running: ReadonlySet<string>): DeliveryState[] {
+  const closedOut: DeliveryState[] = [];
   for (const s of listCurrentDeliveries(root)) {
     if (s.phase === "ended" || s.phaseResult !== "running" || running.has(s.issue) || s.resource?.owner === selfOwner) continue;
     saveDeliveryState(root, { ...s, phase: "ended", phaseResult: "interrupted" });
-    closedOut.push(s.issue);
+    closedOut.push(s);
   }
   return closedOut;
+}
+
+/**
+ * 接管中断事件去重的认领窗（毫秒）：与控制台时间线认领失败事件的容差同一口径（console/timeline.ts 的
+ * GATE_MATCH_SLACK_MS——事件 at 比日志 mtime 晚几秒很正常，再大就会把更早的记录也当成刚记过）。
+ * The claim window for deduping the takeover interrupt (ms): the same rule as the console timeline's failure-event
+ * slack (console/timeline.ts's GATE_MATCH_SLACK_MS — an event's at lands a few seconds after the log's mtime, and
+ * much wider would count older records as just-recorded too).
+ */
+const CONTROLLER_EXIT_SLACK_MS = 90_000;
+
+/**
+ * 控制器没写 SIGTERM 事件就消失（kill -9、断电、容器被收走）被新控制器接管时的中断时刻（#1200，#1198 之二）：
+ * 取本议题会话日志 mtime 的最大值——旧控制器最后一次确定还活着的时刻。收尾在恢复之前跑，这个时刻一定早于
+ * 恢复的开工头，正好落进时间线（#1178 / #1199）前一次会话的认领窗，时间线据此把前一段标「已中断」。
+ * 拿不到可靠时刻返回 null（fail-closed，不猜；调用方不写事件，时间线照旧标「已结束（结果未知）」）：
+ * 日志 mtime 全不是有限数字（日志不存在或已被清理）；开工时刻取不出或晚于该时刻（不是这次交付的存活时刻）；
+ * 该时刻晚于当前时刻（时钟问题）；同一 issue + delivery 已有 at ≥ 时刻 − 90 秒的 interrupt / cancelled 事件
+ * （正常 SIGTERM 退出已经记过，不重复写）。at 解析不出的旧事件不参与去重，也不会让函数返回 M 以外的值。
+ * mtime 与事件 at 都是本机文件来的观测数据，坏值一律按没有处理。
+ * The interrupt moment when a controller vanished without writing its SIGTERM event (kill -9, power loss, a
+ * reaped container) and a new controller took over (#1200, one of #1198): the largest mtime among the issue's
+ * session logs — the last moment the old controller was certainly alive. Closeout runs before the resume, so this
+ * moment always predates the resumed run's start header and falls right into the previous session's claim window
+ * on the timeline (#1178 / #1199), which marks that segment "interrupted". Without a reliable moment it answers
+ * null (fail-closed, never guessed; the caller writes no event and the timeline keeps "ended, result unknown"):
+ * no finite mtime at all (logs missing or pruned); no parseable delivery start, or the start later than that
+ * moment (not this delivery's alive moment); the moment later than now (clock skew); an existing interrupt /
+ * cancelled event for the same issue + delivery with at ≥ moment − 90s (a normal SIGTERM exit already recorded
+ * it, never written twice). An old event whose at doesn't parse stays out of the dedup and never makes this answer
+ * anything but M. Both mtimes and event at are observational data from local files — a bad value always counts as
+ * absent.
+ */
+export function controllerExitAt(
+  logMtimes: readonly number[],
+  deliveryStart: number | null,
+  now: number,
+  events: readonly FailureEvent[],
+  issue: string,
+  delivery: string,
+): number | null {
+  let m = NaN;
+  for (const t of logMtimes) if (typeof t === "number" && Number.isFinite(t) && (!Number.isFinite(m) || t > m)) m = t;
+  if (!Number.isFinite(m)) return null;
+  if (deliveryStart === null || !Number.isFinite(deliveryStart) || deliveryStart > m) return null;
+  if (m > now) return null;
+  for (const ev of events) {
+    if (ev.issue !== issue || ev.delivery !== delivery) continue;
+    if (ev.phase !== "interrupt" || ev.class !== "cancelled") continue;
+    const at = Date.parse(ev.at);
+    if (Number.isFinite(at) && at >= m - CONTROLLER_EXIT_SLACK_MS) return null;
+  }
+  return m;
 }

@@ -6,10 +6,11 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   abandonClosedDeliveries, applyRequest, cancelledLocal, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal,
-  interruptForeignDeliveries,
+  controllerExitAt, interruptForeignDeliveries,
   listCurrentDeliveries, listDeliveryHistory, markSlotState, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
   type CrashPoint, type DeliveryState,
 } from "../src/delivery-state.ts";
+import type { FailureEvent } from "../src/events.ts";
 import { messages } from "../src/i18n.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -556,7 +557,12 @@ describe("delivery-state", () => {
     const cancelledFile = join(dir, ".sandcastle/logs/deliveries/316.json");
     const cancelledBefore = readFileSync(cancelledFile, "utf8");
 
-    expect(interruptForeignDeliveries(dir, selfOwner, new Set(["313"]))).toEqual(["311", "315"]);
+    // 返回值是被收尾记录收尾前的原样（含 issue / delivery / attempt，#1200：调用方要拿它补中断事件）。
+    // / The return value is the closed-out records as they were before closing (issue / delivery / attempt
+    // included; #1200: the caller needs them to backfill the interrupt event).
+    const closedOut = interruptForeignDeliveries(dir, selfOwner, new Set(["313"]));
+    expect(closedOut.map((s) => s.issue)).toEqual(["311", "315"]);
+    expect(closedOut[0]).toMatchObject({ delivery: "311-20261129040735", attempt: 1, phase: "gate", phaseResult: "running" });
 
     const done = readDeliveryState(dir, "311")!;
     expect(done.phase).toBe("ended");
@@ -594,6 +600,47 @@ describe("delivery-state", () => {
     expect(cancelled.phaseResult).toBe("cancelled");
     // 目录不在时返回空数组，不抛。 / A missing directory gives an empty array, never a throw.
     expect(interruptForeignDeliveries(join(dir, "empty"), selfOwner, new Set())).toEqual([]);
+  });
+
+  it("controllerExitAt：取会话日志最大 mtime 当接管中断时刻，没有可靠时刻返回 null 不猜，90 秒内已有 interrupt 事件不重复写（#1200）", () => {
+    // 纯函数，不需要盘上的记录；delivery 用 seed 同形（<议题号>-<UTC yyyymmddHHMMss>）。
+    // / Pure function, no on-disk record needed; the delivery id keeps seed's shape (<issue>-<UTC yyyymmddHHMMss>).
+    const issue = "321";
+    const delivery = "321-20261129040735";
+    const start = Date.UTC(2026, 11, 29, 4, 7, 35); // 交付开工（deliveryStartMs(delivery) 的解析结果）。 / The delivery's start (what deliveryStartMs(delivery) parses).
+    const now = Date.UTC(2026, 11, 29, 8, 0, 0);
+    const interrupt = (at: number, extra: Partial<FailureEvent> = {}): FailureEvent =>
+      ({ at: new Date(at).toISOString(), issue, delivery, phase: "interrupt", class: "cancelled", reason: "interrupt signal", ...extra });
+
+    // 正常：多条日志取最大 mtime，落在开工与现在之间 → 返回 M。 / Normal: the largest mtime across logs, between
+    // the start and now → M.
+    const m = Date.UTC(2026, 11, 29, 6, 30, 0);
+    expect(controllerExitAt([start + 1, m, m - 1000], start, now, [], issue, delivery)).toBe(m);
+    // 空日志（不存在或已被清理）、全是非有限数字 → null。 / No logs (missing or pruned away), or nothing finite → null.
+    expect(controllerExitAt([], start, now, [], issue, delivery)).toBeNull();
+    expect(controllerExitAt([Number.NaN, Number.POSITIVE_INFINITY], start, now, [], issue, delivery)).toBeNull();
+    // mtime 早于交付开工（不是这次交付的存活时刻）、开工时刻取不出 → null。 / An mtime earlier than the delivery's
+    // start (not this delivery's alive moment), or no parseable start → null.
+    expect(controllerExitAt([start - 1], start, now, [], issue, delivery)).toBeNull();
+    expect(controllerExitAt([m], null, now, [], issue, delivery)).toBeNull();
+    // mtime 晚于当前时刻（时钟问题）→ null。 / An mtime in the future (clock skew) → null.
+    expect(controllerExitAt([now + 1], start, now, [], issue, delivery)).toBeNull();
+    // 去重边界：同一 issue + delivery 已有 interrupt / cancelled、at ≥ M − 90 秒（正常 SIGTERM 退出已记过）→ null；
+    // 早 91 秒的不算、照常返回 M。 / Dedup boundary: an existing interrupt / cancelled for the same issue +
+    // delivery with at ≥ M − 90s (a normal SIGTERM exit already recorded it) → null; one from 91s earlier doesn't
+    // count and M comes back as usual.
+    expect(controllerExitAt([m], start, now, [interrupt(m - 89_000)], issue, delivery)).toBeNull();
+    expect(controllerExitAt([m], start, now, [interrupt(m - 90_000)], issue, delivery)).toBeNull();
+    expect(controllerExitAt([m], start, now, [interrupt(m - 91_000)], issue, delivery)).toBe(m);
+    // at 解析不出来的事件不参与去重、也不能让函数返回 M 以外的值。 / An event whose at doesn't parse stays out of
+    // the dedup and never makes the function answer anything but M.
+    expect(controllerExitAt([m], start, now, [interrupt(m, { at: "not-a-date" })], issue, delivery)).toBe(m);
+    // 不同 issue / delivery、或 phase / class 不对的事件不去重。 / A different issue / delivery, or the wrong
+    // phase / class, never dedups.
+    expect(controllerExitAt([m], start, now, [interrupt(m, { delivery: "321-20261129040800" })], issue, delivery)).toBe(m);
+    expect(controllerExitAt([m], start, now, [interrupt(m, { issue: "322" })], issue, delivery)).toBe(m);
+    expect(controllerExitAt([m], start, now, [interrupt(m, { phase: "failed", class: "code" })], issue, delivery)).toBe(m);
+    expect(controllerExitAt([m], start, now, [interrupt(m, { class: "transient" })], issue, delivery)).toBe(m);
   });
 
   it("saveDeliveryState 写不进只警告不抛（本地状态可丢），终恢复语言为中文", () => {
