@@ -182,6 +182,7 @@ try {
 <div class="card-head"><h2>${label("队列", "Queue")}</h2></div>
 <p class="lease card-empty" id="queue-running" hidden></p>
 <p class="lease card-empty" id="queue-note" hidden></p>
+<p class="lease card-empty" id="queue-at" hidden></p>
 <table id="queue">
 <thead><tr><th>${label("议题号", "Issue")}</th><th>${label("状态", "State")}</th><th>${label("没开工的原因", "Why not started")}</th></tr></thead>
 <tbody id="queue-body"></tbody>
@@ -681,6 +682,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="q-pr-open-pre" hidden>${label("已开 PR ", "PR ")}</span>
 <span id="q-pr-open-post" hidden>${label("，等人审", " is open, awaiting review")}</span>
 <span id="q-pr-noid" hidden>${label("已开 PR，等人审（暂时取不到 PR 号）", "PR is open, awaiting review (PR number not available yet)")}</span>
+<span id="q-at" hidden>${label("快照", "Snapshot")}</span>
 <span id="l-issue" hidden>${label("议题", "Issue")}</span>
 <span id="u-h" hidden>${label("小时", "h")}</span>
 <span id="u-m" hidden>${label("分", "m")}</span>
@@ -3161,7 +3163,8 @@ document.getElementById("scope-list").addEventListener("change", function () {
 // https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。快照过期整块
 // 降灰（#1182：表与行容器加 q-dim，说明行的琥珀警告照旧不降，fresh 时去掉）；行状态里的 ended 是服务端交叉
 // 核对好的派生态（#1182），这里照 label 画；在跑数也是服务端算好的（q.running，只数仍是 running 的行），只在
-// fresh / stale 且是数字时显示——none / corrupt 没有可信快照，不显数。
+// fresh / stale 且是数字时显示——none / corrupt 没有可信快照，不显数。快照生成时刻（#1183）也是服务端来的
+// 原样值：fmtShort 短格式、完整 ISO 放 title。
 // The queue panel (console 6, #688): the reasons and links are computed server-side (an href only for validated
 // numbers); this only renders, links still take only https:// urls and every value goes through textContent. A
 // stale snapshot shows the note above the rows as usual; a corrupt / missing one leaves just the note. A stale
@@ -3169,6 +3172,7 @@ document.getElementById("scope-list").addEventListener("change", function () {
 // warning stays, and fresh clears it); an "ended" row state is the server-cross-checked derived state (#1182),
 // drawn here by label alone; the running count is server-computed too (q.running, only rows still running) and
 // shows only when fresh / stale and actually a number — none / corrupt has no trusted snapshot, so no number.
+// The snapshot's instant (#1183) rides the server value verbatim too: fmtShort's short format, full ISO on the title.
 function renderQueue(snap) {
   var q = snap.queue;
   var note = document.getElementById("queue-note");
@@ -3203,6 +3207,21 @@ function renderQueue(snap) {
   } else {
     runEl.textContent = label("q-run-count").replace("{n}", String(running));
     runEl.hidden = false;
+  }
+  // 快照生成时刻（#1183）：说明区写「快照 + fmtShort 短格式」（完整 ISO 放 title 悬停可见），没有 at 或没有
+  // 可信快照（none / corrupt）时清空隐藏。at 是本地输入，只走 textContent / setAttribute。
+  // / The snapshot instant (#1183): the note line reads "Snapshot + fmtShort's short format" (full ISO on the
+  // title for hover), cleared and hidden without an at or a trusted snapshot (none / corrupt). at is local input,
+  // textContent / setAttribute only.
+  var atEl = document.getElementById("queue-at");
+  if (q && q.at) {
+    atEl.textContent = label("q-at") + " " + fmtShort(q.at, Date.now());
+    atEl.setAttribute("title", q.at);
+    atEl.hidden = false;
+  } else {
+    atEl.textContent = "";
+    atEl.removeAttribute("title");
+    atEl.hidden = true;
   }
   var body = document.getElementById("queue-body");
   body.textContent = "";
@@ -3525,6 +3544,20 @@ function renderIssue(num) {
       qEl.appendChild(document.createElement("br"));
       qEl.appendChild(document.createTextNode(QUEUE_EMPTY.act));
     }
+  }
+  // 快照生成时刻（#1183）：队列卡末尾另起一行「快照 + fmtShort 短格式」，完整 ISO 放 title 悬停可见；做成卡内
+  // 片段（<br> + span，textContent / setAttribute），q-dim 降灰时一起灰。qp 是队列快照本身，没有 at（none /
+  // corrupt / 还没收到快照）时不写。
+  // / The snapshot instant (#1183): the queue card ends with its own "Snapshot + fmtShort's short format" line,
+  // full ISO on the title for hover; built as a fragment inside the card (<br> + span, textContent /
+  // setAttribute) so it dims along with q-dim. qp is the queue snapshot itself; nothing is written without an at
+  // (none / corrupt / no snapshot yet).
+  if (qp && qp.at) {
+    qEl.appendChild(document.createElement("br"));
+    var qAt = document.createElement("span");
+    qAt.textContent = label("q-at") + " " + fmtShort(qp.at, Date.now());
+    qAt.setAttribute("title", qp.at);
+    qEl.appendChild(qAt);
   }
   var tEl = document.getElementById("issue-todos");
   tEl.textContent = "";

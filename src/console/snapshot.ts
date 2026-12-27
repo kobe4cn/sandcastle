@@ -71,9 +71,11 @@ export type ConsoleSnapshot = {
  * prefix the queue panel builds issue links with (computed once at server startup); without it the queue rows show
  * bare numbers — redact rides along into the queue panel, so row titles (#1109) are cleaned server-side like the
  * to-do titles. maxParallel is the project's configured parallelism, passed through for the status strip's
- * "running N / max" (null — the default — when the caller couldn't read the project config).
+ * "running N / max" (null — the default — when the caller couldn't read the project config). pollIntervalMs is the
+ * project's scheduling period: the queue snapshot counts as stale after two of it without an update (#1183), the
+ * 20-minute fallback period (a 40-minute threshold) when null — the default.
  */
-export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string, webBase?: string, maxParallel: number | null = null): ConsoleSnapshot {
+export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string, webBase?: string, maxParallel: number | null = null, pollIntervalMs: number | null = null): ConsoleSnapshot {
   const localHost = deps.hostname?.() ?? hostname();
   const now = deps.now?.() ?? new Date();
   let lease: ReturnType<typeof readLease> = null;
@@ -127,7 +129,13 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // refreshRunning refreshes only at each pass and carries the previous snapshot's running rows over, so even a
   // fresh snapshot holds phantom running rows.
   const endedIssues = new Set(listCurrentDeliveries(root).filter((d) => d.phase === "ended" || d.pr?.state === "merged").map((d) => d.issue));
-  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues);
+  // 过期阈值 = 2 个调度周期（#1183）：项目配置读不到（pollIntervalMs 为 null）按兜底周期 20 分钟算（阈值 40
+  // 分钟）。额度低时控制器把周期加倍（#870），阈值仍按配置的周期算，可能提前报过期——#1179 决定的口径。
+  // / The staleness threshold = two poll intervals (#1183): with the project config unreadable (a null
+  // pollIntervalMs) the 20-minute fallback period applies (a 40-minute threshold). With quota low the controller
+  // doubles its period (#870) while the threshold stays on the configured one, possibly flagging stale early —
+  // #1179's decided rule.
+  const queue = queuePanel(root, now, webBase, redact, new Set(stale.map((r) => r.issue)), endedIssues, 2 * (pollIntervalMs ?? 20 * 60_000));
   // 运行环境页（#1113）的执行槽位视图：格子数、占槽位数、等 CI 的交付（#1155 评审决定，占用照控制器写的
   // slotState 算）与空槽原因在快照里一次算好，页面只画（在跑只数 live，遗留不算占格）。 / The infra page's
   // (#1113) execution-slots view: the slot count, the slot-holding count, the CI-waiting deliveries (#1155's review

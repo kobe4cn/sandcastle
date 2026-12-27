@@ -214,6 +214,24 @@ describe("consoleSnapshot", () => {
     expect(consoleSnapshot(tempDir(), here(), undefined, undefined, 4).maxParallel).toBe(4);
   });
 
+  // #1183：pollIntervalMs 决定队列快照的过期阈值（2 个调度周期）。不传按兜底周期 20 分钟算（阈值 40 分钟），
+  // 11 分钟前的快照新鲜；传 5 分钟时阈值是 10 分钟，同一份 11 分钟前的快照判过期、note 写「11 分钟前」。
+  // / #1183: pollIntervalMs sets the queue snapshot's staleness threshold (two poll intervals). Without it the
+  // 20-minute fallback period applies (a 40-minute threshold) and an 11-minute-old snapshot is fresh; with 5
+  // minutes the threshold is 10, and the same 11-minute-old snapshot goes stale with the note reading "11 min ago".
+  it("pollIntervalMs 透传：缺省按兜底周期 20 分钟（11 分钟前新鲜），传 5 分钟时 11 分钟前的快照判过期", () => {
+    const root = tempDir();
+    // at 用显式 UTC（here() 的 now 是 08:00Z）：11 分钟前。 / at in explicit UTC (here()'s now is 08:00Z): 11 minutes before.
+    writeQueueSnapshot(root, { at: "2026-12-23T07:49:00.000Z", tickets: [{ issue: "12", state: "scheduled" }] });
+    const fresh = consoleSnapshot(root, here(), undefined, undefined, null, null);
+    expect(fresh.queue.status).toBe("fresh");
+    expect(fresh.queue.note).toBeNull();
+    expect(fresh.queue.at).toBe("2026-12-23T07:49:00.000Z");
+    const stale = consoleSnapshot(root, here(), undefined, undefined, null, 5 * 60_000);
+    expect(stale.queue.status).toBe("stale");
+    expect(stale.queue.note).toBe("队列快照已过期（11 分钟前）");
+  });
+
   it("infra 执行槽位视图随快照带出（#1113，#1155）：控制器离线 reason 是 offline，在线且传了 maxParallel 时 max 照实显示，busy / ciWaiting / over 一并带出", () => {
     const root = tempDir();
     writeLease(runLockPath(root), { pid: process.pid, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });

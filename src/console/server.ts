@@ -197,7 +197,7 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -221,9 +221,13 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // platform); git must not run every 2 seconds.
   const webBase = repoWebBase(o.root);
   // maxParallel 透传给快照（状态条「运行中 N / max」用；没传 = 读不到项目配置，页面显示 —）。
+  // pollIntervalMs 也透传（队列快照的过期阈值 = 2 个调度周期，#1183；没传 = 读不到项目配置，按兜底周期 20
+  // 分钟算）。
   // maxParallel passes through to the snapshot (for the strip's "running N / max"; absent = the project config
-  // couldn't be read, the page shows —).
-  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null), ...(o.todo ? { todo: o.todo.state() } : {}), ...(o.deps ? { deps: o.deps.state() } : {}) }));
+  // couldn't be read, the page shows —). pollIntervalMs rides along too (the queue snapshot's staleness threshold
+  // = two poll intervals, #1183; absent = the project config couldn't be read, the 20-minute fallback period
+  // applies).
+  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null, o.pollIntervalMs ?? null), ...(o.todo ? { todo: o.todo.state() } : {}), ...(o.deps ? { deps: o.deps.state() } : {}) }));
   const clients = new Set<Client>();
   const deny = (res: ServerResponse, status: number, message: string): void => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
@@ -872,6 +876,12 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // into the snapshot's deps field.
   const depsP = await depsPanelFor(root, { loadProject: loadOnce });
   let maxParallel: number | null = null;
+  // 队列快照的过期阈值取项目调度周期（#1183，2 个周期没更新算过期）：只收有限正数；loadOnce 失败时保持
+  // undefined，startConsole 按兜底周期 20 分钟算（阈值 40 分钟）。
+  // The queue snapshot's staleness threshold takes the project's poll interval (#1183, stale after two without an
+  // update): finite positives only; it stays undefined when loadOnce fails, and startConsole works off the
+  // 20-minute fallback period (a 40-minute threshold).
+  let pollIntervalMs: number | undefined;
   // 人工决定与暂停 / 恢复、放行受保护 PR 的依赖（#1004、#1057、#1059 共用的 ManageDeps）：forge 过控制台脱敏，
   // viewer 在启动时解析一次（失败就不给 manage，这些路由都回 503）——只这一步同步连 forge、在 listen 之前，比
   // gather 的四次列议题快得多。labels 整包传入（含 picked，暂停 = 摘它、恢复 = 加回；含 allowProtected，放行 =
@@ -907,6 +917,10 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   try {
     const project = await loadOnce();
     maxParallel = project.maxParallel ?? null;
+    // loadProject 成功就一定带默认值（profile.ts 兜 10 分钟），这里仍只认有限正数（配置手写、防畸形值）。
+    // / A successful loadProject always carries the default (profile.ts pads 10 minutes); finite positives only
+    // all the same (the config is hand-written, malformed values kept out).
+    pollIntervalMs = typeof project.pollIntervalMs === "number" && Number.isFinite(project.pollIntervalMs) && project.pollIntervalMs > 0 ? project.pollIntervalMs : undefined;
     notify = project.notify.targets;
     infra = { backend: backendOf(project), podman: podmanTimed };
     ci = { forge: project.forge.name, checks: project.mergeRequires.checks };
@@ -922,12 +936,14 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
       todo: () => panel.state(),
     };
   } catch {
-    // 配置读不到或身份取不到：maxParallel 保持 null、manage 缺省（这些路由回 503），服务照常起。
-    // Config unreadable or the identity unreadable: maxParallel stays null, manage stays absent (those routes
-    // answer 503), the server still starts.
+    // 配置读不到或身份取不到：maxParallel 保持 null、pollIntervalMs 保持 undefined（阈值按兜底周期算）、manage
+    // 缺省（这些路由回 503），服务照常起。
+    // Config unreadable or the identity unreadable: maxParallel stays null, pollIntervalMs stays undefined (the
+    // threshold works off the fallback period), manage stays absent (those routes answer 503), the server still
+    // starts.
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, manage, notify, infra, ci });
+    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, pollIntervalMs, manage, notify, infra, ci });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.
