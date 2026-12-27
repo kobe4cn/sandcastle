@@ -3601,17 +3601,20 @@ function drawTimeline(num, tl) {
       });
       y -= GAP;
     }
-    // 右列：合计耗时（点段不计宽所以可能为 0，全点写 —）与次数。 / The right column: total time (points add no
-    // width so it can be 0, all-points writes —) and the count.
+    // 右列：合计耗时（点段不计宽所以可能为 0，全点写 —）与次数。两行基线差 15（12px 字的 1.25 倍行距）：差 12
+    // 时两行贴住（#1149 浏览器验收）；合计与泳道名同基线，次数行仍在单段泳道 30 高之内。 / The right column: total
+    // time (points add no width so it can be 0, all-points writes —) and the count. The baselines sit 15 apart
+    // (1.25 line height on 12px text): at 12 the two lines touched (#1149 browser check); the total shares the
+    // lane name's baseline and the count still fits inside a single-row lane's 30.
     var tot = document.createElementNS(SVGNS, "text");
     tot.setAttribute("x", String(RIGHT_X));
-    tot.setAttribute("y", String(y0 + 9));
+    tot.setAttribute("y", String(y0 + 13));
     tot.setAttribute("text-anchor", "end");
     tot.setAttribute("class", "tl-total");
     tot.textContent = rows.length === 0 || s0Span(rows) === 0 ? "—" : dur(s0Span(rows));
     var cnt = document.createElementNS(SVGNS, "text");
     cnt.setAttribute("x", String(RIGHT_X));
-    cnt.setAttribute("y", String(y0 + 21));
+    cnt.setAttribute("y", String(y0 + 28));
     cnt.setAttribute("text-anchor", "end");
     cnt.setAttribute("class", "tl-total");
     g.appendChild(tot);
