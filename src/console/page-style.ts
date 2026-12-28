@@ -113,6 +113,11 @@ h2 { font-size:16px; font-weight:600; margin:0; }
 table { width:100%; border-collapse:collapse; font-size:13px; }
 th { text-align:left; font-weight:500; color:var(--muted); font-size:12px; padding:6px 12px; border-bottom:1px solid var(--border); background:var(--surface-2); white-space:nowrap; }
 td { padding:6px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
+/* 状态格不折行（#1216）：议题列表的列窄，「待分诊」「等审 PR」折成两行把行撑高；nowrap 让状态标签
+   保持一行，挤了也不折（列宽由自动布局让出）。 / The state cell doesn't wrap (#1216): the issues list's
+   narrow column folded 待分诊 / 等审 PR onto two lines and grew the rows; nowrap keeps the state label on
+   one line even when tight (auto layout gives the column its width). */
+td.st { white-space:nowrap; }
 tr:last-child td { border-bottom:0; }
 /* 右栏窄卡片（用量 / 限额）的表格包一层横向滚动容器：表头 nowrap，五列放不进 2fr 的右栏时在容器里滚动，
    不让表头底色条撑出卡片右边框（#1077 验收发现）。 / The narrow right-column cards' tables (usage / limits) sit

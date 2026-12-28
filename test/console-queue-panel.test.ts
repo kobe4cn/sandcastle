@@ -721,10 +721,29 @@ describe("英文文案", () => {
     const panel = queuePanel(root, NOW, undefined, undefined, undefined, undefined, undefined, { fetchedAt: ago(-60_000), issues: [] });
     const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
     expect(byIssue.get("20")?.reason).toBe("waiting on #12 to close (that issue may be closed)");
-    expect(byIssue.get("22")?.reason).toBe("it and #12, in progress both change src/a.ts (that issue may be closed)");
+    expect(byIssue.get("22")?.reason).toBe("it and in-progress #12 both change src/a.ts (that issue may be closed)");
     // gone 行不算在跑。 / A gone row doesn't count as running.
     expect(byIssue.get("12")?.state).toBe("gone");
     expect(panel.running).toBe(0);
+  });
+
+  // #1216：文件冲突的三种占用方修饰英文读起来通顺——running 修饰在前，review / picked 括号，不再是「号, 修饰」
+  // 的插入语（「it and #12, in progress both change …」别扭）；中文照旧。
+  // / #1216: the fileConflict holder qualifiers read smoothly in English — running's qualifier first, review /
+  // picked in parens, no more the "#12, qualifier" aside ("it and #12, in progress both change …" was awkward);
+  // the zh copy stays.
+  it("SANDPIPE_LANG=en：文件冲突跳过原因的三种占用方修饰读起来通顺（#1216）", () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    seed(root, [
+      { issue: "30", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "running", file: "src/a.ts" } },
+      { issue: "31", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "review", file: "src/a.ts" } },
+      { issue: "32", state: "skipped", reason: { kind: "fileConflict", owner: "12", ownerKind: "picked", file: "src/c.ts" } },
+    ]);
+    const byIssue = new Map(queuePanel(root, NOW, undefined).rows.map((r) => [r.issue, r]));
+    expect(byIssue.get("30")?.reason).toBe("it and in-progress #12 both change src/a.ts");
+    expect(byIssue.get("31")?.reason).toBe("it and #12 (awaiting review) both change src/a.ts");
+    expect(byIssue.get("32")?.reason).toBe("it and #12 (picked this pass) both change src/c.ts");
   });
 
   // #1196 之二：心跳在跑集合里的行照旧在跑（不判 gone）、引用它的英文原因不加注语。

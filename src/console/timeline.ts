@@ -35,7 +35,9 @@
  *   在跑），各段标 resumed、seq 同号；只有开工头整组校验不过（不严格递增、晚于 mtime + 90 秒）才整组
  *   作废、退回单段起点链（不画倒挂段，fail-closed，#1178）；没有这种头的老日志照旧一段、
  *   走起点链。
- * - 门槛段：起点取门槛日志文件名里的本地时间，终点取 mtime，精确不标 `approx`；门槛失败事件若
+ * - 门槛段：起点取门槛日志文件名里的本地时间，终点取 mtime，精确不标 `approx`；在跑的门槛段（交付停在
+ *   门槛泳道、最新一段）终点改取当前时刻（#1216）——mtime 只在门槛命令输出时更新，tsc、vitest 这类长
+ *   时间无输出的阶段停着，耗时不再显示 0 秒级；失败 / awaiting 的段终点不延长。门槛失败事件若
  *   `at` 落在某个门槛段的时间窗附近则给那段标 failed（不另立段、多条只标一次），否则独立画
  *   `at - durationMs` 到 `at`。等人类事件（isAwaitingHuman：prAwaitingMerge，或 land / policy 类
  *   leftForHuman，#1187，与趋势页同一份口径）是中性的等人、不算失败：命中的段标 awaiting 而不是
@@ -102,7 +104,10 @@
  *   back to one chain segment (never a start-after-end segment, fail-closed, #1178); old logs without the
  *   headers keep one segment on the start chain.
  * - Gate segments: the start is the local time inside the gate log's file name, the end its mtime, exact with
- *   no `approx`; a gate failure whose `at` falls near a gate segment's window marks that segment failed (no
+ *   no `approx`; a running gate segment (the delivery sitting in the gate lane, the lane's newest one) moves its
+ *   end to the current moment (#1216) — the mtime only moves when the gate command prints and long quiet stages
+ *   (tsc, vitest) leave it stale, so the duration no longer reads 0-second level; failed / awaiting segments
+ *   keep their end. A gate failure whose `at` falls near a gate segment's window marks that segment failed (no
  *   extra segment, many failures still mark it once), otherwise it draws standalone from `at - durationMs` to
  *   `at`. An awaiting-a-human event (isAwaitingHuman: prAwaitingMerge, or a land / policy leftForHuman, #1187,
  *   the same rule as the trends page) is a neutral wait, not a failure: the segment it hits is marked awaiting
@@ -662,17 +667,29 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // 「进行中」：交付还停在该泳道时，该泳道最新一段标 running（失败标记优先，所以只动 done 的段）。
   // 只考虑 log-only 的段——usage 收尾的会话已经结束（#1199 起的例外：usage 之后又开工的恢复段按 log-only
   // 规则处理、也进候选），哪怕交付正要重进这一泳道也不该把 usage 收尾的段标成在跑。
+  // 门槛泳道被标 running 的段终点改取当前时刻（#1216）：门槛日志 mtime 只在门槛命令输出时更新，
+  // tsc、vitest 这类长时间无输出的阶段 mtime 停着，在跑段照旧画成停在 mtime、耗时显示 0 秒级别；
+  // 失败 / awaiting 的门槛段不延长（终点是事件时刻，真实）。开 PR 点在前面按门槛聚合的终点取最大值，
+  // 已经算完，这里的延长不影响它（已开 PR 的交付不会把开 PR 点拖到 now）。
   // "Running": with the delivery still sitting in the lane, that lane's newest segment is running (a failure
   // mark wins, so only done segments move). Only log-only segments qualify — a usage-closed session has ended
   // (the #1199 exception: a resumed group starting after usage follows the log-only rules and joins the
   // candidates too), and even if the delivery is about to re-enter this lane its usage-closed segment never
-  // reads running.
+  // reads running. A gate-lane segment marked running moves its end to the current moment (#1216): a gate log's
+  // mtime only moves when the gate command prints, and long quiet stages (tsc, vitest) leave it stale — the
+  // running segment used to stop at the mtime with a 0-second duration. Failed / awaiting gate segments don't
+  // extend (their end is the event's moment, real). The PR-open point took its maximum over the gate
+  // aggregations' ends earlier, so this extension never reaches it (an opened-PR delivery doesn't drag the
+  // PR-open point to now).
   for (const s of liveCandidates) {
     if (s.status !== "done" || !liveLanes.has(s.lane)) continue;
     const newest = segs
       .filter((x) => x.lane === s.lane && x.status !== "failed" && x.status !== "awaiting")
       .sort((a, b) => (b.end ?? 0) - (a.end ?? 0))[0];
-    if (newest === s) s.status = "running";
+    if (newest === s) {
+      s.status = "running";
+      if (s.lane === "gate") s.end = Math.max(s.end ?? 0, now);
+    }
   }
 
   // 起点链：会话段的起点 = 全部段终点里严格早于自己终点最近的那个，第一段退到所属交付开工时间，再取不到

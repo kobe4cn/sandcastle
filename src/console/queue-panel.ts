@@ -101,15 +101,20 @@ function reasonText(r: QueueReason, staleIssues?: ReadonlySet<string>, endedIssu
       }
       let ownerZh: string;
       let ownerEn: string;
+      // 英文修饰读法（#1216）：running 修饰在前（in-progress #12），review / picked 用括号（#12 (awaiting
+      // review)）——「号, 修饰」的插入语拼进句里读不通；中文修饰语序本来就通顺，不改。
+      // / The English qualifier wording (#1216): running's qualifier goes first (in-progress #12), review /
+      // picked take parens (#12 (awaiting review)) — the "#12, qualifier" aside reads badly inside the sentence;
+      // the zh word order already reads fine and stays.
       if (r.ownerKind === "review") {
         ownerZh = `等人审的 #${r.owner}`;
-        ownerEn = `#${r.owner}, waiting for review`;
+        ownerEn = `#${r.owner} (awaiting review)`;
       } else if (r.ownerKind === "running") {
         ownerZh = `正在做的 #${r.owner}`;
-        ownerEn = `#${r.owner}, in progress`;
+        ownerEn = `in-progress #${r.owner}`;
       } else {
         ownerZh = `本轮刚排上的 #${r.owner}`;
-        ownerEn = `#${r.owner}, picked this pass`;
+        ownerEn = `#${r.owner} (picked this pass)`;
       }
       return t(`和${ownerZh} 都改 ${r.file}`, `it and ${ownerEn} both change ${r.file}`) + refNote([r.owner], endedIssues, goneIssues);
     }

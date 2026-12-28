@@ -1393,6 +1393,55 @@ describe("startConsole", () => {
     expect(fn).not.toContain("innerHTML");
   });
 
+  it("议题列表状态格不折行：td.st 的 nowrap 在样式表里，状态格固定带 st 类、scheduled 的空 cls 也不漏（#1216）", () => {
+    // nowrap 挂在 td.st 上（#1216）：scheduled 的状态类是空串，没固定类就没地方挂。 / nowrap hangs off
+    // td.st (#1216): scheduled's state class is the empty string, and without a fixed class there is nowhere
+    // to hang it.
+    expect(consoleStyle()).toContain("td.st { white-space:nowrap; }");
+    const page = consolePage();
+    // renderIssues 真跑：状态格 className 固定含 st。 / renderIssues really runs: the state cell's className
+    // always contains st.
+    const lift = (name: string) => {
+      const at = page.indexOf(`function ${name}(`);
+      expect(at).toBeGreaterThan(0);
+      return page.slice(at, page.indexOf("\n}\n", at) + 3);
+    };
+    type Kid = { className?: string; textContent?: string };
+    class FakeEl {
+      kids: (FakeEl | Kid)[] = [];
+      textContent = "";
+      className = "";
+      appendChild(c: Kid): void { this.kids.push(c); }
+    }
+    const body = new FakeEl();
+    const els: Record<string, FakeEl> = { "issues-body": body, issues: new FakeEl(), "issues-empty": new FakeEl() };
+    const doc = {
+      getElementById: (id: string): FakeEl => {
+        if (!els[id]) els[id] = new FakeEl();
+        return els[id];
+      },
+      createElement: (): FakeEl => new FakeEl(),
+      createTextNode: (t: string): Kid => ({ textContent: t }),
+    };
+    const renderIssues = new Function(
+      "document", "issueIndex", "icon", "LOC", "focusRow",
+      lift("isIssueNum") + "\n" + lift("renderIssues") + "\nreturn renderIssues;",
+    )(
+      doc,
+      () => [
+        { num: "70", title: "跳过标题", state: { icon: "i-idle", cls: "t-idle", text: "待分诊" }, run: false, todo: false, queue: true, reason: "" },
+        { num: "90", title: "本轮排上", state: { icon: "i-clock", cls: "", text: "本轮排上" }, run: false, todo: false, queue: true, reason: "" },
+      ],
+      (n: string): Kid => ({ className: "i", textContent: n }),
+      { run: "在跑", todo: "待办", queue: "队列" },
+      (): void => {},
+    ) as (snap: Record<string, unknown>) => void;
+    renderIssues({});
+    const stCell = (i: number): FakeEl => (body.kids[i] as FakeEl).kids[2] as FakeEl;
+    expect(stCell(0).className).toBe("st t-idle");
+    expect(stCell(1).className).toBe("st");
+  });
+
   it("收件箱间距：#inbox 与下面的网格之间留出和其他卡片一样的间距，间距在样式表里、页面不写内联 style（#1049 验收标准 1）", () => {
     // 16px 对齐 .grid-2 / .stack 的 gap 和横幅的下外边距：卡片间距统一走样式表。 / 16px matches .grid-2 /
     // .stack's gap and the banner's bottom margin: card spacing stays in the stylesheet.
