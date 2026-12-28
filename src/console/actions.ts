@@ -34,7 +34,7 @@ import { configDir } from "../profile.ts";
 import type { TodoState } from "./todo-panel.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { latestStuck, stripCommentMarkers, stuckLogins } from "./stuck.ts";
-import { consoleRedactor } from "./redact.ts";
+import { consoleRedactor, sanitizeText } from "./redact.ts";
 import { allowedProtected } from "../protected-paths.ts";
 import { isAgentLogin } from "../trust.ts";
 import { t } from "../term.ts";
@@ -564,7 +564,10 @@ const scopeFromEnv = (env: string | undefined): { source: "env" | "envBroken" | 
  * disk-read throws go out the same way.
  */
 export function settingsSnapshot(root: string, manage: ManageDeps, env: string | undefined = process.env.SANDCASTLE_ONLY): SettingsSnapshot {
-  const issues = manage.forge.listOpenIssues([]).map((i) => ({ number: i.number, title: i.title })).sort((a, b) => a.number - b.number);
+  // 议题标题是不可信输入（作者可以是任何开议题的人），与其他页面同一净化（#1209）；页面只画不判，净化只在
+  // 服务端做。 / Issue titles are untrusted input (anyone may open one); sanitized like every other page
+  // (#1209). The page renders only — stripping happens here, on the server.
+  const issues = manage.forge.listOpenIssues([]).map((i) => ({ number: i.number, title: sanitizeText(i.title) })).sort((a, b) => a.number - b.number);
   const text = readOnlyFile(root);
   if (text === null) {
     const fromEnv = scopeFromEnv(env);

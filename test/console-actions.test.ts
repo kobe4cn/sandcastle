@@ -1964,6 +1964,31 @@ describe("设置页保存（#1058）", () => {
     }
   });
 
+  it("设置页议题标题过 sanitizeText（#1209）：U+202E 与 C0 控制字符剥掉，原始响应体里也不含", async () => {
+    const root = tempDir();
+    // 标题埋 U+202E（RLO，颠倒阅读顺序）与 BEL / SOH（C0 控制字符），净化后其余文字顺序不变。 / The title
+    // carries U+202E (RLO, which reverses reading order) plus BEL / SOH (C0 controls); sanitized, the rest keeps
+    // its order.
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "颠倒‮接\u0007入\u0001" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    const prevOnly = process.env.SANDCASTLE_ONLY;
+    delete process.env.SANDCASTLE_ONLY;
+    try {
+      const cookie = await cookieFor(c);
+      const r = await rawApi(c.port, "/api/settings", { cookie });
+      expect(r.status).toBe(200);
+      expect((JSON.parse(r.body) as { issues: Array<{ number: number; title: string }> }).issues).toEqual([{ number: 12, title: "颠倒接入" }]);
+      // 原始响应体断言（不只解析后的字段）：页面拿到的串里没有这些字符。 / Assert on the raw body (not just the
+      // parsed field): the string the page receives carries none of them.
+      for (const ch of ["‮", "\u0007", "\u0001"]) expect(r.body).not.toContain(ch);
+    } finally {
+      if (prevOnly === undefined) delete process.env.SANDCASTLE_ONLY;
+      else process.env.SANDCASTLE_ONLY = prevOnly;
+      restore();
+    }
+  });
+
   it("GET /api/settings 带生效范围的来源（评审意见 3）：环境变量生效带 envOnly 升序、解析不出 envBroken、空名单不限范围、文件里只剩注释是 file + 空名单", async () => {
     const root = tempDir();
     const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "甲" }, { number: 13, title: "乙" }] });
