@@ -408,8 +408,8 @@ export const writeTimelineFiles = (root: string, at = Date.now()): void => {
  * 被中断议题的时间线夹具（#1211 浏览器验收，labors #3044 形状）：议题 1211，交付已收尾（phase ended，
  * 不触发「进行中」标记，画面全静态）。实现会话（开工 30 分）与验收会话（开工 1 小时）在 3 小时处被同一次
  * 控制器接管打断——两个日志的 mtime 都停在 3 小时，两场的末段认领窗都罩住同一条 interrupt / cancelled
- * 事件（旧口径两段终点都被拉到中断时刻、互相重叠）；新控制器 3 小时 20 分重开实现，随后两次修复会话
- * （文件名带会话号 fix-1211-1 / -2，演示才能同时看到「修复 #1」「修复 #2」两个号）。封顶后实现泳道的子条
+ * 事件（旧口径两段终点都被拉到中断时刻、互相重叠）；新控制器 3 小时 20 分重开实现，随后两次修复——照编排器的真实命名写进同一个 fix-1211 日志（修复 run 名恒为 fix-<id>，
+ * 两次修复是同一日志里的两个开工头，第二个拆段时标 resumed；前一段没被中断，所以照样算新的一次、显示「修复 #2」）。封顶后实现泳道的子条
  * 互不重叠：实现 #1 以验收的开工时刻（1 小时）收尾，验收 #1 止于中断时刻、标「已中断」，实现泳道合计按
  * 并集不超过整条时间线的跨度。日志体一两行即够（时间线只读文件名、mtime 与 `--- Run started:` 头）；
  * 事件必须追加——writeTrendFiles 先整写 events.jsonl，seedConsoleDemo 的顺序保证这行排在后面。不并进
@@ -419,8 +419,10 @@ export const writeTimelineFiles = (root: string, at = Date.now()): void => {
  * (started at 30 minutes) and the verify session (started at 1 hour) are both broken by one controller takeover
  * at the 3-hour mark — both logs' mtimes stop there, so both sessions' final claim windows swallow the same
  * interrupt / cancelled event (the old rule pulled both ends to the interrupt moment and they overlapped); the
- * new controller reopens implement at 3h20m, then two fix sessions follow (session serials in the file names,
- * fix-1211-1 / -2, so the demo shows both "修复 #1" and "修复 #2"). Once capped the implement lane's sub-steps
+ * new controller reopens implement at 3h20m, then two fixes follow — written the way the orchestrator really
+ * names them, into one fix-1211 log (a fix run's name is always fix-<id>, so the two fixes are two start headers
+ * in one log and the second splits off as resumed; the first was not interrupted, so it still counts as a new fix
+ * and reads "修复 #2"). Once capped the implement lane's sub-steps
  * never overlap: implement #1 ends at verify's start (1 hour), verify #1 ends at the interrupt moment marked
  * "interrupted", and the implement lane's union total stays inside the whole timeline's span. A line or two of
  * body each is enough (the timeline reads only the file name, the mtime and the `--- Run started:` headers);
@@ -447,8 +449,7 @@ export const writeInterruptedTimelineFiles = (root: string, at = Date.now()): vo
   touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-implement-${TL_INTERRUPTED_ISSUE}-1.log`, 3 * HOUR_MS, [at + 30 * 60_000], ["实现第 1 次：改 src/console / implementing, take 1"]);
   touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-verify-${TL_INTERRUPTED_ISSUE}-1.log`, 3 * HOUR_MS, [at + HOUR_MS], ["验收第 1 次：跑测试 / verifying, take 1"]);
   touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-implement-${TL_INTERRUPTED_ISSUE}-2.log`, 4 * HOUR_MS, [intAt + 20 * 60_000], ["实现第 2 次：新控制器重开 / implementing, take 2 (new controller)"]);
-  touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-fix-${TL_INTERRUPTED_ISSUE}-1.log`, 4 * HOUR_MS + 40 * 60_000, [intAt + 70 * 60_000], ["修复第 1 次：按门槛输出改 / fixing, take 1"]);
-  touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-fix-${TL_INTERRUPTED_ISSUE}-2.log`, 5 * HOUR_MS + 30 * 60_000, [intAt + 110 * 60_000], ["修复第 2 次：按复审意见改 / fixing, take 2"]);
+  touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-fix-${TL_INTERRUPTED_ISSUE}.log`, 5 * HOUR_MS + 30 * 60_000, [intAt + 70 * 60_000, intAt + 110 * 60_000], ["修复第 1 次：按门槛输出改 / fixing, take 1", "修复第 2 次：按复审意见改 / fixing, take 2"]);
   // 接管补写的 interrupt / cancelled 事件追加在 events.jsonl 末尾（appendFileSync 建缺失的文件）。
   // / The takeover's backfilled interrupt / cancelled event appends to the end of events.jsonl (appendFileSync
   // creates a missing file).
