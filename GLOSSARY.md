@@ -89,7 +89,7 @@ _Avoid_: 监控数据、监控端点
 _Avoid_: 一次通过率、绿灯率
 
 **需人工介入的议题**:
-趋势指标卡之一（#1033；#1156 起按议题去重、由「人工介入次数」改名，英文 Issues needing a human，单位「个」）：窗口内需要人介入过的议题数——notify 为 stuck、或 phase 不是 land 的 leftForHuman（policy 阻断、rebase / 合并失败等）的失败事件，加上 console-actions 日志里 `decide` 且成功的行（两类都代表人被叫来拿主意），同一议题只算一次，没有 issue / target 的行不计；land 阶段的 leftForHuman（PR 留给人合并）是日常的等人合并，不算介入（#1185）。
+趋势指标卡之一（#1033；#1156 起按议题去重、由「人工介入次数」改名，英文 Issues needing a human，单位「个」）：窗口内需要人介入过的议题数——notify 为 stuck 或 leftForHuman、且不满足 `isAwaitingHuman` 的失败事件（等人合并、policy 阻断不算——#1210 起与失败口径统一，复用 timeline.ts 的 `isAwaitingHuman`；rebase / 合并阶段真留给人救的才计），加上 console-actions 日志里 `decide` 且成功的行（两类都代表人被叫来拿主意），同一议题只算一次，没有 issue / target 的行不计。
 _Avoid_: 人工介入次数（旧名，按事件条数的老口径）、人工成本、打断数
 
 **中位周期**:
