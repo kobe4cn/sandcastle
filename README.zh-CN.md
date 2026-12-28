@@ -116,11 +116,11 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 
 `sandpipe ui` 起一个只监听 127.0.0.1 的本机控制台，用来看流水线、做操作。下面的截图用的是内置演示数据。
 
-**总览**：「需要你处理」收件箱按级别和等待时长排序，每行一个下一步按钮；另有运行状态、队列、用量与限额。
+**总览**：「需要你处理」收件箱按级别和等待时长排序，每行一个下一步按钮；另有运行状态、队列、用量与限额；队列快照过期时标出已结束 / 可能已关闭的行。
 
 ![总览](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/overview.zh.png)
 
-**议题详情**：每个阶段的每次尝试排在一条时间线上（失败的用红色斜纹），附日志和管理操作。
+**议题详情**：每个阶段的每次尝试排在一条时间线上（失败的用红色斜纹，被中断的段标为已中断），附日志和管理操作。
 
 ![议题详情](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/issue.zh.png)
 
@@ -128,7 +128,7 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 
 ![依赖图](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/deps.zh.png)
 
-**趋势**：7 / 30 / 90 天的合并 PR 数、中位周期、首次过门槛率、需人工介入的议题数（环比箭头跟数值涨跌，颜色表示变好还是变差），每日合并 PR 与异常事件的折线，以及按周的失败原因。
+**趋势**：7 / 30 / 90 天的合并 PR 数、中位周期、首次过门槛率、需人工介入的议题数（环比箭头跟数值涨跌，颜色表示变好还是变差），每日合并 PR 与异常事件的折线，以及按周的失败原因；等人审、按规定等人合并的不计入失败与人工介入。
 
 ![趋势](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/trends.zh.png)
 

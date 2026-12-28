@@ -116,11 +116,11 @@ Drafts and PRs labelled `sandcastle:no-accept` are skipped. The fields are in th
 
 `sandpipe ui` opens a local console (bound to 127.0.0.1) for watching and steering the pipeline. Screenshots below use the built-in demo data.
 
-**Overview**: a "needs you" inbox sorted by severity and wait time, with one next-step button per row, plus what's running, the queue, usage and limits.
+**Overview**: a "needs you" inbox sorted by severity and wait time, with one next-step button per row, plus what's running, the queue, usage and limits; when the queue snapshot is stale, rows that have already ended or may be closed are flagged.
 
 ![Overview](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/overview.en.png)
 
-**Issue detail**: every attempt of every stage on one timeline (failures hatched in red), with logs and the admin actions.
+**Issue detail**: every attempt of every stage on one timeline (failures hatched in red, interrupted segments marked as interrupted), with logs and the admin actions.
 
 ![Issue detail](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/issue.en.png)
 
@@ -128,7 +128,7 @@ Drafts and PRs labelled `sandcastle:no-accept` are skipped. The fields are in th
 
 ![Dependencies](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/deps.en.png)
 
-**Trends**: merged PRs, median cycle time, first-pass rate and issues needing a human over 7 / 30 / 90 days (the arrow follows the change, the color says better or worse), daily lines of merged PRs and anomalies, plus failure causes by week.
+**Trends**: merged PRs, median cycle time, first-pass rate and issues needing a human over 7 / 30 / 90 days (the arrow follows the change, the color says better or worse), daily lines of merged PRs and anomalies, plus failure causes by week; PRs waiting for a human review or, by policy, for a human merge count neither as failures nor as needing a human.
 
 ![Trends](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/trends.en.png)
 
