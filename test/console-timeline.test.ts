@@ -392,6 +392,122 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(first.interrupted).toBeUndefined();
   });
 
+  it("#3044 形状：实现与验收会话各两次开工、一条中断——子步骤不再都拉到中断时刻，中断只封住最晚开工的那段（#1211）", () => {
+    // #3044 的形状：实现会话（两个开工头）与验收会话（两个开工头）时间上交错，一条 interrupt / cancelled
+    // 落在两场会话认领窗的交叠里——旧口径两段的终点都被拉到中断时刻、子条互相重叠。封顶后：早开工的段以
+    // 别的会话段里最早落进自己区间的开工时刻收尾，中断时刻只留给真正被打断的那段（这里是最晚开工的验收
+    // 第一次尝试）。 / #3044's shape: an implement session (two start headers) and a verify session (two
+    // start headers) interleave in time, and one interrupt / cancelled lands inside both claim windows — the
+    // old rule pulled both ends to the interrupt moment and the sub-steps overlapped. Once capped: the
+    // earlier-starting segment ends at the earliest other session start inside its own span, and the interrupt
+    // moment stays with the one attempt it truly broke (here verify's first, the latest-starting one).
+    const h1 = T(12), v1 = T(12, 30), intAt = T(13), h2 = T(13, 10), mtimeI = T(13, 20), v2 = T(13, 40), mtimeV = T(14, 30);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(h1), phase: "implement", pr: false }],
+      logs: [
+        { name: "sandcastle-issue-7-implement-7-1.log", mtimeMs: mtimeI, runStarts: [h1, h2] },
+        { name: "sandcastle-issue-7-verify-7-1.log", mtimeMs: mtimeV, runStarts: [v1, v2] },
+      ],
+      events: [fail(intAt, "interrupt", { class: "cancelled", durationMs: 3_600_000 })],
+    }, T(15));
+    const impl = laneOf(tl, "implement");
+    // verify 前缀也归实现泳道（#1150），四段同泳道、最新在前。 / The verify prefix lands in the implement
+    // lane too (#1150): all four segments in one lane, newest first.
+    expect(impl.count).toBe(4);
+    const [ver2, impl2, ver1, impl1] = impl.segments;
+    // 实现第 1 次尝试：终点封到验收第一次开工（12:30），不再拉到中断时刻 13:00。 / Implement attempt 1: the
+    // end caps to verify's first start (12:30), no longer pulled to the 13:00 interrupt.
+    expect(impl1).toMatchObject({ kind: "implement", seq: 1, start: h1, end: v1, status: "failed", interrupted: true });
+    // 验收第 1 次尝试：自己是被中断打断的那段，终点照旧取事件时刻。 / Verify attempt 1: the segment the
+    // interrupt actually broke keeps its end at the event's moment.
+    expect(ver1).toMatchObject({ kind: "verify", seq: 1, start: v1, end: intAt, status: "failed", interrupted: true });
+    // 其余两段没有别的开工落进自己的区间，终点不变。 / The other two spans have no other start inside them,
+    // ends untouched.
+    expect(impl2).toMatchObject({ kind: "implement", seq: 1, start: h2, end: mtimeI, resumed: true });
+    expect(ver2).toMatchObject({ kind: "verify", seq: 1, start: v2, end: mtimeV, resumed: true });
+    // 泳道内两两不重叠（端点相触不算重叠）。 / No two segments in the lane overlap (touching endpoints don't).
+    const byStart = [...impl.segments].sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
+    for (let i = 1; i < byStart.length; i++) {
+      expect(byStart[i]!.start!).toBeGreaterThanOrEqual(byStart[i - 1]!.end ?? byStart[i - 1]!.start ?? 0);
+    }
+    // 合计按并集：[12:00,13:00] 并 [13:10,13:20] 并 [13:40,14:30] 共 2 小时，不是各段相加的 2 小时 30 分
+    // （重叠的 30 分只计一次）。 / The total is the union: [12:00,13:00] ∪ [13:10,13:20] ∪ [13:40,14:30] adds
+    // up to 2 hours, not the 2h30m of plain addition (the 30m overlap bills once).
+    expect(impl.totalMs).toBe(2 * 3_600_000);
+    // 合计不超过整条时间线的跨度（12:00 → 14:30）。 / The total never exceeds the whole timeline's span
+    // (12:00 → 14:30).
+    expect(impl.totalMs).toBeLessThanOrEqual(2.5 * 3_600_000);
+  });
+
+  it("同一泳道两段被同一中断拉到同一终点：封顶后两两不重叠，合计按并集不超过总跨度（#1211 验收标准 1/2）", () => {
+    // labors #3044 的「实现合计 4 小时 44 分 > 总跨度 3 小时 21 分」：两次实现会话（implement-7-1 与
+    // -2，新控制器接管后重开一场）的认领窗都罩住了同一条 interrupt / cancelled——旧口径两段终点都取事件
+    // 时刻、互相重叠，相加出比总跨度还长的合计。封顶后早一段以下一场的开工收尾，合计按并集等于总跨度。
+    // / labors #3044's "implement total 4h44m > the 3h21m span": two implement sessions (implement-7-1 and
+    // -2, the latter reopened under a new controller) both claim the same interrupt / cancelled — the old rule
+    // ends both at the event, they overlap, and plain addition outgrows the whole span. Capped, the earlier
+    // one ends at the next session's start, and the total is the union, equal to the span.
+    const a1 = T(12), b1 = T(13), intAt = T(14), m1 = T(14, 1), m2 = T(15);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(a1), phase: "implement", pr: false }],
+      logs: [
+        { name: "sandcastle-issue-7-implement-7-1.log", mtimeMs: m1, runStarts: [a1] },
+        { name: "sandcastle-issue-7-implement-7-2.log", mtimeMs: m2, runStarts: [b1] },
+      ],
+      events: [fail(intAt, "interrupt", { class: "cancelled", durationMs: 7_200_000 })],
+    }, T(15, 30));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(2);
+    const [second, first] = impl.segments;
+    // 第 1 次：终点封到第 2 次实现开工（13:00）。 / The first one: its end caps to the second implement's
+    // start (13:00).
+    expect(first).toMatchObject({ start: a1, end: b1, status: "failed", interrupted: true });
+    // 第 2 次：自己是最后一个子步骤，终点止于中断时刻（14:00）。 / The second one is the last sub-step and
+    // ends at the interrupt moment (14:00).
+    expect(second).toMatchObject({ start: b1, end: intAt, status: "failed", interrupted: true });
+    // 合计按并集（[12:00,14:00] 共 2 小时），不是各段相加的 3 小时。 / The total is the union
+    // ([12:00,14:00], 2 hours), not the 3 hours of plain addition.
+    expect(impl.totalMs).toBe(intAt - a1);
+    // 合计不超过总跨度：全泳道的最早起点到最晚终点。 / The total never exceeds the span: the earliest start
+    // to the latest end across the lane.
+    const span = Math.max(...impl.segments.map((s) => s.end ?? 0)) - Math.min(...impl.segments.map((s) => s.start ?? 0));
+    expect(impl.totalMs).toBeLessThanOrEqual(span);
+    expect(impl.totalMs).toBe(span);
+  });
+
+  it("修复段按泳道内时间顺序各自编号「修复 #k」、恢复段沿用前一个号（#1211 验收标准 3）", () => {
+    // 修复会话的 run 名恒为 fix-<id>，按 run 名共用序号会把每一次修复都撞成同一个号。改为：fix 段在泳道内
+    // 按终点从旧到新各自编号；同一会话（同一 run / 日志）拆出的恢复段沿用前一个修复段的号，与实现 / 验收
+    // 「同 run 同 seq」口径一致——不再显示成把修复段当第 N 次实现的「实现 #N」。 / A fix session's run name is
+    // always fix-<id>, so sharing the ordinal by run name would stamp every fix with the same number. Now fix
+    // segments number per segment within the lane, oldest to newest by end; a resumed segment split from the
+    // same session (one run / log) inherits the previous fix segment's number, matching implement / verify's
+    // "one run, one seq" — no more misreading a fix as the Nth implement ("实现 #N").
+    const f1 = T(13), f2 = T(14), g1 = T(15), g2 = T(15, 10);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(f1), phase: "implement", pr: false }],
+      logs: [
+        { name: "sandcastle-issue-7-fix-1211-1.log", mtimeMs: T(13, 20), runStarts: [f1] },
+        { name: "sandcastle-issue-7-fix-1211-2.log", mtimeMs: T(14, 20), runStarts: [f2] },
+        { name: "sandcastle-issue-7-fix-1211-3.log", mtimeMs: T(15, 20), runStarts: [g1, g2] },
+      ],
+    }, T(16));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(4);
+    const [thirdTail, thirdHead, second, first] = impl.segments;
+    for (const s of [thirdTail, thirdHead, second, first]) expect(s.kind).toBe("fix");
+    expect(first).toMatchObject({ start: f1, end: T(13, 20), seq: 1 });
+    expect(second).toMatchObject({ start: f2, end: T(14, 20), seq: 2 });
+    expect(thirdHead).toMatchObject({ start: g1, end: g2, status: "unknown", seq: 3 });
+    // 同一修复会话拆出的恢复段：沿用前一个修复段的号（resumed、不 +1）。 / The resumed segment split from the
+    // same fix session inherits the previous fix segment's number (resumed, no +1).
+    expect(thirdTail).toMatchObject({ start: g2, end: T(15, 20), seq: 3, resumed: true });
+    expect(thirdHead.resumed).toBeUndefined();
+  });
+
   it("末段之后有中断事件、后面没恢复：末段标「已中断」、终点取事件时刻、不算在跑（#1199）", () => {
     // A（#1189 评审遗留）：会话日志的最后一段之后来了 interrupt / cancelled 事件、之后再没开工——以前
     // 末段照旧标 running（或 done），中断被吞掉。现在末段也认领中断事件（认领窗 [最后一个开工头, 段终点

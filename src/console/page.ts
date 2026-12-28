@@ -727,14 +727,15 @@ gate / review / limit / transient / other (§5). -->
 <span id="tl-seg-unknown" hidden>${label("已结束（结果未知）", "Ended (result unknown)")}</span>
 <span id="tl-seg-awaiting" hidden>${label("等人", "Awaiting a human")}</span>
 <span id="tl-resumed" hidden>${label("（恢复）", " (resumed)")}</span>
-<!-- 段名一律用实现 / 验收 / 修改的「{kind} #{n}」（#1150）或「泳道名 #N」（#1178，N 是泳道内第几条段，
-「第 N 次」的旧写法退场）；同一会话中断后恢复的段段名拼（恢复）后缀。 / Segment names are always
-"{kind} #{n}" for implement / verify / revise (#1150) or "lane name #N" (#1178, N = the segment's index
-within the lane; the old per-attempt copy is gone); a segment resumed after an interruption within the same
-session appends the (resumed) suffix. -->
+<!-- 段名一律用实现 / 验收 / 修改 / 修复的「{kind} #{n}」（#1150、#1211）或「泳道名 #N」（#1178，N 是泳道内
+第几条段，「第 N 次」的旧写法退场）；同一会话中断后恢复的段段名拼（恢复）后缀。 / Segment names are always
+"{kind} #{n}" for implement / verify / revise / fix (#1150, #1211) or "lane name #N" (#1178, N = the segment's
+index within the lane; the old per-attempt copy is gone); a segment resumed after an interruption within the
+same session appends the (resumed) suffix. -->
 <span id="tl-kind-implement" hidden>${label("实现 #{n}", "Implement #{n}")}</span>
 <span id="tl-kind-verify" hidden>${label("验收 #{n}", "Verify #{n}")}</span>
 <span id="tl-kind-revise" hidden>${label("修改 #{n}", "Revise #{n}")}</span>
+<span id="tl-kind-fix" hidden>${label("修复 #{n}", "fix #{n}")}</span>
 <span id="tl-times" hidden>${label("{n} 次", "{n} runs")}</span>
 <span id="tl-times-one" hidden>${label("{n} 次", "{n} run")}</span>
 <span id="tl-approx" hidden>${label("（近似时刻）", " (approximate)")}</span>
@@ -3665,7 +3666,7 @@ function tlLabels() {
       approx: label("tl-approx"), at: label("tl-at"),
       logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logMoreOne: label("log-more-n-one"), logPruned: label("log-pruned"),
       lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
-      kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise") },
+      kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise"), fix: label("tl-kind-fix") },
       status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted"), unknown: label("tl-seg-unknown"), awaiting: label("tl-seg-awaiting") },
     };
   }
@@ -3759,10 +3760,10 @@ function tlSegs(tl) {
       var start = tlNum(s.start), end = tlNum(s.end);
       if (start === null && end === null) return;
       var an = tlNum(s.attempt);
-      // kind 只认三个字面值（白名单，其余折叠成 null）、seq 只收正整数（#1150，不可信校验同其余字段）。
-      // / kind only takes the three literals (whitelist, everything else folds to null) and seq only positive
-      // integers (#1150, untrusted validation like every other field).
-      var kind = s.kind === "implement" || s.kind === "verify" || s.kind === "revise" ? s.kind : null;
+      // kind 只认四个字面值（白名单，其余折叠成 null）、seq 只收正整数（#1150、#1211，不可信校验同其余字段）。
+      // / kind only takes the four literals (whitelist, everything else folds to null) and seq only positive
+      // integers (#1150, #1211, untrusted validation like every other field).
+      var kind = s.kind === "implement" || s.kind === "verify" || s.kind === "revise" || s.kind === "fix" ? s.kind : null;
       var sq = tlNum(s.seq);
       segs.push({ lane: lane, start: start, end: end !== null ? end : start,
         status: s.status === "failed" || s.status === "running" || s.status === "unknown" || s.status === "awaiting" ? s.status : "done",
@@ -3942,7 +3943,13 @@ function drawTimeline(num, tl) {
     tot.setAttribute("y", String(y0 + 13));
     tot.setAttribute("text-anchor", "end");
     tot.setAttribute("class", "tl-total");
-    tot.textContent = rows.length === 0 || s0Span(rows) === 0 ? "—" : dur(s0Span(rows));
+    // 合计直接读服务端透传的并集总时长（tlSegs 从 ln.totalMs 取、每段都带同一份，取本泳道第一段即可），
+    // 页面只画不判（ADR 0020）：封顶与并集都在服务端算（#1211），页面不再自己按段相加。
+    // / The total reads the server-passed union sum (tlSegs takes it from ln.totalMs, every segment carries the
+    // same value, the lane's first will do), the page only draws and never judges (ADR 0020): capping and the
+    // union are computed server-side (#1211), the page no longer sums the segments itself.
+    var total = rows.length > 0 ? rows[0].total : null;
+    tot.textContent = total === null || total <= 0 ? "—" : dur(total);
     var cnt = document.createElementNS(SVGNS, "text");
     cnt.setAttribute("x", String(RIGHT_X));
     cnt.setAttribute("y", String(y0 + 28));
@@ -3999,14 +4006,6 @@ if (typeof ResizeObserver !== "undefined" && tlRO === null) {
   tlRO = new ResizeObserver(tlRedrawOnResize);
   var tlHost = document.getElementById("tl-svg");
   if (tlHost !== null) tlRO.observe(tlHost);
-}
-// 该泳道有起止段的总宽（没有就 0，右列写 —）。 / The lane's total span width (0 without one, the right column writes —).
-function s0Span(rows) {
-  var ms = 0;
-  rows.forEach(function (s) {
-    if (s.start !== null) ms += Math.max(0, s.end - s.start);
-  });
-  return ms;
 }
 // 画一段：实心块（最小宽 48——时间轴在轨道右端留出一个块宽（SPAN_W），贴右边界也保有 48、不收窄，更不挪
 // 标记本身：轴上的位置是数据）或点段菱形（10px 方块转 45°，不占 48 实心块，#1046 验收标准 2）+ 左 3px 状态条

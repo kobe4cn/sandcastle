@@ -7,9 +7,16 @@
  *   起点取同一议题里这段终点之前最近一段的终点，第一段取交付开工时间（交付 ID 尾部时间戳），且不早于
  *   本段所属交付（开工时间不晚于段终点的最晚交付）的开工时间——交付开工前的排队等待不算进实现（#1150）；
  *   钳制只在交付开工早于段终点时发生，段终点恰好等于交付开工时照旧链、不压成 0 时长的点（#1168）；
- *   都取不到画成点；这类段一律标 `approx`。实现 / 验收 / 修改三种 run（#1150）带 kind 与 seq，seq 按
- *   kind + 会话计：同一会话（run 名 / 日志）拆出的各段同号、恢复不 +1（#1178），不同会话按终点从旧到新
- *   从 1 起，页面据此写「实现 #1 / 验收 #2 / 修改 #1」，其余泳道写「泳道名 #N」（不再有「第 N 次」，#1178）。
+ *   都取不到画成点；这类段一律标 `approx`。实现 / 验收 / 修改（#1150）与修复（#1211）四种 run 带 kind 与
+ *   seq，seq 按 kind + 会话计：同一会话（run 名 / 日志）拆出的各段同号、恢复不 +1（#1178），不同会话按终点
+ *   从旧到新从 1 起，页面据此写「实现 #1 / 验收 #2 / 修改 #1」，其余泳道写「泳道名 #N」（不再有「第 N 次」，
+ *   #1178）。修复 run 的名字恒为 fix-<id>（不带会话号，按 run 名合并会把每次修复都撞成同一个号），seq 改按
+ *   泳道内时间顺序各自编号、同一会话拆出的恢复段沿用前一个修复段的号，页面写「修复 #1 / 修复 #2」（#1211
+ *   代拍板选项 A）。被中断会话里的子步骤互相封顶（#1211，labors #3044）：events 只按议题筛、没按会话筛，
+ *   多个会话的认领窗能同时罩住同一条 interrupt / cancelled、几个子步骤的终点都被拉到中断时刻——每个带起点
+ *   的会话段终点取「自己的终点」与「别的会话在同泳道里落进自己区间的最早开工时刻」中较早的那个，中断时刻
+ *   只留给真正被打断的最后一个子步骤；泳道合计按区间并集计（重叠只计一次、不按段相加），不再超过整条时间
+ *   线的跨度。
  *   带 `--- Run started:` 头的会话段（#1149 立拆段、只拆 log-only；#1178 起有 usage 收尾的也拆——
  *   labors #3032 的实现被 SIGTERM 中断几小时后恢复、恢复后写了 usage，以前整段起点链到交付开工，
  *   中断到恢复的空档全被算进实现）按头拆段：
@@ -53,11 +60,20 @@
  *   queueing before the delivery started is not billed to the lane (#1150); clamping only fires when the
  *   delivery started strictly before the segment's end, so a segment ending right at it keeps the chain's
  *   result instead of collapsing into a 0-duration point (#1168); when nothing is available it
- *   draws as a point — such segments always carry `approx`. Implement / verify / revise runs (#1150) carry a
- *   kind and a seq counted per kind + session: segments split from one session (run name / log) share the
- *   number and resuming never increments it (#1178), distinct sessions count from 1 oldest to newest by end,
- *   the page reads them as "Implement #1 / Verify #2 / Revise #1" while other lanes read "lane name #N"
- *   ("attempt N" is gone, #1178). Session segments carrying `--- Run started:` headers split per header
+ *   draws as a point — such segments always carry `approx`. Implement / verify / revise (#1150) and fix (#1211)
+ *   runs carry a kind and a seq counted per kind + session: segments split from one session (run name / log)
+ *   share the number and resuming never increments it (#1178), distinct sessions count from 1 oldest to newest
+ *   by end, the page reads them as "Implement #1 / Verify #2 / Revise #1" while other lanes read "lane name #N"
+ *   ("attempt N" is gone, #1178). A fix run's name is always fix-<id> (no session serial — merging by run name
+ *   would stamp every fix with the same number), so its seq numbers per segment within the lane instead and a
+ *   resumed segment inherits the previous fix segment's number; the page reads "fix #1 / fix #2" (#1211's
+ *   delegated option A). Sub-steps inside an interrupted session cap each other (#1211, labors #3044): events
+ *   are filtered by issue only, never by session, so several sessions' claim windows can swallow the same
+ *   interrupt / cancelled and several sub-steps' ends all get pulled to the interrupt moment — every session
+ *   segment with a start takes the earlier of its own end and the earliest other session's start inside its own
+ *   span within the same lane, and the interrupt moment stays with the last sub-step it truly broke; a lane's
+ *   total is the interval union of its spans (an overlap bills once, no plain addition) and no longer outgrows
+ *   the whole timeline's span. Session segments carrying `--- Run started:` headers split per header
  *   (#1149 introduced the split for log-only sessions; #1178 extends it to usage-closed ones — labors #3032's
  *   implement run was SIGTERM-interrupted for hours before resuming and writing usage, and the whole span
  *   used to chain to the delivery's start, billing the interrupt-to-resume gap to the lane):
@@ -113,7 +129,7 @@ import { clipText, sanitizeText } from "./redact.ts";
 export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
 export type Lane = (typeof LANES)[number];
 
-/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；status 的 awaiting = 等人类事件（isAwaitingHuman：prAwaitingMerge，或 land / policy 类 leftForHuman）的中性等人（#1187，不算失败，页面画灰色暂停标记，失败优先于它）；resumed = 同一会话拆出的非首段（中断 / 重开后恢复，#1178，页面在段名后拼「（恢复）」）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 里同一会话（run 名 / 日志）的序号，不同会话按终点从旧到新从 1 起、同一会话拆出的各段同号（恢复不 +1，#1178；只有 implement / verify / revise 三种带，#1150——页面据此写「实现 #1 / 验收 #2 / 修改 #1」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); status "awaiting" = an awaiting-a-human event's neutral wait (isAwaitingHuman: prAwaitingMerge, or a land / policy leftForHuman, #1187, not a failure, drawn as a grey pause mark, a real failure outranks it); resumed = a non-first segment split from one session (recovered after an interrupt / reopen, #1178, the page appends " (resumed)"); kind = the session run name's prefix (from the usage row or the log file name); seq = the ordinal of one session (run name / log) within one lane and kind, distinct sessions count from 1 oldest to newest by end while segments split from one session share the number (resuming never increments, #1178; only implement / verify / revise carry it, #1150 — the page reads it as "Implement #1 / Verify #2 / Revise #1", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
+/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；status 的 awaiting = 等人类事件（isAwaitingHuman：prAwaitingMerge，或 land / policy 类 leftForHuman）的中性等人（#1187，不算失败，页面画灰色暂停标记，失败优先于它）；resumed = 同一会话拆出的非首段（中断 / 重开后恢复，#1178，页面在段名后拼「（恢复）」）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 里同一会话（run 名 / 日志）的序号，不同会话按终点从旧到新从 1 起、同一会话拆出的各段同号（恢复不 +1，#1178；implement / verify / revise 按「同 run 同号」带，#1150；fix 的 run 名恒为 fix-<id>、按泳道内时间顺序各自编号、恢复段沿用前一个修复段的号，#1211——页面据此写「实现 #1 / 验收 #2 / 修改 #1 / 修复 #3」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); status "awaiting" = an awaiting-a-human event's neutral wait (isAwaitingHuman: prAwaitingMerge, or a land / policy leftForHuman, #1187, not a failure, drawn as a grey pause mark, a real failure outranks it); resumed = a non-first segment split from one session (recovered after an interrupt / reopen, #1178, the page appends " (resumed)"); kind = the session run name's prefix (from the usage row or the log file name); seq = the ordinal of one session (run name / log) within one lane and kind, distinct sessions count from 1 oldest to newest by end while segments split from one session share the number (resuming never increments, #1178; implement / verify / revise carry it per "one run, one seq", #1150, while fix's run name is always fix-<id> so it numbers per segment within the lane with resumes inheriting the previous fix's number, #1211 — the page reads it as "Implement #1 / Verify #2 / Revise #1 / Fix #3", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
 export type Segment = {
   lane: Lane;
   attempt: number;
@@ -128,7 +144,7 @@ export type Segment = {
   seq?: number;
 };
 
-/** 一条泳道：段按最新在前排（attempt 从旧到新 1 起数），totalMs 只累计有起止的段，count 是段数。 / One lane: segments newest first (attempts count from 1, oldest to newest), totalMs sums only segments with a span, count is the segment count. */
+/** 一条泳道：段按最新在前排（attempt 从旧到新 1 起数），totalMs 按有起止段的区间并集合计——重叠只计一次，不按段相加（#1211，相加会把互相重叠的子步骤重复计时、合计超过整条时间线的跨度），count 是段数。 / One lane: segments newest first (attempts count from 1, oldest to newest), totalMs sums the interval union of the spans — an overlap bills once, never plain per-segment addition (#1211: addition double-bills overlapping sub-steps and the total outgrew the whole timeline's span), count is the segment count. */
 export type TimelineLane = { lane: Lane; segments: Segment[]; totalMs: number; count: number };
 export type Timeline = { lanes: TimelineLane[] };
 
@@ -197,8 +213,8 @@ const runPrefix = (run: string): string | null => {
   return m === null ? null : m[1];
 };
 
-/** 带按前缀序号的 run 前缀（#1150：实现 / 验收 / 修改各自从 1 编号，页面写「实现 #1 / 验收 #2 / 修改 #1」）；fix / review / prep 等照旧「第 N 次」。 / Run prefixes carrying a per-prefix ordinal (#1150: implement / verify / revise each count from 1, the page writes "Implement #1 / Verify #2 / Revise #1"); fix / review / prep and friends keep "attempt N". */
-const KIND_SEQ = new Set(["implement", "verify", "revise"]);
+/** 带按前缀序号的 run 前缀（#1150：实现 / 验收 / 修改各自从 1 编号，页面写「实现 #1 / 验收 #2 / 修改 #1」；#1211 起修复也带——run 名恒为 fix-<id>、不带会话号，改按泳道内时间顺序各自编号、恢复段沿用前一个修复段的号）；review / prep 等照旧「第 N 次」。 / Run prefixes carrying a per-prefix ordinal (#1150: implement / verify / revise each count from 1, the page writes "Implement #1 / Verify #2 / Revise #1"; since #1211 fix carries one too — its run name is always fix-<id> with no session serial, so it numbers per segment within the lane instead, resumes inheriting the previous fix segment's number); review / prep and friends keep "attempt N". */
+const KIND_SEQ = new Set(["implement", "verify", "revise", "fix"]);
 
 /** 门槛失败事件认领门槛段的窗口：事件 at 比日志 mtime 晚几秒很正常（日志写完才记事件），再大就会误认下一轮。 / Window for a gate failure to claim a gate segment: the event's at lands a few seconds after the log's mtime (the log closes before the event is written), much wider would swallow the next round. */
 const GATE_MATCH_SLACK_MS = 90_000;
@@ -333,6 +349,68 @@ const splitAttempts = (segs: RawSeg[], liveCandidates: RawSeg[], events: Failure
     }
     segs.push(seg);
   }
+};
+
+/**
+ * 跨会话封顶（#1211，labors #3044）：events 只按议题筛过、没按会话筛，多个会话的认领窗可能同时罩住同一条
+ * interrupt / cancelled——几个子步骤的终点都被拉到中断时刻、互相重叠（「实现 #1 显示 55 分、验收 #1 显示
+ * 46 分」，泳道合计按段相加比整条时间线的跨度还长）。封顶：每个带起点的会话段（prep / 实现 / 审查，认领到
+ * 中断的 failed 段和没认领到的 unknown 段都要封），终点取「自己的终点」与「别的会话在同泳道里落在
+ * (自己起点, 自己终点) 开区间内最早的开工时刻」中较早的那个——中断时刻只留给真正被打断的最后一个子步骤。
+ * 只收严不放大：起点不动，严格不等号保证封完终点仍晚于起点，不会出现零长段或终点早于起点的倒挂段；每段
+ * 独立取最小 qualifying 起点（条件只读别人的起点、自己的起止），单遍即收敛、与段序无关。同 run（同一会话）
+ * 的起点不封自己——拆段窗口本就首尾相接；run 缺席（点段等，此处本就没有带起点的）不封——认不出会话就
+ * 不动手，fail-closed。必须在「进行中」判定与起点链之前跑：候选排序与 anchors 用的才是封过的终点；链段
+ * （无起点）不参与封顶，链出的起点又只取各段（已封的）终点，链完不会产生新的重叠。
+ * Cross-session capping (#1211, labors #3044): events are filtered by issue only, never by session, so several
+ * sessions' claim windows can swallow the same interrupt / cancelled — several sub-steps' ends all get pulled to
+ * the interrupt moment and overlap ("implement #1 shows 55 minutes, verify #1 shows 46", and the lane's
+ * per-segment sum outgrows the whole timeline's span). Capping: every session segment with a start (prep /
+ * implement / review — both interrupt-claimed failed ones and unclaimed unknown ones) takes the earlier of its
+ * own end and the earliest other session's start inside its own open interval (own start, own end) within the
+ * same lane — the interrupt moment stays with the last sub-step the interrupt truly broke. Shrinking only:
+ * starts never move, and the strict inequalities guarantee a capped end stays later than its start — no
+ * zero-length span and no end-before-start inversion; each segment independently takes its smallest qualifying
+ * start (the condition reads only others' starts and its own span), so one pass converges regardless of order.
+ * Starts of the same run (one session) never cap their own — split windows already meet end to start; segments
+ * without a run (point segments and friends, none with a start here) never cap — an unrecognized session stays
+ * untouched, fail-closed. It must run before the running marks and the start chain: candidate sorting and the
+ * anchors then read the capped ends; chain segments (no start) take no part, and the chain only reuses segment
+ * ends (already capped), so chaining cannot produce a fresh overlap.
+ */
+const capOverlaps = (segs: RawSeg[]): void => {
+  const starts: { lane: Lane; run: string | undefined; at: number }[] = [];
+  for (const s of segs) if (s.start !== undefined) starts.push({ lane: s.lane, run: s.run, at: s.start });
+  for (const s of segs) {
+    if (s.start === undefined || s.end === undefined) continue;
+    for (const o of starts) {
+      if (o.lane !== s.lane || o.run === s.run) continue;
+      if (o.at > s.start && o.at < s.end) s.end = o.at;
+    }
+  }
+};
+
+/** 区间并集总时长（#1211）：按起点排序、合并重叠、求长度和——重叠只计一次。按段相加会把互相重叠的子步骤
+ * 重复计时，泳道合计就超过整条时间线的跨度（labors #3044 的「实现合计 4 小时 44 分 > 总跨度 3 小时 21 分」）。
+ * Total of the intervals' union (#1211): sorted by start, overlaps merged, lengths summed — an overlap bills
+ * once. Per-segment addition double-bills overlapping sub-steps, so a lane's total outgrew the whole timeline's
+ * span (labors #3044's "implement total 4h44m > the 3h21m span"). */
+const unionMs = (spans: readonly (readonly [number, number])[]): number => {
+  let total = 0;
+  let lo = 0;
+  let hi = 0;
+  let open = false;
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    if (open && a <= hi) {
+      if (b > hi) hi = b;
+    } else {
+      if (open) total += hi - lo;
+      lo = a;
+      hi = b;
+      open = true;
+    }
+  }
+  return open ? total + (hi - lo) : total;
 };
 
 /**
@@ -490,6 +568,15 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     splitAttempts(segs, liveCandidates, input.events, { lane, run, starts, tailEnd: agg.mtimeMs, live: true, kind, log: agg.log });
   }
 
+  // 跨会话封顶（#1211）：usage 收尾拆出的与 log-only 拆出的会话段到这里都齐了，带起点的互相封——别的会话
+  // 在同泳道里落进自己区间的最早开工时刻收早段，中断时刻只留给最后一个子步骤。放在「进行中」判定与起点链
+  // 之前：候选排序与 anchors 用的才是封过的终点（详见 capOverlaps 的注释）。
+  // / Cross-session capping (#1211): the usage-closed splits and the log-only ones are all in by here, and
+  // started segments cap each other — the earliest other session's start inside one's own span ends it earlier,
+  // and the interrupt moment stays with the last sub-step. It runs before the running marks and the start chain so
+  // candidate sorting and the anchors read the capped ends (details on capOverlaps).
+  capOverlaps(segs);
+
   // 门槛段（精确，log-only）：全部先按 done 画，gate 失败认领时间窗内最近的门槛段把它标 failed（不另立段，
   // 同一段被多条失败认领也只标一次——旧版 push 两段等于重复计次），没认领上的才独立画（gate 失败的
   // durationMs 是门槛自己的时长，decided 评论定案）。等人类事件（isAwaitingHuman）认领或独立画都标
@@ -643,18 +730,25 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     else if (hit.status !== "failed") hit.status = st;
   }
 
-  // 装配：段按终点从旧到新排、attempt 从 1 起、最新在前；totalMs 只累计有起止的段。实现 / 验收 / 修改三种
+  // 装配：段按终点从旧到新排、attempt 从 1 起、最新在前；totalMs 按有起止段的区间并集合计——重叠只计
+  // 一次，不再按段相加（#1211，相加会把互相重叠的子步骤重复计时、合计超过总跨度）。实现 / 验收 / 修改三种
   // kind 在泳道内按「同一种类 + 同一会话」从终点从旧到新从 1 编号写进 seq（#1150 编号、#1178 改按会话）：
-  // 同一 run / 日志拆出的各段同号——恢复不 +1，不同会话才 +1；attempt 照旧按泳道递增（日志展开按
-  // lane+attempt 找段）。不取 run 名里的数字：revise-<id>-v1（验收后修改）和 revise-<id>-1（审查后修改）
-  // 会撞号。run 只做编号锚点，装配时剥掉、不进响应。
-  // Assembly: segments sorted oldest to newest by end, attempts from 1, newest first; totalMs sums only spans.
-  // The implement / verify / revise kinds number from 1 per "kind + session", oldest to newest by end, into
-  // seq (#1150 numbering, #1178 re-keys it to the session): segments split from one run / log share the
-  // number — resuming never +1, only a different session does; attempt stays per-lane as before (log
-  // expansion finds a segment by lane+attempt). Never the digits inside the run name: revise-<id>-v1
-  // (post-acceptance revise) and revise-<id>-1 (post-review revise) would collide. run only anchors the
-  // numbering and is stripped here, never in the response.
+  // 同一 run / 日志拆出的各段同号——恢复不 +1，不同会话才 +1；修复（fix）的 run 名恒为 fix-<id>、不带
+  // 会话号，按 run 名合并会把每次修复都撞成同一个号——改按泳道内时间顺序各自编号，标了 resumed 的恢复段
+  // 沿用前一个修复段的号（#1211 代拍板选项 A，与「同 run 同 seq」口径一致）。attempt 照旧按泳道递增（日志
+  // 展开按 lane+attempt 找段）。不取 run 名里的数字：revise-<id>-v1（验收后修改）和 revise-<id>-1（审查后
+  // 修改）会撞号。run 只做编号锚点，装配时剥掉、不进响应。
+  // Assembly: segments sorted oldest to newest by end, attempts from 1, newest first; totalMs sums the interval
+  // union of the spans — an overlap bills once, no longer plain addition (#1211: addition double-bills
+  // overlapping sub-steps and the total outgrew the span). The implement / verify / revise kinds number from 1
+  // per "kind + session", oldest to newest by end, into seq (#1150 numbering, #1178 re-keys it to the session):
+  // segments split from one run / log share the number — resuming never +1, only a different session does; fix's
+  // run name is always fix-<id> with no session serial, so merging by run name would stamp every fix with the
+  // same number — it numbers per segment within the lane instead, and a resumed one inherits the previous fix
+  // segment's number (#1211's delegated option A, matching the "one run, one seq" rule). attempt stays per-lane
+  // as before (log expansion finds a segment by lane+attempt). Never the digits inside the run name:
+  // revise-<id>-v1 (post-acceptance revise) and revise-<id>-1 (post-review revise) would collide. run only
+  // anchors the numbering and is stripped here, never in the response.
   return {
     lanes: LANES.map((lane) => {
       const inLane = segs
@@ -662,23 +756,44 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
         .sort((a, b) => (a.end ?? 0) - (b.end ?? 0) || (a.start ?? 0) - (b.start ?? 0));
       const seqs = new Map<string, number>();
       const runSeq = new Map<string, number>();
+      let fixSeq = 0;
+      let fixRun: string | undefined;
       const withAttempt = inLane.map((s, i) => {
         const kind = s.kind;
         let seq: number | undefined;
         if (kind !== undefined && KIND_SEQ.has(kind)) {
-          const key = s.run ?? `#${i}`;
-          const known = runSeq.get(key);
-          if (known !== undefined) seq = known;
-          else {
-            seq = (seqs.get(kind) ?? 0) + 1;
-            seqs.set(kind, seq);
-            runSeq.set(key, seq);
+          if (kind === "fix") {
+            // 修复段：按段各自编号（run 名恒为 fix-<id>，按 run 名合并会撞号）；同一会话拆出的恢复段沿用
+            // 前一个修复段的号（resumed 不 +1；首个修复段之前没有可沿用的号，按新号处理）。 / Fix segments:
+            // one number per segment (the run name is always fix-<id>, merging by run name would collide); a
+            // resumed segment split from the same session inherits the previous fix segment's number (resuming
+            // never +1; before the first fix segment there is nothing to inherit, so it takes a fresh number).
+            if (s.resumed === true && fixSeq > 0 && s.run === fixRun) seq = fixSeq;
+            else {
+              fixSeq += 1;
+              seq = fixSeq;
+              fixRun = s.run;
+            }
+          } else {
+            const key = s.run ?? `#${i}`;
+            const known = runSeq.get(key);
+            if (known !== undefined) seq = known;
+            else {
+              seq = (seqs.get(kind) ?? 0) + 1;
+              seqs.set(kind, seq);
+              runSeq.set(key, seq);
+            }
           }
         }
         const { run: _run, ...base } = s;
         return { ...base, lane, attempt: i + 1, ...(seq !== undefined ? { seq } : {}) };
       });
-      const totalMs = withAttempt.reduce((acc, s) => acc + (s.start !== undefined && s.end !== undefined ? Math.max(0, s.end - s.start) : 0), 0);
+      // 并集合计（#1211）：终点早于起点的段按零长处理（不该出现，防御钳一次），不进负数。 / Union total
+      // (#1211): a segment ending before its start counts as zero length (shouldn't exist; clamped defensively,
+      // never a negative).
+      const spans: (readonly [number, number])[] = [];
+      for (const s of withAttempt) if (s.start !== undefined && s.end !== undefined) spans.push([s.start, Math.max(s.start, s.end)]);
+      const totalMs = unionMs(spans);
       return { lane, segments: withAttempt.reverse(), totalMs, count: withAttempt.length };
     }),
   };

@@ -2873,7 +2873,7 @@ describe("startConsole", () => {
     for (const id of ["tl-aria", "tl-none", "tl-resumed", "tl-times", "tl-approx", "tl-at",
       "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
       "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted", "tl-seg-unknown", "tl-seg-awaiting",
-      "tl-kind-implement", "tl-kind-verify", "tl-kind-revise",
+      "tl-kind-implement", "tl-kind-verify", "tl-kind-revise", "tl-kind-fix",
       "h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]) {
       expect(page).toContain(`id="${id}"`);
     }
@@ -2986,22 +2986,27 @@ describe("startConsole", () => {
     }
   });
 
-  it("议题时间线段名：实现 / 验收 / 修改按 run 前缀带序号，kind / seq 校验透传（#1150 验收标准 3）", () => {
+  it("议题时间线段名：实现 / 验收 / 修改 / 修复按 run 前缀带序号，kind / seq 校验透传（#1150 验收标准 3、#1211 验收标准 3）", () => {
     const page = consolePage();
-    // 隐藏文案 span 在页面里；vitest 固定中文：「实现 #{n}」等（英文另测）。 / The hidden spans sit in the
-    // page; vitest pins Chinese: "实现 #{n}" and friends (English tested separately).
+    // 隐藏文案 span 在页面里；vitest 固定中文：「实现 #{n}」等（英文另测）。修复段（#1211）模板
+    // 「修复 #{n}」——修复段以前没有编号、退回「泳道名 #N」显示成「实现 #15」，误读成第 15 次实现。
+    // / The hidden spans sit in the page; vitest pins Chinese: "实现 #{n}" and friends (English tested
+    // separately). The fix segment's template (#1211) is 「修复 #{n}」 — fix segments used to have no ordinal,
+    // fell back to "lane name #N" and read as 实现 #15, misread as the 15th implement run.
     expect(page).toContain('id="tl-kind-implement"');
     expect(page).toContain('id="tl-kind-verify"');
     expect(page).toContain('id="tl-kind-revise"');
+    expect(page).toContain('id="tl-kind-fix"');
     expect(page).toContain('id="tl-kind-implement" hidden>实现 #{n}</span>');
     expect(page).toContain('id="tl-kind-verify" hidden>验收 #{n}</span>');
     expect(page).toContain('id="tl-kind-revise" hidden>修改 #{n}</span>');
+    expect(page).toContain('id="tl-kind-fix" hidden>修复 #{n}</span>');
     // tlLabels 读进 L.kind。 / tlLabels reads them into L.kind.
-    expect(page).toContain('kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise") }');
+    expect(page).toContain('kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise"), fix: label("tl-kind-fix") }');
     // tlSegs 按白名单透传 kind、只收正整数 seq（响应按不可信校验，其余值折叠成 null、退回「泳道名 #N」）。
     // / tlSegs passes kind through a whitelist and only accepts positive-integer seq (the response is
     // validated as untrusted; anything else folds to null and falls back to "lane name #N").
-    expect(page).toContain('s.kind === "implement" || s.kind === "verify" || s.kind === "revise"');
+    expect(page).toContain('s.kind === "implement" || s.kind === "verify" || s.kind === "revise" || s.kind === "fix"');
     expect(page).toContain("sq !== null && sq > 0 && sq % 1 === 0 ? sq : null");
     // segName：两种都合法才查表，否则「泳道名 #N」；数据表第 2 列、drawSeg 的 title/aria、日志标题都走它。
     // / segName: only both-valid fields reach the lookup, otherwise "lane name #N"; the table's second
@@ -3012,16 +3017,35 @@ describe("startConsole", () => {
     expect(page).toContain('segName(L, seg) + " · " + L.logCap');
   });
 
-  it("议题时间线段名英文文案（#1150）", () => {
+  it("议题时间线段名英文文案（#1150、#1211）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
       const page = consolePage();
       expect(page).toContain('id="tl-kind-implement" hidden>Implement #{n}</span>');
       expect(page).toContain('id="tl-kind-verify" hidden>Verify #{n}</span>');
       expect(page).toContain('id="tl-kind-revise" hidden>Revise #{n}</span>');
+      // 英文照议题原文小写 "fix #{n}"（代拍板评论：不与 Implement 的首字母大写统一，要改回一句话的事）。
+      // / English keeps the issue's lowercase "fix #{n}" (the decided comment: not unified with Implement's
+      // capital; one reply changes it).
+      expect(page).toContain('id="tl-kind-fix" hidden>fix #{n}</span>');
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
+  });
+
+  it("时间线右列合计读服务端透传的并集总时长，页面不再按段相加（#1211 验收标准 2）", () => {
+    const page = consolePage();
+    // 合计改读服务端算好的区间并集（tlSegs 每段透传 ln.totalMs，右列取本泳道第一段的即可）——封顶与并集
+    // 都在服务端算，页面只画不判（ADR 0020）；客户端按段相加的 s0Span 删掉：它会把互相重叠的子步骤重复
+    // 计时，合计超过整条时间线的跨度（labors #3044）。 / The total reads the server-computed interval union
+    // (tlSegs passes ln.totalMs on every segment, the right column takes the lane's first) — capping and the
+    // union are computed server-side, the page only draws and never judges (ADR 0020); the client's
+    // per-segment s0Span is deleted: it double-billed overlapping sub-steps, so a lane's total outgrew the
+    // whole timeline's span (labors #3044).
+    expect(page).toContain("total: tlNum(ln.totalMs)");
+    expect(page).toContain("var total = rows.length > 0 ? rows[0].total : null;");
+    expect(page).toContain('tot.textContent = total === null || total <= 0 ? "—" : dur(total);');
+    expect(page).not.toContain("s0Span");
   });
 
   it("议题时间线段名统一、恢复段拼后缀、块外标签与表时刻带秒（#1178）", () => {
