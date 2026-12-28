@@ -13,7 +13,7 @@
  *   #1178）。修复 run 的名字恒为 fix-<id>（不带会话号，按 run 名合并会把每次修复都撞成同一个号），seq 改按
  *   泳道内时间顺序各自编号：同一议题每次修复都写进同一个 fix-<id> 日志、第二次起是同一 run 里多出来的开工头
  *   （拆段时标 resumed，resumed 判不出恢复），只有前一个修复段被中断（interrupted）后接着做的段才沿用它的号，
- *   前一段是 done / unknown 的开工头都算新的一次修复、号加 1，页面写「修复 #1 / 修复 #2」（#1211
+ *   前一段是 done / unknown 的开工头都算新的一次修复、号加 1（去掉 resumed、不拼「（恢复）」），页面写「修复 #1 / 修复 #2」（#1211
  *   代拍板选项 A，评审改口径）。被中断会话里的子步骤互相封顶（#1211，labors #3044）：events 只按议题筛、没按会话筛，
  *   多个会话的认领窗能同时罩住同一条 interrupt / cancelled、几个子步骤的终点都被拉到中断时刻——每个带起点
  *   的会话段终点取「自己的终点」与「别的会话在同泳道里落进自己区间的最早开工时刻」中较早的那个，中断时刻
@@ -70,7 +70,7 @@
  *   would stamp every fix with the same number), so its seq numbers per segment within the lane instead: every fix of
  *   an issue writes the same fix-<id> log and each later fix is one more start header in that run (split off as
  *   resumed, which cannot tell a resume apart), so only a segment picking up after an interrupted fix segment
- *   inherits its number, and a header after a done / unknown fix segment is a new fix, number + 1; the page
+ *   inherits its number, and a header after a done / unknown fix segment is a new fix, number + 1 (resumed dropped, no " (resumed)"); the page
  *   reads "fix #1 / fix #2" (#1211's delegated option A, rule revised in review). Sub-steps inside an interrupted session cap each other (#1211, labors #3044): events
  *   are filtered by issue only, never by session, so several sessions' claim windows can swallow the same
  *   interrupt / cancelled and several sub-steps' ends all get pulled to the interrupt moment — every session
@@ -787,6 +787,7 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
       const withAttempt = inLane.map((s, i) => {
         const kind = s.kind;
         let seq: number | undefined;
+        let freshFix = false;
         if (kind !== undefined && KIND_SEQ.has(kind)) {
           if (kind === "fix") {
             // 修复段：按段各自编号（run 名恒为 fix-<id>，同一议题每次修复都写进同一个日志、第二次起都是同一
@@ -797,13 +798,18 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
             // in that run, split off as resumed — resumed cannot tell a resume apart); only when the previous fix
             // segment was interrupted and this one is a later split of the same session does it count as a resume
             // and inherit that number; a header after a done / unknown fix segment is a new fix, number + 1.
-            if (s.resumed === true && fixSeq > 0 && s.run === fixRun && fixPrevInterrupted) seq = fixSeq;
+            const resume = s.resumed === true && fixSeq > 0 && s.run === fixRun && fixPrevInterrupted;
+            if (resume) seq = fixSeq;
             else {
               fixSeq += 1;
               seq = fixSeq;
               fixRun = s.run;
             }
             fixPrevInterrupted = s.interrupted === true;
+            // 新的一次修复不是恢复：同一 fix-<id> 日志拆段时标上的 resumed 去掉，页面不再拼「（恢复）」。 /
+            // A new fix is not a resume: the resumed mark from splitting the one fix-<id> log is dropped, so the
+            // page no longer appends " (resumed)".
+            if (!resume) freshFix = true;
           } else {
             const key = s.run ?? `#${i}`;
             const known = runSeq.get(key);
@@ -815,7 +821,8 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
             }
           }
         }
-        const { run: _run, ...base } = s;
+        const { run: _run, ...rest } = s;
+        const base = freshFix ? (({ resumed: _resumed, ...r }) => r)(rest) : rest;
         return { ...base, lane, attempt: i + 1, ...(seq !== undefined ? { seq } : {}) };
       });
       // 并集合计（#1211）：终点早于起点的段按零长处理（不该出现，防御钳一次），不进负数。 / Union total
