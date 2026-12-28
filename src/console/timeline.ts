@@ -11,8 +11,10 @@
  *   seq，seq 按 kind + 会话计：同一会话（run 名 / 日志）拆出的各段同号、恢复不 +1（#1178），不同会话按终点
  *   从旧到新从 1 起，页面据此写「实现 #1 / 验收 #2 / 修改 #1」，其余泳道写「泳道名 #N」（不再有「第 N 次」，
  *   #1178）。修复 run 的名字恒为 fix-<id>（不带会话号，按 run 名合并会把每次修复都撞成同一个号），seq 改按
- *   泳道内时间顺序各自编号、同一会话拆出的恢复段沿用前一个修复段的号，页面写「修复 #1 / 修复 #2」（#1211
- *   代拍板选项 A）。被中断会话里的子步骤互相封顶（#1211，labors #3044）：events 只按议题筛、没按会话筛，
+ *   泳道内时间顺序各自编号：同一议题每次修复都写进同一个 fix-<id> 日志、第二次起是同一 run 里多出来的开工头
+ *   （拆段时标 resumed，resumed 判不出恢复），只有前一个修复段被中断（interrupted）后接着做的段才沿用它的号，
+ *   前一段是 done / unknown 的开工头都算新的一次修复、号加 1，页面写「修复 #1 / 修复 #2」（#1211
+ *   代拍板选项 A，评审改口径）。被中断会话里的子步骤互相封顶（#1211，labors #3044）：events 只按议题筛、没按会话筛，
  *   多个会话的认领窗能同时罩住同一条 interrupt / cancelled、几个子步骤的终点都被拉到中断时刻——每个带起点
  *   的会话段终点取「自己的终点」与「别的会话在同泳道里落进自己区间的最早开工时刻」中较早的那个，中断时刻
  *   只留给真正被打断的最后一个子步骤；泳道合计按区间并集计（重叠只计一次、不按段相加），不再超过整条时间
@@ -65,9 +67,11 @@
  *   share the number and resuming never increments it (#1178), distinct sessions count from 1 oldest to newest
  *   by end, the page reads them as "Implement #1 / Verify #2 / Revise #1" while other lanes read "lane name #N"
  *   ("attempt N" is gone, #1178). A fix run's name is always fix-<id> (no session serial — merging by run name
- *   would stamp every fix with the same number), so its seq numbers per segment within the lane instead and a
- *   resumed segment inherits the previous fix segment's number; the page reads "fix #1 / fix #2" (#1211's
- *   delegated option A). Sub-steps inside an interrupted session cap each other (#1211, labors #3044): events
+ *   would stamp every fix with the same number), so its seq numbers per segment within the lane instead: every fix of
+ *   an issue writes the same fix-<id> log and each later fix is one more start header in that run (split off as
+ *   resumed, which cannot tell a resume apart), so only a segment picking up after an interrupted fix segment
+ *   inherits its number, and a header after a done / unknown fix segment is a new fix, number + 1; the page
+ *   reads "fix #1 / fix #2" (#1211's delegated option A, rule revised in review). Sub-steps inside an interrupted session cap each other (#1211, labors #3044): events
  *   are filtered by issue only, never by session, so several sessions' claim windows can swallow the same
  *   interrupt / cancelled and several sub-steps' ends all get pulled to the interrupt moment — every session
  *   segment with a start takes the earlier of its own end and the earliest other session's start inside its own
@@ -129,7 +133,7 @@ import { clipText, sanitizeText } from "./redact.ts";
 export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
 export type Lane = (typeof LANES)[number];
 
-/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；status 的 awaiting = 等人类事件（isAwaitingHuman：prAwaitingMerge，或 land / policy 类 leftForHuman）的中性等人（#1187，不算失败，页面画灰色暂停标记，失败优先于它）；resumed = 同一会话拆出的非首段（中断 / 重开后恢复，#1178，页面在段名后拼「（恢复）」）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 里同一会话（run 名 / 日志）的序号，不同会话按终点从旧到新从 1 起、同一会话拆出的各段同号（恢复不 +1，#1178；implement / verify / revise 按「同 run 同号」带，#1150；fix 的 run 名恒为 fix-<id>、按泳道内时间顺序各自编号、恢复段沿用前一个修复段的号，#1211——页面据此写「实现 #1 / 验收 #2 / 修改 #1 / 修复 #3」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); status "awaiting" = an awaiting-a-human event's neutral wait (isAwaitingHuman: prAwaitingMerge, or a land / policy leftForHuman, #1187, not a failure, drawn as a grey pause mark, a real failure outranks it); resumed = a non-first segment split from one session (recovered after an interrupt / reopen, #1178, the page appends " (resumed)"); kind = the session run name's prefix (from the usage row or the log file name); seq = the ordinal of one session (run name / log) within one lane and kind, distinct sessions count from 1 oldest to newest by end while segments split from one session share the number (resuming never increments, #1178; implement / verify / revise carry it per "one run, one seq", #1150, while fix's run name is always fix-<id> so it numbers per segment within the lane with resumes inheriting the previous fix's number, #1211 — the page reads it as "Implement #1 / Verify #2 / Revise #1 / Fix #3", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
+/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）；interrupted = 这次尝试被 SIGTERM 打断（#1149，样式沿用 failed、文案用「已中断」）；status 的 unknown = 这次尝试结束了但没有认领到中断事件、结果未知（#1149 评审：撞限额换档案 / 原地重试追加的开工头，前一次未必正常完成，不标 done、样式独立）；status 的 awaiting = 等人类事件（isAwaitingHuman：prAwaitingMerge，或 land / policy 类 leftForHuman）的中性等人（#1187，不算失败，页面画灰色暂停标记，失败优先于它）；resumed = 同一会话拆出的非首段（中断 / 重开后恢复，#1178，页面在段名后拼「（恢复）」）；kind = 会话 run 名的前缀（usage 行或日志文件名来的）；seq = 同泳道同 kind 里同一会话（run 名 / 日志）的序号，不同会话按终点从旧到新从 1 起、同一会话拆出的各段同号（恢复不 +1，#1178；implement / verify / revise 按「同 run 同号」带，#1150；fix 的 run 名恒为 fix-<id>、按泳道内时间顺序各自编号、只有前一个修复段被中断后接着做的段沿用它的号，#1211——页面据此写「实现 #1 / 验收 #2 / 修改 #1 / 修复 #3」，不取 run 名里的数字：revise-<id>-v1 和 revise-<id>-1 会撞号）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log); interrupted = the attempt was SIGTERM-interrupted (#1149, failed's styling with the "Interrupted" copy); status "unknown" = the attempt ended without a claimable interrupt event, its result unknown (#1149 review: headers appended by quota profile switches / in-place retries mean the earlier attempt never finished normally — not done, its own styling); status "awaiting" = an awaiting-a-human event's neutral wait (isAwaitingHuman: prAwaitingMerge, or a land / policy leftForHuman, #1187, not a failure, drawn as a grey pause mark, a real failure outranks it); resumed = a non-first segment split from one session (recovered after an interrupt / reopen, #1178, the page appends " (resumed)"); kind = the session run name's prefix (from the usage row or the log file name); seq = the ordinal of one session (run name / log) within one lane and kind, distinct sessions count from 1 oldest to newest by end while segments split from one session share the number (resuming never increments, #1178; implement / verify / revise carry it per "one run, one seq", #1150, while fix's run name is always fix-<id> so it numbers per segment within the lane, only a segment picking up after an interrupted fix inheriting its number, #1211 — the page reads it as "Implement #1 / Verify #2 / Revise #1 / Fix #3", never the digits inside the run name: revise-<id>-v1 and revise-<id>-1 would collide). */
 export type Segment = {
   lane: Lane;
   attempt: number;
@@ -213,7 +217,7 @@ const runPrefix = (run: string): string | null => {
   return m === null ? null : m[1];
 };
 
-/** 带按前缀序号的 run 前缀（#1150：实现 / 验收 / 修改各自从 1 编号，页面写「实现 #1 / 验收 #2 / 修改 #1」；#1211 起修复也带——run 名恒为 fix-<id>、不带会话号，改按泳道内时间顺序各自编号、恢复段沿用前一个修复段的号）；review / prep 等照旧「第 N 次」。 / Run prefixes carrying a per-prefix ordinal (#1150: implement / verify / revise each count from 1, the page writes "Implement #1 / Verify #2 / Revise #1"; since #1211 fix carries one too — its run name is always fix-<id> with no session serial, so it numbers per segment within the lane instead, resumes inheriting the previous fix segment's number); review / prep and friends keep "attempt N". */
+/** 带按前缀序号的 run 前缀（#1150：实现 / 验收 / 修改各自从 1 编号，页面写「实现 #1 / 验收 #2 / 修改 #1」；#1211 起修复也带——run 名恒为 fix-<id>、不带会话号，改按泳道内时间顺序各自编号、只有前一个修复段被中断后接着做的段沿用它的号）；review / prep 等照旧「第 N 次」。 / Run prefixes carrying a per-prefix ordinal (#1150: implement / verify / revise each count from 1, the page writes "Implement #1 / Verify #2 / Revise #1"; since #1211 fix carries one too — its run name is always fix-<id> with no session serial, so it numbers per segment within the lane instead, only a segment picking up after an interrupted fix segment inheriting its number); review / prep and friends keep "attempt N". */
 const KIND_SEQ = new Set(["implement", "verify", "revise", "fix"]);
 
 /** 门槛失败事件认领门槛段的窗口：事件 at 比日志 mtime 晚几秒很正常（日志写完才记事件），再大就会误认下一轮。 / Window for a gate failure to claim a gate segment: the event's at lands a few seconds after the log's mtime (the log closes before the event is written), much wider would swallow the next round. */
@@ -734,8 +738,9 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // 一次，不再按段相加（#1211，相加会把互相重叠的子步骤重复计时、合计超过总跨度）。实现 / 验收 / 修改三种
   // kind 在泳道内按「同一种类 + 同一会话」从终点从旧到新从 1 编号写进 seq（#1150 编号、#1178 改按会话）：
   // 同一 run / 日志拆出的各段同号——恢复不 +1，不同会话才 +1；修复（fix）的 run 名恒为 fix-<id>、不带
-  // 会话号，按 run 名合并会把每次修复都撞成同一个号——改按泳道内时间顺序各自编号，标了 resumed 的恢复段
-  // 沿用前一个修复段的号（#1211 代拍板选项 A，与「同 run 同 seq」口径一致）。attempt 照旧按泳道递增（日志
+  // 会话号，按 run 名合并会把每次修复都撞成同一个号——改按泳道内时间顺序各自编号，只有前一个修复段
+  // 被中断（interrupted）后接着做的段沿用它的号，其余开工头都是新的一次修复（#1211 代拍板选项 A，评审改口径：
+  // 同一 fix-<id> 日志里第二次起的修复也标 resumed，resumed 判不出恢复）。attempt 照旧按泳道递增（日志
   // 展开按 lane+attempt 找段）。不取 run 名里的数字：revise-<id>-v1（验收后修改）和 revise-<id>-1（审查后
   // 修改）会撞号。run 只做编号锚点，装配时剥掉、不进响应。
   // Assembly: segments sorted oldest to newest by end, attempts from 1, newest first; totalMs sums the interval
@@ -744,8 +749,9 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // per "kind + session", oldest to newest by end, into seq (#1150 numbering, #1178 re-keys it to the session):
   // segments split from one run / log share the number — resuming never +1, only a different session does; fix's
   // run name is always fix-<id> with no session serial, so merging by run name would stamp every fix with the
-  // same number — it numbers per segment within the lane instead, and a resumed one inherits the previous fix
-  // segment's number (#1211's delegated option A, matching the "one run, one seq" rule). attempt stays per-lane
+  // same number — it numbers per segment within the lane instead, and only a segment picking up after an
+  // interrupted fix segment inherits its number, every other header being a new fix (#1211's delegated option A,
+  // rule revised in review: later fixes in the one fix-<id> log are marked resumed too, so resumed cannot tell). attempt stays per-lane
   // as before (log expansion finds a segment by lane+attempt). Never the digits inside the run name:
   // revise-<id>-v1 (post-acceptance revise) and revise-<id>-1 (post-review revise) would collide. run only
   // anchors the numbering and is stripped here, never in the response.
@@ -758,22 +764,27 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
       const runSeq = new Map<string, number>();
       let fixSeq = 0;
       let fixRun: string | undefined;
+      let fixPrevInterrupted = false;
       const withAttempt = inLane.map((s, i) => {
         const kind = s.kind;
         let seq: number | undefined;
         if (kind !== undefined && KIND_SEQ.has(kind)) {
           if (kind === "fix") {
-            // 修复段：按段各自编号（run 名恒为 fix-<id>，按 run 名合并会撞号）；同一会话拆出的恢复段沿用
-            // 前一个修复段的号（resumed 不 +1；首个修复段之前没有可沿用的号，按新号处理）。 / Fix segments:
-            // one number per segment (the run name is always fix-<id>, merging by run name would collide); a
-            // resumed segment split from the same session inherits the previous fix segment's number (resuming
-            // never +1; before the first fix segment there is nothing to inherit, so it takes a fresh number).
-            if (s.resumed === true && fixSeq > 0 && s.run === fixRun) seq = fixSeq;
+            // 修复段：按段各自编号（run 名恒为 fix-<id>，同一议题每次修复都写进同一个日志、第二次起都是同一
+            // run 里多出来的开工头、拆段时标 resumed——resumed 判不出「是不是恢复」）；只有前一个修复段被中断
+            // （interrupted）、本段又是同一会话拆出的后续段时才算恢复、沿用它的号，前一段是 done / unknown 的
+            // 开工头都是新的一次修复、号加 1。 / Fix segments: one number per segment (the run name is always
+            // fix-<id>, so every fix of an issue writes the same log and each later fix is one more start header
+            // in that run, split off as resumed — resumed cannot tell a resume apart); only when the previous fix
+            // segment was interrupted and this one is a later split of the same session does it count as a resume
+            // and inherit that number; a header after a done / unknown fix segment is a new fix, number + 1.
+            if (s.resumed === true && fixSeq > 0 && s.run === fixRun && fixPrevInterrupted) seq = fixSeq;
             else {
               fixSeq += 1;
               seq = fixSeq;
               fixRun = s.run;
             }
+            fixPrevInterrupted = s.interrupted === true;
           } else {
             const key = s.run ?? `#${i}`;
             const known = runSeq.get(key);

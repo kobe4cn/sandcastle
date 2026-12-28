@@ -477,35 +477,48 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(impl.totalMs).toBe(span);
   });
 
-  it("修复段按泳道内时间顺序各自编号「修复 #k」、恢复段沿用前一个号（#1211 验收标准 3）", () => {
-    // 修复会话的 run 名恒为 fix-<id>，按 run 名共用序号会把每一次修复都撞成同一个号。改为：fix 段在泳道内
-    // 按终点从旧到新各自编号；同一会话（同一 run / 日志）拆出的恢复段沿用前一个修复段的号，与实现 / 验收
-    // 「同 run 同 seq」口径一致——不再显示成把修复段当第 N 次实现的「实现 #N」。 / A fix session's run name is
-    // always fix-<id>, so sharing the ordinal by run name would stamp every fix with the same number. Now fix
-    // segments number per segment within the lane, oldest to newest by end; a resumed segment split from the
-    // same session (one run / log) inherits the previous fix segment's number, matching implement / verify's
-    // "one run, one seq" — no more misreading a fix as the Nth implement ("实现 #N").
-    const f1 = T(13), f2 = T(14), g1 = T(15), g2 = T(15, 10);
+  it("修复段按真实命名 fix-<id> 单日志多开工头各自编号「修复 #k」（#1211 验收标准 3）", () => {
+    // 修复会话的 run 名恒为 fix-<id>（src/main.ts），同一议题每次修复都写进同一个日志
+    // sandcastle-issue-<n>-fix-<n>.log，第二次及以后的修复都是同一 run 里多出来的开工头、被拆段标成 resumed
+    // ——用 resumed 判「是不是恢复」不成立。口径：只有前一个修复段被中断（interrupted）才算恢复、沿用它的号，
+    // 前一段是 done / unknown 的开工头都是新的一次修复、号加 1。 / A fix session's run name is always
+    // fix-<id> (src/main.ts), so every fix of one issue writes the same log sandcastle-issue-<n>-fix-<n>.log and
+    // each later fix is just one more start header in that run, split off as resumed — resumed cannot tell a
+    // resume apart. Rule: only when the previous fix segment was interrupted does a segment count as a resume and
+    // inherit its number; a header after a done / unknown fix segment is a new fix, number + 1.
+    const f1 = T(13), f2 = T(14), f3 = T(15);
     const tl = timelineFor({
       ...base(),
       deliveries: [{ delivery: delId(f1), phase: "implement", pr: false }],
-      logs: [
-        { name: "sandcastle-issue-7-fix-1211-1.log", mtimeMs: T(13, 20), runStarts: [f1] },
-        { name: "sandcastle-issue-7-fix-1211-2.log", mtimeMs: T(14, 20), runStarts: [f2] },
-        { name: "sandcastle-issue-7-fix-1211-3.log", mtimeMs: T(15, 20), runStarts: [g1, g2] },
-      ],
+      logs: [{ name: "sandcastle-issue-7-fix-7.log", mtimeMs: T(15, 20), runStarts: [f1, f2, f3] }],
     }, T(16));
     const impl = laneOf(tl, "implement");
-    expect(impl.count).toBe(4);
-    const [thirdTail, thirdHead, second, first] = impl.segments;
-    for (const s of [thirdTail, thirdHead, second, first]) expect(s.kind).toBe("fix");
-    expect(first).toMatchObject({ start: f1, end: T(13, 20), seq: 1 });
-    expect(second).toMatchObject({ start: f2, end: T(14, 20), seq: 2 });
-    expect(thirdHead).toMatchObject({ start: g1, end: g2, status: "unknown", seq: 3 });
-    // 同一修复会话拆出的恢复段：沿用前一个修复段的号（resumed、不 +1）。 / The resumed segment split from the
-    // same fix session inherits the previous fix segment's number (resumed, no +1).
-    expect(thirdTail).toMatchObject({ start: g2, end: T(15, 20), seq: 3, resumed: true });
-    expect(thirdHead.resumed).toBeUndefined();
+    expect(impl.count).toBe(3);
+    const [third, second, first] = impl.segments;
+    for (const s of [third, second, first]) expect(s.kind).toBe("fix");
+    expect(first).toMatchObject({ start: f1, end: f2, seq: 1 });
+    expect(second).toMatchObject({ start: f2, end: f3, seq: 2 });
+    expect(third).toMatchObject({ start: f3, seq: 3 });
+  });
+
+  it("同一 fix-<id> 日志里前一段被中断：恢复段沿用前一个修复段的号（#1211 验收标准 3）", () => {
+    // 第一次修复在 13:30 被 interrupt / cancelled 打断、14:00 接着做——这段是恢复、沿用「修复 #1」；
+    // 15:00 的开工头前一段正常收尾（unknown），是新的一次修复「修复 #2」。 / The first fix is broken by an
+    // interrupt / cancelled at 13:30 and picked up at 14:00 — a resume, keeping "fix #1"; the 15:00 header
+    // follows an unbroken (unknown) segment, so it is a new fix, "fix #2".
+    const f1 = T(13), intAt = T(13, 30), f2 = T(14), f3 = T(15);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(f1), phase: "implement", pr: false }],
+      logs: [{ name: "sandcastle-issue-7-fix-7.log", mtimeMs: T(15, 20), runStarts: [f1, f2, f3] }],
+      events: [fail(intAt, "interrupt", { class: "cancelled", durationMs: 1_800_000 })],
+    }, T(16));
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(3);
+    const [third, second, first] = impl.segments;
+    expect(first).toMatchObject({ kind: "fix", start: f1, end: intAt, status: "failed", interrupted: true, seq: 1 });
+    expect(second).toMatchObject({ kind: "fix", start: f2, end: f3, status: "unknown", resumed: true, seq: 1 });
+    expect(third).toMatchObject({ kind: "fix", start: f3, resumed: true, seq: 2 });
   });
 
   it("末段之后有中断事件、后面没恢复：末段标「已中断」、终点取事件时刻、不算在跑（#1199）", () => {
