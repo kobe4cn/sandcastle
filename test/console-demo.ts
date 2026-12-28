@@ -545,7 +545,10 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
   writeTimelineFiles(root, Date.now() - 8 * 24 * HOUR_MS);
   // 被中断议题 1211 的夹具同样排在趋势之后（events.jsonl 追加），时间也落在 8 天前。 / The interrupted
   // issue 1211's fixture also lands after the trends (events.jsonl append), timed 8 days back like the others.
-  writeInterruptedTimelineFiles(root, Date.now() - 8 * 24 * HOUR_MS);
+  // 基准取整到整秒：mtime 经 utimesSync 按秒浮点落盘，毫秒尾数会让合计差几微秒、页面截断显示少 1 分。 / The
+  // base rounds to a whole second: utimesSync stores mtimes as float seconds, and a millisecond tail would leave
+  // the total a few microseconds short, truncated on the page to one minute less.
+  writeInterruptedTimelineFiles(root, Math.floor((Date.now() - 8 * 24 * HOUR_MS) / 1000) * 1000);
   writeDemoEnv(root);
   // 遗留 worktree 的三条例子（#1122）。 / The three leftover-worktree examples (#1122).
   mkdirSync(join(root, ".sandcastle", "worktrees", "sandcastle-issue-953"), { recursive: true });
