@@ -405,6 +405,58 @@ export const writeTimelineFiles = (root: string, at = Date.now()): void => {
 };
 
 /**
+ * 被中断议题的时间线夹具（#1211 浏览器验收，labors #3044 形状）：议题 1211，交付已收尾（phase ended，
+ * 不触发「进行中」标记，画面全静态）。实现会话（开工 30 分）与验收会话（开工 1 小时）在 3 小时处被同一次
+ * 控制器接管打断——两个日志的 mtime 都停在 3 小时，两场的末段认领窗都罩住同一条 interrupt / cancelled
+ * 事件（旧口径两段终点都被拉到中断时刻、互相重叠）；新控制器 3 小时 20 分重开实现，随后两次修复会话
+ * （文件名带会话号 fix-1211-1 / -2，演示才能同时看到「修复 #1」「修复 #2」两个号）。封顶后实现泳道的子条
+ * 互不重叠：实现 #1 以验收的开工时刻（1 小时）收尾，验收 #1 止于中断时刻、标「已中断」，实现泳道合计按
+ * 并集不超过整条时间线的跨度。日志体一两行即够（时间线只读文件名、mtime 与 `--- Run started:` 头）；
+ * 事件必须追加——writeTrendFiles 先整写 events.jsonl，seedConsoleDemo 的顺序保证这行排在后面。不并进
+ * writeTimelineFiles：它被 console-viz-e2e 直接调用、断言 953 的形状，别动。
+ * / The interrupted issue's timeline fixture (#1211's browser check, labors #3044's shape): issue 1211, the
+ * delivery ended (phase ended — no "running" marks fire, the picture is fully static). The implement session
+ * (started at 30 minutes) and the verify session (started at 1 hour) are both broken by one controller takeover
+ * at the 3-hour mark — both logs' mtimes stop there, so both sessions' final claim windows swallow the same
+ * interrupt / cancelled event (the old rule pulled both ends to the interrupt moment and they overlapped); the
+ * new controller reopens implement at 3h20m, then two fix sessions follow (session serials in the file names,
+ * fix-1211-1 / -2, so the demo shows both "修复 #1" and "修复 #2"). Once capped the implement lane's sub-steps
+ * never overlap: implement #1 ends at verify's start (1 hour), verify #1 ends at the interrupt moment marked
+ * "interrupted", and the implement lane's union total stays inside the whole timeline's span. A line or two of
+ * body each is enough (the timeline reads only the file name, the mtime and the `--- Run started:` headers);
+ * the event must be appended — writeTrendFiles writes events.jsonl wholesale first, and seedConsoleDemo's
+ * ordering keeps this row after it. Kept apart from writeTimelineFiles: console-viz-e2e calls that one directly
+ * and asserts 953's shape, so it stays untouched.
+ */
+const TL_INTERRUPTED_ISSUE = "1211";
+export const writeInterruptedTimelineFiles = (root: string, at = Date.now()): void => {
+  const logDir = join(root, ".sandcastle", "logs");
+  mkdirSync(logDir, { recursive: true });
+  const delivery = deliveryIdAt(TL_INTERRUPTED_ISSUE, at);
+  const st: DeliveryState = { repo: root, issue: TL_INTERRUPTED_ISSUE, delivery, attempt: 1, attempts: 1, phase: "ended", phaseResult: "ok", baseSha: "b".repeat(40), headSha: "a".repeat(40) };
+  writeJsonAtomic(join(root, DELIVERIES_DIR, TL_INTERRUPTED_ISSUE, `${delivery}-1.json`), st);
+  // mtime 用 utimesSync 摆（数字参数按秒算，传 Date，同 writeTimelineFiles 的 touch）。 / The mtimes are
+  // staged with utimesSync (its number form reads seconds, so pass Date values, like writeTimelineFiles's touch).
+  const touch = (name: string, offsetMs: number, headers: number[], body: string[]): void => {
+    const p = join(logDir, name);
+    const lines = headers.map((t) => `--- Run started: ${new Date(t).toISOString()} ---`);
+    writeFileSync(p, `${[...lines, ...body].join("\n")}\n`);
+    utimesSync(p, new Date(at + offsetMs), new Date(at + offsetMs));
+  };
+  const intAt = at + 3 * HOUR_MS;
+  touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-implement-${TL_INTERRUPTED_ISSUE}-1.log`, 3 * HOUR_MS, [at + 30 * 60_000], ["实现第 1 次：改 src/console / implementing, take 1"]);
+  touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-verify-${TL_INTERRUPTED_ISSUE}-1.log`, 3 * HOUR_MS, [at + HOUR_MS], ["验收第 1 次：跑测试 / verifying, take 1"]);
+  touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-implement-${TL_INTERRUPTED_ISSUE}-2.log`, 4 * HOUR_MS, [intAt + 20 * 60_000], ["实现第 2 次：新控制器重开 / implementing, take 2 (new controller)"]);
+  touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-fix-${TL_INTERRUPTED_ISSUE}-1.log`, 4 * HOUR_MS + 40 * 60_000, [intAt + 70 * 60_000], ["修复第 1 次：按门槛输出改 / fixing, take 1"]);
+  touch(`sandcastle-issue-${TL_INTERRUPTED_ISSUE}-fix-${TL_INTERRUPTED_ISSUE}-2.log`, 5 * HOUR_MS + 30 * 60_000, [intAt + 110 * 60_000], ["修复第 2 次：按复审意见改 / fixing, take 2"]);
+  // 接管补写的 interrupt / cancelled 事件追加在 events.jsonl 末尾（appendFileSync 建缺失的文件）。
+  // / The takeover's backfilled interrupt / cancelled event appends to the end of events.jsonl (appendFileSync
+  // creates a missing file).
+  const ev: FailureEvent = { at: new Date(intAt).toISOString(), issue: TL_INTERRUPTED_ISSUE, delivery, attempt: 1, phase: "interrupt", class: "cancelled", reason: "控制器被接管，运行被中断 / controller taken over, run interrupted" };
+  appendFileSync(join(root, EVENTS_FILE), `${JSON.stringify(ev)}\n`);
+};
+
+/**
  * 依赖图面板的演示数据（#1035 浏览器验收）：七个议题——在跑 258（#1184 之二起必须列进来：演示的队列快照里
  * 258 在跑，控制台会把「拉取成功且晚于快照、不在已开列表」的在跑行反推成「可能已关闭」）；父议题 1100 排队中；
  * 1101 是它的子议题、被它挡；1102 被它挡；1103 被子议题 1101 挡而自己的 parent 是 1100（隔两层 → 角标 ↖ #1100）；
@@ -468,19 +520,21 @@ export const writeDemoEnv = (root: string): void => {
 
 /**
  * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件 + 趋势夹具（#1033）+ 时间线夹具
- * （#1035，时间落在 8 天前）+ 通知目标的 .env + 运行环境页的遗留 worktree（#1122：sandcastle-issue-953 没
- * 在跑 → 列出；sandcastle-issue-258 在跑 → 不列；sandcastle-prep-base 名字不认 → 不列——三条规则一眼可看）。
+ * （#1035，时间落在 8 天前）+ 被中断议题的时间线夹具（#1211，同样落在 8 天前）+ 通知目标的 .env + 运行
+ * 环境页的遗留 worktree（#1122：sandcastle-issue-953 没在跑 → 列出；sandcastle-issue-258 在跑 → 不列；
+ * sandcastle-prep-base 名字不认 → 不列——三条规则一眼可看）。
  * 临时 root 是唯一的写入目标。时间线必须排在趋势之后：events.jsonl 的追加行要落在 writeTrendFiles 整写之后
  * 才不被冲掉；落在 8 天前则趋势 7 天窗的数字原样不变（test/console-demo.test.ts 的「趋势夹具」断言依赖它），
  * 时间线没有时间窗、形状不受影响。
  * Seeds the demo fixtures in one call: the lease (fresh by default, expired with stale), the on-disk scenario
- * files, the trend fixtures (#1033), the timeline fixtures (#1035, timed 8 days back), the notify targets' .env
- * and the infra page's leftover worktrees (#1122: sandcastle-issue-953 isn't running → listed;
- * sandcastle-issue-258 is running → not listed; sandcastle-prep-base's name isn't recognized → not listed — all
- * three rules visible at a glance). The temp root is the only write target. The timeline must come after the
- * trends: the events.jsonl append only survives when it lands after writeTrendFiles' wholesale write; landing 8
- * days back leaves the trends 7-day window's numbers untouched (the demo test's "trend fixtures" assertions rely
- * on that), and the timeline, windowless, keeps its shape.
+ * files, the trend fixtures (#1033), the timeline fixtures (#1035, timed 8 days back), the interrupted issue's
+ * timeline fixture (#1211, also 8 days back), the notify targets' .env and the infra page's leftover worktrees
+ * (#1122: sandcastle-issue-953 isn't running → listed; sandcastle-issue-258 is running → not listed;
+ * sandcastle-prep-base's name isn't recognized → not listed — all three rules visible at a glance). The temp
+ * root is the only write target. The timeline must come after the trends: the events.jsonl append only survives
+ * when it lands after writeTrendFiles' wholesale write; landing 8 days back leaves the trends 7-day window's
+ * numbers untouched (the demo test's "trend fixtures" assertions rely on that), and the timeline, windowless,
+ * keeps its shape.
  */
 export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => {
   if (o?.stale === true) writeStaleLease(root);
@@ -488,6 +542,9 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
   writeScenarioFiles(root);
   writeTrendFiles(root);
   writeTimelineFiles(root, Date.now() - 8 * 24 * HOUR_MS);
+  // 被中断议题 1211 的夹具同样排在趋势之后（events.jsonl 追加），时间也落在 8 天前。 / The interrupted
+  // issue 1211's fixture also lands after the trends (events.jsonl append), timed 8 days back like the others.
+  writeInterruptedTimelineFiles(root, Date.now() - 8 * 24 * HOUR_MS);
   writeDemoEnv(root);
   // 遗留 worktree 的三条例子（#1122）。 / The three leftover-worktree examples (#1122).
   mkdirSync(join(root, ".sandcastle", "worktrees", "sandcastle-issue-953"), { recursive: true });
