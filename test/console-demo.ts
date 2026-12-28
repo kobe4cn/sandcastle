@@ -110,7 +110,7 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
     [Number(PR_OPEN_ISSUE), [DEFAULT_LABELS.prOpen]],
     [960, [DEFAULT_LABELS.readyForAgent]],
   ]);
-  const titles = new Map<number, string>([[960, "设置页勾选列表每个议题单独占一行"], [Number(PR_OPEN_ISSUE), "放行弹窗的演示议题"]]);
+  const titles = new Map<number, string>([[960, "设置页勾选列表‮每个议题单独占一行"], [Number(PR_OPEN_ISSUE), "放行弹窗的演示议题"]]);
   // 议题正文按号给（#1059 评审意见 7）：等审议题带 Protected 声明，其余正文为空。 / Issue bodies keyed by number
   // (review note 7 on #1059): the awaiting-review issue declares Protected paths, the rest have empty bodies.
   const bodies = new Map<number, string>([[Number(PR_OPEN_ISSUE), PR_OPEN_BODY]]);
