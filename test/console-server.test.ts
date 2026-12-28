@@ -1115,15 +1115,17 @@ describe("startConsole", () => {
     expect(fns.elapsed("2026-12-26T19:15:10.000Z", "2026-12-26T20:03:00.000Z")).toBe("47 分 50 秒");
   });
 
-  it("限额表与待办的原始 ISO 改短格式（#1145）：恢复 / 记录时刻走 fmtShort、完整 ISO 放 title，记录缺时照旧 -；待办与收件箱的拉取时刻同格式带 title、没拉过清 title", () => {
+  it("限额表与待办的原始 ISO 改短格式（#1145）：恢复 / 记录时刻走 fmtShort、完整 ISO 放 title，记录缺时照旧 —；待办与收件箱的拉取时刻同格式带 title、没拉过清 title", () => {
     const page = consolePage();
-    // 限额表：恢复与记录两格走 fmtShort（#1130 同款：当天 HH:MM、跨天 MM/DD HH:MM），完整 ISO 进 title。
-    // / The limits table: the reset and recorded cells ride fmtShort (the #1130 style: HH:MM the same day,
-    // MM/DD HH:MM across days) with the full ISO on the title.
+    // 限额表：恢复与记录两格走 fmtShort（#1130 同款：当天 HH:MM、跨天 MM/DD HH:MM），完整 ISO 进 title；
+    // 记录时刻缺时空值占位符与其他地方一致用长破折号（#1208）。 / The limits table: the reset and recorded
+    // cells ride fmtShort (the #1130 style: HH:MM the same day, MM/DD HH:MM across days) with the full ISO on
+    // the title; a missing recorded time reads the em dash placeholder, matching everywhere else (#1208).
     expect(page).toContain("{ text: fmtShort(r.until, Date.now()), title: r.until }");
-    expect(page).toContain('{ text: r.at ? fmtShort(r.at, Date.now()) : "-", title: r.at || "" }');
+    expect(page).toContain('{ text: r.at ? fmtShort(r.at, Date.now()) : "—", title: r.at || "" }');
     expect(page).not.toContain("{ text: r.until }");
     expect(page).not.toContain("{ text: r.at || \"-\" }");
+    expect(page).not.toContain('fmtShort(r.at, Date.now()) : "-"');
     // 待办：拉取时刻走 fmtShort，完整 ISO 进 title，没拉过清掉 title（照 renderStrip 的写法）。 / The to-do:
     // the fetch moment rides fmtShort with the full ISO on the title, cleared when never fetched (renderStrip's
     // pattern).
@@ -1139,6 +1141,160 @@ describe("startConsole", () => {
     expect(inbox).toContain('err.setAttribute("title", todo.fetchedAt)');
     expect(inbox).toContain('err.removeAttribute("title")');
     expect(inbox).not.toContain('" " + todo.fetchedAt');
+  });
+
+  it("议题页运行状态表头 5 列与数据行一一对应（#1208）：h-riss「议题号」在首列、真跑 head 与 runRow 数 th / td 一致、tailRow 的 colSpan 同数、总览 #running 表头也是 5 列", () => {
+    const page = consolePage();
+    // renderIssue 的表头 id 数组：5 个，议题号在首位（错位的原因就是它少了一个）。 / renderIssue's header id
+    // array: five ids, the issue number first (its absence was exactly the misalignment).
+    const m = page.match(/head\(rEl, \[([^\]]*)\]\)/);
+    expect(m, "head(rEl, …)").not.toBeNull();
+    const ids = m![1].split(",").map((s) => s.trim().replace(/"/g, ""));
+    expect(ids).toEqual(["h-riss", "h-rid", "h-rph", "h-rel", "h-rac"]);
+    // 真跑 head 和 runRow（#1126 的 lift + FakeEl 写法）：th 个数与 td 个数一致。 / Really run head and runRow
+    // (the #1126 lift + FakeEl pattern): the th count matches the td count.
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    // 隐藏 span 的文案照页面原样收进 map（label 桩从这里读，读不到就抛）。 / The hidden spans' copy goes into a
+    // map verbatim (the label stub reads from it and throws on a miss).
+    const spans = new Map<string, string>();
+    for (const sm of page.matchAll(/<span id="([^"]+)" hidden>([^<]*)<\/span>/g)) spans.set(sm[1], sm[2]);
+    class FakeEl {
+      kids: FakeEl[] = [];
+      #text = "";
+      className = "";
+      hidden = true;
+      lastChild: FakeEl | null = null;
+      colSpan = 0;
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.lastChild = null;
+        // 真 DOM 语义：数字等非字符串赋值转成串（议题号从快照 JSON 进来是数字）。 / Real DOM semantics:
+        // non-string values (an issue number arrives from the snapshot JSON as a number) coerce to string.
+        this.#text = String(v);
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+        this.lastChild = c;
+      }
+    }
+    const doc = {
+      getElementById: (_id: string): FakeEl => new FakeEl(),
+      createElement: (): FakeEl => new FakeEl(),
+      createTextNode: (t: string): FakeEl => {
+        const e = new FakeEl();
+        e.textContent = t;
+        return e;
+      },
+    };
+    const fns = new Function(
+      "document", "label", "ACT", "expanded", "last", "show", "focusRow", "action", "UNITS", "LANG",
+      grab("dur") + grab("elapsed") + grab("opButton") + grab("head") + grab("runRow") + grab("tailRow") +
+        "return { head: head, runRow: runRow, tailRow: tailRow };",
+    )(
+      doc,
+      (id: string) => {
+        const v = spans.get(id);
+        if (v === undefined) throw new Error("no hidden span: " + id);
+        return v;
+      },
+      { cancel: "取消", retry: "重试", resume: "恢复", confirmCancel: "", confirmClear: "" },
+      {} as Record<string, boolean>, null, () => {}, () => {}, () => {},
+      { h: "小时", m: "分", s: "秒" }, "zh",
+    ) as {
+      head(table: FakeEl, ids: string[]): void;
+      runRow(r: { issue: number; delivery: string; phase: string; startedAt: string }, snap: { at: string }): FakeEl;
+      tailRow(r: { issue: number }): FakeEl;
+    };
+    const table = new FakeEl();
+    fns.head(table, ids);
+    const ths = table.kids[0].kids;
+    expect(ths.map((t) => t.textContent)).toEqual(["议题号", "交付 ID", "阶段", "已用时长", "操作"]);
+    const tr = fns.runRow(
+      { issue: 258, delivery: "258-20261228-a1b2", phase: "implement", startedAt: "2026-12-28T10:00:00.000Z" },
+      { at: "2026-12-28T10:01:00.000Z" },
+    );
+    expect(tr.kids.length).toBe(ths.length);
+    expect(tr.kids[0].textContent).toBe("258");
+    expect(tr.kids[1].textContent).toBe("258-20261228-a1b2");
+    expect(tr.kids[2].textContent).toBe("implement");
+    const tail = fns.tailRow({ issue: 258 });
+    expect(tail.kids[0].colSpan).toBe(ths.length);
+    // 总览的 #running 表头写死在 HTML 里，同为 5 列（复用同一 runRow）。 / The overview #running header is baked
+    // into the HTML, also five columns (it reuses the same runRow).
+    const thead = page.slice(page.indexOf('<table id="running">'), page.indexOf("</thead>"));
+    expect((thead.match(/<th>/g) ?? []).length).toBe(ths.length);
+    // h-riss 的文案中英各一份。 / The h-riss copy ships in both languages.
+    expect(spans.get("h-riss")).toBe("议题号");
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const en = consolePage();
+      const enSpans = new Map<string, string>();
+      for (const sm of en.matchAll(/<span id="([^"]+)" hidden>([^<]*)<\/span>/g)) enSpans.set(sm[1], sm[2]);
+      expect(enSpans.get("h-riss")).toBe("Issue");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("英文计数单复数（#1208）：tl-times / if-env-running / if-r-waiting / log-more-n 与依赖图 aria 各带 -one 单数片段、中文两份同文，pickCount 真跑 n=1 出单数", () => {
+    const page = consolePage();
+    // 中文没有单复数：每对两个 span 写同一句，{n} / {m} 照常替换。 / Chinese has no plural: each pair writes the
+    // same sentence twice, {n} / {m} replaced as usual.
+    expect(page).toContain('<span id="tl-times" hidden>{n} 次</span>');
+    expect(page).toContain('<span id="tl-times-one" hidden>{n} 次</span>');
+    expect(page).toContain('<span id="if-env-running" hidden>在跑交付 {n}</span>');
+    expect(page).toContain('<span id="if-env-running-one" hidden>在跑交付 {n}</span>');
+    expect(page).toContain('<span id="if-r-waiting" hidden>有 {n} 张票在等（冲突 / blocker）</span>');
+    expect(page).toContain('<span id="if-r-waiting-one" hidden>有 {n} 张票在等（冲突 / blocker）</span>');
+    expect(page).toContain('<span id="log-more-n" hidden>↓ 有 {n} 行新输出</span>');
+    expect(page).toContain('<span id="log-more-n-one" hidden>↓ 有 {n} 行新输出</span>');
+    // 依赖图 aria 拆成片段拼接：n 与 m 各自判单复数。 / The deps graph aria splits into fragments joined: n and
+    // m each judge their own plural.
+    expect(page).toContain('<span id="dp-aria-pre" hidden>依赖图：</span>');
+    expect(page).toContain('<span id="dp-aria-n" hidden>{n} 个议题</span>');
+    expect(page).toContain('<span id="dp-aria-n-one" hidden>{n} 个议题</span>');
+    expect(page).toContain('<span id="dp-aria-m" hidden>，{m} 条依赖</span>');
+    expect(page).toContain('<span id="dp-aria-m-one" hidden>，{m} 条依赖</span>');
+    // 读取处都走 pickCount 选用。 / Every reader picks through pickCount.
+    expect(page).toContain("pickCount(L.timesOne, L.times, count)");
+    expect(page).toContain("pickCount(tlLabels().logMoreOne, tlLabels().logMore, logPending)");
+    expect(page).toContain("pickCount(INFRA.rWaitingOne, INFRA.rWaiting, n)");
+    expect(page).toContain("pickCount(INFRA.envRunningOne, INFRA.envRunning, rn)");
+    expect(page).toContain("pickCount(L.ariaNOne, L.ariaN, drawn)");
+    expect(page).toContain("pickCount(L.ariaMOne, L.ariaM, edgeDrawn)");
+    // 真跑 pickCount（tl-times 的选用逻辑）：n=1 单数、其余复数、0 也是复数。 / Really run pickCount (tl-times's
+    // selection logic): n = 1 singular, the rest plural, 0 plural too.
+    const pick = new Function(
+      "return " + page.slice(page.indexOf("function pickCount("), page.indexOf("\n}", page.indexOf("function pickCount(")) + 3),
+    )() as (one: string, many: string, n: number) => string;
+    expect(pick("{n} run", "{n} runs", 1).replace("{n}", "1")).toBe("1 run");
+    expect(pick("{n} run", "{n} runs", 2).replace("{n}", "2")).toBe("2 runs");
+    expect(pick("{n} run", "{n} runs", 0).replace("{n}", "0")).toBe("0 runs");
+    // 英文页面：单数片段都在。 / The English page: every singular fragment is there.
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const en = consolePage();
+      expect(en).toContain('<span id="tl-times-one" hidden>{n} run</span>');
+      expect(en).toContain('<span id="tl-times" hidden>{n} runs</span>');
+      expect(en).toContain('<span id="if-env-running-one" hidden>{n} delivery running</span>');
+      expect(en).toContain('<span id="if-env-running" hidden>{n} deliveries running</span>');
+      expect(en).toContain('<span id="if-r-waiting-one" hidden>{n} ticket is waiting (conflicts / blockers)</span>');
+      expect(en).toContain('<span id="if-r-waiting" hidden>{n} tickets are waiting (conflicts / blockers)</span>');
+      expect(en).toContain('<span id="log-more-n-one" hidden>↓ {n} new line</span>');
+      expect(en).toContain('<span id="dp-aria-n-one" hidden>{n} issue</span>');
+      expect(en).toContain('<span id="dp-aria-n" hidden>{n} issues</span>');
+      expect(en).toContain('<span id="dp-aria-m-one" hidden>, {m} dependency</span>');
+      expect(en).toContain('<span id="dp-aria-m" hidden>, {m} dependencies</span>');
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
   });
 
   it("四块面板（运行、待办、队列、用量 / 限额）都迁进了总览区块（#1005 验收标准 1）", () => {
@@ -2771,7 +2927,7 @@ describe("startConsole", () => {
     expect(page).toContain('<span id="u-d" hidden>天</span>');
     expect(page).toContain("s.point ?");
     // 空泳道右列只写一个「—」：次数行只在有段时画（#1046 验收标准 3）。
-    expect(page).toContain("if (rows.length > 0) {\n      cnt.textContent = L.times");
+    expect(page).toContain("if (rows.length > 0) {\n      cnt.textContent = pickCount(L.timesOne, L.times, count)");
     expect(page).not.toContain(": \"—\";\n    g.appendChild(tot);\n    g.appendChild(cnt);");
     // tickLabel 跨天带余下的小时（36 小时 →「1 天 12 小时」，不与 24 小时的「1 天」重复）。 / tickLabel keeps
     // the remaining hours past a day (36 h → "1 d 12 h", never a duplicate of 24 h's "1 d").
@@ -3084,7 +3240,7 @@ describe("startConsole", () => {
     // reads 5 on the bar, not 2, the PR #1053 review): logPending += fresh, zeroed both when following
     // resumes (resumeLog) and when the log area collapses (closeLog).
     expect(page).toContain("logPending += fresh;");
-    expect(page).toContain('tlLabels().logMore.replace("{n}", String(logPending))');
+    expect(page).toContain('pickCount(tlLabels().logMoreOne, tlLabels().logMore, logPending).replace("{n}", String(logPending))');
     expect(page).toContain("logFollowing = true;\n  logPending = 0;");
     expect((page.match(/logPending = 0;/g) ?? []).length).toBeGreaterThanOrEqual(2);
     // 展开着的色块标 aria-expanded="true"（配 .seg[aria-expanded="true"] 的常驻 2px --focus 描边，焦点移走
@@ -3159,10 +3315,11 @@ describe("startConsole", () => {
     // 新图标 i-blocked（§4：被挡住 = idle 色 + 圆内斜杠）。 / The new icon i-blocked (§4: blocked = the idle color
     // plus a slash inside the circle).
     expect(page).toContain('<symbol id="i-blocked" viewBox="0 0 24 24">');
-    // 动态文案走服务端隐藏 span（§6）：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、五态文字。
-    // / Dynamic copy rides the server's hidden spans (§6): the dropdown's "all", the whole-figure aria ({n}/{m}
-    // swapped whole), the four column headers, the two empty-state reasons and the five state names.
-    for (const id of ["dp-all", "dp-aria", "dp-h-issue", "dp-h-state", "dp-h-blocked", "dp-h-parent", "dp-empty-pending", "dp-empty-open", "dp-st-action", "dp-st-review", "dp-st-running", "dp-st-blocked", "dp-st-queued", "dp-fetched", "dp-fetched-fail"]) {
+    // 动态文案走服务端隐藏 span（§6）：下拉「全部」、整图 aria（三个片段拼接，n 与 m 各自判英文单复数，#1208）、
+    // 四列表头、两个空状态原因、五态文字。 / Dynamic copy rides the server's hidden spans (§6): the dropdown's
+    // "all", the whole-figure aria (three fragments joined, n and m each judging their own English plural,
+    // #1208), the four column headers, the two empty-state reasons and the five state names.
+    for (const id of ["dp-all", "dp-aria-pre", "dp-aria-n", "dp-aria-n-one", "dp-aria-m", "dp-aria-m-one", "dp-h-issue", "dp-h-state", "dp-h-blocked", "dp-h-parent", "dp-empty-pending", "dp-empty-open", "dp-st-action", "dp-st-review", "dp-st-running", "dp-st-blocked", "dp-st-queued", "dp-fetched", "dp-fetched-fail"]) {
       expect(page).toContain(`id="${id}"`);
     }
     // 判空顺序：deps.error 有值 → 拉取失败块、不画图（不能按 fetchedAt 判断——失败时它保留上次成功时刻）；
@@ -3201,11 +3358,12 @@ describe("startConsole", () => {
     // 进依赖图页立刻重画一次：隐藏时画的节点量不出宽度。 / Entering the deps route redraws at once: nodes drawn
     // while hidden can't be measured.
     expect(page).toContain('if (key === "deps" && last !== null) renderDeps(last);');
-    // SVG 手绘：role="img"、整图 aria-label 用 dp-aria 换 {n}/{m}、createElementNS 画 path、Blocked by 实线带箭头
-    // marker、Parent 虚线。 / Hand-drawn SVG: role="img", the whole-figure aria-label off dp-aria swapping {n}/{m},
-    // paths via createElementNS, Blocked by solid with the arrow marker, Parent dashed.
+    // SVG 手绘：role="img"、整图 aria-label 三片段拼接换 {n}/{m}（n 与 m 各自判英文单复数，#1208）、
+    // createElementNS 画 path、Blocked by 实线带箭头 marker、Parent 虚线。 / Hand-drawn SVG: role="img", the
+    // whole-figure aria-label joining three fragments over {n}/{m} (n and m each judging their own English
+    // plural, #1208), paths via createElementNS, Blocked by solid with the arrow marker, Parent dashed.
     expect(page).toContain('svg.setAttribute("role", "img")');
-    expect(page).toContain('L.aria.replace("{n}"');
+    expect(page).toContain("pickCount(L.ariaNOne, L.ariaN, drawn)");
     expect(page).toContain('createElementNS(SVGNS, "path")');
     expect(page).toContain('p.setAttribute("marker-end", "url(#dp-arr)")');
     expect(page).toContain('p.setAttribute("class", isParent ? "dedge parent" : "dedge")');
@@ -3984,7 +4142,11 @@ describe("startConsole", () => {
       expect(page).toContain("View dependencies as a table");
       expect(page).toContain("No issues yet");
       expect(page).toContain("Fetch failed");
-      expect(page).toContain("Dependency graph: {n} issues, {m} dependencies");
+      // 整图 aria 拆成三片段（#1208）：n 与 m 各自判英文单复数。 / The whole-figure aria splits into three
+      // fragments (#1208): n and m each judge their own English plural.
+      expect(page).toContain('<span id="dp-aria-pre" hidden>Dependency graph: </span>');
+      expect(page).toContain('<span id="dp-aria-n" hidden>{n} issues</span>');
+      expect(page).toContain('<span id="dp-aria-m" hidden>, {m} dependencies</span>');
       expect(page).toContain('<span id="dp-all" hidden>All</span>');
       expect(page).toContain('<span id="dp-st-action" hidden>Needs action</span>');
       expect(page).toContain('<span id="dp-st-blocked" hidden>Blocked</span>');

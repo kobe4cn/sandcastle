@@ -124,7 +124,9 @@ describe("控制台依赖图页场景 e2e（#1067）", () => {
     for (const id of ["deps-top", "deps-side", "deps-legend", "deps-fetched", "deps-filter", "deps-wrap", "deps-table"]) expect(page, id).toContain(`id="${id}"`);
     expect(page).toContain("以表格查看依赖");
     expect(page).toContain('<span id="dp-all" hidden>全部</span>');
-    expect(page).toContain('<span id="dp-aria" hidden>依赖图：{n} 个议题，{m} 条依赖</span>');
+    expect(page).toContain('<span id="dp-aria-pre" hidden>依赖图：</span>');
+    expect(page).toContain('<span id="dp-aria-n" hidden>{n} 个议题</span>');
+    expect(page).toContain('<span id="dp-aria-m" hidden>，{m} 条依赖</span>');
     // 评审 #1084：图例（图上方右侧）与拉取时刻（下拉旁）的骨架与中文文案随页面下发。 / Review #1084: the legend
     // (top right above the figure) and the fetch moment (beside the dropdown) ship with the page, skeleton and
     // Chinese copy.
