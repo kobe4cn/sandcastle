@@ -372,7 +372,7 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     expect(card(t, "interventions")).toMatchObject({ value: 0, prev: null, better: null });
   });
 
-  it("验收 #1185：介入只算 stuck、phase 不是 land 的 leftForHuman（policy 阻断等）与 decide 行——3 个议题的 land leftForHuman 不算，merge 阶段 policy 与 stuck 各算一个议题；失败原因里没有这几条 leftForHuman", () => {
+  it("验收 #1185（#1210 收紧口径）：land 与 merge 阶段 policy 的 leftForHuman 都不算介入——4 个议题的等人事件不算，只剩 stuck 算；失败原因里没有这几条 leftForHuman", () => {
     const t = trendsFor({
       ...emptyInput(),
       events: [
@@ -383,10 +383,11 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
         fail(T(12), "gate", { issue: "5", notify: "stuck" }),
       ],
     }, 7, NOW);
-    // 人工介入 = 2：议题 4（policy 阻断留给人，phase 不是 land）与议题 5（stuck）；议题 1 / 2 / 3 是等人合并。
-    // / Interventions = 2: issue 4 (left to a human on a policy block, phase not land) and issue 5 (stuck);
-    // issues 1 / 2 / 3 await a merge.
-    expect(card(t, "interventions")).toMatchObject({ value: 2, prev: null, better: null });
+    // 人工介入 = 1：议题 5（stuck）；议题 4 的 merge 阶段 policy 是按规等人合并（#1210 起介入与失败同口径，
+    // 满足 isAwaitingHuman 的不算）、议题 1 / 2 / 3 是等人合并。 / Interventions = 1: issue 5 (stuck); issue 4's
+    // merge-phase policy wait is a routine merge wait (#1210 aligns interventions with failures, anything
+    // isAwaitingHuman counts out), issues 1 / 2 / 3 await a merge.
+    expect(card(t, "interventions")).toMatchObject({ value: 1, prev: null, better: null });
     // 失败原因按 #1156 的口径不变：三条 land leftForHuman 与 merge 阶段 policy 那条都是等人，不进失败原因；
     // stuck 是失败，归进门槛。 / The failure causes keep #1156's rules: the three land leftForHuman rows and the
     // merge-phase policy one await a human and stay out; stuck is a failure, filed under the gate.
@@ -395,7 +396,29 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     expect(t.daily.reduce((a, d) => a + d.failures, 0)).toBe(1);
   });
 
-  it("#1156 评审：leftForHuman 只有 phase 为 land 或 class 为 policy 才算等人——rebase 阶段的 code 失败计失败也计介入，merge 阶段的 policy 不计失败但计介入", () => {
+  it("验收 #1210：介入与失败同口径，满足 isAwaitingHuman 的一律不算——merge 阶段 policy 的按规等人合并与 land（class code）不计，rebase / merge 阶段 class code 的 leftForHuman 与 stuck 计，spark 合计等于值", () => {
+    const t = trendsFor({
+      ...emptyInput(),
+      events: [
+        fail(T(8), "merge", { issue: "1", notify: "leftForHuman", class: "policy" }),
+        fail(T(9), "land", { issue: "2", notify: "leftForHuman", class: "code" }),
+        fail(T(10), "rebase", { issue: "3", notify: "leftForHuman", class: "code" }),
+        fail(T(11), "merge", { issue: "4", notify: "leftForHuman", class: "code" }),
+        fail(T(12), "gate", { issue: "5", notify: "stuck" }),
+      ],
+    }, 7, NOW);
+    // 人工介入 = 3：议题 3 / 4（rebase / merge 阶段真留给人的 code 失败）与议题 5（stuck）；议题 1（merge
+    // 阶段 policy 的按规等人合并，#1185 只排除了 land、#1210 补上）与议题 2（land 留 PR，class 不是 policy
+    // 也因 phase 是 land 而算等人）满足 isAwaitingHuman，不算。 / Interventions = 3: issues 3 / 4 (rebase /
+    // merge strandings really left to a human, class code) and issue 5 (stuck); issue 1 (a routine merge-phase
+    // policy wait — #1185 only excluded land, #1210 closes it) and issue 2 (a PR left at landing; class not
+    // policy, yet awaiting because the phase is land) satisfy isAwaitingHuman and don't count.
+    expect(card(t, "interventions")).toMatchObject({ value: 3, prev: null, better: null });
+    // spark 是逐日议题集合的 size，合计与值一致。 / The spark is each day's issue-set size, totaling the value.
+    expect(card(t, "interventions").spark.reduce<number>((a, n) => a + (n ?? 0), 0)).toBe(3);
+  });
+
+  it("#1156 评审（#1210 收紧介入）：leftForHuman 只有 phase 为 land 或 class 为 policy 才算等人——rebase 阶段的 code 失败计失败也计介入，merge 阶段的 policy 是等人、不计失败也不计介入", () => {
     // (a) rebase 补救失败（class code）留给人：是真失败，进每日失败数与失败原因（phase rebase 归其他），同时计人工介入。
     // / (a) A failed rebase rescue (class code) left for a human: a real failure, counted in the daily failures and
     // the causes (phase rebase falls under other), and still an intervention.
@@ -404,12 +427,13 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     expect(a.failures.reduce((s, w) => s + w.other, 0)).toBe(1);
     expect(a.failures.reduce((s, w) => s + w.gate + w.review + w.limit + w.transient, 0)).toBe(0);
     expect(card(a, "interventions")).toMatchObject({ value: 1 });
-    // (b) merge 阶段被 policy 挡下留给人：是等人，不计失败，但计人工介入。 / (b) Held by policy at merge and left
-    // for a human: awaiting a human, no failure, yet an intervention.
+    // (b) merge 阶段被 policy 挡下留给人：是等人，不计失败；#1210 起介入与失败同口径，也不计介入。
+    // / (b) Held by policy at merge and left for a human: awaiting a human, no failure; since #1210 interventions
+    // share the failure rule, not an intervention either.
     const b = trendsFor({ ...emptyInput(), events: [fail(T(10), "merge", { notify: "leftForHuman", class: "policy" })] }, 7, NOW);
     expect(b.daily.reduce((s, d) => s + d.failures, 0)).toBe(0);
     expect(b.failures.reduce((s, w) => s + w.gate + w.review + w.limit + w.transient + w.other, 0)).toBe(0);
-    expect(card(b, "interventions")).toMatchObject({ value: 1 });
+    expect(card(b, "interventions")).toMatchObject({ value: 0, prev: null, better: null });
   });
 
   it("验收 #1156：前一窗口没有可比数据时四张卡的 prev 与 better 都是 null；前窗只有 prAwaitingMerge 也算没有，前窗有活动但介入为 0 仍按数字比较", () => {
@@ -446,6 +470,16 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     }, 7, NOW);
     expect(card(landOnly, "interventions")).toMatchObject({ value: 0, prev: null, better: null });
     expect(card(landOnly, "merged")).toMatchObject({ value: 1, prev: null, better: null });
+    // #1210：前窗只有 merge 阶段 policy 的 leftForHuman（按规等人合并）也不再算介入活动、也不是失败 →
+    // 仍算没有可比数据。 / #1210: a previous window holding only a merge-phase policy leftForHuman (a routine
+    // merge wait) no longer marks intervention activity, nor a failure → still counts as nothing comparable.
+    const policyOnly = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", T(12))],
+      events: [fail(P(3, 9), "merge", { notify: "leftForHuman", class: "policy" }), fail(T(13), "gate")],
+    }, 7, NOW);
+    expect(card(policyOnly, "interventions")).toMatchObject({ value: 0, prev: null, better: null });
+    expect(card(policyOnly, "merged")).toMatchObject({ value: 1, prev: null, better: null });
     // 对照：前窗有合并（有活动）但介入为 0 → prev 是真实的 0，不写无前期数据。 / The contrast: a previous
     // window with merges (activity) but 0 interventions → prev is a real 0, not "no prior data".
     const quiet = trendsFor({ ...emptyInput(), merges: [merge("7", "12", T(12)), merge("8", "20", P(5, 12))] }, 7, NOW);

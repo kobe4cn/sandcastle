@@ -10,10 +10,11 @@
  * - 首次过门槛率：分母是窗口内合并的议题（按议题去重），分子是其中合并那次交付（该议题窗口内最后一次
  *   合并之前最近的交付）没有携带 gate 失败事件的议题；交付按 delivery id 去重——同一交付重试多次
  *   （历史里每次尝试一行）只算一次；议题的合并交付取不到时按不通过算（fail-closed，取不到不算它过）。
- * - 人工介入（按议题去重，#1156）：窗口内 notify 为 stuck、或 phase 不是 land 的 leftForHuman（policy 阻断、
- *   rebase / 合并失败等）的失败事件的议题，加上 console-actions 里 action === "decide" && ok === true 行的
- *   target，按议题去重取个数（同一议题只算一次；没有 issue / target 的行不计）。land 阶段的 leftForHuman
- *   （PR 留给人合并）是日常的等人合并，不算介入（#1185）。
+ * - 人工介入（按议题去重，#1156）：窗口内 notify 为 stuck 或 leftForHuman、且不满足 isAwaitingHuman 的失败
+ *   事件的议题（prAwaitingMerge、land 留 PR、merge 阶段 policy 的按规等人合并都不算——#1210 起介入与失败
+ *   同口径，#1185 只排除了 land；rebase / 合并阶段真留给人救的才计），加上 console-actions 里
+ *   action === "decide" && ok === true 行的 target，按议题去重取个数（同一议题只算一次；没有 issue / target
+ *   的行不计）。
  * - 环比方向看好坏不看涨跌：合并的 PR 和首次过门槛率越高越好，中位周期和人工介入越低越好；
  *   better 为 null 是 value 或 prev 取不到，或者两窗相等。前一窗口里没有任何合并、非等人类失败事件、
  *   介入事件或 decide 行（没有可比数据）时，四张卡的 prev 都置 null（页面写「无前期数据」、不比方向，
@@ -43,10 +44,11 @@
  *   per attempt) counts once; an issue whose merging delivery is unknown counts as failing (fail-closed, unknown
  *   never counts as passed).
  * - Human interventions (deduplicated by issue, #1156): the issues of failure events in the window with notify
- *   stuck, or a leftForHuman whose phase isn't land (a policy block, a failed rebase / merge), plus the target of
- *   console-actions rows with action === "decide" && ok === true, deduplicated by issue into a count (each issue
- *   once; rows without an issue / target don't count). A land leftForHuman (the PR left for a human to merge) is
- *   everyday awaiting-a-merge and no intervention (#1185).
+ *   stuck or leftForHuman that do not satisfy isAwaitingHuman (prAwaitingMerge, a PR left at landing and a routine
+ *   merge-phase policy wait never count — since #1210 the rule matches failures, and #1185 only excluded land;
+ *   only rebase / merge rows really stranded on a human count), plus the target of console-actions rows with
+ *   action === "decide" && ok === true, deduplicated by issue into a count (each issue once; rows without an
+ *   issue / target don't count).
  * - The period-over-period direction reads good/bad, not up/down: merged PRs and the first-pass rate are better
  *   higher, the median cycle and interventions better lower; better is null when value or prev is unavailable, or
  *   the two windows are equal. When the previous window holds no merge, no non-awaiting failure event, no
@@ -169,12 +171,13 @@ const isActionRow = (v: unknown): v is TrendActionRow => {
 };
 
 // 等人类事件的口径（prAwaitingMerge，或 land / policy 类 leftForHuman，#1156）与时间线共用 timeline.ts 导出的
-// isAwaitingHuman（#1187）：不是失败，不进每日失败数与失败原因。只有 phase 不是 land 的 leftForHuman 计人工
-// 介入（#1185，见 isIntervention），prAwaitingMerge 不计。
+// isAwaitingHuman（#1187）：不是失败，不进每日失败数与失败原因；也不计人工介入——#1210 起介入与失败同口径，
+// 满足 isAwaitingHuman 的一律不算（merge 阶段 policy 的按规等人合并在内，#1185 只排除了 land，见 isIntervention）。
 // / The awaiting-a-human rule (prAwaitingMerge, or a land / policy leftForHuman, #1156) is isAwaitingHuman,
 // exported from timeline.ts and shared with the timeline (#1187): not a failure, kept out of the daily failure
-// counts and the failure causes. Only a leftForHuman whose phase isn't land counts toward interventions (#1185,
-// see isIntervention); prAwaitingMerge doesn't.
+// counts and the failure causes, and since #1210 out of interventions too — the rule matches failures, anything
+// isAwaitingHuman never counts (a routine merge-phase policy wait included; #1185 only excluded land,
+// see isIntervention).
 
 /**
  * 纯函数：把观测数据现算成四张指标卡、每日折线和按周的失败原因（口径见模块头）。单遍扫描——merges、
@@ -365,9 +368,13 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     const at = parseIso(e.at);
     if (at === null) continue;
     const awaiting = isAwaitingHuman(e);
-    // 介入不算 land 阶段的 leftForHuman（#1185）：PR 留给人合并是日常的等人合并，与 prAwaitingMerge 一回事。
-    // / A land leftForHuman is no intervention (#1185): the PR left for a human to merge is everyday awaiting-a-merge, the same as prAwaitingMerge.
-    const isIntervention = e.notify === "stuck" || (e.notify === "leftForHuman" && e.phase !== "land");
+    // 介入与失败同口径（#1210，#1185 只排除了 land）：满足 isAwaitingHuman 的一律不算介入——prAwaitingMerge、
+    // land 留 PR、merge 阶段 policy 的按规等人合并都是中性的「等人」，剩下的 stuck 与 leftForHuman（rebase /
+    // 合并阶段真留给人救的）才算。 / Interventions share the failure rule (#1210; #1185 only excluded land):
+    // anything isAwaitingHuman never counts — prAwaitingMerge, a PR left at landing and a routine merge-phase
+    // policy wait are all neutral "awaiting"; only the remaining stuck and leftForHuman rows (really stranded on
+    // a human at rebase / merge) count.
+    const isIntervention = !awaiting && (e.notify === "stuck" || e.notify === "leftForHuman");
     const inCur = at >= start && at <= now;
     const inPrev = at >= prevStart && at < start;
     if (isIntervention && inPrev) interventionPrev = true;
