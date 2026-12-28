@@ -610,13 +610,18 @@ signing-secret note ({e} swapped whole). -->
 <span id="nt-unset" hidden>${label("未设置", "unset")}</span>
 <span id="nt-secret-set" hidden>${label("；签名密钥 {e}：已设置", "; signing secret {e}: set")}</span>
 <span id="nt-secret-unset" hidden>${label("；签名密钥 {e}：未设置", "; signing secret {e}: unset")}</span>
-<!-- 依赖图页（#1067）的文案：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、五态文字、
-拉取时刻两态（评审 #1084：成功「拉取于」、失败「上次成功」——失败时 fetchedAt 保留上次成功时刻）。
-/ The deps page's (#1067) copy: the dropdown's "all", the whole-figure aria ({n}/{m} swapped whole), the four
-column headers, the two empty-state reasons, the five state names, and both fetchedAt states (review #1084:
-"Fetched at" on success, "Last succeeded at" on failure — fetchedAt keeps the last success's moment through one). -->
+<!-- 依赖图页（#1067）的文案：下拉「全部」、整图 aria（三个片段拼接，n 与 m 各自判英文单复数，#1208）、四列表头、
+两个空状态原因、五态文字、拉取时刻两态（评审 #1084：成功「拉取于」、失败「上次成功」——失败时 fetchedAt 保留
+上次成功时刻）。 / The deps page's (#1067) copy: the dropdown's "all", the whole-figure aria (three fragments
+joined; n and m each judge their own English plural, #1208), the four column headers, the two empty-state
+reasons, the five state names, and both fetchedAt states (review #1084: "Fetched at" on success, "Last succeeded
+at" on failure — fetchedAt keeps the last success's moment through one). -->
 <span id="dp-all" hidden>${label("全部", "All")}</span>
-<span id="dp-aria" hidden>${label("依赖图：{n} 个议题，{m} 条依赖", "Dependency graph: {n} issues, {m} dependencies")}</span>
+<span id="dp-aria-pre" hidden>${label("依赖图：", "Dependency graph: ")}</span>
+<span id="dp-aria-n" hidden>${label("{n} 个议题", "{n} issues")}</span>
+<span id="dp-aria-n-one" hidden>${label("{n} 个议题", "{n} issue")}</span>
+<span id="dp-aria-m" hidden>${label("，{m} 条依赖", ", {m} dependencies")}</span>
+<span id="dp-aria-m-one" hidden>${label("，{m} 条依赖", ", {m} dependency")}</span>
 <span id="dp-h-issue" hidden>${label("议题", "Issue")}</span>
 <span id="dp-h-state" hidden>${label("状态", "Status")}</span>
 <span id="dp-h-blocked" hidden>${label("被谁挡", "Blocked by")}</span>
@@ -701,6 +706,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="loc-run" hidden>${label("运行中", "Running")}</span>
 <span id="loc-todo" hidden>${label("待办", "To-dos")}</span>
 <span id="loc-queue" hidden>${label("队列", "Queue")}</span>
+<span id="h-riss" hidden>${label("议题号", "Issue")}</span>
 <span id="h-rid" hidden>${label("交付 ID", "Delivery")}</span>
 <span id="h-rph" hidden>${label("阶段", "Phase")}</span>
 <span id="h-rel" hidden>${label("已用时长", "Elapsed")}</span>
@@ -730,6 +736,7 @@ session appends the (resumed) suffix. -->
 <span id="tl-kind-verify" hidden>${label("验收 #{n}", "Verify #{n}")}</span>
 <span id="tl-kind-revise" hidden>${label("修改 #{n}", "Revise #{n}")}</span>
 <span id="tl-times" hidden>${label("{n} 次", "{n} runs")}</span>
+<span id="tl-times-one" hidden>${label("{n} 次", "{n} run")}</span>
 <span id="tl-approx" hidden>${label("（近似时刻）", " (approximate)")}</span>
 <span id="tl-at" hidden>${label("时刻 ", "at ")}</span>
 <span id="h-tl-lane" hidden>${label("泳道", "Lane")}</span>
@@ -739,6 +746,7 @@ session appends the (resumed) suffix. -->
 <span id="log-cap" hidden>${label("日志尾部 200 行 · 已脱敏", "log tail, 200 lines · redacted")}</span>
 <span id="log-paused" hidden>${label("已暂停跟随", "Following paused")}</span>
 <span id="log-more-n" hidden>${label("↓ 有 {n} 行新输出", "↓ {n} new lines")}</span>
+<span id="log-more-n-one" hidden>${label("↓ 有 {n} 行新输出", "↓ {n} new line")}</span>
 <span id="log-pruned" hidden>${label("日志已被清理", "Log pruned")}</span>
 <!-- 运行环境页（#1113）「执行槽位」的文案：几种格子状态、阶段与已跑时长前缀、格子数未知注记、四种空槽原因
 （limit 的 {t}、waiting 的 {n} 整串换）、waiting 原因带去的议题页链接文字、遗留记录格子（#1138）的
@@ -757,6 +765,7 @@ waiting-for-CI cells plus the over-max note (#1155's review decision, {n} / {max
 <span id="if-r-offline" hidden>${label("控制器不在线", "The controller is offline")}</span>
 <span id="if-r-limit" hidden>${label("被限额暂停，{t} 恢复", "Paused by a usage limit; lifts at {t}")}</span>
 <span id="if-r-waiting" hidden>${label("有 {n} 张票在等（冲突 / blocker）", "{n} tickets are waiting (conflicts / blockers)")}</span>
+<span id="if-r-waiting-one" hidden>${label("有 {n} 张票在等（冲突 / blocker）", "{n} ticket is waiting (conflicts / blockers)")}</span>
 <span id="if-r-waiting-link" hidden>${label("去议题页看在等的票", "See the waiting tickets under Issues")}</span>
 <span id="if-r-idle" hidden>${label("没有可开工的票", "No ticket ready to start")}</span>
 <span id="if-stale" hidden>${label("上次记录 #{n} · 控制器不在线", "Last record #{n} · controller offline")}</span>
@@ -770,6 +779,7 @@ sandboxes-and-services (#1121) copy: the status line's two halves, the unknown r
 remote note (#1123), the backend names, and both tables' headers. -->
 <span id="if-env-backend" hidden>${label("后端 {b}", "Backend {b}")}</span>
 <span id="if-env-running" hidden>${label("在跑交付 {n}", "{n} deliveries running")}</span>
+<span id="if-env-running-one" hidden>${label("在跑交付 {n}", "{n} delivery running")}</span>
 <span id="if-env-unknown" hidden>${label("未知：{r}", "Unknown: {r}")}</span>
 <span id="if-env-nonissue" hidden>${label("非议题沙箱", "Not an issue sandbox")}</span>
 <span id="if-env-nohealth" hidden>${label("未配置健康检查", "No health check configured")}</span>
@@ -1051,6 +1061,7 @@ var INFRA = {
   rOffline: label("if-r-offline"),
   rLimit: label("if-r-limit"),
   rWaiting: label("if-r-waiting"),
+  rWaitingOne: label("if-r-waiting-one"),
   rWaitingLink: label("if-r-waiting-link"),
   rIdle: label("if-r-idle"),
   // 遗留记录格子（#1138 加 #1161）的两个文案键：按服务端判好的 staleReason 二选一。 / The two copy keys for a
@@ -1066,6 +1077,7 @@ var INFRA = {
   // 「沙箱与服务」（#1121）的文案键。 / The copy keys for sandboxes-and-services (#1121).
   envBackend: label("if-env-backend"),
   envRunning: label("if-env-running"),
+  envRunningOne: label("if-env-running-one"),
   envUnknown: label("if-env-unknown"),
   envNonIssue: label("if-env-nonissue"),
   envNoHealth: label("if-env-nohealth"),
@@ -1205,6 +1217,10 @@ function focusRow(tr, primary, key) {
   });
 }
 function label(id) { return document.getElementById(id).textContent; }
+// 英文计数在 n 为 1 时选单数句（sc-narrow 的先例）：中文没有单复数，两份 span 写同一句；{n} / {m} 由调用处
+// 照常替换。 / English counts pick the singular sentence at n = 1 (the sc-narrow precedent): Chinese has no
+// plural and writes the same sentence in both spans; {n} / {m} are replaced at the call site as usual.
+function pickCount(one, many, n) { return n === 1 ? one : many; }
 function pad2(n) {
   return (n < 10 ? "0" : "") + n;
 }
@@ -3591,7 +3607,9 @@ function renderIssue(num) {
   document.getElementById("issue-todo-none").hidden = todos.length !== 0;
   var rEl = document.getElementById("issue-runs");
   rEl.textContent = "";
-  head(rEl, ["h-rid", "h-rph", "h-rel", "h-rac"]);
+  // 表头 5 列照 runRow 的 5 格（含操作列）对齐；少一列整行错一格（#1208）。 / The header's five columns align
+  // with runRow's five cells (actions included); one short and every row shifts a cell (#1208).
+  head(rEl, ["h-riss", "h-rid", "h-rph", "h-rel", "h-rac"]);
   runs.forEach(function (r) {
     rEl.appendChild(runRow(r, snap));
     if (expanded[r.issue]) rEl.appendChild(tailRow(r));
@@ -3643,9 +3661,9 @@ var TL = null;
 function tlLabels() {
   if (TL === null) {
     TL = {
-      aria: label("tl-aria"), none: label("tl-none"), resumed: label("tl-resumed"), times: label("tl-times"),
+      aria: label("tl-aria"), none: label("tl-none"), resumed: label("tl-resumed"), times: label("tl-times"), timesOne: label("tl-times-one"),
       approx: label("tl-approx"), at: label("tl-at"),
-      logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logPruned: label("log-pruned"),
+      logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logMoreOne: label("log-more-n-one"), logPruned: label("log-pruned"),
       lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
       kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise") },
       status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted"), unknown: label("tl-seg-unknown"), awaiting: label("tl-seg-awaiting") },
@@ -3934,7 +3952,7 @@ function drawTimeline(num, tl) {
     // 没段的泳道右列只写一个「—」，次数行不画（#1046 验收标准 3）。 / A lane without segments writes a single
     // "—" in the right column and skips the count line (#1046 acceptance 3).
     if (rows.length > 0) {
-      cnt.textContent = L.times.replace("{n}", String(count));
+      cnt.textContent = pickCount(L.timesOne, L.times, count).replace("{n}", String(count));
       g.appendChild(cnt);
     }
     y += 8;
@@ -4304,7 +4322,7 @@ function pollLog(num, seg, gen) {
       // 暂停期间累加（先 3 后 2 显示 5 不是 2），恢复跟随时在 resumeLog 里清零。 / Accumulates while paused
       // (3 then 2 reads 5, not 2), zeroed in resumeLog when following resumes.
       logPending += fresh;
-      document.getElementById("log-more").textContent = tlLabels().logMore.replace("{n}", String(logPending));
+      document.getElementById("log-more").textContent = pickCount(tlLabels().logMoreOne, tlLabels().logMore, logPending).replace("{n}", String(logPending));
       document.getElementById("log-more").hidden = false;
     }
     setLogState();
@@ -4430,12 +4448,13 @@ function showTables(snap) {
     row(lt, [
       { text: r.profile },
       // 恢复 / 记录时刻走 fmtShort 短格式（#1145，#1130 同款：当天 HH:MM、跨天 MM/DD HH:MM，不露 ISO 原文），
-      // 完整 ISO 放 title 悬停可见（§7：精确信息放 title）；记录时刻缺时照旧写 -。 / The reset / recorded
-      // moments ride fmtShort's short format (#1145, the #1130 style: HH:MM the same day, MM/DD HH:MM across
-      // days, the raw ISO never shows) with the full ISO on the hover title (§7: precise details in the
-      // title); a missing recorded time still reads -.
+      // 完整 ISO 放 title 悬停可见（§7：精确信息放 title）；记录时刻缺时空值占位符与其他地方一致用长破折号
+      // （#1208）。 / The reset / recorded moments ride fmtShort's short format (#1145, the #1130 style: HH:MM
+      // the same day, MM/DD HH:MM across days, the raw ISO never shows) with the full ISO on the hover title
+      // (§7: precise details in the title); a missing recorded time reads the em dash placeholder, matching
+      // everywhere else (#1208).
       { text: fmtShort(r.until, Date.now()), title: r.until },
-      { text: r.at ? fmtShort(r.at, Date.now()) : "-", title: r.at || "" },
+      { text: r.at ? fmtShort(r.at, Date.now()) : "—", title: r.at || "" },
       { text: r.expired ? label("l-expired") : label("l-waiting"), cls: r.expired ? "expired" : "" },
       // 每行一个清除按钮（弹窗确认，#685）。 / One clear button per row (with a confirm dialog, #685).
       { text: "", btn: { text: ACT.clear, fn: function () { action("/api/limits/clear/" + encodeURIComponent(r.profile), ACT.confirmClear); } } }
@@ -4686,7 +4705,8 @@ var DL = null;
 function depsLabels() {
   if (DL === null) {
     DL = {
-      all: label("dp-all"), aria: label("dp-aria"), none: label("l-none"),
+      all: label("dp-all"), ariaPre: label("dp-aria-pre"), ariaN: label("dp-aria-n"), ariaNOne: label("dp-aria-n-one"),
+      ariaM: label("dp-aria-m"), ariaMOne: label("dp-aria-m-one"), none: label("l-none"),
       why: { pending: label("dp-empty-pending"), open: label("dp-empty-open") },
       state: { action: label("dp-st-action"), review: label("dp-st-review"), running: label("dp-st-running"), blocked: label("dp-st-blocked"), queued: label("dp-st-queued") },
       fetched: label("dp-fetched"), fetchedFail: label("dp-fetched-fail"),
@@ -5063,7 +5083,11 @@ function renderDeps(snap) {
     svg.appendChild(g);
     drawn++;
   }
-  svg.setAttribute("aria-label", L.aria.replace("{n}", String(drawn)).replace("{m}", String(edgeDrawn)));
+  // 整图 aria 三个片段拼成一句，n 与 m 各自判英文单复数（pickCount，#1208）。 / The whole-figure aria joins
+  // three fragments into one sentence, n and m each judging their own English plural (pickCount, #1208).
+  svg.setAttribute("aria-label",
+    L.ariaPre + pickCount(L.ariaNOne, L.ariaN, drawn).replace("{n}", String(drawn)) +
+    pickCount(L.ariaMOne, L.ariaM, edgeDrawn).replace("{m}", String(edgeDrawn)));
   wrap.appendChild(svg);
   // 下拉：第一项「全部」，其余按整图（views[0]）的 parents 填，选中值写回；parents 名单没变就不清空重建
   // （评审 #1084：show() 每帧跑 renderDeps，重建会把展开中的原生下拉收起来）。 / The dropdown: "all" first, then
@@ -6161,7 +6185,7 @@ function renderInfra(snap) {
     reasonEl.textContent = INFRA.rLimit.split("{t}").join(fmtShort(reason.until, Date.now()));
   } else if (reason.kind === "waiting") {
     var n = typeof reason.n === "number" ? reason.n : 0;
-    reasonEl.textContent = INFRA.rWaiting.split("{n}").join(String(n));
+    reasonEl.textContent = pickCount(INFRA.rWaitingOne, INFRA.rWaiting, n).split("{n}").join(String(n));
     reasonEl.appendChild(document.createTextNode(" "));
     var a = document.createElement("a");
     a.href = "#/issues";
@@ -6315,7 +6339,10 @@ function renderInfraEnv(data) {
     remoteEl.hidden = true;
     return;
   }
-  statusEl.textContent = INFRA.envBackend.split("{b}").join(infraBackendName(data.backend)) + " · " + INFRA.envRunning.split("{n}").join(String(typeof data.running === "number" ? data.running : 0));
+  // 在跑交付数英文 n 为 1 用单数（pickCount，#1208）；取不到数字按 0（复数）。 / The running-delivery count
+  // picks the singular English sentence at n = 1 (pickCount, #1208); an unreadable number counts as 0 (plural).
+  var rn = typeof data.running === "number" ? data.running : 0;
+  statusEl.textContent = INFRA.envBackend.split("{b}").join(infraBackendName(data.backend)) + " · " + pickCount(INFRA.envRunningOne, INFRA.envRunning, rn).split("{n}").join(String(rn));
   if (data.backend !== "podman") {
     // 非 Podman（#1123）：只留状态行，下加一行远端提示，其余全藏。 / Non-Podman (#1123): keep only the status
     // line, add the remote note beneath it, hide everything else.
