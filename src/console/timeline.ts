@@ -17,7 +17,7 @@
  *   代拍板选项 A，评审改口径）。被中断会话里的子步骤互相封顶（#1211，labors #3044）：events 只按议题筛、没按会话筛，
  *   多个会话的认领窗能同时罩住同一条 interrupt / cancelled、几个子步骤的终点都被拉到中断时刻——每个带起点
  *   的会话段终点取「自己的终点」与「别的会话在同泳道里落进自己区间的最早开工时刻」中较早的那个，中断时刻
- *   只留给真正被打断的最后一个子步骤；泳道合计按区间并集计（重叠只计一次、不按段相加），不再超过整条时间
+ *   只留给真正被打断的最后一个子步骤（被封掉中断时刻的段去掉 interrupted、改标 unknown）；泳道合计按区间并集计（重叠只计一次、不按段相加），不再超过整条时间
  *   线的跨度。
  *   带 `--- Run started:` 头的会话段（#1149 立拆段、只拆 log-only；#1178 起有 usage 收尾的也拆——
  *   labors #3032 的实现被 SIGTERM 中断几小时后恢复、恢复后写了 usage，以前整段起点链到交付开工，
@@ -75,7 +75,8 @@
  *   are filtered by issue only, never by session, so several sessions' claim windows can swallow the same
  *   interrupt / cancelled and several sub-steps' ends all get pulled to the interrupt moment — every session
  *   segment with a start takes the earlier of its own end and the earliest other session's start inside its own
- *   span within the same lane, and the interrupt moment stays with the last sub-step it truly broke; a lane's
+ *   span within the same lane, and the interrupt moment stays with the last sub-step it truly broke (a segment capped past its interrupt
+ *   moment drops interrupted and reads unknown); a lane's
  *   total is the interval union of its spans (an overlap bills once, no plain addition) and no longer outgrows
  *   the whole timeline's span. Session segments carrying `--- Run started:` headers split per header
  *   (#1149 introduced the split for log-only sessions; #1178 extends it to usage-closed ones — labors #3032's
@@ -361,6 +362,8 @@ const splitAttempts = (segs: RawSeg[], liveCandidates: RawSeg[], events: Failure
  * 46 分」，泳道合计按段相加比整条时间线的跨度还长）。封顶：每个带起点的会话段（prep / 实现 / 审查，认领到
  * 中断的 failed 段和没认领到的 unknown 段都要封），终点取「自己的终点」与「别的会话在同泳道里落在
  * (自己起点, 自己终点) 开区间内最早的开工时刻」中较早的那个——中断时刻只留给真正被打断的最后一个子步骤。
+ * 被封顶的段若原先认领了中断（终点即中断时刻），封完中断时刻已落在新区间之外，就去掉 interrupted、改标
+ * unknown（结果未知，与没认领到中断的非末段同口径），不再画成「已中断」（#1211 评审）。
  * 只收严不放大：起点不动，严格不等号保证封完终点仍晚于起点，不会出现零长段或终点早于起点的倒挂段；每段
  * 独立取最小 qualifying 起点（条件只读别人的起点、自己的起止），单遍即收敛、与段序无关。同 run（同一会话）
  * 的起点不封自己——拆段窗口本就首尾相接；run 缺席（点段等，此处本就没有带起点的）不封——认不出会话就
@@ -372,7 +375,10 @@ const splitAttempts = (segs: RawSeg[], liveCandidates: RawSeg[], events: Failure
  * per-segment sum outgrows the whole timeline's span). Capping: every session segment with a start (prep /
  * implement / review — both interrupt-claimed failed ones and unclaimed unknown ones) takes the earlier of its
  * own end and the earliest other session's start inside its own open interval (own start, own end) within the
- * same lane — the interrupt moment stays with the last sub-step the interrupt truly broke. Shrinking only:
+ * same lane — the interrupt moment stays with the last sub-step the interrupt truly broke. A capped segment that
+ * had claimed an interrupt (its end was the interrupt moment) now has that moment outside its new span, so it
+ * drops interrupted and reads unknown (result unknown, like an unclaimed non-final attempt) instead of drawing
+ * as "interrupted" (#1211 review). Shrinking only:
  * starts never move, and the strict inequalities guarantee a capped end stays later than its start — no
  * zero-length span and no end-before-start inversion; each segment independently takes its smallest qualifying
  * start (the condition reads only others' starts and its own span), so one pass converges regardless of order.
@@ -387,9 +393,22 @@ const capOverlaps = (segs: RawSeg[]): void => {
   for (const s of segs) if (s.start !== undefined) starts.push({ lane: s.lane, run: s.run, at: s.start });
   for (const s of segs) {
     if (s.start === undefined || s.end === undefined) continue;
+    // 认领到中断的段终点就是中断事件的时刻（splitAttempts 以事件时刻收尾），先记下来。 / An
+    // interrupt-claimed segment ends exactly at the interrupt event's moment (splitAttempts ends it there), so
+    // note it first.
+    const claimedAt = s.end;
     for (const o of starts) {
       if (o.lane !== s.lane || o.run === s.run) continue;
       if (o.at > s.start && o.at < s.end) s.end = o.at;
+    }
+    // 封顶改了终点、原先认领的中断时刻已落在新区间 [start, end] 之外：中断不属于这段，去掉 interrupted、改标
+    // unknown（结果未知，与没认领到中断的非末段同口径）——中断时刻只封最后一个子步骤（议题决定 1）。 / The cap
+    // moved the end and the claimed interrupt moment now lies outside the new span [start, end]: the interrupt
+    // is not this segment's, so interrupted is dropped and it reads unknown (result unknown, like an unclaimed
+    // non-final attempt) — the interrupt moment only caps the last sub-step (the issue's decision 1).
+    if (s.interrupted === true && claimedAt > s.end) {
+      delete s.interrupted;
+      s.status = "unknown";
     }
   }
 };
