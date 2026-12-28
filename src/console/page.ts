@@ -3402,7 +3402,11 @@ function renderIssues(snap) {
     tr.appendChild(title);
     var st = document.createElement("td");
     if (s.state) {
-      st.className = s.state.cls;
+      // 状态格固定带 st 类（#1216）：nowrap 挂在样式表的 td.st 上——scheduled 的状态类是空串，
+      // 没有固定类就没地方挂，「待分诊」「等审 PR」会折成两行。 / The state cell always carries the st
+      // class (#1216): nowrap hangs off the stylesheet's td.st — scheduled's state class is the empty string,
+      // and without a fixed class there is nowhere to hang it, so 待分诊 / 等审 PR wrap onto two lines.
+      st.className = ("st " + s.state.cls).trim();
       st.appendChild(icon(s.state.icon));
       st.appendChild(document.createTextNode(" " + s.state.text));
     }

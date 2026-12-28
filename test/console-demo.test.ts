@@ -137,17 +137,23 @@ describe("控制台演示启动器（#1062）", () => {
     expect(snap.maxParallel).toBe(2);
     expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue)).toEqual([ISSUE]);
     expect(snap.queue.status).toBe("fresh");
-    // #1109：队列快照里带标题的在跑 258 与带原因的跳过 1101 首帧就在（议题页的标题与位置后原因取自这里）。
+    // #1109：队列快照里带标题的在跑 258 与带原因的跳过 1101 首帧就在（议题页的标题与位置后原因取自这里）；
+    // #1216 起还有与在跑 258 文件冲突的跳过 1102。
     // / #1109: the queue snapshot's running 258 with a title and skipped 1101 with a reason are in the first frame
-    // (where the issues page's title and after-location reason come from).
+    // (where the issues page's title and after-location reason come from); since #1216 a skipped 1102 conflicting
+    // with the running 258 also joins.
     expect(snap.queue.rows.map((r) => [r.issue, r.state, r.title])).toEqual([
       ["258", "running", "队列快照的标题贯通到议题页"],
       [ISSUE, "scheduled", null],
       ["1009", "scheduled", null],
       ["1120", "scheduled", DIRTY_QUEUE_TITLE_CLEAN],
       ["1101", "skipped", null],
+      ["1102", "skipped", null],
     ]);
     expect(snap.queue.rows[4]?.reason).toBe("在等 #1100 关闭");
+    // #1216：队列里有一行文件冲突，英文演示的浏览器验收看得到改后的修饰读法。 / #1216: with one fileConflict
+    // row in the queue, the English demo's browser check can see the reworded qualifier.
+    expect(snap.queue.rows[5]?.reason).toBe("和正在做的 #258 都改 src/queue.ts");
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
     todo.close();
@@ -174,6 +180,27 @@ describe("控制台演示启动器（#1062）", () => {
     const gate = (JSON.parse(r.body) as { lanes: { lane: string; segments: unknown[]; count: number }[] }).lanes.find((l) => l.lane === "gate");
     expect(gate?.count).toBe(2);
     expect(gate?.segments).toHaveLength(2);
+    todo.close();
+  });
+
+  // —— #1216：演示 #258 的门槛段在跑、耗时不许再显示「0 秒」——夹具的门槛日志名时刻往前挪几分钟，
+  // 在跑段终点取当前时刻，起止差是分钟级，与横条长度一致。
+  // —— #1216: the demo's #258 gate segment runs and its duration no longer reads "0 秒" — the fixture's gate
+  // log-name moment moves back a few minutes, the running segment's end takes the current moment, and the span
+  // is minutes long, matching the bar length.
+  it("演示 #258 的门槛在跑段：状态 running、起止差超过 60 秒（#1216）", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/timeline/258", { cookie });
+    expect(r.status).toBe(200);
+    const gate = (JSON.parse(r.body) as { lanes: { lane: string; segments: { start?: number; end: number; status: string }[] }[] }).lanes.find((l) => l.lane === "gate");
+    expect(gate?.segments).toHaveLength(1);
+    const seg = gate?.segments[0];
+    expect(seg?.status).toBe("running");
+    expect((seg?.end ?? 0) - (seg?.start ?? 0)).toBeGreaterThan(60_000);
     todo.close();
   });
 

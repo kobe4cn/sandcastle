@@ -228,11 +228,16 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
   // / The running panel's gate log tail: write a just-written log (writeFileSync lands at now) so the demo shows
   // the tail lines of "running · gate".
   mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
-  writeFileSync(join(root, ".sandcastle/logs", `gate-258-${localStamp(Date.now())}.log`), "门禁跑批进行中（演示夹具）\n");
+  // 日志名里的时刻往前挪 5 分钟（#1216）：门槛段的起点取日志名时刻、终点取当前（在跑段终点取当前时刻），
+  // 演示里在跑段有分钟级的可见长度，不再是起点终点相同、耗时显示「0 秒」。
+  // / The moment in the log's name moves back 5 minutes (#1216): the gate segment starts at the log-name moment
+  // and ends at the current moment (a running segment's end takes now), so the demo's running segment shows a
+  // visible minutes-long span instead of identical start and end with a "0 秒" duration.
+  writeFileSync(join(root, ".sandcastle/logs", `gate-258-${localStamp(Date.now() - 5 * 60_000)}.log`), "门禁跑批进行中（演示夹具）\n");
   // 已调度 1120 带一条脏标题（#1111 浏览器验收）：议题页应显示剥净、遮掉、截到 200 码点后的样子；1009 不带标题，议题页仍显示「—」。
   // / Scheduled 1120 carries a dirty title (browser check on #1111): the issues page should show it stripped, masked
   // and clipped to 200 code points; 1009 carries none and still shows "—".
-  // 在跑 258 和上面的在跑交付同号（议题页的标题回退落到同一行）；跳过 1101 等的是 #1100——议题页跳过行在位置后显示「在等 #1100 关闭」，与总览队列面板同一行同一份文案。 / Running 258 shares the number with the running delivery above (the issues page's title fallback lands on the same row); skipped 1101 waits on #1100 — the issues page shows "waiting on #1100 to close" after the location, the same copy as the overview queue panel's row.
+  // 在跑 258 和上面的在跑交付同号（议题页的标题回退落到同一行）；跳过 1101 等的是 #1100——议题页跳过行在位置后显示「在等 #1100 关闭」，与总览队列面板同一行同一份文案；跳过 1102 与在跑的 258 文件冲突——队列里有一行文件冲突，英文演示（SANDPIPE_LANG=en）才看得到改后的修饰读法「it and in-progress #258 both change …」（#1216）。 / Running 258 shares the number with the running delivery above (the issues page's title fallback lands on the same row); skipped 1101 waits on #1100 — the issues page shows "waiting on #1100 to close" after the location, the same copy as the overview queue panel's row; skipped 1102 conflicts with the running 258 over a file — with one fileConflict row in the queue, the English demo (SANDPIPE_LANG=en) can show the reworded qualifier "it and in-progress #258 both change …" (#1216).
   writeQueueSnapshot(root, {
     at: new Date().toISOString(),
     tickets: [
@@ -241,6 +246,7 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
       { issue: "1120", state: "scheduled", title: DIRTY_QUEUE_TITLE },
       { issue: "258", state: "running", title: "队列快照的标题贯通到议题页" },
       { issue: "1101", state: "skipped", reason: { kind: "blockers", issues: ["#1100"] } },
+      { issue: "1102", state: "skipped", reason: { kind: "fileConflict", owner: "258", ownerKind: "running", file: "src/queue.ts" } },
     ],
   });
   mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });

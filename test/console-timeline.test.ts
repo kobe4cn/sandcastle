@@ -257,6 +257,46 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(laneOf(done, "implement").segments[0]).toMatchObject({ start: t0, end: t1 + 1000, status: "done" });
   });
 
+  it("门槛在跑段终点取当前时刻：日志 mtime 停着（tsc、vitest 长时间无输出）耗时不再停在 0 秒（#1216）", () => {
+    // 交付停在 gate 泳道、门槛日志 mtime 早于 NOW（真实环境 mtime 只在门槛命令输出时更新）→ 段 running
+    // 且终点取 NOW。 / The delivery sits in the gate lane and the gate log's mtime predates NOW (in the real
+    // world the mtime only moves when the gate command prints) → the segment reads running with its end at NOW.
+    const gateAt = T(11, 0, 0), mtime = T(11, 0, 30);
+    const seg = laneOf(timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(gateAt), phase: "gate", pr: false }],
+      logs: [{ name: `gate-7-${localStamp(new Date(gateAt))}.log`, mtimeMs: mtime }],
+    }, NOW), "gate").segments[0];
+    expect(seg).toMatchObject({ start: gateAt, status: "running" });
+    expect(seg.end).toBe(NOW);
+
+    // 失败段不延长：终点仍是 mtime（事件时刻，真实）。 / A failed segment doesn't extend: its end stays the
+    // mtime (the event's moment, real).
+    const failed = laneOf(timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(gateAt), phase: "gate", pr: false }],
+      logs: [{ name: `gate-7-${localStamp(new Date(gateAt))}.log`, mtimeMs: mtime }],
+      events: [fail(T(11, 0, 15), "gate")],
+    }, NOW), "gate").segments[0];
+    expect(failed).toMatchObject({ start: gateAt, end: mtime, status: "failed" });
+
+    // 已开 PR 后门槛又回到在跑（重试）：开 PR 点取最后一次门槛的 mtime 终点，不被拖到 NOW——终点只在
+    // running 循环里改，不能挪到门槛聚合处。 / A gate running again after a PR opened (a retry): the PR-open
+    // point takes the last gate's mtime end, never dragged to NOW — the end changes only inside the running
+    // loop, never back at the gate aggregation.
+    const withPr = timelineFor({
+      ...base(),
+      deliveries: [
+        { delivery: delId(T(10)), phase: "accept", pr: true },
+        { delivery: delId(gateAt), phase: "gate", pr: false },
+      ],
+      logs: [{ name: `gate-7-${localStamp(new Date(gateAt))}.log`, mtimeMs: mtime }],
+    }, NOW);
+    expect(laneOf(withPr, "gate").segments[0]).toMatchObject({ status: "running", end: NOW });
+    expect(laneOf(withPr, "pr").segments[0].end).toBe(mtime);
+    expect(laneOf(withPr, "accept").segments[0].start).toBe(mtime);
+  });
+
   it("多次 Run started 的 log-only 会话拆成多次尝试：起点各取开工时刻、中断的标 interrupted、排队留白（#1149）", () => {
     // #3032 的真实形状：prep 10:12 收尾后交付排队 4 小时，14:27 第一次实现开工、14:32 被 SIGTERM 中断，
     // 14:47 第二次开工、14:57 还在跑——实现泳道两段约 5 分 + 约 10 分，不再把排队时间算进实现。

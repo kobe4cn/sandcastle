@@ -189,19 +189,25 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(snap.running.map((r) => r.issue)).toEqual(["258"]);
     expect(snap.queue.status).toBe("fresh");
     // #1109：队列快照带标题的在跑 258（和在跑交付同号）与带 blockers 原因的跳过 1101——行序 scheduled / running
-    // 在前、组内按号升序；标题经服务端净化后原样，跳过行的原因和总览队列面板同一行同文案。
+    // 在前、组内按号升序；标题经服务端净化后原样，跳过行的原因和总览队列面板同一行同文案；#1216 起还有一行
+    // 与在跑 258 文件冲突的跳过 1102（英文演示看得到改后的修饰读法）。
     // / #1109: the queue snapshot's running 258 with a title (same number as the running delivery) and skipped
     // 1101 with a blockers reason — row order scheduled / running first, ascending by number within the group; the
     // title comes out as written (cleaned server-side), the skipped row's reason is the same copy as the overview
-    // queue panel's row.
+    // queue panel's row; since #1216 a skipped 1102 conflicting with the running 258 also joins (the English demo
+    // can see the reworded qualifier).
     expect(snap.queue.rows.map((r) => [r.issue, r.state, r.title])).toEqual([
       ["258", "running", "队列快照的标题贯通到议题页"],
       [ISSUE, "scheduled", null],
       ["1009", "scheduled", null],
       ["1120", "scheduled", `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`],
       ["1101", "skipped", null],
+      ["1102", "skipped", null],
     ]);
     expect(snap.queue.rows[4]?.reason).toBe("在等 #1100 关闭");
+    // #1216：文件冲突行进演示快照，英文浏览器验收看得到改后的修饰读法。 / #1216: the fileConflict row joins the
+    // demo snapshot so the English browser check can see the reworded qualifier.
+    expect(snap.queue.rows[5]?.reason).toBe("和正在做的 #258 都改 src/queue.ts");
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
     panel.close();
