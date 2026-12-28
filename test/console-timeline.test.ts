@@ -416,9 +416,12 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     // lane too (#1150): all four segments in one lane, newest first.
     expect(impl.count).toBe(4);
     const [ver2, impl2, ver1, impl1] = impl.segments;
-    // 实现第 1 次尝试：终点封到验收第一次开工（12:30），不再拉到中断时刻 13:00。 / Implement attempt 1: the
-    // end caps to verify's first start (12:30), no longer pulled to the 13:00 interrupt.
-    expect(impl1).toMatchObject({ kind: "implement", seq: 1, start: h1, end: v1, status: "failed", interrupted: true });
+    // 实现第 1 次尝试：终点封到验收第一次开工（12:30），不再拉到中断时刻 13:00；中断事件已落在新区间之外，
+    // 去掉 interrupted、改标 unknown（结果未知，与没认领到中断的非末段同口径）。 / Implement attempt 1: the
+    // end caps to verify's first start (12:30), no longer pulled to the 13:00 interrupt; the interrupt now lies
+    // outside its new span, so interrupted is dropped and it reads unknown (like an unclaimed non-final attempt).
+    expect(impl1).toMatchObject({ kind: "implement", seq: 1, start: h1, end: v1, status: "unknown" });
+    expect(impl1.interrupted).toBeUndefined();
     // 验收第 1 次尝试：自己是被中断打断的那段，终点照旧取事件时刻。 / Verify attempt 1: the segment the
     // interrupt actually broke keeps its end at the event's moment.
     expect(ver1).toMatchObject({ kind: "verify", seq: 1, start: v1, end: intAt, status: "failed", interrupted: true });
@@ -463,7 +466,8 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     const [second, first] = impl.segments;
     // 第 1 次：终点封到第 2 次实现开工（13:00）。 / The first one: its end caps to the second implement's
     // start (13:00).
-    expect(first).toMatchObject({ start: a1, end: b1, status: "failed", interrupted: true });
+    expect(first).toMatchObject({ start: a1, end: b1, status: "unknown" });
+    expect(first.interrupted).toBeUndefined();
     // 第 2 次：自己是最后一个子步骤，终点止于中断时刻（14:00）。 / The second one is the last sub-step and
     // ends at the interrupt moment (14:00).
     expect(second).toMatchObject({ start: b1, end: intAt, status: "failed", interrupted: true });
