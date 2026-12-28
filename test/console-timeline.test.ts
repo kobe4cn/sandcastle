@@ -503,6 +503,9 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(first).toMatchObject({ start: f1, end: f2, seq: 1 });
     expect(second).toMatchObject({ start: f2, end: f3, seq: 2 });
     expect(third).toMatchObject({ start: f3, seq: 3 });
+    // 新的一次修复不是恢复：去掉拆段时标上的 resumed，页面不再拼「（恢复）」。 / A new fix is not a resume:
+    // the resumed mark from splitting is dropped, so the page no longer appends " (resumed)".
+    for (const s of [third, second, first]) expect(s.resumed).toBeUndefined();
   });
 
   it("同一 fix-<id> 日志里前一段被中断：恢复段沿用前一个修复段的号（#1211 验收标准 3）", () => {
@@ -522,7 +525,8 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     const [third, second, first] = impl.segments;
     expect(first).toMatchObject({ kind: "fix", start: f1, end: intAt, status: "failed", interrupted: true, seq: 1 });
     expect(second).toMatchObject({ kind: "fix", start: f2, end: f3, status: "unknown", resumed: true, seq: 1 });
-    expect(third).toMatchObject({ kind: "fix", start: f3, resumed: true, seq: 2 });
+    expect(third).toMatchObject({ kind: "fix", start: f3, seq: 2 });
+    expect(third.resumed).toBeUndefined();
   });
 
   it("末段之后有中断事件、后面没恢复：末段标「已中断」、终点取事件时刻、不算在跑（#1199）", () => {
