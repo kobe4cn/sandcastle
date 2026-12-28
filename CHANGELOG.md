@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.10.3
+
+- 本版要点：控制台三处轻微显示修复——英文队列跳过原因改成通顺读法，议题列表状态标签不再折行，时间线在跑的门槛段耗时不再显示「0 秒」。
+
 - 控制台轻微显示修复（#1216）：队列面板英文文件冲突跳过原因的三种占用方修饰改成通顺读法——running 在前（"it and in-progress #12 both change …"），review / picked 用括号（"#12 (awaiting review)" / "#12 (picked this pass)"），不再是「号, 修饰」的插入语（`src/console/queue-panel.ts` 的 `reasonText`，中文照旧）；议题列表状态格固定带 `st` 类、样式表加 `td.st { white-space:nowrap; }`，「待分诊」「等审 PR」不再折成两行（`src/console/page.ts` 的 `renderIssues`、`src/console/page-style.ts`）；议题时间线在跑的门槛段终点改取当前时刻——门槛日志 mtime 只在门槛命令输出时更新，tsc、vitest 这类长时间无输出的阶段停着，耗时不再显示「0 秒」（`src/console/timeline.ts` 的进行中判定，失败 / awaiting 段不延长，开 PR 点按门槛聚合终点取最大值、不受影响）。演示夹具 #258 的门槛日志名时刻往前挪 5 分钟，演示里在跑段有分钟级可见长度（`test/console-demo.ts`）。docs/design/console.md §5 同步。（closes #1216）
 
 ## 1.10.2
