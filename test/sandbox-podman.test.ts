@@ -3,13 +3,16 @@
 // #416 补 packed-refs-only 分支的 minimal 挂载用例：分支只在 packed-refs 里时 refs/heads/<分支>/ 不存在，create 要先建目录再挂，否则可写层落空、会话没法提交。
 // #812 再补 minimal 的 fail fast 用例：分支 ref 目录那层可写挂载缺失（分支读不到、计划缺层、目录建不出来）时 create 直接拒绝、容器不起。
 // #823 补 actualMounts 的三条分支：ref 路径不是目录（注入不报错的 mkdir 才走得到）、计划缺分支 ref 层（注入 plan 过滤）、其余可写层建不出来。
+// #1278 打回意见补被信号杀掉的用例：close(null) 的 podman exec 客户端按上游口径返回 1，exec 与 interactiveExec 都不再当成成功。
 // #823 adds three actualMounts branches: the ref path isn't a directory (only reachable with an injected silent mkdir), the plan lacks the branch ref layer (injected plan filter), and another writable layer can't be created.
 // Pure functions of the in-repo Podman provider (S02, #205; S03, #206): podman run args, cgroup counter parsing, limit-hit descriptions, command wrapping and timeout reaping. Real-container evidence is in the PR's inspect and stress-test records.
 // S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
 // #416 adds the minimal-mount case for a packed-refs-only branch: when the branch lives only in packed-refs, refs/heads/<branch>/ is gone, so create must mkdir before mounting or the writable layer silently goes missing and the session can't commit.
 // #812 adds the fail-fast cases for minimal: when the branch ref directory's writable layer is missing (branch unreadable, the layer absent from the plan, or the directory can't be created), create refuses outright and no container starts.
+// The #1278 review follow-up adds signal-kill cases: a podman exec client closed with a null code returns 1 per upstream's convention, in exec and interactiveExec alike.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
+import { PassThrough } from "node:stream";
 import { dirname, join } from "node:path";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
@@ -217,6 +220,19 @@ describe("limitedPodman 的 env 文件（#1236）", () => {
     expect(body).toContain("HOME=/home/agent");
     expect(existsSync(file)).toBe(false);
     expect(existsSync(dirname(file))).toBe(false);
+    await box.close();
+  });
+
+  it("不给任何限额时 run 参数不带 -e、不带限额 flag，env 值只进 --env-file（#1278 默认路径）", async () => {
+    podmanCalls.length = 0;
+    const box = await create({ SECRET_X: "v4lue-abc" });
+    const args = podmanCalls.find((c) => c[0] === "run")!;
+    expect(args).not.toContain("-e");
+    expect(args.join(" ")).not.toContain("v4lue-abc");
+    expect(args).not.toContain("--memory");
+    expect(args).not.toContain("--cpus");
+    expect(args).not.toContain("--pids-limit");
+    expect(args).toContain("--env-file");
     await box.close();
   });
 
@@ -791,6 +807,36 @@ describe("limitedPodman 的 exec 收尾（#331、#340）", () => {
       await vi.advanceTimersByTimeAsync(EXIT_GRACE_MS + PROBE_MS * 3);
       expect(podmanCalls.filter(isAlive)).toHaveLength(0);
       expect(spawned[0]!.kills).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("podman exec 客户端被信号杀掉（code 为 null）时 exec 与 interactiveExec 都返回 1，不当成成功（#1278 打回意见）", async () => {
+    vi.useFakeTimers();
+    try {
+      const box = await make();
+      // close(null, "SIGKILL")：上游 podman() 对被信号杀掉的客户端返回 1，这里对齐。 / close(null, "SIGKILL"): upstream podman() returns 1 for a signal-killed client; align with that.
+      const p = box.exec("true");
+      await vi.advanceTimersByTimeAsync(0);
+      spawned[0]!.proc.emit("close", null, "SIGKILL");
+      expect((await p).exitCode).toBe(1);
+
+      // 只发 exit(null) 不发 close：宽限期后的那条收尾路同样返回 1。 / Only exit(null) without close: the grace-path finish returns 1 too.
+      spawned.length = 0;
+      const q = box.exec("true");
+      await vi.advanceTimersByTimeAsync(0);
+      spawned[0]!.proc.emit("exit", null, "SIGKILL");
+      await vi.advanceTimersByTimeAsync(EXIT_GRACE_MS);
+      expect((await q).exitCode).toBe(1);
+
+      // interactiveExec 同口径。 / interactiveExec follows the same convention.
+      spawned.length = 0;
+      const streams = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
+      const i = (box as Box & { interactiveExec: (a: string[], o: typeof streams) => Promise<{ exitCode: number }> }).interactiveExec(["bash"], streams);
+      await vi.advanceTimersByTimeAsync(0);
+      spawned[0]!.proc.emit("close", null, "SIGKILL");
+      expect((await i).exitCode).toBe(1);
     } finally {
       vi.useRealTimers();
     }
