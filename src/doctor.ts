@@ -753,6 +753,9 @@ export async function diagnose(opts: {
 
   // ---- models.json ----
   let models: ReturnType<typeof inspectModels> | undefined;
+  // .env 的解析路径在 models.json 一节就要用：失败时的修复文案写它（#1258），不写死 .sandcastle/.env。
+  // The resolved .env path is needed as early as the models.json section: its failure fix names it (#1258) instead of a hard-coded .sandcastle/.env.
+  const envPath = sandcastleFile(".env", cwd, env);
   try {
     models = withCwd(cwd, inspectModels);
     // 靠回退得到档案的阶段在行尾标一句（级别不变）：没写的阶段悄悄借了回退阶段的档案，配置的人得看得出来（#905）。
@@ -766,13 +769,12 @@ export async function diagnose(opts: {
       "models.json",
       "fail",
       errText(e),
-      t("照 templates/.sandcastle/models.json 改；引用的 ${VAR} 要在 .sandcastle/.env 里列出", "Follow templates/.sandcastle/models.json; every ${VAR} it references must be listed in .sandcastle/.env"),
+      t(`照 templates/.sandcastle/models.json 改；引用的 \${VAR} 要在 ${envPath} 里列出`, `Follow templates/.sandcastle/models.json; every \${VAR} it references must be listed in ${envPath}`),
     );
   }
 
   // ---- .env ----
   let agentToken: string | undefined;
-  const envPath = sandcastleFile(".env", cwd, env);
   // .env 不存在时 vars 当空对象：下面的「通知」一节也读它（变量不存在就当没配 webhook）。
   // An absent .env leaves vars empty: the Notify section below reads it too (a missing variable means no webhook).
   const vars = existsSync(envPath) ? parseEnv(readFileSync(envPath, "utf8")) : {};
@@ -798,7 +800,7 @@ export async function diagnose(opts: {
         ".env",
         "fail",
         t(`${envPath} 没被 git 忽略，token 会被提交`, `${envPath} isn't ignored by git; tokens would be committed`),
-        t("在 .sandcastle/.gitignore 里加一行 .env", "Add a line .env to .sandcastle/.gitignore"),
+        t(`把 ${relEnv} 加进仓库根的 .gitignore`, `Add ${relEnv} to the repository root's .gitignore`),
       );
     else if (missing.length)
       add(
