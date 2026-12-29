@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseRunners } from "../src/gitlab-runners.ts";
+import { listRunnerPages, parseRunnerItems, parseRunners } from "../src/gitlab-runners.ts";
+import type { TryResult } from "../src/shell.ts";
 
 describe("parseRunners：glab api projects/:id/runners 的解析与判可用（#1124）", () => {
   it("三种 runner_type 映射成 project / group / instance；缺失或认不出记 unknown，都不算失败", () => {
@@ -81,5 +82,105 @@ describe("parseRunners：glab api projects/:id/runners 的解析与判可用（#
     const r = parseRunners(raw);
     expect(r.ok).toBe(true);
     if (r.ok) for (const runner of r.runners) expect(Object.keys(runner).sort()).toEqual(["available", "id", "online", "paused", "type"]);
+  });
+});
+
+/** n 台 Runner 的 JSON 页：id 从 startId 起、status 全 online。 / A JSON page of n runners: ids from startId, all status online. */
+const pageOf = (n: number, startId = 0): string => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: startId + i, status: "online" })));
+
+/** 按页序出输出的假 run：第 i 项给 page=i+1，null 模拟命令失败；参数逐次记进 calls。 / A fake run answering by page order: entry i feeds page i+1, null simulates a failed command; args are recorded into calls each time. */
+const runPages = (pages: (string | null)[], calls: string[][]): (cmd: string, args: string[]) => TryResult => (cmd, args) => {
+  calls.push([...args]);
+  if (cmd !== "glab" || args[0] !== "api") return { ok: false, out: "unexpected" };
+  const page = Number(/page=(\d+)$/.exec(args[1] ?? "")?.[1] ?? 0);
+  const out = pages[page - 1];
+  return out === null || out === undefined ? { ok: false, out: "HTTP 403 Forbidden\n  at glab" } : { ok: true, out };
+};
+
+describe("listRunnerPages：按 per_page=100 翻页读完（#1252）", () => {
+  it("120 台分两页读全：第一页 100、第二页 20；第二页参数带 page=2，两页都带 per_page=100", () => {
+    const calls: string[][] = [];
+    const r = listRunnerPages(runPages([pageOf(100), pageOf(20, 100)], calls), "projects/:id/runners");
+    expect(r).toEqual({ ok: true, items: [...Array.from({ length: 100 }, (_, i) => ({ id: i, status: "online" })), ...Array.from({ length: 20 }, (_, i) => ({ id: 100 + i, status: "online" }))] });
+    expect(calls).toEqual([
+      ["api", "projects/:id/runners?per_page=100&page=1"],
+      ["api", "projects/:id/runners?per_page=100&page=2"],
+    ]);
+  });
+
+  it("query 已带 ?（tag_list、type 过滤）时用 & 连接分页参数", () => {
+    const calls: string[][] = [];
+    listRunnerPages(runPages([pageOf(1)], calls), "projects/:id/runners?type=project_type&tag_list=sandpipe");
+    expect(calls).toEqual([["api", "projects/:id/runners?type=project_type&tag_list=sandpipe&per_page=100&page=1"]]);
+  });
+
+  it("恰好 100 条时还会请求下一页，空数组才停", () => {
+    const calls: string[][] = [];
+    const r = listRunnerPages(runPages([pageOf(100), "[]"], calls), "projects/:id/runners");
+    expect(r).toMatchObject({ ok: true });
+    expect((r as { ok: true; items: unknown[] }).items).toHaveLength(100);
+    expect(calls.map((a) => a[1])).toEqual(["projects/:id/runners?per_page=100&page=1", "projects/:id/runners?per_page=100&page=2"]);
+  });
+
+  it("第一页不足 100 条只请求一页", () => {
+    const calls: string[][] = [];
+    const r = listRunnerPages(runPages([pageOf(3)], calls), "projects/:id/runners");
+    expect(r).toMatchObject({ ok: true });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("任一页命令失败整体失败：不返回半份结果，参数仍以数组传给 glab", () => {
+    const calls: string[][] = [];
+    const r = listRunnerPages(runPages([pageOf(100), null], calls), "projects/:id/runners");
+    expect(r).toMatchObject({ ok: false });
+    expect(JSON.stringify(r)).not.toContain('"id":');
+    // 数组传参，不拼 shell 字符串
+    // args go in as an array, never a shell string
+    expect(calls.every((a) => a.length === 2 && a[0] === "api")).toBe(true);
+  });
+
+  it("某页不是 JSON 或不是数组：整体失败", () => {
+    for (const bad of ["<html>502</html>", "", '{"a":1}']) {
+      const calls: string[][] = [];
+      expect(listRunnerPages(runPages([pageOf(100), bad], calls), "projects/:id/runners")).toMatchObject({ ok: false });
+    }
+  });
+
+  it("超过页数上限（50 页全满）整体失败：不当成读完", () => {
+    const calls: string[][] = [];
+    const r = listRunnerPages(runPages(Array.from({ length: 50 }, (_, i) => pageOf(100, i * 100)), calls), "projects/:id/runners");
+    expect(r).toMatchObject({ ok: false });
+    expect(calls).toHaveLength(50);
+  });
+
+  it("命令失败的 reason 带 glab 报错的第一行；解析失败的 reason 只带类别和页码，不带 stdout 原文", () => {
+    const fail = listRunnerPages(runPages([null], []), "projects/:id/runners");
+    expect(fail).toMatchObject({ ok: false, reason: expect.stringContaining("HTTP 403 Forbidden") });
+    expect(fail).toMatchObject({ reason: expect.not.stringContaining("at glab") });
+    const badJson = listRunnerPages(runPages(["secret <html>"], []), "projects/:id/runners");
+    expect(badJson).toMatchObject({ ok: false, reason: expect.stringContaining("1") });
+    expect(JSON.stringify(badJson)).not.toContain("secret");
+  });
+});
+
+describe("parseRunnerItems：接收已解析数组的入口（#1252）", () => {
+  it("数组逐台判定的口径与 parseRunners 一致：可用、类型、暂停", () => {
+    expect(parseRunnerItems([{ id: 9, status: "online", runner_type: "project_type" }])).toEqual({
+      ok: true,
+      runners: [{ id: 9, type: "project", online: true, paused: false, available: true }],
+    });
+    expect(parseRunnerItems([{ id: 1, status: "online", paused: true }])).toMatchObject({ runners: [{ paused: true, available: false }] });
+    expect(parseRunnerItems([])).toEqual({ ok: true, runners: [] });
+  });
+
+  it("不是数组或元素形状不对：照旧 fail-closed", () => {
+    expect(parseRunnerItems({ a: 1 })).toMatchObject({ ok: false, kind: "array" });
+    expect(parseRunnerItems([null])).toMatchObject({ ok: false, kind: "shape" });
+    expect(parseRunnerItems([{ id: 1 }])).toMatchObject({ ok: false, kind: "shape" });
+  });
+
+  it("parseRunners 语义不变：JSON 解析后走同一个数组入口", () => {
+    expect(parseRunners("不是 JSON")).toMatchObject({ ok: false, kind: "json" });
+    expect(parseRunners('[{"id":1,"status":"online"}]')).toMatchObject({ ok: true, runners: [{ id: 1, online: true }] });
   });
 });

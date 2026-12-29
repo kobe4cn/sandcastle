@@ -1027,8 +1027,10 @@ describe("运行环境页 CI 卡片整个场景（#1126）", () => {
   });
 
   it("GitLab：Runner 的类型 / 在线 / 暂停 / sandpipe 标签照实回，排队 job 满 100 带 atLeast: true", async () => {
-    const runnersArgs = "glab api projects/:id/runners";
-    const tagArgs = "glab api projects/:id/runners?tag_list=sandpipe";
+    // #1252 起两次 Runner 查询带 per_page=100&page=1（翻页读完，短页即停，桩只出一页）
+    // Since #1252 both runner queries carry per_page=100&page=1 (read to the end, a short page stops; the stub answers one page).
+    const runnersArgs = "glab api projects/:id/runners?per_page=100&page=1";
+    const tagArgs = "glab api projects/:id/runners?tag_list=sandpipe&per_page=100&page=1";
     const jobsArgs = "glab api projects/:id/jobs?scope[]=pending&per_page=100";
     const run: CiRun = (cmd, args) => {
       const key = [cmd, ...args].join(" ");

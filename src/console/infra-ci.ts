@@ -9,7 +9,8 @@
 // 失败、非 JSON、形状不对整块 unknown；单个 PR 的 checks 失败或认不出的检查状态只让那条 PR unknown，绝不默认
 // 算通过。排队检查的 startedAt 缺失或零值（0001-01-01T00:00:00Z）时 oldestQueuedSec 给 null（页面显示
 // 「等待时长未知」），不标黄。GitLab 的 runners / pending 两部分各自独立 fail-closed；Runner 判定用 #1124 的
-// parseRunners（doctor 与本页同一份口径），是否带 sandpipe 标签另跑一次 tag_list=sandpipe 的查询、按返回的
+// parseRunners（doctor 与本页同一份口径），#1252 起两次 Runner 查询都经 listRunnerPages 按 per_page=100 翻页
+// 读完（Runner 超 20 台不再只看到第一页），是否带 sandpipe 标签另跑一次 tag_list=sandpipe 的查询、按返回的
 // id 集合判断（id 为 null 的记 false；tag 查询失败整块 runners 按 unknown，不能默认 false），不带
 // findOnlineRunner 的 type=project_type 过滤——群组 Runner 和共享 Runner 也要看到。不可信文本（分支名、
 // 认不出的检查状态、原因）在这里 sanitize + clip（ADR 0020 的前两层），秘密的替换由 server.ts 把整串 JSON
@@ -30,7 +31,9 @@
 // or whose check states are unrecognized marks just that PR unknown, never defaulting to a pass. When a queued
 // check's startedAt is missing or a zero value (0001-01-01T00:00:00Z), oldestQueuedSec is null (the page shows
 // "wait unknown") and no warning is raised. GitLab's runners / pending halves fail closed independently; the
-// runner verdict rides #1124's parseRunners (one set of rules shared with doctor), and the sandpipe tag is judged
+// runner verdict rides #1124's parseRunners (one set of rules shared with doctor); since #1252 both runner
+// queries go through listRunnerPages and read to the end with per_page=100 (past 20 runners the page no longer
+// sees only the first page), and the sandpipe tag is judged
 // by a separate tag_list=sandpipe query's id set (id null records false; a failed tag query makes the whole
 // runners half unknown, never defaulting to false), without findOnlineRunner's type=project_type filter — group
 // and shared runners must show up too. Untrusted text (branch names, unrecognized check states, reasons) goes
@@ -38,7 +41,7 @@
 // server.ts passes the whole JSON string through consoleRedactor. Check names never enter the result (counts
 // only), keeping one exposure fewer. This module emits no page copy; copy rides #1126's page.ts hidden spans.
 import { execFileSync } from "node:child_process";
-import { parseRunners, type GitlabRunner } from "../gitlab-runners.ts";
+import { listRunnerPages, parseRunnerItems, type GitlabRunner } from "../gitlab-runners.ts";
 import type { TryResult } from "../shell.ts";
 import { clipText, sanitizeText } from "./redact.ts";
 import { t } from "../term.ts";
@@ -292,17 +295,10 @@ const githubCi = (run: CiRun, now: number): InfraCi => {
   return { kind: "github", prs, truncated: raw.length >= PR_LIMIT };
 };
 
-/** 带标签查询返回的 id 集合：根必须是可以遍历的数组、元素必须是对象（形状不对 fail-closed），id 不是有限安全整数的元素进不了集合（照 parseRunners 对 id 的宽口径）。 / The id set from the tagged-runners query: the root must be a walkable array of objects (a wrong shape fails closed); elements whose id isn't a finite safe integer never join the set (parseRunners's lenient id rule). */
-const parseTaggedIds = (out: string): { ok: true; ids: Set<number> } | { ok: false; kind: "json" | "array" | "shape" } => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(out);
-  } catch {
-    return { ok: false, kind: "json" };
-  }
-  if (!Array.isArray(raw)) return { ok: false, kind: "array" };
+/** 带标签查询返回的 id 集合（#1252 起收 listRunnerPages 拼好的数组）：元素必须是对象（形状不对 fail-closed），id 不是有限安全整数的元素进不了集合（照 parseRunners 对 id 的宽口径）。 / The id set from the tagged-runners query (since #1252 it takes the array listRunnerPages concatenated): elements must be objects (a wrong shape fails closed); elements whose id isn't a finite safe integer never join the set (parseRunners's lenient id rule). */
+const parseTaggedIds = (items: unknown[]): { ok: true; ids: Set<number> } | { ok: false; kind: "shape" } => {
   const ids = new Set<number>();
-  for (const item of raw) {
+  for (const item of items) {
     if (typeof item !== "object" || item === null) return { ok: false, kind: "shape" };
     const id = (item as Record<string, unknown>).id;
     if (typeof id === "number" && Number.isSafeInteger(id)) ids.add(id);
@@ -310,18 +306,18 @@ const parseTaggedIds = (out: string): { ok: true; ids: Set<number> } | { ok: fal
   return { ok: true, ids };
 };
 
-/** GitLab 的 runners 半块：parseRunners 判定 + 另跑一次 tag_list 查询按 id 集合标 sandpipe；任何一步失败整半块 unknown（不能默认 false）。 / GitLab's runners half: parseRunners's verdict plus a separate tag_list query marking sandpipe by the id set; any failing step makes the half unknown (never defaulting to false). */
+/** GitLab 的 runners 半块：两次查询都经 listRunnerPages 翻页读完（#1252，Runner 超 20 台不再误报），parseRunnerItems 判定 + tag_list 查询按 id 集合标 sandpipe；任何一步失败整半块 unknown（不能默认 false）。 / GitLab's runners half: both queries go through listRunnerPages and read to the end (#1252, no more misreporting past 20 runners), parseRunnerItems's verdict plus a tag_list query marking sandpipe by the id set; any failing step makes the half unknown (never defaulting to false). */
 const gitlabRunners = (run: CiRun): CiRunners => {
-  const res = run("glab", ["api", "projects/:id/runners"]);
+  const res = listRunnerPages(run, "projects/:id/runners");
   if (!res.ok)
-    return { ok: false, reason: cleanReason(t(`查项目可用的 Runner 失败：${res.out}`, `listing the runners available to the project failed: ${res.out}`)) };
-  const parsed = parseRunners(res.out);
+    return { ok: false, reason: cleanReason(t(`查项目可用的 Runner 失败：${res.reason}`, `listing the runners available to the project failed: ${res.reason}`)) };
+  const parsed = parseRunnerItems(res.items);
   if (!parsed.ok)
     return { ok: false, reason: cleanReason(t(`Runner 列表解析不了（${parsed.kind}）：${parsed.reason}`, `the runners list doesn't parse (${parsed.kind}): ${parsed.reason}`)) };
-  const tag = run("glab", ["api", `projects/:id/runners?tag_list=${TAG}`]);
+  const tag = listRunnerPages(run, `projects/:id/runners?tag_list=${TAG}`);
   if (!tag.ok)
-    return { ok: false, reason: cleanReason(t(`查带 ${TAG} 标签的 Runner 失败：${tag.out}`, `listing runners tagged ${TAG} failed: ${tag.out}`)) };
-  const ids = parseTaggedIds(tag.out);
+    return { ok: false, reason: cleanReason(t(`查带 ${TAG} 标签的 Runner 失败：${tag.reason}`, `listing runners tagged ${TAG} failed: ${tag.reason}`)) };
+  const ids = parseTaggedIds(tag.items);
   if (!ids.ok)
     return { ok: false, reason: cleanReason(t(`带 ${TAG} 标签的 Runner 返回解析不了（${ids.kind}）`, `the tagged-runners list doesn't parse (${ids.kind})`)) };
   // id 推不出的 Runner（null）没法跟集合比对，记 false。 / A runner whose id is underivable (null) can't be

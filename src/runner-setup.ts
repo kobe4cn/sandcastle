@@ -36,6 +36,7 @@
 import { createInterface } from "node:readline/promises";
 import { loadProject, type Project } from "./profile.ts";
 import { redactKnown, registerSecret } from "./redact.ts";
+import { listRunnerPages } from "./gitlab-runners.ts";
 import { sh, trySh, type TryResult } from "./shell.ts";
 import { t } from "./term.ts";
 
@@ -634,28 +635,24 @@ function fetchProject(deps: RunnerSetupDeps): GitLabProject {
  * 查项目级 Runner 里 status === "online" 的那一个：标签由服务端按 tag_list=sandpipe 过滤——GitLab 的 Runner
  * 列表接口不返回 tag_list / tags 字段（gitlab.com 实测，#1104），客户端读不到标签，不能再按标签筛；返回列表
  * 必须是对象数组、每个元素有字符串 status——形状不对明确报错（fail-closed，不当成「没有在线的」继续往下建）。
+ * #1252 起查询走 listRunnerPages（deps.tryExec）按 per_page=100 翻页读完，项目级 Runner 超过一页（20 台）不再漏；
+ * 查询失败沿用原来的失败报错（listRunnerPages 的 reason 已带 glab 报错的第一行），逐条校验不变。
  * Finds the project-level runner whose status === "online": tags are filtered server-side via
  * tag_list=sandpipe — GitLab's runners list endpoint doesn't return tag_list / tags (measured on gitlab.com,
  * #1104), so the client can't read them; the list must be an array of objects each carrying a string status —
- * any other shape errors out (fail-closed, never read as "none online" to keep building).
+ * any other shape errors out (fail-closed, never read as "none online" to keep building). Since #1252 the query
+ * rides listRunnerPages (deps.tryExec) and reads to the end with per_page=100, so more than a page (20) of
+ * project runners no longer goes unseen; a failed query keeps the original failure error (listRunnerPages's
+ * reason already carries glab's first error line), and the per-item checks are unchanged.
  */
 function findOnlineRunner(deps: RunnerSetupDeps): OnlineRunner | undefined {
-  let out: string;
-  try {
-    out = deps.exec("glab", ["api", `projects/:id/runners?type=project_type&tag_list=${TAG}`]);
-  } catch (e) {
-    throw new Error(t("查项目级 Runner 列表失败：", "listing the project's runners failed: ") + oneLine(errText(e)));
+  const pages = listRunnerPages(deps.tryExec, `projects/:id/runners?type=project_type&tag_list=${TAG}`);
+  if (!pages.ok) {
+    throw new Error(t("查项目级 Runner 列表失败：", "listing the project's runners failed: ") + oneLine(pages.reason));
   }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(out);
-  } catch {
-    throw new Error(t("查项目级 Runner 失败：glab 的返回不是 JSON。", "listing the project's runners failed: glab's output isn't JSON."));
-  }
-  if (!Array.isArray(raw)) {
-    throw new Error(t("项目级 Runner 列表的形状不对（不是数组）。", "the project runners list's shape is unexpected (not an array)."));
-  }
-  for (const item of raw) {
+  // 翻页已保证元素是数组，这里只剩逐条校验（元素是对象、status 是字符串）。
+  // Pagination already guarantees an array; what's left here is the per-item checks (an object element, a string status).
+  for (const item of pages.items) {
     if (typeof item !== "object" || item === null) {
       throw new Error(t("项目级 Runner 列表的元素不是对象。", "an element of the project runners list isn't an object."));
     }

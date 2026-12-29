@@ -231,8 +231,10 @@ describe("collectCi GitHub（#1125）", () => {
 });
 
 describe("collectCi GitLab（#1125）", () => {
-  const runnersArgs = "glab api projects/:id/runners";
-  const tagArgs = "glab api projects/:id/runners?tag_list=sandpipe";
+  // #1252 起两次 Runner 查询都带 per_page=100&page=1（翻页读完，短页即停，桩只出一页）
+  // Since #1252 both runner queries carry per_page=100&page=1 (read to the end, a short page stops; the stub answers one page).
+  const runnersArgs = "glab api projects/:id/runners?per_page=100&page=1";
+  const tagArgs = "glab api projects/:id/runners?tag_list=sandpipe&per_page=100&page=1";
   const jobsArgs = "glab api projects/:id/jobs?scope[]=pending&per_page=100";
 
   it("Runner 判定用 parseRunners（不带 type=project_type，群组 / 共享 Runner 也算），sandpipe 标记按 tag 查询的 id 集合，id 为 null 记 false；排队 job 数条数", () => {
@@ -254,6 +256,24 @@ describe("collectCi GitLab（#1125）", () => {
       pending: { ok: true, jobs: 2, atLeast: false },
     });
     expect(run.calls.map((c) => c.join(" "))).toEqual([runnersArgs, tagArgs, jobsArgs]);
+  });
+
+  it("Runner 与 tag 查询都翻页读完：120 台分两页（含 tag_list=sandpipe 那次），第二页的 sandpipe 标记也照实标（#1252）", () => {
+    const page = (n: number, startId: number): string => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: startId + i, status: "online", runner_type: "project_type" })));
+    const run = stubRun({
+      [runnersArgs]: page(100, 0),
+      "glab api projects/:id/runners?per_page=100&page=2": page(20, 100),
+      [tagArgs]: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: 1000 + i }))),
+      "glab api projects/:id/runners?tag_list=sandpipe&per_page=100&page=2": JSON.stringify([{ id: 119 }]),
+      [jobsArgs]: JSON.stringify([]),
+    });
+    const out = collectCi({ forge: "gitlab", checks: "required" }, run, NOW) as { kind: "gitlab"; runners: { ok: true; runners: { id: number | null; sandpipe: boolean }[] } };
+    expect(out.runners.ok).toBe(true);
+    expect(out.runners.runners).toHaveLength(120);
+    // 只有第 119 台带 sandpipe 标签，第一页与第二页其余都记 false
+    // only runner 119 carries the sandpipe tag, everyone else on either page records false
+    expect(out.runners.runners.filter((r) => r.sandpipe)).toEqual([expect.objectContaining({ id: 119, sandpipe: true })]);
+    expect(run.calls.filter((c) => c.join(" ").includes("page=2"))).toHaveLength(2);
   });
 
   it("排队 job 满 100 条 → atLeast: true（页面写「至少 100」）", () => {
