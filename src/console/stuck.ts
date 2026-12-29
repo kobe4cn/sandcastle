@@ -203,7 +203,8 @@ export type StuckState = {
 
 /**
  * 弹窗「卡在：<阶段>」取的阶段（#1224，不再取最新一条事件）：按优先级——①needs-human 对应的事件：同议题、
- * `notify === "stuck"` 且 reason（或 evidence，两者谁在认谁）经 isDecisionStop 认出是 needsDecision 停下；这条
+ * `notify === "stuck"` 且 reason 或 evidence 任一经 isDecisionStop 认出是 needsDecision 停下（markStuck 不传
+ * ctx.reason，真实事件 reason 是分类器短原因、停评文本在 evidence，两个字段都要看）；这条
  * 事件的 phase 由 markStuck 默认值写成 land，而 needsDecision 只在 implement 收尾触发，land 读作 implement；
  * ②「本次交付」里最近一条 `notify === "stuck"` 的事件的 phase；③最近一条 phase 不是 land 的事件；④都没有返回
  * undefined（页面只写「已等 <时长>」）。「本次交付」= 该议题最后一条带 delivery 的事件的 delivery 值 D，候选只留
@@ -212,8 +213,9 @@ export type StuckState = {
  * 数组按写入顺序（不是按 at）从后往前扫，事件行是不可信输入：字段一律先校验类型。别的议题的事件跳过，phase
  * 缺失 / 非字符串 / 空串的事件跳过。
  * The stage for the popup's "stuck at <phase>" (#1224; no longer the latest event): by priority — ① the
- * needs-human event: same issue, `notify === "stuck"`, and the reason (or evidence, whichever is present)
- * recognized by isDecisionStop as a needsDecision stop; that event's phase is written as land by markStuck's
+ * needs-human event: same issue, `notify === "stuck"`, and either the reason or the evidence recognized by
+ * isDecisionStop as a needsDecision stop (markStuck passes no ctx.reason, so a real event's reason is the
+ * classifier's short reason and the stop text sits in evidence — both fields are checked); that event's phase is written as land by markStuck's
  * default while needsDecision only fires at implement's end, so land reads as implement; ② the latest
  * `notify === "stuck"` event's phase within "this delivery"; ③ the latest event whose phase isn't land; ④ none of
  * them returns undefined (the page writes only "waited <duration>"). "This delivery" = the delivery value D of the
@@ -245,8 +247,11 @@ export const stuckPhase = (
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
     if (e.issue !== issue || e.notify !== "stuck") continue;
-    const text = typeof e.reason === "string" ? e.reason : typeof e.evidence === "string" ? e.evidence : "";
-    if (!isDecisionStop(text)) continue;
+    // reason 与 evidence 任一认出即算：markStuck 不传 ctx.reason，真实事件的 reason 是分类器短原因（总是字符串），
+    // 停评文本在 evidence。 / Either field matching counts: markStuck passes no ctx.reason, so a real event's reason
+    // is the classifier's short reason (always a string) and the stop text sits in evidence.
+    const decision = (typeof e.reason === "string" && isDecisionStop(e.reason)) || (typeof e.evidence === "string" && isDecisionStop(e.evidence));
+    if (!decision) continue;
     const p = phaseOf(e);
     if (p === undefined) continue;
     return p === "land" ? "implement" : p;
