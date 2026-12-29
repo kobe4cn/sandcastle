@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { request } from "node:http";
@@ -64,17 +64,21 @@ describe("网关参数与路由", () => {
     expect(Buffer.from(token, "base64url")).toHaveLength(32);
     expect(hash).toBe(createHash("sha256").update(token).digest("hex"));
   });
-  it("--rm、只映射到 127.0.0.1 的随机端口、加固参数；env 里只有哈希", () => {
+  it("--rm、只映射到 127.0.0.1 的随机端口、加固参数；TOKEN_SHA256 / EXPIRES_AT / TARGET 走 --env-file", () => {
     const { token, hash } = newToken();
-    const args = gatewayRunArgs({ name: "sandpipe-preview-x", image: "img", networks: ["sandpipe-egress", "sandpipe-int-abc"], target: "10.0.0.2:5173", hash, expiresAt: 42, issue: "7" });
+    const args = gatewayRunArgs({ name: "sandpipe-preview-x", image: "img", networks: ["sandpipe-egress", "sandpipe-int-abc"], envFile: "/tmp/e/env", issue: "7" });
     const s = args.join(" ");
     expect(args.slice(0, 5)).toEqual(["run", "-d", "--rm", "--name", "sandpipe-preview-x"]);
     expect(s).toContain("--label sandpipe.preview=7");
     expect(s).toContain("--network sandpipe-egress --network sandpipe-int-abc");
     expect(s).toContain("-p 127.0.0.1::8080");
     expect(s).toContain("--cap-drop all --security-opt no-new-privileges --read-only");
-    expect(args).toContain(`TOKEN_SHA256=${hash}`);
-    expect(args).toContain("EXPIRES_AT=42");
+    // 三个值落进 --env-file 指到的 0600 文件，不再以 -e K=V 出现在命令行上（#1247）；结尾的 -e 是 node 的脚本参数。
+    // The three values land in the 0600 file --env-file points at, no longer as -e K=V on the command line (#1247); the trailing -e is node's script flag.
+    expect(args.slice(-7)).toEqual(["--env-file", "/tmp/e/env", "--entrypoint", "node", "img", "-e", GATEWAY_SOURCE]);
+    expect(s).not.toContain(`TOKEN_SHA256=${hash}`);
+    expect(s).not.toContain("EXPIRES_AT=");
+    expect(s).not.toContain("10.0.0.2:5173");
     expect(s).not.toContain(token);
   });
   it("pickSandbox 只认本仓库这个议题的工作区，多个取最新", () => {
@@ -95,12 +99,18 @@ describe("网关参数与路由", () => {
   });
 });
 
-/** 假 podman：按子命令回放，记下所有调用。 / A fake podman: answers per subcommand and records every call. */
+/** 假 podman：按子命令回放，记下所有调用；run 的 env 文件（#1247）在调用现场读路径、0600 模式和内容。 / A fake podman: answers per subcommand and records every call; a run call's env file (#1247) has its path, 0600 mode and body read at the call site. */
 function fakePodman(o: { infos: SandboxInfo[]; probeOk?: boolean; gateways?: string[] }) {
   const calls: string[][] = [];
+  const envFiles: { file: string; mode: number; body: string }[] = [];
   const podman = async (args: string[]): Promise<string> => {
     calls.push(args);
     const [cmd] = args;
+    if (cmd === "run") {
+      const f = args[args.indexOf("--env-file") + 1]!;
+      envFiles.push({ file: f, mode: statSync(f).mode & 0o777, body: readFileSync(f, "utf8") });
+      return "";
+    }
     if (cmd === "ps" && args.includes("-a")) return (o.gateways ?? []).join("\n");
     if (cmd === "ps") return o.infos.map((i) => i.Name).join("\n");
     if (cmd === "inspect") {
@@ -116,20 +126,21 @@ function fakePodman(o: { infos: SandboxInfo[]; probeOk?: boolean; gateways?: str
     if (cmd === "port") return "127.0.0.1:41234\n";
     return "";
   };
-  return { calls, podman };
+  return { calls, envFiles, podman };
 }
 
 describe("openPreview / closePreview", () => {
   const config = { port: 5173, command: "pnpm dev --host 0.0.0.0" };
   const sleep = async () => {};
 
-  it("起应用、等端口、先删旧网关再起新网关，返回带 token 的本机地址；网关 env 里只有哈希", async () => {
+  it("起应用、等端口、先删旧网关再起新网关，返回带 token 的本机地址；哈希、到期时间和目标在 0600 的 env 文件里（#1247）", async () => {
     const f = fakePodman({ infos: [box("sandcastle-a1", "7")] });
     const r = await openPreview({ root: ROOT, issue: "7", config, ttlMinutes: 5 }, { podman: f.podman, sleep, now: () => 1_000 });
     expect(r.sandbox).toBe("sandcastle-a1");
     expect(r.gateway).toBe("sandpipe-preview-a1");
     expect(r.expiresAt).toBe(1_000 + 5 * 60_000);
     const token = new URL(r.url).searchParams.get("sandpipe_token")!;
+    const hash = createHash("sha256").update(token).digest("hex");
     expect(r.url.startsWith("http://127.0.0.1:41234/?sandpipe_token=")).toBe(true);
     expect(f.calls).toContainEqual(["exec", "-d", "sandcastle-a1", "sh", "-c", "pnpm dev --host 0.0.0.0 > /tmp/sandpipe-preview.log 2>&1"]);
     const rm = f.calls.findIndex((c) => c[0] === "rm" && c.includes("sandpipe-preview-a1"));
@@ -137,10 +148,34 @@ describe("openPreview / closePreview", () => {
     expect(rm).toBeGreaterThan(-1);
     expect(run).toBeGreaterThan(rm);
     const runArgs = f.calls[run]!;
-    expect(runArgs).toContain(`TOKEN_SHA256=${createHash("sha256").update(token).digest("hex")}`);
-    expect(runArgs).toContain("TARGET=10.89.0.5:5173");
+    // 命令行上不再有哈希和目标（#1247），三个值都在 run 现场读到的 0600 env 文件里，run 返回后文件已删。
+    // Neither the hash nor the target is on the command line anymore (#1247); all three values live in the 0600 env file read at the run call, removed once it returns.
+    expect(runArgs).not.toContain(`TOKEN_SHA256=${hash}`);
+    expect(runArgs).not.toContain("TARGET=10.89.0.5:5173");
+    expect(runArgs.join(" ")).not.toContain(hash);
+    expect(runArgs.join(" ")).not.toContain("10.89.0.5:5173");
     expect(runArgs).toContain("localhost/sandcastle:repo");
-    expect(runArgs.join(" ")).not.toContain(token);
+    expect(f.envFiles).toHaveLength(1);
+    expect(f.envFiles[0]!.mode).toBe(0o600);
+    expect(f.envFiles[0]!.body).toContain(`TOKEN_SHA256=${hash}`);
+    expect(f.envFiles[0]!.body).toContain(`EXPIRES_AT=${1_000 + 5 * 60_000}`);
+    expect(f.envFiles[0]!.body).toContain("TARGET=10.89.0.5:5173");
+    expect(f.envFiles[0]!.body).not.toContain(token);
+    expect(existsSync(f.envFiles[0]!.file)).toBe(false);
+  });
+
+  it("网关 run 失败：错误往上抛，env 文件也删掉（#1247）", async () => {
+    const f = fakePodman({ infos: [box("sandcastle-a1", "7")] });
+    let envFile = "";
+    const failing: typeof f.podman = async (args) => {
+      if (args[0] === "run") {
+        envFile = args[args.indexOf("--env-file") + 1]!;
+        throw new Error("podman run failed");
+      }
+      return f.podman(args);
+    };
+    await expect(openPreview({ root: ROOT, issue: "7", config }, { podman: failing, sleep })).rejects.toThrow("podman run failed");
+    expect(existsSync(envFile)).toBe(false);
   });
 
   it("没有在跑的沙箱、端口一直不通：报错且不起网关", async () => {
@@ -166,7 +201,9 @@ describe("openPreview / closePreview", () => {
       console.log = log;
     }
     const run = f.calls.find((c) => c[0] === "run")!;
-    expect(run).toContain(`EXPIRES_AT=${1_000 + 45 * 60_000}`);
+    // EXPIRES_AT 在 run 现场的 env 文件里，不在命令行上（#1247）。 / EXPIRES_AT rides in the env file read at the run call, not on the command line (#1247).
+    expect(run).not.toContain(`EXPIRES_AT=${1_000 + 45 * 60_000}`);
+    expect(f.envFiles.at(-1)!.body).toContain(`EXPIRES_AT=${1_000 + 45 * 60_000}`);
   });
 
   it("CLI：--ttl 缺值（末尾或 --ttl=）打用法、退出码 1，不抛错", async () => {

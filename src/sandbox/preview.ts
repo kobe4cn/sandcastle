@@ -53,6 +53,7 @@ import { connect as netConnect } from "node:net";
 import { join } from "node:path";
 import { flagValue } from "../cli-args.ts";
 import { t } from "../term.ts";
+import { withEnvFile } from "./env-file.ts";
 import { shellQuote } from "../shell.ts";
 import { EGRESS_NETWORK } from "./network.ts";
 // ecs-token-file.ts 只导入 node 内置模块和 ../term.ts，值导入不会成环（不能 import ecs.ts / profile.ts，原因见 preview() 里）。
@@ -179,19 +180,21 @@ server.listen(Number(process.env.PORT || ${GATEWAY_PORT}), () => log("listening"
 
 /**
  * podman run 起网关的参数（纯函数，测试直接断言）：--rm（自己退出就删）、只映射到宿主机 127.0.0.1 的随机端口，
- * 和出口代理一样非 root、去掉所有 capability、根文件系统只读、内存和进程数设上限。容器 env 里只有 token 的哈希。
+ * 和出口代理一样非 root、去掉所有 capability、根文件系统只读、内存和进程数设上限。token 哈希、到期时间和转发目标
+ * 由调用方经 withEnvFile 写进 0600 的 env 文件从 --env-file 传（#1247），结尾的 -e 是 node 的脚本参数、不是环境变量。
  * The podman run arguments for the gateway (pure, asserted in tests): --rm (removed once it exits), published only on a
  * random port of the host's 127.0.0.1, and like the egress proxy non-root, all capabilities dropped, a read-only root
- * filesystem, capped memory and process count. Only the token's hash is in the container env.
+ * filesystem, capped memory and process count. The token hash, expiry and forward target travel via --env-file, written by the
+ * caller into a 0600 file through withEnvFile (#1247); the trailing -e is node's script flag, not an env var.
  */
-export function gatewayRunArgs(o: { name: string; image: string; networks: readonly string[]; target: string; hash: string; expiresAt: number; issue: string }): string[] {
+export function gatewayRunArgs(o: { name: string; image: string; networks: readonly string[]; /** 0600 的临时 env 文件（withEnvFile 生成）：TOKEN_SHA256 / EXPIRES_AT / TARGET 不再以 -e K=V 出现在命令行里（#1247）。 / The 0600 temp env file (from withEnvFile): TOKEN_SHA256 / EXPIRES_AT / TARGET no longer appear as -e K=V on the command line (#1247). */ envFile: string; issue: string }): string[] {
   return [
     "run", "-d", "--rm", "--name", o.name, "--label", `sandpipe.preview=${o.issue}`,
     ...o.networks.flatMap((n) => ["--network", n]),
     "-p", `127.0.0.1::${GATEWAY_PORT}`,
     "--user", "1000:1000", "--cap-drop", "all", "--security-opt", "no-new-privileges", "--read-only",
     "--memory", "128m", "--pids-limit", "128",
-    "-e", `TOKEN_SHA256=${o.hash}`, "-e", `EXPIRES_AT=${o.expiresAt}`, "-e", `TARGET=${o.target}`,
+    "--env-file", o.envFile,
     "--entrypoint", "node", o.image, "-e", GATEWAY_SOURCE,
   ];
 }
@@ -288,7 +291,10 @@ export async function openPreview(
   const { token, hash } = newToken();
   const expiresAt = now() + (o.ttlMinutes ?? o.config.ttlMinutes ?? DEFAULT_TTL_MIN) * 60_000;
   const image = sandbox.ImageName ?? sandbox.Image;
-  await pm(gatewayRunArgs({ name: gateway, image, networks: route.networks, target: route.target, hash, expiresAt, issue: o.issue }));
+  // token 哈希、到期时间和目标地址经 0600 的 env 文件传（#1247，withEnvFile 用完即删）：命令行和 ps 里只有 --env-file 的路径。
+  // The token hash, expiry and forward target travel in a 0600 env file (#1247, withEnvFile removes it right after): the command line and ps see only the --env-file path.
+  await withEnvFile({ TOKEN_SHA256: hash, EXPIRES_AT: String(expiresAt), TARGET: route.target }, (envFile) =>
+    pm(gatewayRunArgs({ name: gateway, image, networks: route.networks, envFile, issue: o.issue })));
   let listening = false;
   for (let i = 0; i < 50 && !listening; i++) {
     listening = (await pm(["logs", gateway]).catch(() => "")).includes("listening");
