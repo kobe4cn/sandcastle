@@ -578,10 +578,32 @@ export const writeDemoEnv = (root: string): void => {
  * numbers untouched (the demo test's "trend fixtures" assertions rely on that), and the timeline, windowless,
  * keeps its shape.
  */
+/**
+ * 等 CI 的交付（#1230 浏览器验收）：等审议题 1001（PR #1042）开工 2 小时、停在 re-review、槽位状态 ci-waiting，
+ * 运行环境页画一张灰字「等 CI（不占空位）」卡，阶段显示走泳道名映射（「复审」/ Re-review），不占槽位。owner 照
+ * writeScenarioFiles 的口径写当前进程（对不上会被判成遗留）。只进 seedConsoleDemo、不并进 writeScenarioFiles——
+ * 后者被 e2e 直接调用、断言在跑只有 258。
+ * / The CI-waiting delivery (#1230's browser check): awaiting-review issue 1001 (PR #1042) started 2 hours ago,
+ * sits at re-review with slot state ci-waiting, so the infra page draws a gray "waiting for CI (no slot)" card whose
+ * phase rides the lane-name mapping ("复审" / Re-review), holding no slot. The owner is this process, matching
+ * writeScenarioFiles (a mismatch would judge it leftover). Only seedConsoleDemo calls it, kept out of
+ * writeScenarioFiles — e2e calls that one directly and asserts 258 is the only running delivery.
+ */
+const writeCiWaitingDelivery = (root: string): void => {
+  saveDeliveryState(root, {
+    repo: root, issue: PR_OPEN_ISSUE, delivery: newDeliveryId(PR_OPEN_ISSUE, new Date(Date.now() - 2 * HOUR_MS)), attempt: 1, attempts: 1,
+    phase: "re-review", phaseResult: "running", baseSha: "b".repeat(40), headSha: "c".repeat(40),
+    pr: { id: PR_OPEN_PR, state: "open" },
+    slotState: "ci-waiting",
+    resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
+  });
+};
+
 export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => {
   if (o?.stale === true) writeStaleLease(root);
   else writeFreshLease(root);
   writeScenarioFiles(root);
+  writeCiWaitingDelivery(root);
   writeTrendFiles(root);
   writeTimelineFiles(root, Date.now() - 8 * 24 * HOUR_MS);
   // 被中断议题 1211 的夹具同样排在趋势之后（events.jsonl 追加），时间也落在 8 天前。 / The interrupted

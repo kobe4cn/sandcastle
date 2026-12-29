@@ -208,6 +208,26 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
+  // —— #1230 浏览器验收：演示要有一张「等 CI」卡——等审议题 1001（PR #1042）的交付停在 re-review、槽位状态
+  // ci-waiting，运行环境页画灰字等 CI 格子、阶段走泳道名映射（「复审」/ Re-review），不占槽位（busy 仍只算 258）。
+  // —— #1230's browser check: the demo needs a "waiting for CI" card — the awaiting-review issue 1001's (PR #1042)
+  // delivery sits at re-review with slot state ci-waiting, so the infra page draws a gray waiting-for-CI cell whose
+  // phase rides the lane-name mapping ("复审" / Re-review), holding no slot (busy still counts only 258).
+  it("演示带一张等 CI 卡（#1230 浏览器验收）：1001 的交付 ci-waiting、阶段 re-review，不占槽位", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    const row = snap.running.find((r) => r.issue === PR_OPEN_ISSUE);
+    expect(row?.phase).toBe("re-review");
+    expect(snap.infra?.ciWaiting).toEqual([row?.delivery]);
+    expect(snap.infra?.busy).toBe(1);
+    expect(snap.stale.map((r) => r.issue)).not.toContain(PR_OPEN_ISSUE);
+    todo.close();
+  });
+
   // —— #1082：gatherFor 补 issueUrl，放行弹窗里的议题链接在演示里显示得出来——带 PR 的 prOpen 项带 https 的
   // url（弹窗只认 https，page.ts 的 openAllow）。
   // —— #1082: gatherFor carries issueUrl, so the allow dialog's issue link shows in the demo — the PR-carrying
