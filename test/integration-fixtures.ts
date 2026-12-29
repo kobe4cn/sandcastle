@@ -305,7 +305,8 @@ export function createMemoryForge(seed: { number: number; title: string; body: s
         .map((issue) => ({ number: issue.number, body: issue.body })),
     issueState: (id: string) => {
       const found = issues.get(id);
-      return found === undefined ? "missing" : found.closed ? "closed" : "open";
+      if (found === undefined) return "missing";
+      return found.closed ? "closed" : "open";
     },
     issueUpdatedAt: (id: string) => mustIssue(id).updatedAt,
     issue: (id: string) => {
