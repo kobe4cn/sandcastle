@@ -429,20 +429,24 @@ describe("remote 候选（#1256：远端沙箱 gc，验收标准 2 / 3）", () =
       owned(`${prefix}:noissue`, repo),
     ];
     const log = spyOnLog();
+    // 每次 gc 只看这一次调用新增的输出（log 是累计的，不切片的话后一组的断言会被前一组的输出蒙混过去）。
+    // Look only at the output each gc call adds (log accumulates; without slicing, a later group's assertion could pass on an earlier group's output).
+    const gcOutput = async (args: string[], sandbox: unknown): Promise<string> => {
+      const before = log.mock.calls.length;
+      await gc(args, root, { ...deps(), loadProject: async () => load(sandbox) });
+      return log.mock.calls.slice(before).map((c) => c.join(" ")).join("\n");
+    };
+    const onlyEnded = (text: string, prefix: string): void => {
+      expect(text).toContain(`远端沙箱  ${prefix}:ended  交付已结束`);
+      for (const rest of ["running", "nostate", "other", "noissue"]) expect(text).not.toContain(`${prefix}:${rest}`);
+    };
     // ECS 组：假 reclaimer。 / The ECS group: the fake reclaimer.
     const ecsDry = reclaimer(items("ecs"));
-    await gc(["--dry-run"], root, { ...deps(), loadProject: async () => load(ecsDry.sandbox) });
+    onlyEnded(await gcOutput(["--dry-run"], ecsDry.sandbox), "ecs");
     expect(ecsDry.reclaimed).toEqual([]);
-    const dryText = logged(log);
-    expect(dryText).toContain("远端沙箱  ecs:ended  交付已结束");
-    expect(dryText).not.toContain("ecs:running");
-    expect(dryText).not.toContain("ecs:nostate");
-    expect(dryText).not.toContain("ecs:other");
-    expect(dryText).not.toContain("ecs:noissue");
     const ecsReal = reclaimer(items("ecs"));
-    await gc([], root, { ...deps(), loadProject: async () => load(ecsReal.sandbox) });
+    expect(await gcOutput([], ecsReal.sandbox)).toContain("已清理 1/1 项。");
     expect(ecsReal.reclaimed).toEqual(["ecs:ended"]);
-    expect(logged(log)).toContain("已清理 1/1 项。");
     // Daytona 组：真 daytonaSandbox 工厂，list 走注入的假 SDK（异步生成器），delete 记 id。 / The Daytona group: the real daytonaSandbox factory, list through the injected fake SDK (async generator), delete recording ids.
     const fakeListSdk = (entries: { id: string; labels?: Record<string, string> }[], deleted: string[]) => ({
       Image: { fromDockerfile: (p: string) => ({ dockerfile: p }) },
@@ -458,16 +462,15 @@ describe("remote 候选（#1256：远端沙箱 gc，验收标准 2 / 3）", () =
       },
     });
     vi.stubEnv("DAYTONA_API_KEY", "fake");
+    const dtItems = items("dt") as { id: string; labels?: Record<string, string> }[];
     const dtDeleted: string[] = [];
-    const dtFactory = await daytonaSandbox({}, { sdk: fakeListSdk(items("dt") as { id: string; labels?: Record<string, string> }[], dtDeleted), root });
-    await gc(["--dry-run"], root, { ...deps(), loadProject: async () => load(dtFactory) });
+    const dtFactory = await daytonaSandbox({}, { sdk: fakeListSdk(dtItems, dtDeleted), root });
+    onlyEnded(await gcOutput(["--dry-run"], dtFactory), "dt");
     expect(dtDeleted).toEqual([]);
-    expect(logged(log)).toContain("远端沙箱  dt:ended  交付已结束");
     const dtRealDeleted: string[] = [];
-    const dtReal = await daytonaSandbox({}, { sdk: fakeListSdk(items("dt") as { id: string; labels?: Record<string, string> }[], dtRealDeleted), root });
-    await gc([], root, { ...deps(), loadProject: async () => load(dtReal) });
+    const dtReal = await daytonaSandbox({}, { sdk: fakeListSdk(dtItems, dtRealDeleted), root });
+    expect(await gcOutput([], dtReal)).toContain("已清理 1/1 项。");
     expect(dtRealDeleted).toEqual(["dt:ended"]);
-    expect(logged(log)).toContain("已清理 1/1 项。");
   });
 
   it("英文文案：reason 与跳过行都是英文（setTermLanguage en）（验收标准 3）", async () => {
