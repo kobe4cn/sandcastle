@@ -2035,6 +2035,33 @@ describe("diagnose 的出错分支", () => {
     }
   });
 
+  // #1258 review：PROJECT_DIR 指到仓库内的其他子目录时，models.json 失败与 .env 未被忽略的修复文案都写解析出的路径，
+  // 不再写死 .sandcastle/.env、.sandcastle/.gitignore。
+  // #1258 review: with PROJECT_DIR pointing at another subdirectory inside the repository, the fixes for a failing
+  // models.json and an unignored .env name the resolved path instead of hard-coding .sandcastle/.env and .sandcastle/.gitignore.
+  it("SANDCASTLE_PROJECT_DIR 指到仓库内子目录：models.json 与 .env 的修复文案写解析出的路径", async () => {
+    const root = readyRepo();
+    const sub = join(root, "conf");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "sandcastle.config.ts"), readFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "utf8"));
+    writeFileSync(join(sub, "models.json"), "{ not json");
+    writeFileSync(join(sub, ".env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    process.env.SANDCASTLE_PROJECT_DIR = sub;
+    try {
+      const checks = await diagnose({ cwd: root, env: { SANDCASTLE_PROJECT_DIR: sub }, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+      const models = check(checks, "models.json");
+      expect(models?.level).toBe("fail");
+      expect(models?.fix).toContain(join(sub, ".env"));
+      expect(models?.fix).not.toContain(".sandcastle/.env");
+      const envCheck = check(checks, ".env");
+      expect(envCheck?.level).toBe("fail");
+      expect(envCheck?.fix).toContain("conf/.env");
+      expect(envCheck?.fix).not.toContain(".sandcastle/.gitignore");
+    } finally {
+      delete process.env.SANDCASTLE_PROJECT_DIR;
+    }
+  });
+
   it("models.json 没写 verify / accept：级别仍 ok，行尾注明沿用哪个阶段、按 PHASES 排序（#905）", async () => {
     const root = readyRepo();
     const config = JSON.parse(readFileSync(join(root, ".sandcastle/models.json"), "utf8")) as { phases: Record<string, string[]> };
