@@ -206,6 +206,19 @@ export type EcsSandboxFactory = ((env: Record<string, string>, limits?: EcsExecL
      * registers no signal of its own — that would bypass onInterrupt's exit stub and the await would never finish.
      */
     stopRunTasks: () => Promise<void>;
+    /**
+     * 列本仓库 RUNNING 的任务（#1256，gc 的远端沙箱候选）：id 是 taskArn、labels 是任务标签表，只列 sandpipe.repo
+     * 等于本仓库的（别的 run 的也在内，交不交付由 gc 按本地交付状态判）。
+     * Lists this repo's RUNNING tasks (#1256, gc's remote-sandbox candidates): id is the taskArn, labels the task's
+     * label table; only sandpipe.repo-matching ones (other runs' included — delivered or not is gc's call, by the
+     * local delivery state).
+     */
+    listOwned: () => Promise<{ id: string; labels: Record<string, string> }[]>;
+    /**
+     * 回收一个任务（#1256，gc 用）：停任务并删令牌文件，返回值表示停没停成。
+     * Reclaims one task (#1256, gc's entry): stops it and drops its token file, returning whether the stop succeeded.
+     */
+    reclaim: (id: string) => Promise<boolean>;
   };
 
 /**
@@ -1355,8 +1368,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           },
         };
       },
-    // as 断言到 EcsSandboxFactory：createIsolatedSandboxProvider 的返回不带 ecs / reapOrphans 字段，两个都在下面挂上。
-    // The assertion lands on EcsSandboxFactory: createIsolatedSandboxProvider's return carries neither ecs nor reapOrphans; both are attached below.
+    // as 断言到 EcsSandboxFactory：createIsolatedSandboxProvider 的返回不带 ecs / reapOrphans / listOwned / reclaim 字段，都在下面挂上。
+    // The assertion lands on EcsSandboxFactory: createIsolatedSandboxProvider's return carries none of ecs / reapOrphans / listOwned / reclaim; all are attached below.
     })) as EcsSandboxFactory;
 
   // ECS 标记（#510）：能力档位的纯数据，checkCapabilities 经 ecsInfoOf 鸭子类型读它；region 用实际生效的值。customTaskDefinition
@@ -1420,6 +1433,20 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
     }
     return stopped;
   };
+
+  // gc 的远端沙箱回收口（#1256）：listOwned 翻页列 RUNNING 任务、只回本仓库的（别的 run 的也在内；taskArn 形状不全
+  // 的不列—— reclaim 也没法停）；reclaim 直接复用 stopTaskAndDropToken，停的成败由返回值报告。gc 侧再按本地交付
+  // 状态判交付结束与否，这里不管交付。
+  // gc's remote-sandbox reclaim port (#1256): listOwned pages through the RUNNING tasks and returns only this repo's
+  // (other runs' included; an ill-shaped taskArn stays out — reclaim couldn't stop it anyway); reclaim reuses
+  // stopTaskAndDropToken, the stop's outcome riding the return value. Whether the delivery has ended is gc's call by
+  // the local delivery state; this side doesn't judge it.
+  provider.listOwned = async () =>
+    (await describeRunningTasks()).flatMap((task) => {
+      const labels = labelsOf(task);
+      return task.taskArn && labels["sandpipe.repo"] === repo ? [{ id: task.taskArn, labels }] : [];
+    });
+  provider.reclaim = (id: string) => stopTaskAndDropToken(id, "sandpipe: gc reclaim");
 
   // 退出收尾（#570）：控制进程收到 SIGINT / SIGTERM 时由 main 的 beforeExit 调用（本模块不自己注册信号——会绕过 onInterrupt
   // 的退出桩，await 跑不完）。停掉本次运行在本仓库的任务：live（创建中、还没交还给调用方的也在内）并上按标签筛出的 RUNNING

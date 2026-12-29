@@ -1627,6 +1627,58 @@ describe("ecsSandbox（E1c，#497）", () => {
     expect(existsSync(join(tokens, "boom"))).toBe(false);
   });
 
+  it("gc 入口（#1256）：listOwned 翻页列 RUNNING 任务、只回本仓库的（别的 run 也在内、id 形状不全的不列），id 是 taskArn、labels 是标签表；reclaim 停任务删令牌文件，停失败回 false 且文件照删", async () => {
+    const repo = repoLabel("/r/repo");
+    const arnOf = (id: string) => `arn:aws:ecs:ap-southeast-2:123:task/sandpipe/${id}`;
+    const stopped: string[] = [];
+    let listN = 0;
+    const { factory, calls, stateEnv } = await makeFactory({
+      runTask: () => ({ tasks: [{ taskArn: ARN }] }),
+      listTasks: (input) => {
+        listN++;
+        return input.nextToken === undefined
+          ? { taskArns: [arnOf("a")], nextToken: "p2" }
+          : { taskArns: [arnOf("b"), arnOf("zzz"), arnOf("noarn")] };
+      },
+      describeTasks: () => ({
+        tasks: [
+          { taskArn: arnOf("a"), tags: [{ key: "sandpipe.repo", value: repo }, { key: "sandpipe.issue", value: "259" }] },
+          { taskArn: arnOf("b"), tags: [{ key: "sandpipe.repo", value: repo }, { key: "sandpipe.run", value: runIdForTest() }] },
+          { taskArn: arnOf("zzz"), tags: [{ key: "sandpipe.repo", value: "someone-else" }] },
+          { tags: [{ key: "sandpipe.repo", value: repo }] },
+        ],
+      }),
+      stopTask: (input) => {
+        if (input.task === arnOf("boom")) throw new Error("denied");
+        stopped.push(input.task ?? "");
+        return {};
+      },
+    });
+    const f = factory as unknown as {
+      listOwned(): Promise<{ id: string; labels: Record<string, string> }[]>;
+      reclaim(id: string): Promise<boolean>;
+    };
+    const owned = await f.listOwned();
+    expect(owned.map((o) => o.id)).toEqual([arnOf("a"), arnOf("b")]);
+    expect(owned[0]?.labels).toEqual({ "sandpipe.repo": repo, "sandpipe.issue": "259" });
+    expect(owned[1]?.labels).toEqual({ "sandpipe.repo": repo, "sandpipe.run": runIdForTest() });
+    // reclaim 复用 stopTaskAndDropToken：停任务并删令牌文件，停的成败由返回值报告（停失败的文件照删，#553）。
+    // reclaim reuses stopTaskAndDropToken: stop plus drop the token file, the stop's outcome riding the return value
+    // (a failed stop's file goes too, #553).
+    const tokens = join(stateEnv.XDG_STATE_HOME as string, "sandpipe", "ecs-tokens");
+    mkdirSync(tokens, { recursive: true });
+    writeFileSync(join(tokens, "a"), "tok-a");
+    writeFileSync(join(tokens, "boom"), "tok-boom");
+    expect(await f.reclaim(arnOf("a"))).toBe(true);
+    expect(await f.reclaim(arnOf("boom"))).toBe(false);
+    expect(stopped).toEqual([arnOf("a")]);
+    expect(existsSync(join(tokens, "a"))).toBe(false);
+    expect(existsSync(join(tokens, "boom"))).toBe(false);
+    const stops = calls.filter((c) => c.name === "StopTaskCommand");
+    expect(stops.map((c) => (c.input as StopTaskInput).cluster)).toEqual([CLUSTER, CLUSTER]);
+    expect(stops.map((c) => (c.input as StopTaskInput).reason)).toEqual(["sandpipe: gc reclaim", "sandpipe: gc reclaim"]);
+  });
+
   it("stopRunTasks 停掉本次运行本仓库的任务（含创建中的），别的运行 / 别的仓库不动；单个停失败只告警（#570）", async () => {
     const repo = repoLabel("/r/repo");
     const arnOf = (id: string) => `arn:aws:ecs:ap-southeast-2:123:task/sandpipe/${id}`;

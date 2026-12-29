@@ -1,29 +1,33 @@
 // gc 命令（S10e，#282：所有权 + 租约 + 回收策略，支持 --dry-run）：清理本工具拥有、无有效运行租约、满足回收
 // 策略的本地资源，不调 forge、不改 GitHub 业务状态。计划（gcPlan）和执行（applyPlan）分开：dry-run 只打印计划，
-// 真实运行先打印同一份计划再执行、不重新扫描，两边看到的候选完全一致。六类候选——容器（orphanContainers 的
+// 真实运行先打印同一份计划再执行、不重新扫描，两边看到的候选完全一致。七类候选——容器（orphanContainers 的
 // 所有权判断：名字前缀 + 挂载来源是本仓库）、服务容器（S07d、ADR 0011：按 sandpipe.repo / owner / expires
-// label，staleServiceContainers 判定）、产物、日志、交付历史、请求文件；后四类都按 14 天（LOG_MAX_AGE_DAYS）
+// label，staleServiceContainers 判定）、远端沙箱（#1256：只经沙箱工厂的 listOwned / reclaim 方法回收，gc 靠鸭子
+// 类型认方法、不认具体是哪家 provider）、产物、日志、交付历史、请求文件；后四类都按 14 天（LOG_MAX_AGE_DAYS）
 // 的 mtime 线，且从不清当前交付的东西。worktree 和 sandcastle/issue-N 分支不在范围（run 的 cleanupClosedIssues
-// 管）；受保护的 src/sandbox/ 只读它的纯函数，不动网络（ADR 0008）。读不出的一律按「没有」处理（ADR 0009）。
+// 管）；受保护的 src/sandbox/ 只读它的纯函数（ADR 0008）。读不出的一律按「没有」处理（ADR 0009）。
 // The gc command (S10e, #282: ownership + lease + reclaim policy, with --dry-run): reclaims local resources this tool
 // owns, that no valid run lease protects, and that are past the reclaim policy — never contacting the forge or touching
 // GitHub business state. Planning (gcPlan) and execution (applyPlan) are separate: dry-run only prints the plan, a real
-// run prints that same plan before executing it and never rescans, so both see exactly the same candidates. Six
+// run prints that same plan before executing it and never rescans, so both see exactly the same candidates. Seven
 // candidate kinds — containers (orphanContainers' ownership test: the name prefix plus mount sources inside this repo),
 // service containers (S07d, ADR 0011: by the sandpipe.repo / owner / expires labels, judged by staleServiceContainers),
-// artifacts, logs, delivery history, request files; the last four all use the 14-day (LOG_MAX_AGE_DAYS) mtime line and
-// never touch a current delivery's files. Worktrees and sandcastle/issue-N branches are out of scope (run's
-// cleanupClosedIssues owns them); the protected src/sandbox/ contributes only pure functions here, networks untouched
-// (ADR 0008). Anything unreadable counts as "none" (ADR 0009).
+// remote sandboxes (#1256: reclaimed only through the sandbox factory's listOwned / reclaim methods, which gc duck-reads
+// without naming any provider), artifacts, logs, delivery history, request files; the last four all use the 14-day
+// (LOG_MAX_AGE_DAYS) mtime line and never touch a current delivery's files. Worktrees and sandcastle/issue-N branches
+// are out of scope (run's cleanupClosedIssues owns them); the protected src/sandbox/ contributes only pure functions
+// here (ADR 0008). Anything unreadable counts as "none" (ADR 0009).
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { ARTIFACTS_DIR } from "./artifacts.ts";
-import { DELIVERIES_DIR, listCurrentDeliveries, listDeliveryHistory, readDeliveryState } from "./delivery-state.ts";
+import { DELIVERIES_DIR, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, type DeliveryState } from "./delivery-state.ts";
 import { listOrphanContainers, type Run } from "./lifecycle.ts";
 import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
 import { CANCEL_REQUESTS_DIR, summarize } from "./ops.ts";
 import { configDir, loadProject } from "./profile.ts";
+import { redactKnown } from "./redact.ts";
+import { repoLabel } from "./sandbox/daytona.ts";
 import { listServiceContainers, repoHash6, staleServiceContainers } from "./sandbox/services.ts";
 import { trySh } from "./shell.ts";
 import { t } from "./term.ts";
@@ -33,12 +37,15 @@ import type { LeaseDeps } from "./lease.ts";
 const LOGS_DIR = ".sandcastle/logs";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** 一条回收候选：类别、目标（容器名或相对仓库根的路径）、原因。 / One reclaim candidate: its kind, target (a container name or a repo-root-relative path), and reason. */
+/** 一条回收候选：类别、目标（容器名、远端任务 id 或相对仓库根的路径）、原因。 / One reclaim candidate: its kind, target (a container name, a remote task id, or a repo-root-relative path), and reason. */
 export type GcCandidate = {
-  kind: "container" | "service" | "artifact" | "log" | "history" | "request";
+  kind: "container" | "service" | "remote" | "artifact" | "log" | "history" | "request";
   target: string;
   reason: string;
 };
+
+/** gcPlan 里三类候选共用的一次项目配置读取：customSandbox 之外带上沙箱工厂（远端候选鸭子读它的回收方法）。 / The one project-config read shared by three candidate kinds in gcPlan: beyond customSandbox it carries the sandbox factory (whose reclaim methods the remote candidates duck-read). */
+type LoadedProject = { customSandbox: boolean; sandbox?: unknown };
 
 /** gc 的注入：now 固定时间线、lease / hostname 照 LeaseDeps 判租约、run 覆盖 podman、loadProject 覆盖项目配置读取。 / gc's injections: now pins the timeline, lease / hostname judge the lease as LeaseDeps does, run overrides podman, loadProject the project-config read. */
 export type GcDeps = {
@@ -46,8 +53,39 @@ export type GcDeps = {
   lease?: LeaseDeps;
   hostname?: string;
   run?: Run;
-  loadProject?: () => Promise<{ customSandbox: boolean }>;
+  loadProject?: () => Promise<LoadedProject>;
 };
+
+/**
+ * 远端沙箱回收口（#1256）：gc 和后续接入方鸭子类型认这两个方法，不认具体是哪家 provider。listOwned 列本仓库的
+ * 任务（id 交给 reclaim），reclaim 停掉并清理一个候选、返回值表示删没删掉。
+ * The remote-sandbox reclaim port (#1256): gc and later integrators duck-read these two methods without naming any
+ * provider. listOwned lists this repo's tasks (ids handed to reclaim); reclaim stops and cleans up one candidate,
+ * returning whether it went.
+ */
+export type RemoteReclaimer = {
+  listOwned(): Promise<{ id: string; labels: Record<string, string> }[]>;
+  reclaim(id: string): Promise<boolean>;
+};
+
+/**
+ * 鸭子判断：工厂对象上同时带 listOwned / reclaim 两个方法才算远端可回收（用户自定义沙箱没有，远端类静默不出候选）。
+ * The duck test: a factory qualifies as remotely reclaimable only when it carries both listOwned and reclaim (a
+ * user-supplied sandbox has neither — the remote kind stays silent with no candidates).
+ */
+export function remoteReclaimerOf(f: unknown): RemoteReclaimer | undefined {
+  // 工厂本身是函数（带挂上去的自有属性），不是 plain object。 / The factory itself is a function (own properties hung on it), not a plain object.
+  if (f === null || (typeof f !== "object" && typeof f !== "function")) return undefined;
+  const x = f as { listOwned?: unknown; reclaim?: unknown };
+  if (typeof x.listOwned !== "function" || typeof x.reclaim !== "function") return undefined;
+  const listOwned = x.listOwned as () => Promise<{ id: string; labels: Record<string, string> }[]>;
+  const reclaim = x.reclaim as (id: string) => Promise<boolean>;
+  return { listOwned: () => listOwned.call(f), reclaim: (id: string) => reclaim.call(f, id) };
+}
+
+/** 跳过远端沙箱的一行提示，原因先过 redactKnown 脱敏。 / The one skip line for remote sandboxes, the reason through redactKnown first. */
+const skipRemote = (why: string): void =>
+  console.log(t(`  ⚠ 跳过远端沙箱：${redactKnown(why)}`, `  ⚠ Skipping remote sandboxes: ${redactKnown(why)}`));
 
 /** 一层目录名，目录不在（或读不了）返回空数组。 / First-level names of a directory; an empty array when it's missing (or unreadable). */
 function listNames(dir: string): string[] {
@@ -70,17 +108,15 @@ function statOrNull(path: string): { isFile(): boolean; isDirectory(): boolean; 
 /**
  * 容器候选：项目配置读得到且不是自定义沙箱时，用 `listOrphanContainers` 认本仓库的 sandcastle 容器——
  * 无有效租约全收（都算孤儿），有有效租约只收已退出的（运行中的可能是控制进程正在用的沙箱）。
- * 配置读不到、自定义沙箱或 podman 列不出容器时打印一行「跳过容器」并返回空（gc 不因此失败）。
+ * 配置读不到（project 是 undefined）、自定义沙箱或 podman 列不出容器时打印一行「跳过容器」并返回空（gc 不因此失败）。
  * Container candidates: when the project config reads and isn't a custom sandbox, `listOrphanContainers` picks this
  * repo's sandcastle containers — with no valid lease all of them count as orphans, with a valid one only the exited
- * (running ones may be the control process's live sandboxes). An unreadable config, a custom sandbox, or podman being
- * unable to list containers prints one "skipping containers" line and yields none (gc never fails for this).
+ * (running ones may be the control process's live sandboxes). An unreadable config (project undefined), a custom
+ * sandbox, or podman being unable to list containers prints one "skipping containers" line and yields none (gc never
+ * fails for this).
  */
-async function containerCandidates(root: string, valid: boolean, deps: GcDeps): Promise<GcCandidate[]> {
-  let project: { customSandbox: boolean };
-  try {
-    project = await (deps.loadProject ?? (() => loadProject(configDir(root))))();
-  } catch {
+async function containerCandidates(root: string, valid: boolean, project: LoadedProject | undefined, deps: GcDeps): Promise<GcCandidate[]> {
+  if (project === undefined) {
     console.log(t("  ⚠ 跳过容器：读不到项目配置。", "  ⚠ Skipping containers: the project config couldn't be read."));
     return [];
   }
@@ -103,15 +139,12 @@ async function containerCandidates(root: string, valid: boolean, deps: GcDeps): 
  * 沙箱或 podman 列不出时和容器一类一样打一行跳过（gc 不因此失败）；别的仓库的 label 对不上，天然不进计划。
  * Service-container candidates (S07d, #317, ADR 0011): among this repo's shared service containers, those past their
  * `sandpipe.expires` or owned by someone else while the repo has no valid lease (judged by staleServiceContainers;
- * under a valid lease another owner's aren't listed — not ours to remove). An unreadable config, a custom sandbox or
- * podman failing to list prints one skip line, as with containers (gc never fails for this); another repo's labels
- * never match, so they stay out of the plan on their own.
+ * under a valid lease another owner's aren't listed — not ours to remove). An unreadable config (project undefined),
+ * a custom sandbox or podman failing to list prints one skip line, as with containers (gc never fails for this);
+ * another repo's labels never match, so they stay out of the plan on their own.
  */
-async function serviceCandidates(root: string, valid: boolean, now: number, deps: GcDeps): Promise<GcCandidate[]> {
-  let project: { customSandbox: boolean };
-  try {
-    project = await (deps.loadProject ?? (() => loadProject(configDir(root))))();
-  } catch {
+async function serviceCandidates(root: string, valid: boolean, now: number, project: LoadedProject | undefined, deps: GcDeps): Promise<GcCandidate[]> {
+  if (project === undefined) {
     console.log(t("  ⚠ 跳过服务容器：读不到项目配置。", "  ⚠ Skipping service containers: the project config couldn't be read."));
     return [];
   }
@@ -138,6 +171,62 @@ async function serviceCandidates(root: string, valid: boolean, now: number, deps
       reason: !Number.isNaN(expires) && expires <= now ? t("已过 sandpipe.expires", "past sandpipe.expires") : t("无有效租约", "no valid lease"),
     };
   });
+}
+
+/**
+ * 交付是否真的结束、远端沙箱可以回收：phase 是 ended 且 phaseResult 不是 interrupted。interrupted 是 #1159 启动收尾
+ * 标的可恢复中断、不是交付结束——带 merging 标签的议题重启后由 resumeMerging / resumeLand 接着做，rebase / gate 还会
+ * 在沙箱里跑，直到 endDeliveryMark 经 endedLocal 补写最终结果；这期间按结束回收会停掉在用的任务。读不到（null）按没结束（fail-closed）。
+ * Whether a delivery has really finished so its remote sandbox may be reclaimed: phase is ended and phaseResult isn't
+ * interrupted. interrupted is #1159's recoverable startup mark, not the end of a delivery — a ticket with the merging
+ * label is picked up again by resumeMerging / resumeLand after a restart, and rebase / gate still run in the sandbox
+ * until endDeliveryMark patches in the final result through endedLocal; reclaiming in that window would stop a task in
+ * use. Unreadable (null) counts as not finished (fail-closed).
+ */
+function deliveryFinished(state: DeliveryState | null): boolean {
+  return state?.phase === "ended" && state.phaseResult !== "interrupted";
+}
+
+/**
+ * 远端沙箱候选（#1256）：沙箱工厂带 listOwned / reclaim（remoteReclaimerOf 鸭子判断；用户自定义沙箱没有这两个方法，
+ * 静默不出候选）时列本仓库的远端任务，只收三条件都满足的——sandpipe.repo 是本仓库（repoLabel，listOwned 也按它
+ * 筛，这里再核一遍）、带 sandpipe.issue 标签、本地交付状态已 ended 且 phaseResult 不是 interrupted（deliveryFinished：
+ * interrupted 是可恢复的中断，恢复合并还会用沙箱；ADR 0009：读不出按「没有」，不删）。
+ * 配置读不到（project 是 undefined）或 listOwned 抛错只打一行跳过（原因经 redactKnown 脱敏），gc 不因此失败。
+ * Remote-sandbox candidates (#1256): when the sandbox factory carries listOwned / reclaim (duck-tested by
+ * remoteReclaimerOf; a user-supplied sandbox has neither and stays silent with no candidates), this repo's remote tasks
+ * are listed and only the ones meeting all three conditions become candidates — sandpipe.repo is this repo (repoLabel,
+ * which listOwned also filters by and which is re-checked here), the sandpipe.issue label is present, and the local
+ * delivery state has ended with a phaseResult other than interrupted (deliveryFinished: interrupted is a recoverable
+ * stop and the resumed merge still uses the sandbox; ADR 0009: unreadable counts as "none", never removed). An unreadable config (project
+ * undefined) or a throwing listOwned prints one skip line (the reason through redactKnown); gc never fails for this.
+ */
+async function remoteCandidates(root: string, project: LoadedProject | undefined): Promise<GcCandidate[]> {
+  if (project === undefined) {
+    skipRemote(t("读不到项目配置", "the project config couldn't be read"));
+    return [];
+  }
+  const reclaimer = remoteReclaimerOf(project.sandbox);
+  if (reclaimer === undefined) return [];
+  let owned: { id: string; labels: Record<string, string> }[];
+  try {
+    owned = await reclaimer.listOwned();
+  } catch (e) {
+    skipRemote(String(e).split("\n")[0]);
+    return [];
+  }
+  const repo = repoLabel(root);
+  const out: GcCandidate[] = [];
+  for (const item of owned) {
+    // 工厂返回的条目形状不对的不当候选（fail-closed）。 / Ill-shaped entries coming back from the factory are never candidates (fail-closed).
+    const labels = item?.labels;
+    const issue = labels?.["sandpipe.issue"];
+    if (typeof item?.id !== "string" || typeof issue !== "string") continue;
+    if (labels["sandpipe.repo"] !== repo) continue;
+    if (!deliveryFinished(readDeliveryState(root, issue))) continue;
+    out.push({ kind: "remote", target: item.id, reason: t("交付已结束", "delivery ended") });
+  }
+  return out;
 }
 
 /**
@@ -271,9 +360,20 @@ export async function gcPlan(root: string, deps: GcDeps = {}): Promise<GcCandida
   const now = deps.now ?? Date.now();
   const cutoff = now - LOG_MAX_AGE_DAYS * DAY_MS;
   const valid = summarize(root, { lease: deps.lease, hostname: deps.hostname }).lease.valid;
+  // 项目配置只读一次，容器 / 服务容器 / 远端沙箱三类共用（loadProject 会执行用户配置、拿凭据）；读不到是
+  // undefined，各类自己打跳过行。
+  // The project config reads once, shared by containers / service containers / remote sandboxes (loadProject runs
+  // user config and takes credentials); unreadable it stays undefined and each kind prints its own skip line.
+  let project: LoadedProject | undefined;
+  try {
+    project = await (deps.loadProject ?? (() => loadProject(configDir(root))))();
+  } catch {
+    project = undefined;
+  }
   return [
-    ...(await containerCandidates(root, valid, deps)),
-    ...(await serviceCandidates(root, valid, now, deps)),
+    ...(await containerCandidates(root, valid, project, deps)),
+    ...(await serviceCandidates(root, valid, now, project, deps)),
+    ...(await remoteCandidates(root, project)),
     ...artifactCandidates(root, cutoff),
     ...logCandidates(root, cutoff),
     ...historyCandidates(root, cutoff),
@@ -283,16 +383,49 @@ export async function gcPlan(root: string, deps: GcDeps = {}): Promise<GcCandida
 
 /**
  * 按计划删（不重新扫描，保证和 dry-run 看到的一致），返回真删掉的 target：容器和服务容器走 `podman rm -f -v`
- * （连匿名卷一起删，失败不算删掉），文件 / 目录用 `rmSync(recursive, force)`——并发的主循环先删掉了也不抛。
+ * （连匿名卷一起删，失败不算删掉），远端沙箱（#1256）走工厂的 reclaim——false 或抛错都算没删掉、不中断其余候选；
+ * 文件 / 目录用 `rmSync(recursive, force)`——并发的主循环先删掉了也不抛。
  * Remove per the plan (no rescan, matching exactly what dry-run listed), returning the targets actually removed:
- * containers and service containers go through `podman rm -f -v` (anonymous volumes go too; a failure doesn't count as removed), files /
- * directories through `rmSync(recursive, force)` — silently surviving the case where a concurrent main loop removed them first.
+ * containers and service containers go through `podman rm -f -v` (anonymous volumes go too; a failure doesn't count as
+ * removed), remote sandboxes (#1256) through the factory's reclaim — false or a throw both count as not removed and
+ * never interrupt the other candidates; files / directories through `rmSync(recursive, force)` — silently surviving
+ * the case where a concurrent main loop removed them first.
  */
-export function applyPlan(root: string, plan: GcCandidate[], deps: GcDeps = {}): string[] {
+export async function applyPlan(root: string, plan: GcCandidate[], deps: GcDeps = {}): Promise<string[]> {
   const removed: string[] = [];
+  // 远端候选出现时项目配置才再读一次（gcPlan 出计划时已读过；loadProject 会执行用户配置）；读不到或工厂没有回收
+  // 方法时，远端候选全算没删掉。
+  // With remote candidates present the project config reads once more (gcPlan already read it for the plan;
+  // loadProject runs user config); unreadable, or a factory without the reclaim methods, every remote candidate counts
+  // as not removed.
+  let reclaimer: RemoteReclaimer | undefined;
+  let resolved = false;
+  const resolveReclaimer = async (): Promise<RemoteReclaimer | undefined> => {
+    if (resolved) return reclaimer;
+    resolved = true;
+    try {
+      const project = await (deps.loadProject ?? (() => loadProject(configDir(root))))();
+      reclaimer = remoteReclaimerOf(project.sandbox);
+    } catch {
+      reclaimer = undefined;
+    }
+    return reclaimer;
+  };
   for (const c of plan) {
     if (c.kind === "container" || c.kind === "service") {
       if ((deps.run ?? trySh)("podman", ["rm", "-f", "-v", c.target], 60_000).ok) removed.push(c.target);
+      continue;
+    }
+    if (c.kind === "remote") {
+      let gone = false;
+      try {
+        // reclaim 异步返回真删掉了才算；false 或抛错都算没删掉，其余候选照常。
+        // Only an async true counts as reclaimed; false or a throw both count as not removed, the other candidates go on.
+        gone = (await resolveReclaimer().then((r) => r?.reclaim(c.target))) === true;
+      } catch {
+        gone = false;
+      }
+      if (gone) removed.push(c.target);
       continue;
     }
     rmSync(join(root, c.target), { recursive: true, force: true });
@@ -305,6 +438,7 @@ export function applyPlan(root: string, plan: GcCandidate[], deps: GcDeps = {}):
 const KIND_LABELS: Record<GcCandidate["kind"], [string, string]> = {
   container: ["容器", "container"],
   service: ["服务容器", "service container"],
+  remote: ["远端沙箱", "remote sandbox"],
   artifact: ["产物", "artifact"],
   log: ["日志", "log"],
   history: ["交付历史", "delivery history"],
@@ -336,7 +470,7 @@ export async function gc(args: readonly string[], root = process.cwd(), deps: Gc
   );
   for (const c of plan) console.log(`  ${t(...KIND_LABELS[c.kind])}  ${c.target}  ${c.reason}`);
   if (dry) return;
-  const removed = applyPlan(root, plan, deps);
+  const removed = await applyPlan(root, plan, deps);
   for (const missed of plan.filter((c) => !removed.includes(c.target))) console.warn(`  ⚠ ${t("没删掉", "couldn't remove")}: ${missed.target}`);
   console.log(t(`已清理 ${removed.length}/${plan.length} 项。`, `Reclaimed ${removed.length} of ${plan.length}.`));
 }
