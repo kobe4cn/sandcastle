@@ -66,8 +66,10 @@ export type FailureEvent = {
 };
 
 // 人工取消：Ctrl-C / SIGTERM 走进程退出，但取消传播途中信号名或 abort 原因可能落进错误文本或 stderr。
+// 导出给沙箱超时文案的测试用（#1254）：AbortSignal 的默认报错命中它，所以要换文案。
 // A human cancelling: Ctrl-C / SIGTERM goes through process exit, but mid-propagation the signal name or abort reason can land in the error text or stderr.
-const INTERRUPT = /SIGINT|SIGTERM|AbortError|operation was aborted/i;
+// Exported for the sandbox timeout-copy tests (#1254): AbortSignal's default error matches it, hence the rewritten copy.
+export const INTERRUPT = /SIGINT|SIGTERM|AbortError|operation was aborted/i;
 // 策略阻断（main.ts 顶层的 formatBlocking，S01b #230）：首行必带 runPolicy 为 enforce / runPolicy is enforce（中英）。
 // A policy block (formatBlocking at main.ts's top level, S01b #230): the first line always carries "runPolicy 为 enforce" / "runPolicy is enforce" (zh / en).
 const POLICY = /runPolicy 为 enforce|runPolicy is enforce/;

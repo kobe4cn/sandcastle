@@ -955,20 +955,46 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             await sleepUntil(Date.now() + pollMs);
           }
           base = endpointOf(ip);
+          // 就绪阶段单个请求的截止超时（离截止还剩多少和 30 秒取小，#1254）：执行服务收到请求却不回时，fetch 别一直
+          // 挂在这里；AbortSignal.timeout 收到非正数抛 RangeError，夹住下限 1。默认报错带 operation was aborted，会被
+          // 当成人工取消（NEVER_RETRY_TEXT / INTERRUPT），超时要改写成明确的临时错误文案、能被 retryTransient 重跑。
+          // The per-request deadline signal of the readiness stage (the smaller of the time left and 30 s, #1254): when
+          // the exec service takes a request and never answers, fetch must not hang here. AbortSignal.timeout throws
+          // RangeError on a non-positive delay, so clamp to 1. Its default error says "operation was aborted", read as a
+          // human cancel (NEVER_RETRY_TEXT / INTERRUPT) — a timeout must be rewritten into explicit transient copy that
+          // retryTransient reruns.
+          const readySignal = (): AbortSignal => AbortSignal.timeout(Math.max(1, Math.min(deadline - Date.now(), 30_000)));
           for (;;) {
             try {
-              const res = await fetch(`${base}/health`, { headers: auth });
+              const res = await fetch(`${base}/health`, { headers: auth, signal: readySignal() });
               if (res.status === 200) break;
               why = t(`/health 返回 ${res.status}`, `/health answered ${res.status}`);
             } catch (e) {
-              why = t(`/health 连不上（${String(e)}）`, `/health unreachable (${String(e)})`);
+              if (e instanceof Error && e.name === "TimeoutError") {
+                why = t("/health 请求超时（timed out）", "/health request timed out");
+              } else {
+                why = t(`/health 连不上（${String(e)}）`, `/health unreachable (${String(e)})`);
+              }
             }
             if (Date.now() >= deadline) overdue(why);
             await sleepUntil(Date.now() + pollMs);
           }
           // cwd 显式给 /：工作目录这时还不存在，默认的工作目录会让执行服务的 spawn 直接 ENOENT（真实 AWS 实测）。
-          // cwd is explicitly /: the workdir doesn't exist yet, and the default workdir makes the exec service's spawn fail with ENOENT (seen on real AWS).
-          const made = await execOnServer(`mkdir -p ${workdir}`, { cwd: "/" });
+          // mkdir 同样带截止超时（#1254）：超时按临时错误文案抛（带 timed out，TRANSIENT 认得、不含 abort 痕迹），
+          // 别的错误原样往上抛，由外层就绪流程停任务再抛。
+          // cwd is explicitly /: the workdir doesn't exist yet, and the default workdir makes the exec service's spawn
+          // fail with ENOENT (seen on real AWS). mkdir carries the deadline signal too (#1254): a timeout surfaces as
+          // transient copy (carrying "timed out", known to TRANSIENT, no abort mark); any other error goes up as-is for
+          // the readiness flow to stop the task and rethrow.
+          let made: { stdout: string; exitCode: number };
+          try {
+            made = await execOnServer(`mkdir -p ${workdir}`, { cwd: "/", signal: readySignal() });
+          } catch (e) {
+            if (e instanceof Error && e.name === "TimeoutError") {
+              throw new Error(t(`在 ECS 任务里建工作目录 ${workdir} 超时（timed out）`, `creating the workdir ${workdir} in the ECS task timed out`));
+            }
+            throw e;
+          }
           if (made.exitCode !== 0) {
             throw new Error(
               t(

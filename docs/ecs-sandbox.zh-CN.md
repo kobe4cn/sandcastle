@@ -231,7 +231,7 @@ aws ecs delete-task-definitions --task-definitions <task-definition-arn> [<task-
 | --- | --- |
 | internal 任务起不来，拉镜像 / 送日志超时 | 端点安全组挡住了（#567）：旧版栈的 `EndpointSecurityGroup` 只放行 internal 任务。重新 deploy 栈让控制进程与 default 任务的 443 入站生效；同 VPC 别的工作负载要走端点就填 `EndpointClientCidr` |
 | 「宿主机白名单代理没起来（…；stderr 末尾…）」（"the host allow-list proxy didn't come up (…)"） | 代理只绑 `proxyHost`（缺省取 IMDSv2 的 local-ipv4）且固定 3128 端口（#560）：地址本机绑不上（控制进程在容器里又没用 host 网络）、端口被别的 internal 仓库占用都会报这个。显式填 `proxyHost`、给容器 host 网络，或一台机器只跑一个 internal 仓库 |
-| 「ECS 任务 … 在 N 秒内没就绪（…），已停止」（"ECS task … wasn't ready within Ns (…)"） | 执行服务就绪超时（`readyTimeoutS` 默认 300 秒）：镜像拉取慢、端点不通、容量不足都会走到这。先 `aws ecs describe-tasks` 看 `stopCode` / `stoppedReason`，冷启动慢就调大 `readyTimeoutS` |
+| 「ECS 任务 … 在 N 秒内没就绪（…），已停止」（"ECS task … wasn't ready within Ns (…)"） | 执行服务就绪超时（`readyTimeoutS` 默认 300 秒）：镜像拉取慢、端点不通、执行服务挂起、容量不足都会走到这。#1254 起单个就绪请求一直不回时先按单请求超时（离截止剩余与 30 秒取小）断开、按临时错误整个步骤重跑；「建工作目录 … 超时（timed out）」是 mkdir 那一档。先 `aws ecs describe-tasks` 看 `stopCode` / `stoppedReason`，冷启动慢就调大 `readyTimeoutS` |
 | 日志出现「[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）」 | `spot: true` 下的正常事件：不算 agent 失败，整步自动重跑（最多 5 次）。重跑前由 checkpoint（旁路 ref `refs/sandpipe/checkpoint/<议题分支>`）把任务里的提交拉回来；第一个会话之后提交 SHA 会变，checkpoint 不能快进时只记警告、不覆盖分支 |
 | 门槛命令非 0 退出被当成普通门槛失败 | #569 起自定义 sandbox（含 ECS）下非 0 退出按普通失败处理，不再探测 podman 基础设施故障。退出码 137 / 124 且 stderr 带 `[sandpipe]` 资源行的，按资源超限走（调大 `resources` 或修测试），其余按门槛输出本身排查 |
 | `sandpipe doctor` 警告查不了 Fargate vCPU 配额，detail 是 AccessDenied 并点名 `servicequotas:GetServiceQuota` | 控制进程挂的还是旧版栈的策略：#587 起模板的 ControllerPolicy 已带上 `servicequotas:GetServiceQuota`。用最新的 `deploy/aws/ecs-sandbox.yaml` 更新栈（`aws cloudformation deploy …`），权限随 ControllerPolicyArn 生效 |

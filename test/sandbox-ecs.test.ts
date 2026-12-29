@@ -29,7 +29,8 @@ import {
 import { derivedContainerfile, imageTag, internalServices, servicesHash8, type Exec } from "../src/sandbox/ecs-image.ts";
 import type { ResolvedServices } from "../src/services.ts";
 import { repoLabel } from "../src/sandbox/daytona.ts";
-import { resourceLimitLine, spotReclaimedLine } from "../src/lifecycle.ts";
+import { NEVER_RETRY_TEXT, resourceLimitLine, spotReclaimedLine, TRANSIENT } from "../src/lifecycle.ts";
+import { INTERRUPT } from "../src/events.ts";
 import { adoptCheckpoint } from "../src/ticket-branch.ts";
 import { trySh } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -1319,6 +1320,47 @@ describe("ecsSandbox（E1c，#497）", () => {
     expect(calls.filter((c) => c.name === "StopTaskCommand")).toHaveLength(1);
   });
 
+  it("/health 收到请求后一直不回时按截止时间超时拒绝，why 记「请求超时」不带 abort 痕迹，任务只停一次（#1254）", async () => {
+    // 本地 http 服务：收到 /health 后不回任何字节，模拟执行服务挂起；fetch 靠截止超时信号自己断。 / A local http server: it
+    // takes /health and never answers a byte, mimicking a hung exec service; fetch breaks on the deadline signal alone.
+    let healthReqs = 0;
+    const server: Server = createServer(() => {
+      healthReqs++;
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const { factory, calls } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { readyTimeoutS: 0.5, endpoint: (ip) => `http://${ip}:${port}` },
+      );
+      const started = Date.now();
+      const err = await factory({}).create({ env: {} }).then(
+        () => {
+          throw new Error("should have thrown");
+        },
+        (e: unknown) => String(e),
+      );
+      // 请求确实到了服务端（挂在服务端、不是连不上）。 / The request did reach the server (it hung there, not on a failed connect).
+      expect(healthReqs).toBeGreaterThanOrEqual(1);
+      expect(err).toContain("没就绪");
+      // why 是明确的超时文案，不是 AbortSignal 默认报错（里面带 operation was aborted，会被当成人工取消）。
+      // The why is the explicit timeout copy, not AbortSignal's default error (it carries "operation was aborted" and would read as a human cancel).
+      expect(err).toContain("请求超时");
+      expect(err).toContain("timed out");
+      expect(err.toLowerCase()).not.toContain("aborted");
+      // create 在截止时间附近被拒，不是一直挂着。 / create rejects near the deadline instead of hanging forever.
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
+      // 超时只停一次。 / A timeout stops the task exactly once.
+      expect(calls.filter((c) => c.name === "StopTaskCommand")).toHaveLength(1);
+    } finally {
+      // 挂起的连接不销毁，close 会一直等，vitest 退不出去。 / close would wait forever on the hung connections; destroy them first.
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+  }, 20_000);
+
   it("RunTask 之后 DescribeTasks 抛异常时 create 带原错误拒绝，并停掉已启动的任务", async () => {
     const { factory, calls } = await makeFactory({
       runTask: () => ({ tasks: [{ taskArn: ARN }] }),
@@ -1353,6 +1395,66 @@ describe("ecsSandbox（E1c，#497）", () => {
       await new Promise((done) => server.close(done));
     }
   });
+
+  it("建工作目录的 mkdir 收到请求后一直不回时按截止时间超时拒绝，错误按临时错误可重试，任务只停一次（#1254）", async () => {
+    // 假执行服务：/health 通，/exec 收到后不回任何字节——mkdir 挂起，靠截止超时信号自己断。 / A fake exec service: /health is
+    // fine, /exec is taken and never answered — the mkdir hangs and breaks on the deadline signal alone.
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") res.end('{"ok":true}');
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const { factory, calls } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { readyTimeoutS: 0.5, endpoint: (ip) => `http://${ip}:${port}` },
+      );
+      const err = await factory({}).create({ env: {} }).then(
+        () => {
+          throw new Error("should have thrown");
+        },
+        (e: unknown) => String(e),
+      );
+      expect(err).toContain("建工作目录");
+      // 超时按临时错误：文案带 timed out（TRANSIENT 认得），不带 AbortSignal 默认报错的 operation was aborted
+      //（会被 NEVER_RETRY_TEXT / INTERRUPT 当成人工取消、永远不重试）。 / A timeout counts as transient: the copy carries
+      // "timed out" (TRANSIENT knows it) and not AbortSignal's default "operation was aborted" (which NEVER_RETRY_TEXT /
+      // INTERRUPT would read as a human cancel, never retried).
+      const msg = err.replace(/^Error:\s*/, "");
+      expect(msg).toContain("timed out");
+      expect(TRANSIENT.test(msg)).toBe(true);
+      expect(NEVER_RETRY_TEXT.test(msg)).toBe(false);
+      expect(INTERRUPT.test(msg)).toBe(false);
+      expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
+      // 超时只停一次。 / A timeout stops the task exactly once.
+      expect(calls.filter((c) => c.name === "StopTaskCommand")).toHaveLength(1);
+    } finally {
+      // 挂起的连接不销毁，close 会一直等，vitest 退不出去。 / close would wait forever on the hung connections; destroy them first.
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+  }, 20_000);
+
+  it("英文文案：mkdir 超时报 creating the workdir … timed out（#1254）", async () => {
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") res.end('{"ok":true}');
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    setTermLanguage("en", {});
+    try {
+      const { factory } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { readyTimeoutS: 0.5, endpoint: (ip) => `http://${ip}:${port}` },
+      );
+      // 英文文案里也要带 timed out 这个词。 / The English copy carries "timed out" too.
+      await expect(factory({}).create({ env: {} })).rejects.toThrow("timed out");
+    } finally {
+      setTermLanguage("zh", {});
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+  }, 20_000);
 
   it("建工作目录的 mkdir 显式用 / 做 cwd（工作目录那时还不存在，默认 cwd 会让执行服务的 spawn ENOENT）", async () => {
     // 真实 AWS 实测（#508 打回）：mkdir 走默认 cwd 即尚不存在的 WORKTREE，执行服务 spawn bash 直接 ENOENT（exit 127）。
