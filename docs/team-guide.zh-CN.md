@@ -12,7 +12,7 @@
 
 ### 可信：谁的议题能开工
 
-议题的作者满足任一条即视为可信：是 bot、在 `trustedAuthors` 名单里、或对仓库有 admin / write 权限。其余的要维护者确认：
+议题的作者满足任一条即视为可信：是 bot、在 `trustedAuthors` 名单里、或对仓库有 admin / write 权限。工作流 bot `github-actions` 例外，默认不可信——任何工作流都能借它的身份转发外部内容；仓库靠工作流开议题并需要自动处理时，把它加进 `trustedAuthors`。其余的要维护者确认：
 
 - 不可信作者的议题没有 `sandcastle:trusted` 就不会被 prep、不会开工——只会打 `needs-triage` 并留一条评论；
 - `sandcastle:trusted` 只有由宿主机身份（跑流水线的登录账号）或有 admin / write 权限的人打才生效——agent 打的不算。

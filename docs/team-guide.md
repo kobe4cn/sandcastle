@@ -12,7 +12,7 @@ One label starts everything: a human adds `Sandcastle`, and scheduling looks at 
 
 ### Trust: whose tickets may start
 
-A ticket's author is trusted when it is a bot, is listed in `trustedAuthors`, or has admin / write permission on the repository. Anything else needs a maintainer's confirmation:
+A ticket's author is trusted when it is a bot, is listed in `trustedAuthors`, or has admin / write permission on the repository. The workflow bot `github-actions` is untrusted by default — any workflow can forward external content under its identity; add it to `trustedAuthors` if your repo relies on workflow-opened tickets. Anything else needs a maintainer's confirmation:
 
 - an untrusted author's ticket without `sandcastle:trusted` is never prepped or started — it gets `needs-triage` and one comment;
 - `sandcastle:trusted` counts only when applied by the host identity (the login running the pipeline) or someone with admin / write access — the agent's label doesn't count.

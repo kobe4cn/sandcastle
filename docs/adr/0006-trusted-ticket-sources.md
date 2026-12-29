@@ -33,3 +33,4 @@
 - 只读协作者，以及对仓库没有写权限的组织成员，在 agent 这一层会被当成可信作者；编排器这一层不会。
 - 平台命令清单里读评论的命令变长了。换别的平台时，它的命令清单要做同样的过滤。
 - 本篇的「机器人账号可信」「带 `sandcastle:trusted` 的议题不查作者」已被 0010 收紧：agent 身份即使是 bot 也不算可信作者；每个议题都先查作者（可信直接放行），作者不可信时 trusted 标签才要查是谁打的（[ADR 0010](0010-agent-forge-identity.md)）。
+- 本篇的「机器人账号可信」已被 #1242 再收紧：github-actions（`github-actions[bot]` / `app/github-actions`）默认不可信——它不是固定的 agent，仓库里任何工作流都能用 GITHUB_TOKEN 开议题、发评论，借它的身份转发外部内容（测试报告、表单或崩溃上报转成的议题、响应外人评论的命令回帖、`pull_request_target` 等）；要信任就在 `trustedAuthors` 白名单里加 `github-actions`（三种写法都命中）。

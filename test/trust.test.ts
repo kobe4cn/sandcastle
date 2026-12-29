@@ -80,7 +80,27 @@ describe("createTrust", () => {
   it("agent 之外的 bot 照旧可信，不查权限", () => {
     const { permission, calls } = fake({});
     const trusted = createTrust({ permission, trustedAuthors: [], agentLogin: "x" });
+    expect(trusted({ login: "renovate[bot]", bot: true })).toBe(true);
+    expect(trusted({ login: "app/my-app", bot: true })).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it("github-actions 三种写法默认不可信（#1242）：任何工作流都能借它的身份转发外部内容", () => {
+    const { permission } = fake({});
+    const trusted = createTrust({ permission, trustedAuthors: [] });
+    // bot 放行不命中后落到权限查询，fake({}) 按 none 处理 / the bot pass-through misses, so the permission lookup runs and fake({}) returns none
+    expect(trusted({ login: "github-actions", bot: true })).toBe(false);
+    expect(trusted({ login: "github-actions[bot]", bot: true })).toBe(false);
+    expect(trusted({ login: "app/github-actions", bot: true })).toBe(false);
+  });
+
+  it("trustedAuthors 列了 github-actions 时三种写法都可信，不查权限", () => {
+    const { permission, calls } = fake({});
+    const trusted = createTrust({ permission, trustedAuthors: ["github-actions"] });
+    expect(trusted({ login: "github-actions", bot: true })).toBe(true);
     expect(trusted({ login: "github-actions[bot]", bot: true })).toBe(true);
+    expect(trusted({ login: "app/github-actions", bot: true })).toBe(true);
+    expect(trusted(user("GitHub-Actions"))).toBe(true); // 比较不分大小写 / comparison is case-insensitive
     expect(calls).toEqual([]);
   });
 });
