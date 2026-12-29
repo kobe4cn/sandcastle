@@ -169,10 +169,12 @@ try {
 <div class="stack">
 <section class="card">
 <div class="card-head"><h2>${t("运行状态", "Runs")}</h2></div>
+<div class="table-scroll">
 <table id="running">
 <thead><tr><th>${label("议题号", "Issue")}</th><th>${label("交付 ID", "Delivery")}</th><th>${label("阶段", "Phase")}</th><th>${label("已用时长", "Elapsed")}</th><th>${label("操作", "Actions")}</th></tr></thead>
 <tbody id="running-body"></tbody>
 </table>
+</div>
 <div class="empty" id="running-empty" hidden style="padding:16px">
 <svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
 <b id="running-empty-title"></b>
@@ -264,7 +266,7 @@ back to "Pause issue" — the dialog's consequence copy says the state comes fro
 </section>
 <section class="card">
 <div class="card-head"><h2>${t("运行状态", "Runs")}</h2></div>
-<table id="issue-runs"></table>
+<div class="table-scroll"><table id="issue-runs"></table></div>
 <p class="lease card-empty" id="issue-run-none" hidden>${label("没有在跑的交付", "No running deliveries")}</p>
 </section>
 </div>
@@ -459,7 +461,7 @@ from /api/settings's notify. -->
 <div class="card-head"><h2>${label("通知", "Notifications")}</h2></div>
 <div class="card-body">
 <p class="lease">${label("推送目标只读展示：只列变量名和是否已设置，URL 与密钥的值不出现；要改就编辑 .sandcastle/sandcastle.config.ts 再重启。", "Push targets are read-only: variable names and whether each is set, that's all — URL and secret values never appear; to change them, edit .sandcastle/sandcastle.config.ts and restart.")}</p>
-<table id="notify-table"></table>
+<div class="table-scroll"><table id="notify-table"></table></div>
 <p class="lease" id="notify-empty" hidden>${label("未配置推送目标。", "No push targets are configured.")}</p>
 </div>
 </section>
@@ -1459,6 +1461,10 @@ function runRow(r, snap) {
   for (var i = 0; i < cells.length; i++) {
     var td = document.createElement("td");
     td.textContent = cells[i];
+    // 阶段 / 已用时长两格窄屏不折行（#1284）：中文在 390px 下折成两行；class 只在窄屏媒体查询里生效，宽屏外观不变。
+    // / The phase and elapsed cells don't fold onto two lines on narrow screens (#1284): Chinese wraps at 390px;
+    // the class only takes effect in the narrow-screen media query, so wide screens look unchanged.
+    if (i >= 2) td.className = "cell-nowrap";
     tr.appendChild(td);
   }
   var ops = document.createElement("td");

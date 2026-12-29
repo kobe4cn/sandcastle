@@ -24,6 +24,7 @@ import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import type { InfraBackend } from "../src/console/infra-env.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
+import { consoleStyle } from "../src/console/page-style.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import type { CiConfig, CiRun } from "../src/console/infra-ci.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
@@ -288,6 +289,56 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(snap2.stale).toEqual([]);
     const raw2 = await rawApi(c2.port, "/api/infra", { cookie: cookie2 });
     expect((JSON.parse(raw2.body) as { running: number }).running).toBe(1);
+  });
+
+  // #1284：390px 窄屏所有页面不横向溢出的条件锁在结构与样式上（真实的 scrollWidth 由 verify 的浏览器验收逐页
+  // 实测，见议题 Browser check；decided 评论选了方案 A，不加 Playwright 依赖）。三张宽表（总览运行表、议题页
+  // 运行表、设置页推送目标表）各包一层 .table-scroll 在容器里横向滚动；#notify-denied 窄屏放开换行（宽屏的
+  // 单行保留，#1049 不变）；趋势页两张 SVG 图（trDailyChart 的 .trend-chart、trFailChart 的 .stack-bar）设
+  // max-width:100% 随容器缩放；运行表的阶段 / 已用时长格加 cell-nowrap 窄屏不折行；表头本来就全局 nowrap。
+  // / #1284: the conditions for "no horizontal overflow at 390px on any page" are locked as structure and style
+  // (the real scrollWidth is measured page by page by verify's browser acceptance, see the issue's Browser
+  // check; the decided comment picked option A, no Playwright dependency). The three wide tables (the overview
+  // runs table, the issue page's runs table, the settings page's push-targets table) each sit in a .table-scroll
+  // wrapper and scroll inside it; #notify-denied wraps again on narrow screens (the wide-screen single line
+  // stays, #1049 unchanged); the trends page's two SVG figures (trDailyChart's .trend-chart, trFailChart's
+  // .stack-bar) set max-width:100% and scale with their container; the runs table's phase / elapsed cells carry
+  // cell-nowrap so they never fold on narrow screens; headers were already nowrap globally.
+  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table 各在 .table-scroll 里，#notify-denied 窄屏能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap；英文夹具再断言一遍", async () => {
+    // 页面结构断言随服务端语言跑一遍（标签随语言变，结构不变）；样式断言语言无关，一并放进每组。
+    // / The page-structure assertions run once per server language (labels follow the language, the structure
+    // doesn't change); the style assertions are language-independent and ride along in each group.
+    const expectNarrowSafe = async (srv: { port: number; url: string }): Promise<void> => {
+      const page = (await rawApi(srv.port, "/", { cookie: await cookieFor(srv) })).body;
+      expect(page).toContain('<div class="table-scroll">\n<table id="running">');
+      expect(page).toContain('<div class="table-scroll"><table id="issue-runs"></table></div>');
+      expect(page).toContain('<div class="table-scroll"><table id="notify-table"></table></div>');
+      // 表头窄屏不折行：th 全局 nowrap（#1284 验收标准 3）。 / Headers never fold on narrow screens: th is
+      // nowrap globally (#1284's acceptance 3).
+      expect(consoleStyle()).toMatch(/th \{[^}]*white-space:nowrap/);
+      // #1049 的单行保留给宽屏；窄屏放开换行。 / #1049's single line stays for wide screens; narrow screens
+      // wrap again.
+      expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; }");
+      expect(consoleStyle()).toContain("#notify-denied { white-space:normal; }");
+      // 趋势两张图都随容器缩放；阶段 / 时长两格的 nowrap class 在。 / Both trends figures scale with their
+      // container; the phase / elapsed cells' nowrap class is there.
+      expect(consoleStyle()).toContain(".trend-chart, .stack-bar { max-width:100%; height:auto; }");
+      expect(consoleStyle()).toContain("td.cell-nowrap { white-space:nowrap; }");
+    };
+    const root = tempDir();
+    writeFreshLease(root);
+    writeScenarioFiles(root);
+    await expectNarrowSafe(await started({ root }));
+    // 英文整份再断言一遍。 / The whole thing again in English.
+    setTermLanguage("en", {});
+    try {
+      const rootEn = tempDir();
+      writeFreshLease(rootEn);
+      writeScenarioFiles(rootEn);
+      await expectNarrowSafe(await started({ root: rootEn }));
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 
   it("遗留交付（控制器已重启）整个场景（#1161 验收标准）：有效租约下 #779 的 owner 记着已失效控制器——快照 running 不含它、stale 单独带它（restarted），owner 是当前持有者的 #258 照旧在跑，/api/infra 不把它算在跑，队列面板以它为占用方的文件冲突行改口，页面带 if-stale-restarted 骨架；owner 原串不进快照 JSON", async () => {

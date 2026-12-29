@@ -2176,9 +2176,13 @@ describe("startConsole", () => {
     expect(page).toContain('<section class="card" id="inbox" hidden>');
     // 不写内联 style：间距只在 page-style.ts 一处。 / No inline style: the spacing lives only in page-style.ts.
     expect(page).not.toContain('id="inbox" hidden style=');
-    // 通知拒绝说明只用现成的 muted class（.lease），加一条 nowrap 让它单行放下。 / The notification-denied note
-    // rides the existing muted class (.lease), with one nowrap rule to keep it on a single line.
+    // 通知拒绝说明只用现成的 muted class（.lease），加一条 nowrap 让它单行放下；#1284 起单行只属于宽屏，
+    // 窄屏媒体查询里放开换行，390px 不再把顶栏撑宽。 / The notification-denied note rides the existing muted
+    // class (.lease), with one nowrap rule to keep it on a single line; since #1284 that single line belongs to
+    // wide screens only — the narrow-screen media query lets it wrap again instead of stretching the top bar at
+    // 390px.
     expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; }");
+    expect(consoleStyle()).toContain("#notify-denied { white-space:normal; }");
     expect(consoleStyle()).not.toContain("#notify-denied { color:");
   });
 
