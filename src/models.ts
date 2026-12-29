@@ -143,12 +143,12 @@ export const CLAUDE_CREDENTIALS: readonly string[] = ["CLAUDE_CODE_OAUTH_TOKEN",
  */
 export const CLAUDE_CREDENTIALS_CLEARED: Readonly<Record<string, string>> = Object.fromEntries(CLAUDE_CREDENTIALS.map((k) => [k, ""]));
 /**
- * 容器级 env 里要清空的凭据，main.ts 的 sandboxFor 和 prep 的 sandbox 都展开它：总有 Claude 凭据；配了 agentApp（#188）时
+ * 容器级 env 里要清空的凭据，sandboxProviderEnv（main.ts 的 sandboxFor 和 prep 的 sandbox 都经它）展开它：总有 Claude 凭据；配了 agentApp（#188）时
  * 再加 GH_TOKEN（provider env 优先，盖掉 .sandcastle/.env 里残留的旧 token），会话里的 token 由 agentFor 按会话从 stdin 给。
  * 没配 agentApp 时就是 CLAUDE_CREDENTIALS_CLEARED，容器 env 不变。
  * extra（S05d2，#254）是按阶段清单额外要清空的键（credentialKeysToClear 的结果）：配了清单时被任一阶段排除的键也覆盖成空串；
  * 不传或为空时输出不变。
- * Credentials to blank in the container-level env; main.ts's sandboxFor and prep's sandbox both spread it: always the Claude
+ * Credentials to blank in the container-level env; sandboxProviderEnv (used by main.ts's sandboxFor and prep's sandbox) spreads it: always the Claude
  * credentials, plus GH_TOKEN when agentApp is configured (#188) (provider env wins, overriding an old token left in
  * .sandcastle/.env); the session's token comes from agentFor over stdin. Without agentApp it is exactly
  * CLAUDE_CREDENTIALS_CLEARED, so the container env is unchanged.
@@ -252,10 +252,14 @@ const fail = (message: string): never => {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
- * sandcastle 只把 .env（sandcastleFile 解析的那份）里列出的键带进容器（值取文件里的，空的取宿主机环境变量），两边都没值的不带。
- * 导出给 main.ts：把有值的各项登记成脱敏的敏感值（#236）。
- * sandcastle passes only the keys listed in .env (the one sandcastleFile resolves) into the container (values from the file; empty ones from the host environment); keys with no value either way are dropped.
- * Exported for main.ts, which registers the valued entries as redaction secrets (#236).
+ * .env（sandcastleFile 解析的那份）里列出且有值的键（值取文件里的，空的取宿主机环境变量），两边都没值的不带。
+ * 进容器靠 sandpipe 显式传：sandboxProviderEnv 把它并进沙箱 provider env（#1258）——上游 sandcastle 只读写死的
+ * <repo>/.sandcastle/.env，SANDCASTLE_PROJECT_DIR 指到别处时读不到。导出给 main.ts：把有值的各项登记成脱敏的敏感值（#236）。
+ * The keys listed with a value in .env (the one sandcastleFile resolves) (values from the file; empty ones from the host
+ * environment); keys with no value either way are dropped. sandpipe passes them into the container explicitly:
+ * sandboxProviderEnv merges them into the sandbox provider env (#1258) — upstream sandcastle only reads the hard-coded
+ * <repo>/.sandcastle/.env and misses it when SANDCASTLE_PROJECT_DIR points elsewhere. Exported for main.ts, which registers
+ * the valued entries as redaction secrets (#236).
  */
 export function sandcastleEnv(): Record<string, string> {
   const path = sandcastleFile(".env");
@@ -269,6 +273,29 @@ export function sandcastleEnv(): Record<string, string> {
   return resolved;
 }
 const sandcastleEnvKeys = () => new Set(Object.keys(sandcastleEnv()));
+
+/**
+ * 沙箱 provider env 的合并（#1258，main.ts 的 sandboxFor 与 prep 沙箱都经它）：base（claudeEnv）→ sandcastleEnv()（解析出的
+ * .env，上游读不到外置的那份，这里显式带进去；上游 mergeProviderEnv 里 provider env 盖过它自己读的）→ 调用方 env →
+ * containerCredentialsCleared(agentApp, clear) → after（ghRepoEnv）→ notifyKeys 置空串。清空排在 .env 之后，该清的照样清空。
+ * Merging the sandbox provider env (#1258; main.ts's sandboxFor and the prep sandbox both go through it): base (claudeEnv) →
+ * sandcastleEnv() (the resolved .env, which upstream can't see when it's external, so it's carried in explicitly; in
+ * upstream's mergeProviderEnv the provider env overrides what upstream read itself) → the caller env →
+ * containerCredentialsCleared(agentApp, clear) → after (ghRepoEnv) → notifyKeys blanked. Clearing comes after .env, so
+ * whatever must be blanked still is.
+ */
+export function sandboxProviderEnv(o: {
+  base: Record<string, string>;
+  env: Record<string, string>;
+  agentApp: boolean;
+  clear?: readonly string[];
+  after?: Record<string, string>;
+  notifyKeys: readonly string[];
+}): Record<string, string> {
+  return {
+    ...o.base, ...sandcastleEnv(), ...o.env, ...containerCredentialsCleared(o.agentApp, o.clear), ...o.after, ...Object.fromEntries(o.notifyKeys.map((k) => [k, ""])),
+  };
+}
 
 /**
  * .sandcastle/.env 里有值的 Claude 凭据，按 CLAUDE_CREDENTIALS 的顺序。
@@ -422,8 +449,8 @@ function parseConfig(text: string, envKeys: Set<string>, warn: (m: string) => vo
     for (const { where, variable } of profiles.get(name)!.refs) {
       if (!envKeys.has(variable)) fail(
           t(
-            `${where} 引用的 ${variable} 不在 ${sandcastleFile(".env")} 里（或值为空）：sandcastle 只把那里列出的变量带进容器`,
-            `${variable} referenced by ${where} isn't in ${sandcastleFile(".env")} (or is empty): sandcastle only passes the variables listed there into the container`,
+            `${where} 引用的 ${variable} 不在 ${sandcastleFile(".env")} 里（或值为空）：sandpipe 只把那里列出的变量显式传进容器`,
+            `${variable} referenced by ${where} isn't in ${sandcastleFile(".env")} (or is empty): sandpipe only passes the variables listed there into the container`,
           ),
         );
     }

@@ -93,7 +93,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  agentFor, AllProfilesLimited, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageMeta, usageTable,
+  agentFor, AllProfilesLimited, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandboxProviderEnv, sandcastleEnv, sessionPeak, usageMeta, usageTable,
   type AgentRun, type ModelUsageEntry, type Phase, type Profile, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
@@ -1157,7 +1157,12 @@ function gateCredentialHead(plain: Record<string, string>, blankToken = false): 
 
 // createSandbox 里的 sandbox.run 不使用 agent provider 的 env，只有容器启动时 podman({env}) 的 env
 // 才进得了 agent 的 shell，所以测试库连接与上下文预算都在这里注入。
-// Claude 凭据在这里清空（覆盖 sandcastle 从 .sandcastle/.env 读到的值）：容器级 env 对同一个容器里的所有会话都可见，
+// 解析出的 .env（sandcastleEnv，跟 SANDCASTLE_PROJECT_DIR 走）也在这里显式并进去（#1258）：上游只读写死的 <repo>/.sandcastle/.env，
+// .env 外置时容器里会拿不到 GH_TOKEN 和档案的 ${VAR}；合并顺序见 models.ts 的 sandboxProviderEnv，清空排在它后面。
+// The resolved .env (sandcastleEnv, following SANDCASTLE_PROJECT_DIR) is merged in explicitly here too (#1258): upstream only
+// reads the hard-coded <repo>/.sandcastle/.env, so an external .env would leave GH_TOKEN and profiles' ${VAR}s out of the
+// container; see models.ts's sandboxProviderEnv for the merge order, with clearing placed after it.
+// Claude 凭据在这里清空（覆盖 .env 里的值）：容器级 env 对同一个容器里的所有会话都可见，
 // 别家档案的会话不能有；Claude 档案的会话由 agentFor 从 stdin 按会话送进去（models.ts）。
 // 通知 webhook 的 URL 同样清空：它是宿主机用的凭据（ADR 0004），agent 不需要也拿不到；多目标推送（#1013）把这个
 // 清空扩到 notify.targets 每个目标的 URL 和飞书签名密钥变量（notifyEnvKeyList）。
@@ -1165,7 +1170,7 @@ function gateCredentialHead(plain: Record<string, string>, blankToken = false): 
 // 配了清单时（S05d2，#254）被任一阶段排除的键也在这里清空（credentialsToClear），会话和门槛按阶段从 stdin 拿回允许的键。
 // ECS 沙箱多注入 GH_REPO（#573，企业版再加 GH_HOST）：任务里的 origin 是 syncIn 的 bundle，没有它 gh 定位不到本仓库
 // （ghRepoEnv 只在 ECS + github 时非空，Podman 不变；它不碰凭据键，放在清空之后）。
-// Claude credentials are cleared here (overriding what sandcastle reads from .sandcastle/.env): the container-level env is visible to every session
+// Claude credentials are cleared here (overriding the values from .env): the container-level env is visible to every session
 // in that container and other vendors' sessions must not have them; agentFor hands them to Claude profiles' sessions over stdin, per session (models.ts).
 // The notification webhook URL is cleared the same way: it's a host-side credential (ADR 0004) the agent neither needs nor can have;
 // multi-target push (#1013) extends that to every notify.targets entry's URL and Feishu signing-secret variable (notifyEnvKeyList).
@@ -1183,9 +1188,10 @@ function gateCredentialHead(plain: Record<string, string>, blankToken = false): 
 // remedy only happens on non-custom-sandbox projects (customSandbox is gated by shouldRemedy), so project.sandbox
 // never carries the ECS marker on this path and the two checks are equivalent.
 const sandboxFor = (env: Record<string, string>, issue?: string, factory: typeof project.sandbox = project.sandbox) => {
-  const merged: Record<string, string> = {
-    ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), ...ghRepoEnv(ecsInfoOf(project.sandbox) !== undefined, project.forge.name, ghRepo), ...Object.fromEntries(notifyEnvKeyList.map((k) => [k, ""])),
-  };
+  const merged = sandboxProviderEnv({
+    base: claudeEnv, env, agentApp: project.agentApp !== undefined, clear: credentialsToClear(),
+    after: ghRepoEnv(ecsInfoOf(project.sandbox) !== undefined, project.forge.name, ghRepo), notifyKeys: notifyEnvKeyList,
+  });
   // 议题号（#545）只在沙箱带 ECS 标记时作为第二参数传下去（进 RunTask 的 sandpipe.issue 标签，供 `sandpipe preview` 反查）：
   // 用户自定义的非 ECS 工厂不认识第二参数，别的沙箱塞了也没人读。
   // The issue number (#545) goes down as the second argument only when the sandbox carries the ECS marker (it feeds
