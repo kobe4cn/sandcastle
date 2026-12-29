@@ -34,7 +34,8 @@
 // escalates to podman kill, stopping the container. Killing only the host-side podman exec client isn't enough — the processes in the container
 // would keep running — so the client is closed last.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, type Stats } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -160,14 +161,59 @@ export function parseAlive(out: string): number | undefined {
 }
 
 /**
- * podman run 的参数（纯函数，测试直接断言）：限额、--init、用户命名空间、挂载、env，入口 sleep infinity 与上游一致。
- * The podman run arguments (pure, asserted directly in tests): limits, --init, user namespace, mounts, env; the sleep infinity entrypoint matches upstream.
+ * podman 的 env 文件每行一条 K=V、不处理引号、# 开头当注释（#1236）：键为空、含 = / 空白 / 换行 / NUL 或以 # 开头，或值含
+ * \n / \r / \0 时 fail-closed 抛错，报错只写键名、不写值（值可能是凭据，不能换个形式泄露）。值来自 .sandcastle/.env 与
+ * isolation.env(runId)，宁肯不起沙箱也不能把变量悄悄改坏。
+ * Podman's env file takes one K=V per line, no quote processing, # starts a comment (#1236): a key that is empty, contains
+ * = / whitespace / a newline / NUL or starts with #, or a value containing \n / \r / \0 fails closed. The error names the key
+ * only, never the value (values may be credentials and must not leak in another form). Values come from .sandcastle/.env and
+ * isolation.env(runId); refusing to start the sandbox beats silently corrupting a variable.
+ */
+function assertEnvFilePair(k: string, v: string): void {
+  if (k === "" || k.includes("=") || /\s/.test(k) || k.includes("\0") || k.startsWith("#")) {
+    throw new Error(t(`环境变量键 ${k} 进不了 podman 的 env 文件（键为空、含 = / 空白 / 换行 / NUL 或以 # 开头）`, `env var key ${k} can't go into podman's env file (empty, or containing = / whitespace / a newline / NUL, or starting with #)`));
+  }
+  if (v.includes("\n") || v.includes("\r") || v.includes("\0")) {
+    throw new Error(t(`环境变量 ${k} 的值含换行或 NUL，进不了 podman 的 env 文件`, `the value of env var ${k} contains a newline or NUL and can't go into podman's env file`));
+  }
+}
+
+/**
+ * 把容器环境变量写进 os.tmpdir() 下 mkdtemp 目录（0700、名字不可预测）里的 0600 env 文件，podman run 用 --env-file 传它：
+ * 凭据不再出现在 ps 看得到的命令行里（#1236）。绝不放进仓库或 worktree（.sandcastle/ 会整目录挂进容器）。返回目录和文件路径，
+ * 调用方用完删整个目录；校验不过时在建目录之前抛错，不留副作用。
+ * Writes the container env into a 0600 env file inside an mkdtemp dir (0700, unpredictable name) under os.tmpdir(), handed to
+ * podman run via --env-file: credentials no longer show up in the ps-visible command line (#1236). Never inside the repo or the
+ * worktree (.sandcastle/ is mounted wholesale). Returns the dir and file paths; the caller removes the dir when done. A failed
+ * validation throws before the dir is created, leaving no side effect.
+ */
+function writeEnvFile(env: Record<string, string>): { dir: string; file: string } {
+  const lines = Object.entries(env).map(([k, v]) => {
+    assertEnvFilePair(k, v);
+    return `${k}=${v}`;
+  });
+  const dir = mkdtempSync(join(tmpdir(), "sandpipe-env-"));
+  const file = join(dir, "env");
+  try {
+    writeFileSync(file, lines.length ? `${lines.join("\n")}\n` : "", { mode: 0o600, flag: "wx" });
+  } catch (e) {
+    // 写失败（盘满等）时目录当场删掉，不给调用方留一个要记着清理的目录。 / On a failed write (disk full etc.) the dir goes right away, leaving the caller nothing to clean up.
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+  return { dir, file };
+}
+
+/**
+ * podman run 的参数（纯函数，测试直接断言）：限额、--init、用户命名空间、挂载、--env-file，入口 sleep infinity 与上游一致。
+ * The podman run arguments (pure, asserted directly in tests): limits, --init, user namespace, mounts, --env-file; the sleep infinity entrypoint matches upstream.
  */
 export function runArgs(o: {
   name: string;
   image: string;
   workdir: string;
-  env: Record<string, string>;
+  /** 0600 的临时 env 文件（writeEnvFile 生成）：环境变量不再以 -e K=V 出现在命令行里，ps 看不到凭据（#1236）。 / The 0600 temp env file (from writeEnvFile): env vars no longer appear as -e K=V on the command line, so ps sees no credentials (#1236). */
+  envFile: string;
   mounts: readonly { hostPath: string; sandboxPath: string; readonly?: boolean }[];
   cpus?: number;
   memoryMb?: number;
@@ -186,7 +232,7 @@ export function runArgs(o: {
     ...limits,
     ...(o.network !== undefined ? ["--network", o.network] : []),
     "-w", o.workdir,
-    ...Object.entries(o.env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+    "--env-file", o.envFile,
     // /dev/null 盖凭据文件（S04a）：不加 :z，免得 SELinux 给设备文件重打标签。 / /dev/null covering a credential file (S04a): no :z, so SELinux never relabels the device.
     ...o.mounts.flatMap((m) => ["-v", `${m.hostPath}:${m.sandboxPath}:${m.hostPath === "/dev/null" ? "ro" : m.readonly ? "ro,z" : "z"}`]),
     "--entrypoint", "sleep", o.image, "infinity",
@@ -457,8 +503,26 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
       const env = { ...co.env, ...(egress ? proxyEnv(egress.proxy) : {}), HOME };
       // 沙箱网络（S07b，#315）：internal 接 egress 的网络；default 下声明了服务时接服务网络，没声明就保持 podman 默认网络。
       // The sandbox network (S07b, #315): internal joins the egress network; under default with services declared it joins the services network, otherwise podman's default network stays.
-      await run(runArgs({ name, image, workdir, env, mounts, cpus: options.cpus, memoryMb: options.memoryMb, pids: options.pids, network: egress?.network ?? options.serviceNetwork }));
+      const envFile = writeEnvFile(env);
+      // 先登记再 run（#1236）：run 超时被 SIGKILL 时容器可能已经建好，登记放在成功之后退出清理就删不到它；下面的补删失败时也靠这份登记兜底。
+      // Register before run (#1236): a run killed on timeout may already have created the container, and registering after success would hide it
+      // from the exit cleanup; the removal below relies on this registration as its fallback too.
       trackContainer(name);
+      try {
+        await run(runArgs({ name, image, workdir, envFile: envFile.file, mounts, cpus: options.cpus, memoryMb: options.memoryMb, pids: options.pids, network: egress?.network ?? options.serviceNetwork }));
+      } catch (e) {
+        // run 失败或超时时容器可能已经建好：补删一次，--ignore 容忍还没建出来的情况；补删吞掉自己的错误、run 的原错误照抛。
+        // On a failed or timed-out run the container may already exist: remove it once, --ignore tolerating a container that never got
+        // created; the removal swallows its own error and the original run error rethrows.
+        await run(["rm", "-f", "--ignore", "-v", name]).catch(() => "");
+        throw e;
+      } finally {
+        try {
+          rmSync(envFile.dir, { recursive: true, force: true });
+        } catch {
+          // 删不掉的临时目录留给系统清理，不吞 run 的错误。 / An undeletable temp dir is left to the OS; the run error isn't swallowed.
+        }
+      }
 
       const readCounters = async (): Promise<LimitCounters | undefined> => parseCounters(await run(["exec", name, "sh", "-c", COUNTERS_CMD]).catch(() => ""));
 
@@ -600,13 +664,14 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
         copyFileOut: async (sandboxPath, hostPath) => void (await run(["cp", `${name}:${sandboxPath}`, hostPath])),
         close: async () => {
           closing = true;
-          open.delete(name);
           // 任务结束连同预览网关一起关（S11d，#285）；没开过预览时 --ignore 什么也不做。沙箱容器带 -v 连匿名卷删（#462、#465）；
-          // 预览网关 --rm 起、没有卷，不用带。
+          // 预览网关 --rm 起、没有卷，不用带。rm 成功后才注销登记（#1236）：失败时登记保留，退出清理还会再删一次。
           // Task end closes the preview gateway too (S11d, #285); --ignore makes it a no-op when no preview was opened. The sandbox's
           // rm carries -v so anonymous volumes go with it (#462, #465); the gateway runs --rm and has no volumes, so no -v there.
+          // Registration is dropped only after a successful rm (#1236): on failure it stays and the exit cleanup removes the container instead.
           await run(["rm", "-f", "--ignore", previewName(name)]).catch(() => "");
           await run(["rm", "-f", "-v", name]);
+          open.delete(name);
         },
       };
     },

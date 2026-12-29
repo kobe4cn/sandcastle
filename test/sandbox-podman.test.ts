@@ -8,9 +8,9 @@
 // S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
 // #416 adds the minimal-mount case for a packed-refs-only branch: when the branch lives only in packed-refs, refs/heads/<branch>/ is gone, so create must mkdir before mounting or the writable layer silently goes missing and the session can't commit.
 // #812 adds the fail-fast cases for minimal: when the branch ref directory's writable layer is missing (branch unreadable, the layer absent from the plan, or the directory can't be created), create refuses outright and no container starts.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { describe, expect, it, vi } from "vitest";
@@ -54,7 +54,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 
-const base = { name: "sandcastle-x", image: "sandcastle:repo", workdir: "/home/agent/workspace", env: { A: "1" }, mounts: [{ hostPath: "/h/w", sandboxPath: "/home/agent/workspace" }, { hostPath: "/h/g", sandboxPath: "/g", readonly: true }] };
+const base = { name: "sandcastle-x", image: "sandcastle:repo", workdir: "/home/agent/workspace", envFile: "/tmp/sandpipe-env-x/env", mounts: [{ hostPath: "/h/w", sandboxPath: "/home/agent/workspace" }, { hostPath: "/h/g", sandboxPath: "/g", readonly: true }] };
 
 describe("runArgs", () => {
   it("带 --init、内存（swap 同值）和 PID 限额", () => {
@@ -62,7 +62,9 @@ describe("runArgs", () => {
     expect(args.slice(0, 5)).toEqual(["run", "-d", "--init", "--name", "sandcastle-x"]);
     expect(args.join(" ")).toContain("--cpus 2 --memory 4096m --memory-swap 4096m --pids-limit 512");
     expect(args.join(" ")).toContain("--userns=keep-id:uid=1000,gid=1000");
-    expect(args).toContain("A=1");
+    // env 改走 --env-file（#1236）：参数里不再出现 -e K=V。 / Env goes through --env-file (#1236): no more -e K=V in the args.
+    expect(args).not.toContain("-e");
+    expect(args[args.indexOf("--env-file") + 1]).toBe("/tmp/sandpipe-env-x/env");
     expect(args).toContain("/h/w:/home/agent/workspace:z");
     expect(args).toContain("/h/g:/g:ro,z");
     expect(args.slice(-4)).toEqual(["--entrypoint", "sleep", "sandcastle:repo", "infinity"]);
@@ -152,6 +154,9 @@ describe("limitedPodman 的网络选择（S07b，#315）", () => {
   const runCall = () => podmanCalls.find((c) => c[0] === "run")!;
   // 把 --network <net> 两个参数剥掉、容器名（随机 UUID）归一化再比，其余应逐字一致。 / Strip the --network <net> pair and normalize the random-UUID container name before comparing; everything else must match verbatim.
   const stripNetwork = (args: string[]) => args.filter((a, i) => a !== "--network" && args[i - 1] !== "--network").map((a) => /^sandcastle-/.test(a) ? "sandcastle-x" : a);
+  // --env-file 后面是 mkdtemp 随机目录里的 env 文件路径（#1236），归一化成占位符再逐字比。 / The --env-file value is an env file path inside a random mkdtemp dir (#1236); normalize it to a placeholder before comparing.
+  const normEnvFile = (args: string[]) => args.map((a, i) => (args[i - 1] === "--env-file" ? "<envfile>" : a));
+  const norm = (args: string[]) => stripNetwork(normEnvFile(args));
 
   it("不给 serviceNetwork 时 run 参数和现在逐字一致，没有 --network", async () => {
     podmanCalls.length = 0;
@@ -159,9 +164,9 @@ describe("limitedPodman 的网络选择（S07b，#315）", () => {
     const args = runCall();
     const name = args[4]!;
     expect(name).toMatch(/^sandcastle-/);
-    expect(args).toEqual([
+    expect(normEnvFile(args)).toEqual([
       "run", "-d", "--init", "--name", name, "--user", "1000:1000", "--userns=keep-id:uid=1000,gid=1000",
-      "-w", "/home/agent/workspace", "-e", "HOME=/home/agent", "-v", "/h/wt:/home/agent/workspace:z",
+      "-w", "/home/agent/workspace", "--env-file", "<envfile>", "-v", "/h/wt:/home/agent/workspace:z",
       "--entrypoint", "sleep", defaultImageName("/h/repo"), "infinity",
     ]);
     await box.close();
@@ -176,9 +181,57 @@ describe("limitedPodman 的网络选择（S07b，#315）", () => {
     const plain = await create({});
     const withoutNet = runCall();
     expect(withoutNet).not.toContain("--network");
-    expect(stripNetwork(withNet)).toEqual(stripNetwork(withoutNet));
+    expect(norm(withNet)).toEqual(norm(withoutNet));
     await box.close();
     await plain.close();
+  });
+});
+
+describe("limitedPodman 的 env 文件（#1236）", () => {
+  setTermLanguage("zh", {});
+  const co: BindMountCreateOptions = { hostRepoPath: "/h/repo", worktreePath: "/h/wt", mounts: [{ hostPath: "/h/wt", sandboxPath: "/home/agent/workspace" }], env: { A: "1" } };
+  const create = (env: Record<string, string>) =>
+    (limitedPodman({}) as unknown as { create: (o: BindMountCreateOptions) => Promise<{ close: () => Promise<void> }> }).create({ ...co, env });
+  const envFileOf = (args: string[]) => args[args.indexOf("--env-file") + 1]!;
+
+  it("run 改用 --env-file：文件 0600、每行 K=V，create 正常返回后连目录一起删掉", async () => {
+    podmanCalls.length = 0;
+    // 文件只在 run 调用期间存在（finally 先于 create 返回执行），模式和内容在 execReply 里读出。 / The file exists only during the run call (the finally runs before create returns), so its mode and content are read inside execReply.
+    let file = "";
+    let mode = 0;
+    let body = "";
+    execReply.fn = (args) => {
+      if (args[0] !== "run") return "ok";
+      file = envFileOf(args);
+      mode = statSync(file).mode & 0o777;
+      body = readFileSync(file, "utf8");
+      return "ok";
+    };
+    const box = await create({ A: "1", HOST_TOKEN: "s3cret" });
+    execReply.fn = undefined;
+    const args = podmanCalls.find((c) => c[0] === "run")!;
+    expect(args).not.toContain("-e");
+    expect(mode).toBe(0o600);
+    expect(body).toContain("A=1");
+    expect(body).toContain("HOST_TOKEN=s3cret");
+    expect(body).toContain("HOME=/home/agent");
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(dirname(file))).toBe(false);
+    await box.close();
+  });
+
+  it("值含换行的变量进不了 env 文件：create 拒绝，报错只写键名、不含值，容器没起", async () => {
+    podmanCalls.length = 0;
+    const err = await create({ SECRET: "line1\nline2" }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("SECRET");
+    expect(err?.message).not.toContain("line1");
+    expect(podmanCalls.some((c) => c[0] === "run")).toBe(false);
+  });
+
+  it.each([["A=B"], ["#C"], ["BAD KEY"], ["BA\nD"], ["BAD\0K"], [""]])("键非法（%j）：create 拒绝、容器不起", async (k) => {
+    podmanCalls.length = 0;
+    await expect(create({ [k]: "1" })).rejects.toThrow("podman");
+    expect(podmanCalls.some((c) => c[0] === "run")).toBe(false);
   });
 });
 
@@ -568,6 +621,83 @@ describe("limitedPodman 的 close（S11d，#285）", () => {
     await box.close();
     // 预览网关 --rm 起、没有卷，不带 -v；沙箱容器带 -v（#465）。 / The preview gateway runs --rm and has no volumes, so no -v; the sandbox itself goes with -v (#465).
     expect(podmanCalls).toEqual([["rm", "-f", "--ignore", `sandpipe-preview-${name.replace(/^sandcastle-/, "")}`], ["rm", "-f", "-v", name]]);
+  });
+});
+
+describe("limitedPodman 的容器回收（#1236）", () => {
+  setTermLanguage("zh", {});
+  // 照 trackContainer 用例（#465）的做法：resetModules 拿新模块实例（open 和 hooked 都是模块级的），spy process.once 抓住这次挂的退出处理器。
+  // Like the trackContainer case (#465): resetModules for a fresh module instance (open and hooked are module-level) and spy process.once to catch the exit handler this instance hooks.
+  const freshModule = async () => {
+    vi.resetModules();
+    const mod = await import("../src/sandbox/podman.ts");
+    const handlers: (() => void)[] = [];
+    const once = vi.spyOn(process, "once").mockImplementation(((event: string, fn: () => void) => {
+      if (event === "exit") handlers.push(fn);
+      return process;
+    }) as typeof process.once);
+    return { mod, handlers, restore: () => once.mockRestore() };
+  };
+  const createBox = (limited: typeof limitedPodman) =>
+    (limited({}) as unknown as { create: (o: BindMountCreateOptions) => Promise<{ close: () => Promise<void> }> })
+      .create({ hostRepoPath: "/h/repo", worktreePath: "/h/wt", mounts: [{ hostPath: "/h/wt", sandboxPath: "/home/agent/workspace" }], env: {} });
+  const previewOf = (name: string) => `sandpipe-preview-${name.replace(/^sandcastle-/, "")}`;
+
+  it("run 失败（超时被杀同路）时补删容器，登记保留给退出清理，env 文件也删掉", async () => {
+    const { mod, handlers, restore } = await freshModule();
+    let envFile = "";
+    execReply.fn = (args) => {
+      if (args[0] !== "run") return "ok";
+      envFile = args[args.indexOf("--env-file") + 1]!;
+      return new Error("podman run failed: Command was killed by timeout");
+    };
+    try {
+      await expect(createBox(mod.limitedPodman)).rejects.toThrow("podman run failed");
+      execReply.fn = undefined;
+      const name = podmanCalls.find((c) => c[0] === "run")![4]!;
+      // 补删：--ignore 容忍容器还没建出来的情况。 / The removal carries --ignore to tolerate a container that never got created.
+      expect(podmanCalls).toContainEqual(["rm", "-f", "--ignore", "-v", name]);
+      expect(existsSync(envFile)).toBe(false);
+      // 登记仍在：退出清理还会再删一次（补删失败时的兜底）。 / Still registered: the exit cleanup removes it again (the fallback when the removal fails too).
+      expect(handlers).toHaveLength(1);
+      syncCalls.length = 0;
+      handlers[0]!();
+      expect(syncCalls).toContainEqual(["rm", "-f", "-v", "--ignore", previewOf(name), name]);
+    } finally {
+      restore();
+      execReply.fn = undefined;
+    }
+  });
+
+  it("close 的 rm 失败时照常抛错、登记保留：退出清理还会删这个容器", async () => {
+    const { mod, handlers, restore } = await freshModule();
+    try {
+      const box = await createBox(mod.limitedPodman);
+      const name = podmanCalls.findLast((c) => c[0] === "run")![4]!;
+      execReply.fn = (args) => (args[0] === "rm" && args.includes("-v") ? new Error("podman rm failed: boom") : "ok");
+      await expect(box.close()).rejects.toThrow("podman rm failed");
+      execReply.fn = undefined;
+      syncCalls.length = 0;
+      handlers[0]!();
+      expect(syncCalls).toContainEqual(["rm", "-f", "-v", "--ignore", previewOf(name), name]);
+    } finally {
+      restore();
+      execReply.fn = undefined;
+    }
+  });
+
+  it("close 的 rm 成功后注销登记，退出清理不再删它", async () => {
+    const { mod, handlers, restore } = await freshModule();
+    try {
+      const box = await createBox(mod.limitedPodman);
+      await box.close();
+      syncCalls.length = 0;
+      handlers[0]!();
+      expect(syncCalls).toEqual([]);
+    } finally {
+      restore();
+      execReply.fn = undefined;
+    }
   });
 });
 
