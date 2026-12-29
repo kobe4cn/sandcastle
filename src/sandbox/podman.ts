@@ -1,5 +1,5 @@
 // 仓库内的 Podman provider（S02，#205，ADR 0008）：上游 @ai-hero/sandcastle 0.12.0 的 podman() 只有 --cpus，没有内存、PID 限额，
-// 也不能加 --init。只有配了 runPolicy.resources.memoryMb / pids 时 profile.ts 才换成这里的 limitedPodman，其余情况照旧用上游。
+// 也不能加 --init。#1278 起默认沙箱（没配限额）也换成这里的 limitedPodman——只是不带限额参数，上游 podman() 不再被用到。
 // 行为照上游 podman()（容器名前缀 sandcastle-、keep-id 用户命名空间、bind mount 带 :z、exec 流式输出），只多三件事：
 // 1. --memory 与 --memory-swap 设成同一个值（不许用 swap 绕过内存上限）、--pids-limit；
 // 2. --init：容器的 PID 1 换成 catatonit，收养并回收孤儿进程。上游的 PID 1 是 sleep infinity，从不回收，
@@ -9,8 +9,8 @@
 // 上游 0.14.1 已有 memory / pidsLimit（#220 核对过），但仍没有 --init、超限计数和超时收割，换成上游的 podman() 会丢掉 2、3 两条和 S03 的收割，所以继续用这里。
 //
 // The in-repo Podman provider (S02, #205, ADR 0008): upstream @ai-hero/sandcastle 0.12.0's podman() only has --cpus — no memory or PID
-// limits and no way to add --init. profile.ts switches to limitedPodman only when runPolicy.resources.memoryMb / pids is configured;
-// otherwise upstream is used as before. Behavior mirrors upstream podman() (sandcastle- container name prefix, keep-id user namespace,
+// limits and no way to add --init. Since #1278 the default sandbox (no limits configured) switches here to limitedPodman too — just without
+// limit flags — and upstream podman() is no longer used. Behavior mirrors upstream podman() (sandcastle- container name prefix, keep-id user namespace,
 // :z bind mounts, streamed exec output) with three additions:
 // 1. --memory with --memory-swap set to the same value (swap can't sidestep the memory cap) and --pids-limit;
 // 2. --init: PID 1 becomes catatonit, which adopts and reaps orphans. Upstream's PID 1 is sleep infinity, which never reaps, so zombies
@@ -589,8 +589,10 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
           const finish = async (code: number | null) => {
             // 超时：等收割做完再返回，退出码按 timeout(1) 的惯例给 124，stderr 末尾写明原因。
             // Timed out: wait for reaping to finish, return exit code 124 per timeout(1)'s convention, and state the reason at the end of stderr.
+            // code 为 null 是 podman exec 客户端被信号杀掉，按上游 podman() 的口径返回 1，不当成命令成功（#1278 打回意见）。
+            // A null code means the podman exec client was killed by a signal; return 1 per upstream podman()'s convention instead of success (#1278 review).
             const note = timedOut ? await timedOut : undefined;
-            settle(() => resolve(note !== undefined ? { stdout: out, stderr: `${err}\n[sandpipe] ${note}\n`, exitCode: 124 } : { stdout: out, stderr: err, exitCode: code ?? 0 }));
+            settle(() => resolve(note !== undefined ? { stdout: out, stderr: `${err}\n[sandpipe] ${note}\n`, exitCode: 124 } : { stdout: out, stderr: err, exitCode: code ?? 1 }));
           };
           proc.on("close", (code) => void finish(code));
           // 子进程退出了但 stdio 管道一直不关（容器里有后台进程攥着管道）：宽限期后按退出码返回（#340）。
@@ -658,7 +660,9 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
             const pargs = ["exec", tty ? "-it" : "-i", ...(opts.cwd ? ["-w", opts.cwd] : []), name, ...args];
             const proc = spawn("podman", pargs, { stdio: [opts.stdin as never, opts.stdout as never, opts.stderr as never] });
             proc.on("error", (e) => reject(new Error(`podman exec failed: ${e.message}`)));
-            proc.on("close", (code) => resolve({ exitCode: code ?? 0 }));
+            // code 为 null 是客户端被信号杀掉，按上游 podman() 的口径返回 1，不当成命令成功（#1278 打回意见）。
+            // A null code means the client was killed by a signal; return 1 per upstream podman()'s convention instead of success (#1278 review).
+            proc.on("close", (code) => resolve({ exitCode: code ?? 1 }));
           }),
         copyFileIn: async (hostPath, sandboxPath) => void (await run(["cp", hostPath, `${name}:${sandboxPath}`])),
         copyFileOut: async (sandboxPath, hostPath) => void (await run(["cp", `${name}:${sandboxPath}`, hostPath])),
