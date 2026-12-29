@@ -155,6 +155,8 @@ describe("startConsole", () => {
       expect(page).toContain(">expired<");
       expect(page).toContain(">waiting<");
       expect(page).toContain(">none<");
+      // #1285：无日志尾巴占位文案的英文。 / #1285: the no-log-tail placeholder's English copy.
+      expect(page).toContain(">No log yet<");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
@@ -1769,7 +1771,7 @@ describe("startConsole", () => {
     ) as {
       head(table: FakeEl, ids: string[]): void;
       runRow(r: { issue: number; delivery: string; phase: string; startedAt: string }, snap: { at: string }): FakeEl;
-      tailRow(r: { issue: number }): FakeEl;
+      tailRow(r: { issue: number; gateTail?: string[] }): FakeEl;
     };
     const table = new FakeEl();
     fns.head(table, ids);
@@ -1785,6 +1787,17 @@ describe("startConsole", () => {
     expect(tr.kids[2].textContent).toBe("实现");
     const tail = fns.tailRow({ issue: 258 });
     expect(tail.kids[0].colSpan).toBe(ths.length);
+    // #1285：无日志尾巴的展开区显示「暂无日志」（muted 类），不是一片空白；有日志时照旧原文、不带类。 / #1285:
+    // an expanded row with no log tail shows "No log yet" (muted class) instead of a blank; with logs the text is
+    // verbatim and the class stays off.
+    const emptyTail = fns.tailRow({ issue: 1, gateTail: [] });
+    expect(emptyTail.kids[0].kids[0].textContent).toBe("暂无日志");
+    expect(emptyTail.kids[0].kids[0].className).toBe("tail-nolog");
+    const withTail = fns.tailRow({ issue: 2, gateTail: ["第一行", "第二行"] });
+    expect(withTail.kids[0].kids[0].textContent).toBe("第一行\n第二行");
+    expect(withTail.kids[0].kids[0].className).toBe("");
+    // 中文文案来自页面的隐藏 span。 / The Chinese copy comes from the page's hidden span.
+    expect(spans.get("run-nolog")).toBe("暂无日志");
     // 总览的 #running 表头写死在 HTML 里，同为 5 列（复用同一 runRow）。 / The overview #running header is baked
     // into the HTML, also five columns (it reuses the same runRow).
     const thead = page.slice(page.indexOf('<table id="running">'), page.indexOf("</thead>"));

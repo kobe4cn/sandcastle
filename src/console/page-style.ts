@@ -133,6 +133,9 @@ tbody tr.run-row:hover td { background:var(--surface-2); }
    unbroken runs break per character (overflow-wrap:anywhere counts toward min-content), so the auto-layout table
    doesn't spill past the card (found in #1087's check). */
 td pre { background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); padding:8px; overflow:auto; max-height:16rem; font:12px/1.5 var(--mono); margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+/* 展开行没有日志尾巴时的占位文案（#1285）：同一个 pre 用灰字，看着是提示不是空框。 / Placeholder copy for an
+   expanded row without a log tail (#1285): the same pre in muted gray, reading as a note rather than an empty box. */
+td pre.tail-nolog { color:var(--muted); }
 td.expired { color:var(--action); }
 /* 用量表的数字列（#1116）：表头与单元格右对齐；等宽数字不用另设，body 已全局 tabular-nums。 / The usage
    table's numeric columns (#1116): header and cells align right; no extra tabular-nums rule needed, body has it

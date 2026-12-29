@@ -135,20 +135,39 @@ describe("clearLimitsResult（#685：控制台与 CLI 共用的结果函数）",
     expect(empty.message).not.toContain("\n");
   });
 
-  it("清单个：有记录 ok:true（两行）；没记录（含条目已过期被 readLimits 丢掉）ok:false、文案与 CLI 一致", () => {
+  it("清单个：有记录 ok:true（两行）；已到期的记录也清得掉、文件里不再有它（#1285）；不存在的档案 ok:false、文案与 CLI 一致", () => {
     const dir = root();
     writeLimits(dir, { opus: { until: Date.now() + 3_600_000, at: Date.now() } });
     const r = clearLimitsResult(dir, "opus");
     expect(r.ok).toBe(true);
     expect(r.message).toContain("已清掉档案 opus 的限额记录");
     expect(r.message).toContain("一分钟内");
-    // until 已过：readLimits 丢掉过期条目，clearLimits 清不到，和「本来就没有」同判（CLI 退出码 1 的那种）。 /
-    // An expired until: readLimits drops the entry and clearLimits clears nothing — judged the same as "was never
-    // there" (the CLI's exit-1 case).
+    // until 已过：clearLimits 用不过滤的读法（#1285），照样 ok:true 且文件里不再有它——面板把这条标「已到期」，
+    // 点清除后行消失，提示与表格一致。 / An expired until: clearLimits reads without the time filter (#1285), so
+    // still ok:true and the file no longer has it — the panel marks this row expired and it disappears after the
+    // clear, the note matching the table.
     writeLimits(dir, { glm: { until: Date.now() - 1_000 } });
-    const miss = clearLimitsResult(dir, "glm");
+    const expired = clearLimitsResult(dir, "glm");
+    expect(expired.ok).toBe(true);
+    expect(expired.message).toContain("已清掉档案 glm 的限额记录");
+    expect(readLimits(dir)).toEqual({});
+    // 本来就没有：ok:false（CLI 退出码 1 的那种）。 / Truly absent: ok:false (the CLI's exit-1 case).
+    const miss = clearLimitsResult(dir, "ghost");
     expect(miss.ok).toBe(false);
-    expect(miss.message).toContain("档案 glm 没有限额记录");
+    expect(miss.message).toContain("档案 ghost 没有限额记录");
+  });
+
+  it("清全部连已到期的条目一起清（#1285）：返回值含到期档案、文件写成空表", () => {
+    const dir = root();
+    writeLimits(dir, {
+      opus: { until: Date.now() + 3_600_000, at: Date.now() },
+      glm: { until: Date.now() - 1_000 },
+      sonnet: Date.now() - 2_000,
+    });
+    const r = clearLimitsResult(dir);
+    expect(r.ok).toBe(true);
+    expect(r.message).toContain("已清掉 3 条限额记录（opus、glm、sonnet）");
+    expect(readLimits(dir)).toEqual({});
   });
 });
 

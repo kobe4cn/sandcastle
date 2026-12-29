@@ -735,6 +735,33 @@ export function readLimits(root = process.cwd()): Map<string, LimitEntry> {
   return out;
 }
 
+/**
+ * 照 readLimits 读整份限额表但不按时间过滤（#1285）：clearLimits 用它，已到期的条目也清得掉——面板把到期条目
+ * 列出来标「已到期」，用户点清除就该删掉它，而不是回一句「没有生效中的记录」。readLimits 的过滤语义被调度和
+ * 等限额的循环依赖，不动。文件不存在或损坏当作空；值同时认旧数字（ADR 0013，at 缺省）和 { until, at } 对象，
+ * 认不出的条目丢掉。
+ * Reads the whole limits table like readLimits but without the time filter (#1285): clearLimits uses it so expired
+ * entries are clearable too — the panel lists expired entries marked "expired", and clearing one should delete it,
+ * not answer "no active record". readLimits' filtering semantics are what scheduling and the limit-wait loops depend
+ * on and stay untouched. A missing or corrupt file counts as empty; values are accepted both as old numbers (ADR
+ * 0013, at absent) and as { until, at } objects; unrecognized entries are dropped.
+ */
+function readLimitsRaw(root: string): Map<string, LimitEntry> {
+  const out = new Map<string, LimitEntry>();
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(join(root, LIMITS_FILE), "utf8"));
+  } catch {
+    return out;
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return out;
+  for (const [name, value] of Object.entries(data)) {
+    const entry = parseLimitEntry(value);
+    if (entry !== null) out.set(name, entry);
+  }
+  return out;
+}
+
 /** 一条记录的值：旧数字当 { until }（ADR 0013）；对象要 until 是数字，at 可选但得是数字；认不出返回 null。 / One record's value: an old number reads as { until } (ADR 0013); an object needs a numeric until, with an optional but numeric at; null when unrecognized. */
 function parseLimitEntry(value: unknown): LimitEntry | null {
   if (typeof value === "number") return { until: value };
@@ -809,14 +836,18 @@ function saveLimits(name: string, entry: LimitEntry): void {
 }
 
 /**
- * 清掉限额记录（#634 的 `sandpipe limits clear`）：不带名字清全部，带名字清那一条，返回清掉的档案名。
- * 只改文件；等限额的循环每轮重读（sleepUntil 的 recheck、runWithProfile 选档案前），一分钟内感知、不用重启。
+ * 清掉限额记录（#634 的 `sandpipe limits clear`）：不带名字清全部，带名字清那一条，返回清掉的档案名。已到期的
+ * 条目也清（#1285：走 readLimitsRaw，不过滤时间）——限额面板把它们列出来标「已到期」，清掉之后行才真的消失，
+ * 提示与表格一致。只改文件；等限额的循环每轮重读（sleepUntil 的 recheck、runWithProfile 选档案前），一分钟内
+ * 感知、不用重启。
  * Clear limit records (#634's `sandpipe limits clear`): without a name clears everything, with a name clears that one;
- * returns the cleared profile names. Only the file changes; limit-waiting loops reread it every round (sleepUntil's
+ * returns the cleared profile names. Expired entries clear too (#1285: it reads through readLimitsRaw, no time
+ * filter) — the limits panel lists them marked "expired", and only a real delete makes the row disappear, keeping the
+ * note consistent with the table. Only the file changes; limit-waiting loops reread it every round (sleepUntil's
  * recheck, runWithProfile before picking a profile), noticing within a minute — no restart needed.
  */
 export function clearLimits(name?: string, root = process.cwd()): string[] {
-  const all = readLimits(root);
+  const all = readLimitsRaw(root);
   if (name === undefined) {
     const cleared = [...all.keys()];
     if (cleared.length > 0) writeLimits(root, new Map());

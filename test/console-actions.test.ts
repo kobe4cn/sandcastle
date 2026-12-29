@@ -1,7 +1,8 @@
 // 控制台写操作（控制台 4，#685；#1004 起含人工决定）：真实服务上验三道门——无 nonce、nonce 用两次、nonce 过期
 // （注入 now）、Origin 不对或缺失、无 cookie、URL 带 token 的 POST 都回 403 且 .sandcastle/logs/requests 不存在；
 // 在跑的交付 POST cancel 写出 cancel-<id> 且带 source: "console"；GET 写路由不写文件；limits clear 真的清掉
-// limits.json 的条目（已过期的条目不算错误）；console-actions.jsonl 每次操作（含被拒的）各一行；拒绝文案有英文。
+// limits.json 的条目（已到期的条目也清得掉，提示与面板一致，#1285）；console-actions.jsonl 每次操作（含被拒的）
+// 各一行；拒绝文案有英文。
 // 人工决定路由：choice 过三道门后必须能对上最新一条可信作者卡住评论解析出的选项才发评论、摘两个标签、从不加
 // decided；text 去掉 HTML 注释定界符再发；防护（格式、限长、content-type）与 GET /api/stuck 的作者过滤都有锁。
 // 设置页保存（#1058）：POST /api/scope 三道门照旧，名单只收当前开着的议题号、空勾选拒、旧文件解析不出或读不了
@@ -10,9 +11,10 @@
 // three gates — no nonce, a nonce used twice, an expired nonce (injected now), a wrong or missing Origin, no cookie,
 // and a POST with the token in the URL all answer 403 with .sandcastle/logs/requests never created; POSTing cancel
 // of a running delivery writes cancel-<id> with source: "console"; a GET on a write route writes nothing; a limits
-// clear really drops the entry from limits.json (an expired entry is no error); console-actions.jsonl carries one
-// line per action (rejected included); and the rejection copy exists in English. The decision routes: past the three
-// gates choice must match an option parsed from the latest trusted-author stuck comment before a comment is posted
+// clear really drops the entry from limits.json (expired entries clear too, the note matching the panel, #1285);
+// console-actions.jsonl carries one line per action (rejected included); and the rejection copy exists in English.
+// The decision routes: past the three gates choice must match an option parsed from the latest trusted-author stuck
+// comment before a comment is posted
 // and the two labels removed — never decided; text goes out with the HTML comment delimiters stripped; the guards
 // (format, size cap, content type) and GET /api/stuck's author filter are all locked. The settings-page save
 // (#1058): POST /api/scope keeps the same three gates, the list only takes currently open issue numbers, an empty
@@ -27,6 +29,7 @@ import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import { startConsole } from "../src/console/server.ts";
 import { latestStuck, stuckLogins } from "../src/console/stuck.ts";
 import { type TodoState } from "../src/console/todo-panel.ts";
+import { readLimitsPanel } from "../src/console/usage-panel.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
 import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
 import { splitPicked } from "../src/issue-lists.ts";
@@ -206,7 +209,7 @@ describe("控制台写操作", () => {
     expect((await rawApi(c.port, "/api/whatever", { method: "POST", cookie })).status).toBe(404);
   });
 
-  it("POST limits/clear 清掉一个档案、再清全部；已过期的条目清除不算错误（验收标准 1）", async () => {
+  it("POST limits/clear 清掉一个档案、再清全部；已到期的条目清除后行消失、提示与表格一致（验收标准 1，#1285）", async () => {
     const root = tempDir();
     writeLimitsFile(root, { opus: { until: Date.now() + 3_600_000, at: Date.now() }, glm: { until: Date.now() + 7_200_000, at: Date.now() } });
     const c = await started({ root });
@@ -219,14 +222,24 @@ describe("控制台写操作", () => {
     expect(all.status).toBe(200);
     expect((JSON.parse(all.body) as { ok: boolean }).ok).toBe(true);
     expect(readLimits(root).size).toBe(0);
-    // 已过期条目：readLimits 丢掉它，清除回 ok:true 加可能已过期的提示（面板上点过期行不报错）。 / An expired
-    // entry: readLimits drops it, the clear answers ok:true with the possibly-expired note (clicking an expired row
-    // on the page is no error).
+    // 已到期条目（#1285）：面板把这条标「已到期」，清除要真删掉——提示是「已清掉…」，面板读函数（列表同源）
+    // 不再列出它，不再有「（可能已过期）」这种和表格矛盾的提示。 / An expired entry (#1285): the panel marks it
+    // "expired" and the clear must really delete it — the note is "cleared…" and the panel's reader (the same
+    // source as the table) stops listing it; no more "may have expired" copy contradicting the table.
     writeLimitsFile(root, { glm: { until: Date.now() - 1_000, at: Date.now() } });
+    expect(readLimitsPanel(root, new Date()).map((r) => r.profile)).toEqual(["glm"]);
     const expired = await post(c, cookie, "/api/limits/clear/glm", await nonceOf(c, cookie));
     expect(expired.status).toBe(200);
     expect((JSON.parse(expired.body) as { ok: boolean; message: string }).ok).toBe(true);
-    expect((JSON.parse(expired.body) as { message: string }).message).toContain("可能已过期");
+    expect((JSON.parse(expired.body) as { message: string }).message).toContain("已清掉档案 glm 的限额记录");
+    expect(readLimitsPanel(root, new Date())).toEqual([]);
+    // 清全部连到期条目一起清（#1285）：提示报出条数，面板读空。 / Clear-all takes expired entries too (#1285):
+    // the note reports the count and the panel reads empty.
+    writeLimitsFile(root, { glm: { until: Date.now() - 1_000 }, sonnet: { until: Date.now() + 60_000 } });
+    const allExpired = await post(c, cookie, "/api/limits/clear", await nonceOf(c, cookie));
+    expect(allExpired.status).toBe(200);
+    expect((JSON.parse(allExpired.body) as { message: string }).message).toContain("已清掉 2 条限额记录（glm、sonnet）");
+    expect(readLimitsPanel(root, new Date())).toEqual([]);
   });
 
   it("写成功立即推 SSE 帧、写失败不推（#1241 验收标准 1）：1 秒内到达的下一帧已不含被清档案，失败后 1.2 秒静默", async () => {
@@ -335,6 +348,14 @@ describe("控制台写操作", () => {
     // 成功：取消。 / Success: cancel.
     const ok = await post(c, cookie, "/api/cancel/258-20261129040735", await nonceOf(c, cookie));
     expect((JSON.parse(ok.body) as { ok: boolean; message: string }).message).toContain(`Cancellation of delivery 258-20261129040735 requested`);
+    // 成功：清已到期的限额记录（#1285：到期条目走同一条成功路径，英文文案不含「可能已过期」的改写）。 /
+    // Success: clearing an expired limit record (#1285: an expired entry takes the same success path; the English
+    // note carries no "may have expired" rewrite).
+    writeLimitsFile(root, { opus: { until: Date.now() - 1_000, at: Date.now() } });
+    const lim = await post(c, cookie, "/api/limits/clear/opus", await nonceOf(c, cookie));
+    expect((JSON.parse(lim.body) as { ok: boolean; message: string }).ok).toBe(true);
+    expect((JSON.parse(lim.body) as { message: string }).message).toContain("Cleared the limit record of profile opus");
+    expect(readLimitsPanel(root, new Date())).toEqual([]);
   });
 
   it("响应体的 message 也过脱敏（评审建议）：运行期登记的秘密值不出现在返回给页面的 message 里", async () => {
