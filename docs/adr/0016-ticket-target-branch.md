@@ -7,7 +7,7 @@
 ## 决定
 
 - **目标分支怎么指定**，优先级从高到低：
-  1. 议题上的标签 `branch:<分支名>`（只按第一个冒号切；多个 `branch:` 标签报错，不猜；标签里的分支名不合法也报错；值等于 baseBranch 时直接用，不算错误）；
+  1. 议题上的标签 `branch:<分支名>`（只按第一个冒号切；多个 `branch:` 标签报错，不猜；标签里的分支名不合法也报错——#1235 起合法性是白名单 `[A-Za-z0-9._/-]` 加 `git check-ref-format --branch` 规则，因为分支名会被拼进宿主机 / 沙箱的 shell 命令行，shell 元字符与非 ASCII 一律拒绝；值等于 baseBranch 时直接用，不算错误）；
   2. 配置规则：`sandcastle.config.ts` 的 `branches` 数组，每条按 `assignee` 或 `label` 匹配、给出 `branch`，按顺序第一条命中的生效；
   3. 以上都没有，用项目的 `baseBranch`，行为与现在完全一样。
 - **只自动合并到集成分支**：议题有集成分支时，Sandcastle 只把议题自动合进集成分支，集成分支永远不自动合进 baseBranch，由 `sandpipe promote <分支>` 开 PR 交人审。没有目标分支的议题照旧合到 baseBranch，行为不变。
@@ -21,5 +21,5 @@
 ## 后果
 
 - 一条规则同时写了 `assignee` 和 `label` 时按「且」匹配（照 ADR 0014 的 scope 语义）；assignee 比对不分大小写。不配 `branches` 的项目得到空数组，行为与现在完全一样（ADR 0013 的向后兼容）。
-- 配置校验拦下三种错误配置：分支名不合法（`git check-ref-format --branch` 的规则，纯 JS 实现）、规则既没写 `assignee` 也没写 `label`、规则的分支等于 `baseBranch`。
+- 配置校验拦下三种错误配置：分支名不合法（#1235 起是白名单 `[A-Za-z0-9._/-]` 加 `git check-ref-format --branch` 规则，纯 JS 实现）、规则既没写 `assignee` 也没写 `label`、规则的分支等于 `baseBranch`。
 - 本 ADR 落地的第一个议题（#582）只做解析、不改执行行为；后面真正按目标分支建分支、合并的接线议题要把 `src/target-branch.ts` 加进 `.sandcastle/sandcastle.config.ts` 的 `protectedPaths`（ADR 0004：判合并的源文件受保护，由人添加），这一步留给人。

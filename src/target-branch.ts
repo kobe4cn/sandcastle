@@ -21,15 +21,26 @@ import { t } from "./term.ts";
 export type BranchRule = { assignee?: string; label?: string; branch: string };
 
 /**
- * 分支名是否合法（`git check-ref-format --branch` 的规则，纯 JS 实现，不调 git）：空串、以 `-` 开头、等于 `@`
- * 或 `HEAD`、含 `..` / `@{` / 空白 / 控制字符 / `~^:?*[\` 任一字符、以 `.` 结尾、任一段（按 `/` 切）是空串
- * （即以 `/` 开头或结尾、含 `//`）、以 `.` 开头或以 `.lock` 结尾都不合法。
- * Whether a branch name is legal (the rules of `git check-ref-format --branch`, implemented in pure JS without git):
- * the empty string, a leading `-`, exactly `@` or `HEAD`, any of `..` / `@{` / whitespace / control characters / one
- * of the characters `~^:?*[\`, a trailing `.`, and any segment (split on `/`) that is empty (a leading or trailing
- * `/`, or `//`), starts with `.` or ends with `.lock` are all illegal.
+ * 分支名是否合法：先过白名单（#1235），再套 `git check-ref-format --branch` 的规则（纯 JS 实现，不调 git）。
+ * 白名单只放行 `[A-Za-z0-9._/-]`：分支名来自任何人都能打的 `branch:` 标签和配置，会被拼进宿主机 / 沙箱的
+ * shell 命令（rebase、diff、merge-tree），shell 元字符（`; $ ( ) | & \` ' " < >` 空格等）与非 ASCII（中文等）
+ * 一律拒绝——check-ref-format 本身拦不住它们。白名单之外再套 check-ref-format 的规则：空串、以 `-` 开头、
+ * 等于 `@` 或 `HEAD`、含 `..` / `@{`、以 `.` 结尾、任一段（按 `/` 切）是空串（即以 `/` 开头或结尾、含 `//`）、
+ * 以 `.` 开头或以 `.lock` 结尾都不合法。
+ * Whether a branch name is legal: a whitelist first (#1235), then the rules of `git check-ref-format --branch`
+ * (pure JS, no git). The whitelist allows only `[A-Za-z0-9._/-]`: a branch name comes from the `branch:` label
+ * anyone can set and from config, and gets concatenated into host / sandbox shell commands (rebase, diff,
+ * merge-tree), so shell metacharacters (`; $ ( ) | & \` ' " < >`, spaces and the like) and non-ASCII (Chinese
+ * among it) are refused outright — check-ref-format alone doesn't stop them. On top of the whitelist the
+ * check-ref-format rules apply: the empty string, a leading `-`, exactly `@` or `HEAD`, any of `..` / `@{`, a
+ * trailing `.`, any segment (split on `/`) that is empty (a leading or trailing `/`, or `//`), a segment starting
+ * with `.` or ending with `.lock` are all illegal.
  */
 export function isValidBranchName(name: string): boolean {
+  // 白名单先行（#1235）：不认识的字符一律拒绝，宁可挡住冷门的合法分支名，也不把 shell 元字符放给命令行。
+  // Whitelist first (#1235): refuse every unrecognized character — blocking an exotic-but-legal branch name is
+  // preferable to handing a shell metacharacter to the command line.
+  if (!/^[A-Za-z0-9._/-]+$/.test(name)) return false;
   if (name === "" || name.startsWith("-") || name === "@" || name === "HEAD") return false;
   if (/(?:\.\.|@\{)/.test(name)) return false;
   if (/[\s\u0000-\u001f\u007f~^:?*[\\]/.test(name)) return false;
@@ -69,8 +80,8 @@ export function resolveTargetBranch(
     if (!isValidBranchName(name)) {
       throw new Error(
         t(
-          `branch: 标签里的「${name}」不是合法的分支名（git check-ref-format 的规则）`,
-          `"${name}" in a branch: label is not a legal branch name (git check-ref-format rules)`,
+          `branch: 标签里的「${name}」不是合法的分支名（只允许 A-Z a-z 0-9 . _ / -，并符合 git check-ref-format 的规则）`,
+          `"${name}" in a branch: label is not a legal branch name (only A-Z a-z 0-9 . _ / - are allowed, plus the git check-ref-format rules)`,
         ),
       );
     }

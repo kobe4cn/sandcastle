@@ -151,7 +151,7 @@ import { deliveryStartMs, readTimelineInput } from "./console/timeline.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { carrySince, judgeQueue, markLimit, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
-import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
+import { adoptCheckpoint, ensureTargetBranch, mergeTreeProbe, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
@@ -3105,16 +3105,23 @@ const sandboxHead = async (sandbox: Sandbox) =>
 
 /**
  * 议题相对目标分支（#592，targetRef）改了哪些文件（git diff --name-only，相对仓库根）；取不到时返回 undefined。
+ * range 里拼的目标分支来自 `branch:` 标签（任何人可打），逐词 shellQuote 防元字符（#1235）。
  * Files the ticket changed against its target branch (#592, targetRef) (git diff --name-only, relative to the repo root); undefined when it can't be read.
+ * The target branch in the range comes from the `branch:` label (anyone can set it), so each word is shellQuote'd against metacharacters (#1235).
  */
-const ticketDiffFiles = (sandbox: Sandbox, issue: Issue): Promise<string[] | undefined> => diffNames(sandbox, `${targetRef(issue)}...HEAD`);
+const ticketDiffFiles = (sandbox: Sandbox, issue: Issue): Promise<string[] | undefined> => diffNames(sandbox, `${shellQuote(targetRef(issue))}...HEAD`);
 
 /**
  * 沙箱里 `git diff --name-only <range>` 的文件列表；取不到时返回 undefined。
+ * range 按空格逐词加引号再拼回（#1235）：词整体加引号会把 `<sha> HEAD` 并成一个词、git 收到的参数就错了；
+ * 逐词加引号让调用方拼进去的 ref（目标分支来自 `branch:` 标签）进不了 shell 语法。不含元字符时逐字不变。
  * The file list of `git diff --name-only <range>` in the sandbox; undefined when it can't be read.
+ * The range is split on spaces, each word quoted, then rejoined (#1235): quoting the whole range would fuse `<sha> HEAD`
+ * into one word and hand git the wrong argument; per-word quoting keeps the refs callers splice in (the target branch
+ * from the `branch:` label) out of shell syntax. Without metacharacters the command is byte-for-byte unchanged.
  */
 const diffNames = async (sandbox: Sandbox, range: string): Promise<string[] | undefined> => {
-  const diff = await sandbox.exec(`git diff --name-only ${range}`).catch(() => undefined);
+  const diff = await sandbox.exec(`git diff --name-only ${range.split(" ").filter(Boolean).map(shellQuote).join(" ")}`).catch(() => undefined);
   return diff?.exitCode === 0 ? diff.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : undefined;
 };
 
@@ -3152,7 +3159,7 @@ async function writeHandoff(sandbox: Sandbox, issue: Issue): Promise<boolean> {
     ));
     return false;
   }
-  const stat = await sandbox.exec(`git diff --stat ${targetRef(issue)}...HEAD`).then((d) => (d.exitCode === 0 ? d.stdout : ""), () => "");
+  const stat = await sandbox.exec(`git diff --stat ${shellQuote(targetRef(issue))}...HEAD`).then((d) => (d.exitCode === 0 ? d.stdout : ""), () => "");
   const file = handoffFile(picked.text ?? "", stat);
   // 先 exclude 后写文件、&& 串成一条（handoffWriteCommand）。exec 遇非零退出码不 reject，要查 exitCode；
   // 失败（含 reject）就 rm -f 并按首次会话照旧，返回 false，用量不记 handoff: true（fail-closed）。
@@ -3662,19 +3669,24 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     const sandbox = withGitSetupRetry(guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree, timeouts: GIT_SETUP_TIMEOUTS }), { stageS: TIMEOUTS.stageS }), { stop: () => cancels.get(issue.id)?.signal.aborted === true });
     opened = sandbox;
     await prepareSandbox(sandbox, issue.id, "rebase", ts);
-    const behind = await sandbox.exec(`git merge-base --is-ancestor ${targetRef(issue)} HEAD`);
+    const behind = await sandbox.exec(`git merge-base --is-ancestor ${shellQuote(targetRef(issue))} HEAD`);
     if (behind.exitCode === 0) {
       return { ok: false, reason: M.rebaseNotBehind(targetRef(issue)) };
     }
 
-    // merge-tree 有冲突时退出码 1、冲突文件列在 stdout 第一行（树 id）之后；`; true` 让 trySh 拿到 stdout
-    // merge-tree exits 1 on conflicts and lists the conflicting files after the first stdout line (the tree id); `; true` lets trySh capture stdout
-    const probe = trySh("sh", ["-c", `git merge-tree --write-tree --name-only ${targetRef(issue)} ${issue.branch}; true`]);
-    const conflictFiles = probe.ok ? probe.out.split("\n\n")[0]!.split("\n").slice(1).filter(Boolean) : [];
+    // 探测走 mergeTreeProbe（#1235）：参数数组直接调 git，ref 名（来自 branch: 标签，任何人可打）不再拼进
+    // `sh -c`；退出码 0/1 都读 stdout，`; true` 去掉。conflictFiles 只用于提示，failed 照旧按没有文本冲突处理
+    // （真有冲突 rebase 自己会撞上，按 failed 放行走原路径）。
+    // The probe goes through mergeTreeProbe (#1235): git runs from an argument array, the ref names (from the branch:
+    // label anyone can set) are no longer concatenated into `sh -c`; stdout is read for both exit codes 0 and 1, the
+    // `; true` is gone. conflictFiles is advisory only; failed keeps counting as no text conflict (a real conflict
+    // trips the rebase itself, so failed still takes the original path).
+    const probe = mergeTreeProbe(targetRef(issue), issue.branch);
+    const conflictFiles = probe.status === "conflict" ? probe.files : [];
     // rebase 前的分支提交范围（旧 base..旧 HEAD）：agent 解冲突后复审用 range-diff 对比（#71）。
     // The branch's commit range before the rebase (old base..old HEAD): the re-review after agent conflict resolution compares against it with range-diff (#71).
     const oldHead = await sandboxHead(sandbox);
-    const mergeBase = await sandbox.exec(`git merge-base ${targetRef(issue)} HEAD`).catch(() => undefined);
+    const mergeBase = await sandbox.exec(`git merge-base ${shellQuote(targetRef(issue))} HEAD`).catch(() => undefined);
     const oldBase = mergeBase?.exitCode === 0 ? mergeBase.stdout.trim() : "";
     // rebase 前改了哪些文件：解冲突后只补报新出现的议题放行命中，rebase 前的已在 PR 里标过（#76）。只在议题有放行项时取。
     // Which files changed before the rebase: after conflict resolution only newly appearing ticket-allowed hits are reported, the earlier ones are already flagged in the PR (#76). Only read when the ticket has allowed entries.
@@ -3683,7 +3695,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     const allowProtected = issue.allowProtected ?? [];
     const checkPages = project.browser.pagePaths.length > 0 && DOC.hasBrowser;
     const changedBefore = (project.protectedPaths.length > 0 && allowProtected.length > 0) || checkPages ? await ticketDiffFiles(sandbox, issue) : undefined;
-    const rebase = await sandbox.exec(`git rebase ${targetRef(issue)}`);
+    const rebase = await sandbox.exec(`git rebase ${shellQuote(targetRef(issue))}`);
     const conflicted = rebase.exitCode !== 0;
     const chainBroken = !conflicted && (await sandbox.exec(INTEGRITY_OK)).exitCode !== 0;
     if (conflicted || chainBroken) {
@@ -3707,7 +3719,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
         await sandbox.exec("git rebase --abort");
         return { ok: false, reason: M.rebaseAgentFailed };
       }
-      if ((await sandbox.exec(`git merge-base --is-ancestor ${targetRef(issue)} HEAD`)).exitCode !== 0) {
+      if ((await sandbox.exec(`git merge-base --is-ancestor ${shellQuote(targetRef(issue))} HEAD`)).exitCode !== 0) {
         return { ok: false, reason: M.rebaseStillBehind(targetRef(issue)) };
       }
       if ((await sandbox.exec(INTEGRITY_OK)).exitCode !== 0) {

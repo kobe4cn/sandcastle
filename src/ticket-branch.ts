@@ -17,8 +17,9 @@
 // changes must not be deleted). "Has commits" must be measured against the base (origin/main), never local main:
 // the host's local main can be behind. The library itself is untouched; this works around it in sandpipe (ADR 0004).
 
+import { spawnSync } from "node:child_process";
 import type { Run } from "./lifecycle.ts";
-import { trySh } from "./shell.ts";
+import { SH_TIMEOUT_MS, trySh } from "./shell.ts";
 
 /**
  * 旧议题分支重置的结果：`reset` 已重置 / 重建到 base；`kept` 有自己的提交（或判断不了），不动；`absent`
@@ -100,6 +101,51 @@ export function ensureTargetBranch(
 }
 
 /**
+ * merge-tree 探测的结果（#1235）：`clean` 无冲突、带合并后的树 id（commit-tree 用）；`conflict` 带冲突文件
+ * 列表（树 id 之后、空行之前）；`failed` 探测本身失败（坏 ref、git 太老不认 `--write-tree`、超时、输出认不出）
+ * ——out 是给调用方打日志的说明文本。failed / conflict 一律不推送、不继续（fail-closed）。
+ * The merge-tree probe's outcome (#1235): `clean` no conflict, with the merged tree id (for commit-tree);
+ * `conflict` with the conflicting file list (after the tree id, before the blank line); `failed` the probe itself
+ * failed (a bad ref, an old git without `--write-tree`, a timeout, an unrecognizable output) — out is the
+ * explanation for the caller's log. failed and conflict never push nor carry on (fail-closed).
+ */
+export type MergeTreeResult = { status: "clean" | "conflict" | "failed"; tree?: string; files: string[]; out: string };
+
+/** spawnSync 返回值的窄化形状（测试注入假 exec 用；spawnSync 的返回结构兼容）。 / The narrowed shape of spawnSync's return (for fake exec injection in tests; spawnSync's return is structurally compatible). */
+type ProbeRun = { status: number | null; stdout: string; stderr: string; error?: { message: string } };
+
+/** 默认的探测执行：spawnSync 带宿主机命令的统一超时。 / The default probe exec: spawnSync with the uniform host-command timeout. */
+const defaultProbeExec = (cmd: string, args: string[]): ProbeRun => spawnSync(cmd, args, { encoding: "utf8", timeout: SH_TIMEOUT_MS });
+
+/**
+ * merge-tree 冲突探测（#1235）：参数数组直接调 git，不再把 ref 拼进 `sh -c` 的命令字符串——ref 名来自
+ * 议题的 `branch:` 标签，任何人都能打。退出码 0 且只有一个树 id 才算 clean；退出码 1 且有冲突文件才算
+ * conflict；其他一律 failed：status 为 null / 超时、退出码 128（坏 ref）、旧 git 不认 `--write-tree`（用法
+ * 错误，退出码 >1）、stdout 为空、退出码 0 却带文件、退出码 1 却没有冲突文件——`; true` 的老写法把这些
+ * 全吞成「探测通过」，现在显式区分（fail-closed）。调用方在 failed / conflict 时都不许继续合并或推送。
+ * The merge-tree conflict probe (#1235): git is invoked with an argument array, refs are no longer concatenated
+ * into a `sh -c` command string — the ref names come from the ticket's `branch:` label, which anyone can set. Exit
+ * 0 with exactly one tree id is clean; exit 1 with conflicting files is conflict; everything else is failed: a
+ * null status / timeout, exit 128 (a bad ref), an old git without `--write-tree` (a usage error, exit >1), empty
+ * stdout, exit 0 carrying files, or exit 1 without conflicting files — the old `; true` swallowed all of these
+ * into "probe passed", and they are now told apart (fail-closed). Callers must not merge or push on failed or
+ * conflict.
+ */
+export function mergeTreeProbe(a: string, b: string, exec: (cmd: string, args: string[]) => ProbeRun = defaultProbeExec): MergeTreeResult {
+  const r = exec("git", ["merge-tree", "--write-tree", "--name-only", a, b]);
+  // failed 的说明文本：stderr 优先（git 的报错），超时等 spawnSync 抛错用 error 的消息，最后才是 stdout。
+  // The failure text: stderr first (git's error), a timeout or other spawnSync error uses error's message, stdout last.
+  const failureText = r.stderr.trim() || r.error?.message || r.stdout.trim();
+  if (r.status !== 0 && r.status !== 1) return { status: "failed", files: [], out: failureText };
+  const lines = r.stdout.split("\n\n")[0]!.split("\n").filter(Boolean);
+  // 第一行是树 id，其余是冲突文件；空行隔开的说明段（Auto-merging、CONFLICT 等信息）不进文件列表。
+  // The first line is the tree id, the rest the conflicting files; the informational section after the blank line (Auto-merging, CONFLICT and the like) stays out of the file list.
+  if (r.status === 0 && lines.length === 1) return { status: "clean", tree: lines[0], files: [], out: r.stdout };
+  if (r.status === 1 && lines.length > 1) return { status: "conflict", files: lines.slice(1), out: r.stdout };
+  return { status: "failed", files: [], out: failureText };
+}
+
+/**
  * 集成分支自动同步 baseBranch（#604、ADR 0016；开关 project.syncBranches，调度里每轮对有在做议题的集成分支
  * 各调一次）：集成分支落后 baseBranch 时把 baseBranch **合并**进去——不是 rebase，父议题 #585 的要求：集成分支
  * 上已经合入的议题不能被改写。不建 worktree、不动本地分支：fetch base 和 target 之后全程对着
@@ -130,15 +176,15 @@ export function syncTargetBranch(
   const count = behind.ok ? Number.parseInt(behind.out, 10) : Number.NaN;
   if (!Number.isFinite(count)) return { status: "failed", warn: behind.out };
   if (count === 0) return { status: "up-to-date" };
-  // merge-tree 有冲突时退出码 1、冲突文件列在 stdout 第一行（树 id）之后；`; true` 让 run 拿到 stdout（同 main.ts 的探测）。
-  // merge-tree exits 1 on conflicts and lists the conflicting files after the first stdout line (the tree id); `; true` lets run capture stdout (as the probe in main.ts does).
-  const probe = run("sh", ["-c", `git merge-tree --write-tree --name-only ${remote}/${target} ${remote}/${base}; true`]);
-  if (!probe.ok) return { status: "failed", warn: probe.out };
-  const lines = probe.out.split("\n\n")[0]!.split("\n").filter(Boolean);
-  if (lines.length === 0) return { status: "failed", warn: probe.out };
-  const files = lines.slice(1);
-  if (files.length > 0) return { status: "conflict", files };
-  const committed = run("git", ["commit-tree", lines[0]!, "-p", `${remote}/${target}`, "-p", `${remote}/${base}`, "-m", `Merge ${base} into ${target} (sandpipe sync)`]);
+  // 探测走 mergeTreeProbe（#1235）：参数数组直接调 git，ref 名（来自 branch: 标签 / branches 配置）不再拼进
+  // `sh -c`；failed / conflict 都不推送。fetch / commit-tree / push 仍走注入的 run（测试用临时仓库）。
+  // The probe goes through mergeTreeProbe (#1235): git runs from an argument array, the ref names (from the branch:
+  // label / branches config) are no longer concatenated into `sh -c`; failed and conflict never push. fetch,
+  // commit-tree and push still go through the injected run (tests use a temp repo).
+  const probe = mergeTreeProbe(`${remote}/${target}`, `${remote}/${base}`);
+  if (probe.status === "failed") return { status: "failed", warn: probe.out };
+  if (probe.status === "conflict") return { status: "conflict", files: probe.files };
+  const committed = run("git", ["commit-tree", probe.tree!, "-p", `${remote}/${target}`, "-p", `${remote}/${base}`, "-m", `Merge ${base} into ${target} (sandpipe sync)`]);
   if (!committed.ok) return { status: "failed", warn: committed.out };
   const pushed = run("git", ["push", remote, `${committed.out.trim()}:refs/heads/${target}`]);
   return pushed.ok ? { status: "synced" } : { status: "failed", warn: pushed.out };

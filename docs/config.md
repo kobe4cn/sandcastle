@@ -213,7 +213,7 @@ The last line carries the ticket or PR link plus the hint to run `sandpipe ui` l
 
 Not every ticket should merge straight into `baseBranch`: a batch of changes can gather on an integration branch first and reach `baseBranch` later through a human-reviewed PR. A ticket's target branch resolves in this order (ADR 0016):
 
-1. a `branch:<name>` label on the ticket — everything after the first colon is the value; it must be a legal branch name (`git check-ref-format --branch` rules), and several `branch:` labels on one ticket are a hard error (the pipeline refuses to guess; a value equal to `baseBranch` is fine and used as-is);
+1. a `branch:<name>` label on the ticket — everything after the first colon is the value; it must be a legal branch name (#1235: only `A-Z a-z 0-9 . _ / -` plus the `git check-ref-format --branch` rules — the name is placed onto shell command lines, so shell metacharacters and non-ASCII are refused outright), and several `branch:` labels on one ticket are a hard error (the pipeline refuses to guess; a value equal to `baseBranch` is fine and used as-is);
 2. the `branches` rules of this config, in array order — the first matching rule wins:
 
 ```ts
@@ -226,7 +226,7 @@ branches: [
 
 3. otherwise `baseBranch` — exactly the behavior with nothing configured.
 
-A rule with neither `assignee` nor `label` matches no ticket at all, so config validation rejects it, along with a rule whose `branch` is not a legal branch name and a rule whose `branch` equals `baseBranch` (tickets meant for `baseBranch` need no rule). Wanting "either one" is expressed as two rules.
+A rule with neither `assignee` nor `label` matches no ticket at all, so config validation rejects it, along with a rule whose `branch` is not a legal branch name (the same whitelist + `check-ref-format` validation, #1235) and a rule whose `branch` equals `baseBranch` (tickets meant for `baseBranch` need no rule). Wanting "either one" is expressed as two rules.
 
 The resolution is wired in now (#592): the work branch is cut from `<remote>/<target>`, and the PR base, the pre-gate rebase, conflict handling and the "no changes against the base" judgement all face the target branch; a target branch missing on the remote is first created from `baseBranch` and pushed (with a log line), and a target equal to `baseBranch` keeps byte-for-byte behaviour. Before merging, a guard checks the PR's base against the target branch (#594): a mismatch or an unreadable base refuses the auto-merge and leaves the PR to a human; landing on an integration branch other than `baseBranch` has Sandcastle close the ticket itself with a comment "merged into `<branch>` (PR #n); run `sandpipe promote <branch>` to go live". The PR from an integration branch for a human is provided now (#586): `sandpipe promote <branch>` opens one against `baseBranch` — the body lists the tickets merged into the branch and the commits ahead of `baseBranch`; it is opened only, never merged, never given any go-ahead label, and reviewing and merging stay with a human.
 

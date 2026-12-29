@@ -12,11 +12,12 @@
 // (#604, ADR 0016) syncs an integration branch behind the baseBranch over with a merge commit. Uses real git and
 // a local bare repo, no network; `work` plays the host repository (the current directory), `other` moves main ahead.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "../src/ticket-branch.ts";
+import { adoptCheckpoint, ensureTargetBranch, mergeTreeProbe, resetStaleBranch, syncTargetBranch } from "../src/ticket-branch.ts";
 import { trySh } from "../src/shell.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -341,5 +342,135 @@ describe("adoptCheckpoint", () => {
     const failMergeBase = (cmd: string, args: string[]) => (args[0] === "merge-base" ? { ok: false as const, out: "boom" } : trySh(cmd, args));
     expect(adoptCheckpoint(B, failMergeBase)).toBe("diverged");
     expect(rev(work, `refs/heads/${B}`)).toBe(rev(work, "main"));
+  });
+});
+
+// ---- mergeTreeProbe（#1235）：冲突探测改参数数组直接调 git，按退出码区分 clean / conflict / failed。 ----
+// ---- mergeTreeProbe (#1235): the conflict probe calls git with an argument array and reads clean / conflict / failed off the exit code. ----
+
+describe("mergeTreeProbe", () => {
+  /** 记下收到的命令与参数的假 exec（返回给定结果，status / stdout 必填）。 / A fake exec recording the command and args (returns the given result; status and stdout required). */
+  const fakeExec = (result: { status: number | null; stdout: string; stderr?: string; error?: { message: string } }) => {
+    const calls: string[][] = [];
+    return {
+      calls,
+      exec: (cmd: string, args: string[]) => {
+        calls.push([cmd, ...args]);
+        return { status: result.status, stdout: result.stdout, stderr: result.stderr ?? "", error: result.error };
+      },
+    };
+  };
+
+  it("参数数组直接调 git：[git, merge-tree, --write-tree, --name-only, a, b]，不经过 sh", () => {
+    const { exec, calls } = fakeExec({ status: 0, stdout: "tree\n" });
+    mergeTreeProbe("origin/a", "origin/b", exec);
+    expect(calls).toEqual([["git", "merge-tree", "--write-tree", "--name-only", "origin/a", "origin/b"]]);
+  });
+
+  it("无冲突：clean 带合并后的树 id（一边领先时就是那边的树），冲突文件为空", () => {
+    git(work, "checkout", "-qb", T, "origin/main");
+    commit(work, "t1");
+    git(work, "push", "-q", "origin", T);
+    git(work, "checkout", "-q", "main");
+    const probe = mergeTreeProbe(`origin/${T}`, "origin/main");
+    expect(probe.status).toBe("clean");
+    expect(probe.files).toEqual([]);
+    // main 是 origin/T 的祖先：合并后的树就是 origin/T 的树。 / main is an ancestor of origin/T: the merged tree is origin/T's tree.
+    expect(probe.tree).toBe(git(work, "rev-parse", `origin/${T}^{tree}`).trim());
+  });
+
+  it("有冲突：conflict 带冲突文件列表，树 id 之后的空行与说明段不混进文件列表", () => {
+    git(work, "checkout", "-qb", T, "origin/main");
+    writeFileSync(join(work, "f.txt"), "target");
+    git(work, "add", "f.txt");
+    git(work, "commit", "-qm", "t1");
+    git(work, "push", "-q", "origin", T);
+    git(work, "checkout", "-q", "main");
+    // 两边各自加了同名文件、内容不同：add/add 冲突。 / Both sides add the same file with different contents: an add/add conflict.
+    writeFileSync(join(other, "f.txt"), "base");
+    git(other, "add", "f.txt");
+    git(other, "commit", "-qm", "m2");
+    git(other, "push", "-q", "origin", "main");
+    git(work, "fetch", "-q", "origin");
+    const probe = mergeTreeProbe(`origin/${T}`, "origin/main");
+    expect(probe).toMatchObject({ status: "conflict", files: ["f.txt"] });
+  });
+
+  it("坏 ref：failed 带说明文本（真 git 退出码 1、stdout 为空，按 1 且没有冲突文件归 failed），不抛错", () => {
+    const probe = mergeTreeProbe("origin/no-such-branch", "origin/main");
+    expect(probe.status).toBe("failed");
+    expect(probe.files).toEqual([]);
+    expect(probe.out.length).toBeGreaterThan(0);
+  });
+
+  it("退出码 1 却没有冲突文件：failed（`; true` 的老写法把它吞成干净，现在显式区分）", () => {
+    const { exec } = fakeExec({ status: 1, stdout: "tree-only\n" });
+    expect(mergeTreeProbe("a", "b", exec)).toMatchObject({ status: "failed", files: [] });
+  });
+
+  it("退出码 0 却带冲突文件：failed（fail-closed，不当 clean 放行）", () => {
+    const { exec } = fakeExec({ status: 0, stdout: "tree\nf.txt\n" });
+    expect(mergeTreeProbe("a", "b", exec)).toMatchObject({ status: "failed", files: [] });
+  });
+
+  it("stdout 为空（退出码 0）：failed；树 id 之后空行隔开的说明段不算冲突文件", () => {
+    expect(mergeTreeProbe("a", "b", fakeExec({ status: 0, stdout: "" }).exec)).toMatchObject({ status: "failed", files: [] });
+    const probe = mergeTreeProbe("a", "b", fakeExec({ status: 1, stdout: "tree\nf.txt\n\ngit: info only\n" }).exec);
+    expect(probe.status).toBe("conflict");
+    expect(probe.files).toEqual(["f.txt"]);
+  });
+
+  it("status null（超时等 spawnSync 抛错）：failed，out 取 error 的消息；git 太老（退出码 128 + 用法错误）：failed，out 取 stderr", () => {
+    const timeout = mergeTreeProbe("a", "b", fakeExec({ status: null, stdout: "", error: { message: "spawn ETIMEDOUT" } }).exec);
+    expect(timeout.status).toBe("failed");
+    expect(timeout.out).toBe("spawn ETIMEDOUT");
+    const oldGit = mergeTreeProbe("a", "b", fakeExec({ status: 128, stdout: "", stderr: "error: unknown option `write-tree'" }).exec);
+    expect(oldGit.status).toBe("failed");
+    expect(oldGit.out).toContain("unknown option");
+  });
+
+  it("conflict 的文件列表来自 --name-only：多文件冲突逐行列出", () => {
+    const probe = mergeTreeProbe("a", "b", fakeExec({ status: 1, stdout: "tree\na.txt\nb.txt\n" }).exec);
+    expect(probe.status).toBe("conflict");
+    expect(probe.files).toEqual(["a.txt", "b.txt"]);
+  });
+});
+
+// ---- 源码锁（#1235 决定 3）：外部值（分支名来自 branch: 标签，任何人可打）不拼进 shell 命令字符串。 ----
+// ---- Source lock (#1235 decision 3): external values (branch names come from the branch: label anyone can set) never get concatenated into shell command strings. ----
+
+describe("源码锁：外部值不拼进 sh -c（#1235）", () => {
+  it("src 的代码行里没有模板字符串插值进 sh -c、没有带插值的 merge-tree 行；merge-tree …; true 只剩 accept-merge 的位置参数写法", () => {
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const p = join(dir, e.name);
+        return e.isDirectory() ? walk(p) : p.endsWith(".ts") ? [p] : [];
+      });
+    const bad = walk(fileURLToPath(new URL("../src", import.meta.url))).flatMap((f) => {
+      // 只扫代码行：整行注释（// 与 JSDoc 的 * / /*）剥掉，注释里举例的旧写法不算数。
+      // Scan code lines only: full-line comments (// and JSDoc's * / /*) are stripped; old shapes quoted in a comment don't count.
+      const code = readFileSync(f, "utf8")
+        .split("\n")
+        .filter((l) => {
+          const s = l.trimStart();
+          return !(s.startsWith("//") || s.startsWith("*") || s.startsWith("/*"));
+        })
+        .join("\n");
+      const where = (what: string) => `${f.slice(f.indexOf("src/"))} ${what}`;
+      const hits: string[] = [];
+      // 形状一：模板字符串插值直接进 sh -c 的参数。 / Shape one: a template literal interpolated straight into a sh -c argument.
+      if (/["']sh["'],\s*\[["']-c["'],\s*`[^`]*\$\{/.test(code)) hits.push(where("模板字符串插值进 sh -c / template literal into sh -c"));
+      // 形状二：merge-tree 一行里带 ${ 插值——merge-tree 的 ref 只许走参数数组。 / Shape two: a merge-tree line carrying ${ — merge-tree refs only via an argument array.
+      if (/merge-tree[^\n]*\$\{/.test(code)) hits.push(where("merge-tree 行带插值 / merge-tree line carries interpolation"));
+      // 形状三：merge-tree …; true 只许 accept-merge 的位置参数写法（值走 "$1" "$2"，不进命令行文本）。
+      // Shape three: merge-tree …; true only in accept-merge's positional form ("$1" "$2"), values never in the command text.
+      const offenders = code
+        .split("\n")
+        .filter((l) => /merge-tree[^\n]*; ?true/.test(l) && !l.includes(`"$1" "$2"`))
+        .map((l) => l.trim());
+      if (offenders.length > 0) hits.push(`${where("merge-tree …; true 不走位置参数 / without positional args:")} ${offenders[0]}`);
+      return hits;
+    });
+    expect(bad).toEqual([]);
   });
 });
