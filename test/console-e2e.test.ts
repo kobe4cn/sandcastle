@@ -327,6 +327,11 @@ describe("控制台场景走通 e2e（#1009）", () => {
       // wrap again.
       expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; }");
       expect(consoleStyle()).toContain("#notify-denied { white-space:normal; }");
+      // 顶栏右侧按钮组窄屏能换行：英文「Search Ctrl K」「Enable notifications」「Theme: system」三个按钮合起来
+      // 369.5px，加内边距把整页撑到 394px（#1289 验收发现）。 / The top bar's action group wraps on narrow
+      // screens: in English the three buttons add up to 369.5px and with padding pushed the page to 394px
+      // (found in #1289's check).
+      expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.top-actions \{ flex-wrap:wrap; min-width:0; \}/);
       // 趋势两张图都随容器缩放；阶段 / 时长两格的 nowrap class 在。 / Both trends figures scale with their
       // container; the phase / elapsed cells' nowrap class is there.
       expect(consoleStyle()).toContain(".trend-chart, .stack-bar { max-width:100%; height:auto; }");
