@@ -79,9 +79,11 @@ svg.i { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stro
 .stat b { font-weight:600; color:var(--fg); }
 .stat + .stat { border-left:1px solid var(--border); }
 .top-actions { display:flex; gap:4px; align-items:center; }
-/* 通知拒绝说明（#1049）：颜色和字号来自 .lease 的 --muted，这里只让它单行放下，顶栏在 ≤900px 会整体折行。
+/* 通知拒绝说明（#1049）：颜色和字号来自 .lease 的 --muted，这里只让它单行放下；单行只属于宽屏，窄屏
+   （#1284）在下面的媒体查询里放开换行，不再把顶栏和整页撑宽。
    The notification-denied note (#1049): color and size come from .lease's --muted; this only keeps it on one
-   line, and the top bar wraps as a whole at ≤900px. */
+   line, and that single line is for wide screens only — narrow screens (#1284) get wrapping back in the media
+   query below instead of stretching the top bar and the page. */
 #notify-denied { white-space:nowrap; }
 .btn-ghost { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 8px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface); font-size:12px; color:var(--muted); white-space:nowrap; }
 .btn-ghost:hover { background:var(--surface-2); color:var(--fg); }
@@ -621,6 +623,17 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .ib-act { grid-area:act; }
   .ib-act .ib-primary { width:100%; justify-content:center; }
   .ib-more { grid-area:more; }
+  /* 窄屏不横向溢出（#1284）：#notify-denied 放开换行（上面的单行只给宽屏）；趋势页两张 SVG 图随容器宽度
+     缩放（width 属性保留，CSS max-width 盖过它、height:auto 按 viewBox 等比缩）；运行表的阶段 / 已用时长格
+     不折行；运行表、议题运行表、推送目标表由各自的 .table-scroll 容器横向滚动，整页不再撑宽。
+     / No horizontal overflow on narrow screens (#1284): #notify-denied wraps again (the single line above is
+     for wide screens); the trends page's two SVG figures scale with their container (the width attribute stays,
+     CSS max-width overrides it and height:auto keeps the viewBox's ratio); the runs table's phase / elapsed
+     cells never fold onto two lines; the running, issue-runs and notify tables scroll inside their own
+     .table-scroll wrappers instead of widening the page. */
+  #notify-denied { white-space:normal; }
+  .trend-chart, .stack-bar { max-width:100%; height:auto; }
+  td.cell-nowrap { white-space:nowrap; }
 }
 `;
 }
