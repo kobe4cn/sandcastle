@@ -104,8 +104,21 @@ const attachArgs = (files: string[]) => files.flatMap((file) => ["--attach", `${
  * 用 author_association 近似，只读协作者会混进来（ADR 0006）。
  * Agents only read trusted authors' comments (#81): OWNER / MEMBER / COLLABORATOR or bots. Agents can't call the
  * orchestrator's createTrust, so author_association approximates it; read-only collaborators slip through (ADR 0006).
+ *
+ * github-actions 例外（#1261，对应 src/trust.ts:20 的 UNTRUSTED_BOT_LOGIN、#1242）：仓库里任何工作流都能借它的身份转发
+ * 外部内容做提示词注入，所以放行条件之外再 and 上「login 不是 github-actions[bot]」，association 是 MEMBER 也排除。
+ * 这里无条件排除、不看 trustedAuthors（#1261 的 decided 评论选了 A）：forge 拿不到 profile，把配置值渲染进这段写进
+ * 提示词的静态文本还有引号和注入的风险。REST 的 login 只会是 `xxx[bot]` 形态，`app/` 前缀只出现在 GraphQL 里，比较
+ * 用 ascii_downcase 兜大小写，`.user // ""` 防已删账号的 .user 为 null。文本进的是 shell 单引号，不能出现单引号或反引号。
+ * github-actions exception (#1261, mirroring UNTRUSTED_BOT_LOGIN at src/trust.ts:20, #1242): any workflow in the repo can
+ * forward external content under that identity for prompt injection, so the pass-through condition is additionally
+ * and-ed with "login is not github-actions[bot]", excluding it even when the association is MEMBER. Excluded
+ * unconditionally here, ignoring trustedAuthors (#1261's decided comment picked A): the forge can't see the profile, and
+ * rendering a config value into this static text that goes into prompts would risk quoting and injection. REST logins are
+ * always `xxx[bot]`; the `app/` prefix only appears in GraphQL. ascii_downcase covers case, and `.user // ""` guards
+ * against a null .user for deleted accounts. The text sits inside shell single quotes, so no single quotes or backticks.
  */
-const TRUSTED_SELECT = 'select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or .user.type == "Bot")';
+const TRUSTED_SELECT = 'select((.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or .user.type == "Bot") and ((.user.login // "") | ascii_downcase) != "github-actions[bot]")';
 const PR_NUMBER_CMD = "$(gh pr view <分支> --json number -q .number)";
 
 /**

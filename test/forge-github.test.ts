@@ -1,11 +1,22 @@
 // GitHub Forge 的契约：每个方法发给 gh 的 argv 与 duckdb_crm 原 main.ts 里的调用逐字一致，
 // 返回值按 forge.ts 的约定归一化。新加别的平台时照这个文件写它的契约测试。
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
 import { isForgeQuota } from "../src/schedule-quota.ts";
 import { listedInScope, parseScope } from "../src/scope.ts";
 import { setTermLanguage } from "../src/term.ts";
+
+/** 本机装了 jq 才跑真过滤用例（沙箱 Containerfile 和 CI 的 ubuntu-latest 都有）。 / Run the real-jq case only where jq is installed (the sandbox Containerfile and CI's ubuntu-latest both have it). */
+const hasJq = (() => {
+  try {
+    execFileSync("jq", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 afterEach(() => {
   setTermLanguage("zh", {});
@@ -853,10 +864,46 @@ describe("githubForge 发给 gh 的参数", () => {
     // 议题的评论、PR 的评论、review、行内意见
     expect(apiCmds).toHaveLength(4);
     for (const cmd of apiCmds) {
-      expect(cmd).toContain('select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or .user.type == "Bot")');
+      expect(cmd).toContain('select((.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or .user.type == "Bot") and ((.user.login // "") | ascii_downcase) != "github-actions[bot]")');
       expect(cmd).toContain("--paginate");
     }
     expect(guide).toContain("gh issue view <n>`");
+  });
+
+  it.skipIf(!hasJq)("TRUSTED_SELECT 真跑 jq：github-actions[bot]（含 MEMBER 与大小写变体）排除，其他 Bot 与有写权限的人放行（#1261）", () => {
+    const guide = fakeGh().forge.agentGuide();
+    // 从第一条读评论命令里按括号配对取出 select 片段：它内部也含 `|`，正则的懒惰匹配会截在 (// "") | ascii_downcase 处
+    const cmd = guide.match(/`gh api [^`]+`/g)!.find((c) => /issues\/<n>\/comments/.test(c))!;
+    const start = cmd.indexOf("select(");
+    let depth = 0;
+    let sel = "";
+    for (let i = start; i < cmd.length; i++) {
+      if (cmd[i] === "(") depth++;
+      else if (cmd[i] === ")") {
+        depth--;
+        if (depth === 0) {
+          sel = cmd.slice(start, i + 1);
+          break;
+        }
+      }
+    }
+    expect(sel).toContain("github-actions[bot]");
+    const samples = [
+      { author_association: "OWNER", user: { login: "alice", type: "User" } },
+      { author_association: "MEMBER", user: { login: "bob", type: "User" } },
+      { author_association: "COLLABORATOR", user: { login: "carol", type: "User" } },
+      // 其他 Bot（association NONE）放行
+      { author_association: "NONE", user: { login: "renovate[bot]", type: "Bot" } },
+      { author_association: "NONE", user: { login: "eve", type: "User" } },
+      { author_association: "NONE", user: { login: "github-actions[bot]", type: "Bot" } },
+      // MEMBER 也排除：过滤是「放行条件 and 不是 github-actions[bot]」
+      { author_association: "MEMBER", user: { login: "github-actions[bot]", type: "Bot" } },
+      { author_association: "NONE", user: { login: "GitHub-Actions[bot]", type: "Bot" } },
+      // 已删账号 .user 为 null，// "" 兜底后照样排除
+      { author_association: "NONE", user: null },
+    ];
+    const out = execFileSync("jq", ["-r", `.[] | ${sel} | .user.login // "none"`], { input: JSON.stringify(samples), encoding: "utf8" }).trim();
+    expect(out.split("\n")).toEqual(["alice", "bob", "carol", "renovate[bot]"]);
   });
 
   it("doctor 用的 checkAccess / listLabels：没登录、权限不够都抛错并说明", () => {

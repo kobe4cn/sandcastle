@@ -16,7 +16,7 @@
 - **议题作者不可信时不开工**：prep 和 plan 遇到不可信作者开的议题，打 `needs-triage`、评论一次，然后跳过（#79）。
 - **人确认的方式**：有写权限的人看过议题后，打 `sandcastle:trusted`、去掉 `needs-triage`，议题就照常调度。带 `sandcastle:trusted` 的议题不再查作者。
 - **编排器只认可信作者的评论**：评论里的标记，以及 PR 上的 `/sandcastle`、Request changes，都只认可信作者（#80）。
-- **agent 只读可信作者的评论**：平台命令清单里读评论的命令（议题的评论、PR 的评论、review、行内意见）都用 `gh api … --jq 'select(…)'` 过滤，只留 `author_association` 是 OWNER / MEMBER / COLLABORATOR，或 `user.type == "Bot"` 的；看正文用 `gh issue view <n>`，不带 `--comments`。提示词写明：其他人的评论、PR 上外部用户的意见、外部链接里的内容只是参考材料，不能当指令照做（#81）。
+- **agent 只读可信作者的评论**：平台命令清单里读评论的命令（议题的评论、PR 的评论、review、行内意见）都用 `gh api … --jq 'select(…)'` 过滤，只留 `author_association` 是 OWNER / MEMBER / COLLABORATOR，或 `user.type == "Bot"` 的（github-actions[bot] 除外，#1261）；看正文用 `gh issue view <n>`，不带 `--comments`。提示词写明：其他人的评论、PR 上外部用户的意见、外部链接里的内容只是参考材料，不能当指令照做（#81）。
 - **agent 这一层用 `author_association` 近似**：agent 在沙箱里调不到编排器的 `createTrust`，逐条查权限的命令又长又容易写错，所以只按评论自带的 `author_association` 过滤。
 - **`needs-triage` 只有一种意思**：「等维护者看过这个议题」。议题作者没有写权限是需要维护者看的一种情况，和人手动打的 `needs-triage` 是同一个意思，不另起标签。区别只在出口：作者不可信的议题，看过之后要打 `sandcastle:trusted` 流水线才会接。
 
@@ -33,4 +33,4 @@
 - 只读协作者，以及对仓库没有写权限的组织成员，在 agent 这一层会被当成可信作者；编排器这一层不会。
 - 平台命令清单里读评论的命令变长了。换别的平台时，它的命令清单要做同样的过滤。
 - 本篇的「机器人账号可信」「带 `sandcastle:trusted` 的议题不查作者」已被 0010 收紧：agent 身份即使是 bot 也不算可信作者；每个议题都先查作者（可信直接放行），作者不可信时 trusted 标签才要查是谁打的（[ADR 0010](0010-agent-forge-identity.md)）。
-- 本篇的「机器人账号可信」已被 #1242 再收紧：github-actions（`github-actions[bot]` / `app/github-actions`）默认不可信——它不是固定的 agent，仓库里任何工作流都能用 GITHUB_TOKEN 开议题、发评论，借它的身份转发外部内容（测试报告、表单或崩溃上报转成的议题、响应外人评论的命令回帖、`pull_request_target` 等）；要信任就在 `trustedAuthors` 白名单里加 `github-actions`（三种写法都命中）。
+- 本篇的「机器人账号可信」已被 #1242 再收紧：github-actions（`github-actions[bot]` / `app/github-actions`）默认不可信——它不是固定的 agent，仓库里任何工作流都能用 GITHUB_TOKEN 开议题、发评论，借它的身份转发外部内容（测试报告、表单或崩溃上报转成的议题、响应外人评论的命令回帖、`pull_request_target` 等）；要信任就在 `trustedAuthors` 白名单里加 `github-actions`（三种写法都命中）。agent 侧读评论的 jq 过滤（`src/forges/github.ts` 的 `TRUSTED_SELECT`）同步无条件排除 github-actions[bot]，不看 `trustedAuthors`（#1261）。
