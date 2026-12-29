@@ -643,7 +643,12 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         out = gh(["pr", "checks", id, "--json", "name,bucket,link,description", ...(requiredOnly ? ["--required"] : [])]);
       } catch (e) {
         const err = e as { stdout?: unknown; stderr?: unknown };
-        if (/no checks reported/i.test(String(err.stderr || (e as Error).message))) return [];
+        // 「no checks reported」（没配 CI）和「no required checks reported」（--required 下没配必需检查，#1251）
+        // 都当作没有检查、返回 []：和 GitLab 对齐，不轮询到超时。其他 gh 报错照旧抛出。
+        // "no checks reported" (no CI configured) and "no required checks reported" (--required with no required
+        // checks configured, #1251) both mean no checks — return [] as GitLab does instead of polling to timeout;
+        // every other gh error is rethrown as-is.
+        if (/no (required )?checks reported/i.test(String(err.stderr || (e as Error).message))) return [];
         // 有检查还在跑时 gh 以 8 退出，stdout 里照样有 JSON / gh exits 8 while checks are pending, but stdout still has the JSON
         const stdout = String(err.stdout ?? "").trim();
         if (!stdout) throw e;

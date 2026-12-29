@@ -221,6 +221,15 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(forge.closingRef("12")).toBe("Closes #12");
   });
 
+  it("createIssue 标签名含逗号时明确抛错、不发请求：-f labels 的值按逗号拆，不能让一个名字被拆成两个标签（#1251）", () => {
+    const { forge, calls } = fakeGlab();
+    expect(() => forge.createIssue({ title: "T", body: "B", labels: ["ok", "a,b"] })).toThrow(/标签名含逗号：a,b/);
+    expect(calls).toEqual([]);
+    // 英文文案 / English copy
+    setTermLanguage("en", {});
+    expect(() => forge.createIssue({ title: "T", body: "B", labels: ["a,b"] })).toThrow(/label name contains a comma: a,b/);
+  });
+
   it("createIssue 没有标签时省掉 labels 字段；ensureLabel 的颜色补 #，已存在（409）原样抛错", () => {
     const { forge, calls } = fakeGlab(JSON.stringify({ iid: 89 }), "{}");
     expect(forge.createIssue({ title: "T", body: "B", labels: [] })).toBe("89");

@@ -255,11 +255,10 @@ export function acceptShotsBody(shots: string[]): string {
 
 /**
  * review 正文末尾指向截图评论的那句提示（#754，纯函数）：只在截图评论发成功时追加，避免指向一条不存在的评论；
- * 固定文案走 t()，不引入新的未脱敏输入（requestChangesAs 不在 redactingForge 里是已有问题，本议题不扩大范围）。
+ * 固定文案走 t()，不引入新的未脱敏输入。
  * The hint sentence appended to the review body pointing at the screenshot comment (#754, pure): appended only when
  * the screenshot comment posted, so it never points at a comment that doesn't exist; fixed copy through t(), which
- * introduces no new unredacted input (requestChangesAs not being wrapped by redactingForge is a pre-existing issue
- * this ticket doesn't widen).
+ * introduces no new unredacted input.
  */
 export function acceptShotsHint(): string {
   return t("截图见宿主机身份另发的截图评论。", "The screenshots are in the separate screenshot comment posted as the host identity.");

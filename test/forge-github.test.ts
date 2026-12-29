@@ -410,6 +410,8 @@ describe("githubForge 发给 gh 的参数", () => {
         throw Object.assign(new Error("gh"), { stdout, stderr });
       });
     expect(failing("", "no checks reported on the 'b' branch").prChecks!("13", false)).toEqual([]);
+    // 仓库没配必需检查时 --required 下 gh 报 required：同样当作没有检查，不轮询到超时（#1251）
+    expect(failing("", "no required checks reported on the 'b' branch").prChecks!("13", true)).toEqual([]);
     expect(failing(JSON.stringify([{ name: "ci", bucket: "pending", link: "l" }]), "").prChecks!("13", false)).toEqual([
       { name: "ci", state: "pending", link: "l" },
     ]);

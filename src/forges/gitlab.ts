@@ -405,6 +405,13 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
       return last === undefined ? undefined : toAuthor(last.user?.username);
     },
     createIssue({ title, body, labels }) {
+      // 标签名含逗号时 fail-closed 抛错、不发请求：-f labels=a,b 的值在 GitLab 侧按逗号拆，一个名字会被拆成
+      // 两个标签；逐个传参（labels[]）没有真实 glab 输出可对、留给 #1253。
+      // A label name containing a comma fails closed — thrown, no request sent: the value of -f labels=a,b is split
+      // on commas on GitLab's side, so one name would become two labels; passing labels one by one (labels[]) has no
+      // real glab output to match against and is left to #1253.
+      const withComma = labels.find((l) => l.includes(","));
+      if (withComma !== undefined) throw new Error(t(`标签名含逗号：${withComma}`, `label name contains a comma: ${withComma}`));
       // -f 是表单字段、不进 URL：标签名原样传（查询参数那边的编码不适用于这里），返回 JSON 里的 iid 而不是解析链接。
       // -f is a form field, not part of a URL: label names go in verbatim (the query-string encoding doesn't apply here);
       // the iid comes from the JSON rather than parsing a link.
