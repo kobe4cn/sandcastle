@@ -812,9 +812,10 @@ remote note (#1123), the backend names, and both tables' headers. -->
 <span id="if-env-stale" hidden>${label("遗留", "Leftover")}</span>
 <span id="if-env-stalewt" hidden>${label("遗留 worktree", "Leftover worktrees")}</span>
 <span id="if-env-wtunknown" hidden>${label("未知：{r}", "Unknown: {r}")}</span>
-<!-- #1158：加载中提示、两处时长口径的悬停说明与沙箱 / 服务状态翻译（podman State.Status 取值，认不出的原样
-显示）。 / #1158: the loading hint, the two duration wordings' hover notes and the sandbox / service status
-translations (podman State.Status values; an unrecognized one shows as-is). -->
+<!-- #1158：加载中提示、两处时长口径的悬停说明与沙箱 / 服务状态翻译（podman State.Status 取值，认不出的写
+「未知」，#1230）；服务健康翻译（podman Health.Status 取值，#1230）。 / #1158: the loading hint, the two
+duration wordings' hover notes and the sandbox / service status translations (podman State.Status values; an
+unrecognized one reads "unknown", #1230); the service health translations (podman Health.Status values, #1230). -->
 <span id="if-loading" hidden>${label("加载中…", "Loading…")}</span>
 <span id="if-busy-since" hidden>${label("从交付开工算", "Since the delivery started")}</span>
 <span id="if-env-since-start" hidden>${label("从沙箱启动算", "Since the sandbox started")}</span>
