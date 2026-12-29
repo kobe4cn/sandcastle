@@ -25,7 +25,7 @@ import type { CiConfig, InfraCi } from "../src/console/infra-ci.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoCi, demoDeps, demoDepsPanel, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -225,6 +225,34 @@ describe("控制台演示启动器（#1062）", () => {
     expect(snap.infra?.ciWaiting).toEqual([row?.delivery]);
     expect(snap.infra?.busy).toBe(1);
     expect(snap.stale.map((r) => r.issue)).not.toContain(PR_OPEN_ISSUE);
+    todo.close();
+  });
+
+  // —— #1230 评审：--gh-fail 档让待办 / 收件箱 / 依赖三处拉取失败的正文与「已等 —」在浏览器里看得到——待办与
+  // 依赖快照各带一条 gh 报错（上一轮的条目照留，和真面板拉取失败时一样），收件箱头一条卡住行去掉 waitedMs。
+  // —— #1230's review: the --gh-fail mode makes the to-do / inbox / deps failed-pull body and "waited —" visible
+  // in the browser — the to-do and deps snapshots each carry a gh error (the previous round's items kept, as
+  // the real panels do on a failed pull), and the inbox's first stuck row loses its waitedMs.
+  it("--gh-fail 档（#1230 评审浏览器验收）：首帧待办与依赖各带 gh 报错、条目照留，头一条卡住行没有 waitedMs、其余照旧是有限数", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const failed = failDemoPulls({ todo, deps: demoDepsPanel() });
+    const c = await started({ root, todo: failed.todo, manage, maxParallel: 2, deps: failed.deps });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.todo?.error).toBe(DEMO_TODO_ERROR);
+    expect(snap.deps?.error).toBe(DEMO_DEPS_ERROR);
+    expect(snap.todo?.fetchedAt).toEqual(expect.any(String));
+    expect(snap.deps?.views[0]?.layout.nodes.length).toBeGreaterThan(0);
+    const stuck = snap.todo?.items.filter((i) => i.kind === "stuck") ?? [];
+    expect(stuck.length).toBeGreaterThan(1);
+    expect(stuck[0]).not.toHaveProperty("waitedMs");
+    expect(stuck.slice(1).every((i) => Number.isFinite(i.waitedMs))).toBe(true);
+    // 不带档的演示不受影响：原面板的状态没被改写。 / The demo without the mode is untouched: the original
+    // panel's state isn't rewritten.
+    expect(todo.state().error).toBeUndefined();
+    expect(todo.state().items.filter((i) => i.kind === "stuck").every((i) => Number.isFinite(i.waitedMs))).toBe(true);
     todo.close();
   });
 
