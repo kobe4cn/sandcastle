@@ -27,7 +27,7 @@ import { type ManageDeps } from "../src/console/actions.ts";
 import { depsLayout, type DepsIssue } from "../src/console/deps-graph.ts";
 import type { DepsState } from "../src/console/deps-panel.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
-import { startConsole } from "../src/console/server.ts";
+import { startConsole, stuckLookupFor } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import { DELIVERIES_DIR, newDeliveryId, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { ACTION_LOG_FILE } from "../src/console/actions.ts";
@@ -89,6 +89,19 @@ export const commentsFor = (): ForgeComment[] => [
   { body: "<!-- sandcastle:needs-human -->伪装\n\n## 选项\n- A：假的 —— 别信", author: { login: "stranger", bot: false } },
 ];
 
+/** 演示的沙箱出错卡住议题号（#1220：出错停下行的演示——收件箱主按钮是「打开议题」、句子带「（沙箱出错）」括注）。 / The demo's sandbox-error stuck issue number (#1220: the error-stopped row's demo — the inbox's primary button reads "Open issue" and the sentence carries the "（沙箱出错）" note). */
+export const SANDBOX_ISSUE = "1103";
+/** 沙箱出错议题的标题。 / The sandbox-error issue's title. */
+export const SANDBOX_TITLE = "镜像拉不下来：沙箱起不来";
+/** 沙箱出错的停评论（宿主机身份写的，无可选问题）：第一行带「Sandcastle 停下了：」前缀 + 分类前缀「沙箱出错：」，页面把它归成「出错停下」行、短标签「沙箱出错」；正文照旧进弹窗的摘录兜底。 / The sandbox error's stop comment (written by the host identity, no question to pick): the first line carries the "Sandcastle 停下了：" prefix plus the category prefix "沙箱出错：", filed by the page under the error-stopped reading with the short label "沙箱出错"; the body still feeds the dialog's excerpt fallback. */
+export const SANDBOX_STOP = [
+  "Sandcastle 停下了：沙箱出错：WorktreeError: Provider 'podman' create failed",
+  "",
+  "重试 3 次都是同一个错；本地分支 sandcastle/issue-1103 保留，没动你的工作区。",
+].join("\n");
+/** 沙箱出错议题的评论列表：宿主机写的一条停评论。 / The sandbox-error issue's comment list: one stop comment by the host. */
+export const sandboxComments = (): ForgeComment[] => [{ body: SANDBOX_STOP, author: { login: HOST_LOGIN, bot: false } }];
+
 /**
  * 假 forge：标签集合是一份共享真相，removeLabel 与 addLabel 都真的改它——listOpenIssues（decide 的 409 确认和
  * 待办 gather 都用它）按它过滤，刷新后 stuck 待办才会消失、放行后的议题能按两个标签查到。calls 记下写调用的
@@ -101,7 +114,7 @@ export const commentsFor = (): ForgeComment[] => [
  * prints one line to stdout (the demo uses this: after a decision or an allow on the page the log shows the
  * comment body and the labels).
  */
-export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
+export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean; sandbox?: boolean }) => {
   // 第二个开着的议题 #960 不带待办四类标签（不进待办面板），只让设置页的勾选列表有两行以上（#1058 评审意见 1）。
   // / The second open issue #960 carries none of the four to-do labels (stays out of the to-do panel); it only gives
   // the settings checklist more than one row (review note 1 on #1058).
@@ -110,7 +123,14 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
     [Number(PR_OPEN_ISSUE), [DEFAULT_LABELS.prOpen]],
     [960, [DEFAULT_LABELS.readyForAgent]],
   ]);
+  // 沙箱出错议题（#1220）只在 sandbox 开关下加入——直接写死会让只认单卡旧行的既有断言（demo/e2e）变红。
+  // / The sandbox-error issue (#1220) joins only under the sandbox switch — hardcoding it would redden the
+  // existing assertions that expect a single stuck row (demo/e2e).
+  if (o.sandbox === true) {
+    labelsByIssue.set(Number(SANDBOX_ISSUE), [DEFAULT_LABELS.stuck]);
+  }
   const titles = new Map<number, string>([[960, "设置页勾选列表‮每个议题单独占一行"], [Number(PR_OPEN_ISSUE), "放行弹窗的演示议题"]]);
+  if (o.sandbox === true) titles.set(Number(SANDBOX_ISSUE), SANDBOX_TITLE);
   // 议题正文按号给（#1059 评审意见 7）：等审议题带 Protected 声明，其余正文为空。 / Issue bodies keyed by number
   // (review note 7 on #1059): the awaiting-review issue declares Protected paths, the rest have empty bodies.
   const bodies = new Map<number, string>([[Number(PR_OPEN_ISSUE), PR_OPEN_BODY]]);
@@ -118,12 +138,19 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
   const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? STUCK_TITLE, body: bodies.get(number) ?? "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
   const forge = {
     listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
-    issueComments: (): ForgeComment[] => o.comments,
+    // 沙箱出错议题的停评论单独给（#1220）——默认列表只服务等审议题。 / The sandbox-error issue gets its own stop
+    // comment (#1220) — the default list only serves the awaiting-review issue.
+    issueComments: (id: string): ForgeComment[] => (o.sandbox === true && id === SANDBOX_ISSUE ? sandboxComments() : o.comments),
     // 放行预览读路由与写路由读关联议题正文（manage.forge.issue）解析「- **Protected**」路径（#1059 浏览器验收 1：
     // 原先 issue 只是局部函数、没挂到 forge 上，演示里弹窗报 is not a function）。 / The allow preview read route and
     // the write route read the linked issue's body (manage.forge.issue) to parse the "- **Protected**" paths (browser
     // check 1 on #1059: issue used to be a local function only, so the demo dialog reported "is not a function").
     issue: (id: string): ForgeIssue => issue(Number(id)),
+    // 议题页链接（#1220）：出错停下弹窗的「在 GitHub 查看完整评论」走 /api/stuck 返回的 url；假 forge 此前没有
+    // 这个方法，弹窗的兜底链接就拿不到地址。 / The issue page link (#1220): the error-stopped dialog's "view the
+    // full comment on GitHub" rides the url the /api/stuck route returns; the fake forge had no such method, so
+    // the dialog's fallback link had no address to take.
+    issueUrl: (id: string): string => `https://github.com/example/demo/issues/${id}`,
     commentIssue: (id: string, body: string): void => {
       if (o.echo) console.log(`fake-forge commentIssue ${id} ${body}`);
       calls.comments.push(body);
@@ -555,6 +582,15 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
   // base rounds to a whole second: utimesSync stores mtimes as float seconds, and a millisecond tail would leave
   // the total a few microseconds short, truncated on the page to one minute less.
   writeInterruptedTimelineFiles(root, Math.floor((Date.now() - 8 * 24 * HOUR_MS) / 1000) * 1000);
+  // 沙箱出错议题 1103 的 stuck 事件也追加在趋势之后（#1220）：时刻取 16 天前——趋势两个 7 天窗的数字原样不动
+  // （demo/e2e 的趋势断言都依赖），而 1103 弹窗「卡在」的阶段取这行的 phase（准备）。 / The sandbox-error issue
+  // 1103's stuck event also appends after the trends (#1220), timed 16 days back — the trends' two 7-day windows
+  // keep their numbers untouched (the demo/e2e trend assertions rely on it), while 1103's dialog "stuck at" stage
+  // takes the row's phase (prep).
+  appendFileSync(
+    join(root, EVENTS_FILE),
+    `${JSON.stringify({ at: new Date(Date.now() - 16 * 24 * HOUR_MS).toISOString(), issue: SANDBOX_ISSUE, phase: "prep", class: "transient", reason: "podman create failed", notify: "stuck" } satisfies FailureEvent)}\n`,
+  );
   writeDemoEnv(root);
   // 遗留 worktree 的三条例子（#1122）。 / The three leftover-worktree examples (#1122).
   mkdirSync(join(root, ".sandcastle", "worktrees", "sandcastle-issue-953"), { recursive: true });
@@ -571,8 +607,17 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
  * startConsole and closes the panel and the server.
  */
 export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoState; refresh(): void; close(): void }; manage: ManageDeps } => {
-  const { forge } = makeForge({ comments: commentsFor(), echo: true });
-  const todo = todoPanel({ gather: gatherFor(forge), redact: consoleRedactor(root) });
+  // sandbox 开关（#1220）：出错停下的卡住议题 1103 只进演示档。卡住标记照 ui() 的组装从磁盘读（latestStuck +
+  // 最近事件阶段），演示文件由 seedConsoleDemo 落盘。 / The sandbox switch (#1220): the error-stopped stuck issue
+  // 1103 joins the demo deps only. The stuck mark is read from disk like ui()'s assembly (latestStuck + the last
+  // event's phase); the demo files are seeded by seedConsoleDemo.
+  const { forge } = makeForge({ comments: commentsFor(), echo: true, sandbox: true });
+  const redact = consoleRedactor(root);
+  const todo = todoPanel({
+    gather: gatherFor(forge),
+    redact,
+    stuck: stuckLookupFor(root, { forge, viewerLogin: () => forge.viewerLogin(), agentLogin: AGENT_LOGIN, redact }),
+  });
   todo.refresh();
   // manage 带 todo 只读 getter（#1059 评审意见 7）：放行预览读路由与写路由从待办缓存把 PR 映射回议题——没接
   // todo 的演示起不了放行弹窗。 / manage carries the todo read getter (review note 7 on #1059): the allow

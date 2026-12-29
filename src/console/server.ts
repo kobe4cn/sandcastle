@@ -33,7 +33,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, resolveAllowTarget, settingsSnapshot, type ActionName, type ManageDeps } from "./actions.ts";
-import { latestStuck, stuckLogins } from "./stuck.ts";
+import { lastEventPhase, latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
@@ -46,7 +46,7 @@ import { ciWaitingOf } from "./infra-slots.ts";
 import type { Podman } from "../sandbox/services.ts";
 import { leaseValid, readLease } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
-import { MAX_BYTES } from "../events.ts";
+import { MAX_BYTES, readEvents, type FailureEvent } from "../events.ts";
 import { logTail } from "./log-tail.ts";
 import { repoWebBase } from "./queue-panel.ts";
 import { todoPanel, type TodoState } from "./todo-panel.ts";
@@ -59,7 +59,7 @@ import { notifyEnvKeys, type ResolvedNotifyTarget } from "../notify-targets.ts";
 import { redactingForge } from "../redact.ts";
 import { rawScope, resolveScope, type Scope } from "../scope.ts";
 import { newToken } from "../sandbox/preview.ts";
-import { gatherTodoInput } from "../todo.ts";
+import { gatherTodoInput, type StuckMark } from "../todo.ts";
 import { setTermLanguage, t } from "../term.ts";
 
 /** SSE 推送间隔。 / The SSE push interval. */
@@ -460,12 +460,17 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       }
       // 卡住的议题（#1004，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），议题号不合格 400、没接上
       // decide 依赖 503；issueComments 同步调 forge（只在弹窗打开时发生，不进 SSE 循环），抛错回 502、消息
-      // 过脱敏。返回 { reason, options }，reason 是 agent 输出、只脱敏后返回，页面要用 textContent 渲染。
+      // 过脱敏。返回 { reason, options, decided, mode, category, excerpt, url }（#1220 起带分类）：reason 是
+      // agent 输出、只脱敏后返回，页面要用 textContent 渲染；mode=error 时弹窗原因改用 excerpt（停下评论剥掉
+      // 前缀后脱敏截 600），url 是议题页链接（forge 给了 issueUrl 才有），「在 GitHub 查看完整评论」用它。
       // The stuck issue (#1004, a GET read route): rides on the cookie (the read 401 happened in the auth layer), a
       // malformed issue number 400, decide deps missing 503; issueComments calls the forge synchronously (only when
       // a popup opens, never in the SSE loop), a throw answers 502 with the message redacted. Returns
-      // { reason, options } — the reason is agent output, returned only after redaction, and the page must render it
-      // with textContent.
+      // { reason, options, decided, mode, category, excerpt, url } (classified since #1220): the reason is agent
+      // output, returned only after redaction, and the page must render it with textContent; on mode=error the
+      // popup's reason switches to the excerpt (the stop comment with its prefix stripped, redacted, capped at
+      // 600), and url is the issue page's link (present only when the forge gives issueUrl) for the "view the full
+      // comment on GitHub" link.
       if (route.kind === "stuck") {
         if (req.method !== "GET") {
           deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
@@ -483,9 +488,22 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         try {
           const stuck = latestStuck(o.manage.forge.issueComments(id), stuckLogins(o.manage.viewer, o.manage.agentLogin), redact);
           res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-          // 带出 decided（卡住评论之后已有决定，decide 会回 409），判断与 decide 同一个 latestStuck。 / Passes
-          // decided through (a decision already follows the stuck comment, decide would 409), the same latestStuck as decide.
-          res.end(`${JSON.stringify({ reason: stuck.reason, options: stuck.options, decided: stuck.decided })}\n`);
+          // 带出 decided（卡住评论之后已有决定，decide 会回 409），判断与 decide 同一个 latestStuck；url 过
+          // 一遍脱敏（链接由 forge 拼出，保守起见不原样出站）。 / Passes decided through (a decision already
+          // follows the stuck comment, decide would 409), the same latestStuck as decide; url goes through
+          // redaction once (the forge builds the link — it never leaves as is, to be safe).
+          const url = o.manage.forge.issueUrl?.(String(id));
+          res.end(
+            `${JSON.stringify({
+              reason: stuck.reason,
+              options: stuck.options,
+              decided: stuck.decided,
+              mode: stuck.mode,
+              category: stuck.category,
+              excerpt: stuck.excerpt,
+              ...(url === undefined ? {} : { url: redact(url) }),
+            })}\n`,
+          );
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           deny(res, 502, t(`sandpipe ui：读卡住评论失败：${redact(message)}`, `sandpipe ui: failed to read the stuck comment: ${redact(message)}`));
@@ -833,16 +851,72 @@ export async function todoPanelFor(
   // refresh puts it into error and the next timed refresh tries again.
   let scope: Scope | undefined;
   let resolved = false;
+  // viewer 登录名也懒解析（#1220 的卡住分类要它做作者过滤）：范围解析顺带缓存（不额外连 forge），范围没走到
+  // viewerLogin 时第一次注入自己查一次，失败当 undefined（stuckLogins 就只剩 agent 身份）。
+  // The viewer login resolves lazily too (#1220's classification needs it for the author filter): scope resolution
+  // caches it on the way (no extra forge call), and when resolution never reached viewerLogin the first injection
+  // looks it up once, a failure counting as undefined (stuckLogins then holds the agent identity alone).
+  let viewer: string | undefined;
+  // viewer 的查取带缓存：范围解析顺带填，注入这边只在没填过时查一次、成功也缓存，失败抛给 stuckMark 降级。
+  // The viewer lookup is cached: scope resolution fills it on the way, and the injection only looks it up when
+  // never filled — caching the success too, a throw going to stuckMark's degrade.
+  const viewerOf = (): string | undefined => {
+    if (viewer !== undefined) return viewer;
+    viewer = forge.viewerLogin();
+    return viewer;
+  };
+  // 卡住分类（#1220）：stuckLookupFor 接 latestStuck 与事件流（factory 的注释里有完整口径）；viewer 登录名走
+  // 上面的懒解析。 / The stuck classification (#1220): stuckLookupFor wires latestStuck and the event stream
+  // (the factory's note carries the full rules); the viewer login goes through the lazy resolution above.
+  const stuckFor = stuckLookupFor(root, { forge, viewerLogin: viewerOf, agentLogin: project.agentLogin, redact });
   return todoPanel({
     gather: (now) => {
       if (!resolved) {
-        scope = resolveScope(rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE), () => forge.viewerLogin());
+        scope = resolveScope(rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE), () => {
+          const v = forge.viewerLogin();
+          viewer = v;
+          return v;
+        });
         resolved = true;
       }
       return gatherTodoInput(forge, labels, root, now, scope);
     },
     redact,
+    stuck: stuckFor,
   });
+}
+
+/**
+ * 卡住分类的查取工厂（#1220）：按议题号读该议题的评论取 mode / category（latestStuck 与 decide 路由共用同一份
+ * 判断），stage 取事件流里该议题最后一条事件的 phase（readEvents 读不了当空事件流，stage 留空、页面显示
+ * 「未知」）。事件流每次查取重读一次（阶段要新鲜；查取只在面板 refresh 里按卡住行发生，每 2 分钟几次小文件
+ * 读）；forge 或文件出抛错由面板的 stuckMark 降级，不影响清单本身。控制台服务（todoPanelFor）和演示器
+ * （test/console-demo.ts 的 demoDeps）共用这一个接法，页面快照里的卡住行与弹窗才是一个口径。
+ * The stuck classification's lookup factory (#1220): per issue number the issue's comments give mode / category
+ * (latestStuck, one check shared with the decide route), and the stage comes from the issue's last event's phase
+ * in the event stream (an unreadable stream counts as empty, the stage stays unset, the page shows "unknown").
+ * The stream re-reads per lookup (the stage must be fresh; lookups only happen per stuck row inside the panel's
+ * refresh — a few small file reads every 2 minutes); a throwing forge or file degrades through the panel's
+ * stuckMark — the list itself is never affected. The console server (todoPanelFor) and the demo launcher
+ * (test/console-demo.ts's demoDeps) share this one wiring, so the snapshot's stuck rows and the dialog read the
+ * same way.
+ */
+export function stuckLookupFor(
+  root: string,
+  o: { forge: Forge; viewerLogin: () => string | undefined; agentLogin: string | undefined; redact: (s: string) => string },
+): (issue: string) => StuckMark {
+  return (issue) => {
+    const s = latestStuck(o.forge.issueComments(issue), stuckLogins(o.viewerLogin(), o.agentLogin), o.redact);
+    let events: FailureEvent[] = [];
+    try {
+      events = readEvents(root, MAX_BYTES);
+    } catch {
+      // 读不了就当空事件流：stage 留空，页面显示「未知」。 / Unreadable counts as an empty stream: the stage
+      // stays unset, the page shows "unknown".
+    }
+    const stage = lastEventPhase(events, issue);
+    return { mode: s.mode, ...(s.category === "" ? {} : { category: s.category }), ...(stage === undefined ? {} : { stage }) };
+  };
 }
 
 /**

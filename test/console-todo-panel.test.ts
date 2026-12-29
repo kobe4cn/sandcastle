@@ -1,19 +1,30 @@
 // 待办面板（控制台 5，#686）：todoPanel 每 2 分钟（可注入）调一次 gather、经 buildTodo 出清单缓存进 state——
 // 创建时不自动首拉（ui 在打印链接后用 setImmediate 触发）；refresh 成功整体替换 items / fetchedAt 并清掉
 // error；失败保留旧 items 和 fetchedAt、把原因脱敏并截到 300 写进 error、不往外抛（gather 同步调 forge，
-// 抛错不能带崩控制台进程）；state() 只读缓存不碰 gather；close() 清掉定时器。时钟全部注入，用假定时器推进。
+// 抛错不能带崩控制台进程）；state() 只读缓存不碰 gather；close() 清掉定时器。#1220：卡住行按注入的 stuck()
+// 合并出分类标记（decide / error + 归类短标签 + 卡在的阶段）；注入抛错或结果畸形按 error 降级，脏字段不进快照。
+// 时钟全部注入，用假定时器推进。
 // The to-do panel (console 5, #686): todoPanel calls gather once every 2 minutes (injectable) and caches
 // buildTodo's list in state — no first pull at construction (ui triggers it with setImmediate after printing the
 // link); a successful refresh replaces items / fetchedAt wholesale and clears the error; a failed one keeps the old
 // items and fetchedAt, redacts the reason, caps it at 300 into error and never rethrows (gather calls the forge
 // synchronously, so a throw must not take the console process down); state() only reads the cache and never touches
-// gather; close() clears the timer. The clock is injected and fake timers drive the interval.
+// gather; close() clears the timer. #1220: a stuck row merges its classification mark (decide / error + short
+// category + the stuck stage) from the injected stuck(); a throwing injection or a malformed result degrades to
+// error and dirty fields never reach the snapshot. The clock is injected and fake timers drive the interval.
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { todoPanelFor } from "../src/console/server.ts";
 import { todoPanel } from "../src/console/todo-panel.ts";
 import type { Forge, ForgeIssue } from "../src/forge.ts";
 import { DEFAULT_LABELS, type Project } from "../src/profile.ts";
 import { setTermLanguage } from "../src/term.ts";
+import type { StuckMark } from "../src/todo.ts";
+
+/** 每个用例一个空目录。 / A fresh empty directory per case. */
+const tempDir = (): string => mkdtempSync(join(tmpdir(), "todo-panel-"));
 
 const NOW = Date.parse("2026-12-23T07:00:00.000Z");
 /** 假秘密：失败原因里的值，断言脱敏后带不出去。 / A fake secret inside the failure reason, asserted gone after redaction. */
@@ -179,6 +190,97 @@ describe("todoPanel", () => {
   });
 });
 
+describe("todoPanel 的卡住分类注入（#1220）", () => {
+  it("卡住行按注入的 stuck() 合并 mode / category / stage；没注入时 items 不带 stuck 字段", () => {
+    const gather = vi.fn(() => gatherInput(7));
+    const plain = todoPanel({ gather, redact: (s) => s, now: () => NOW });
+    plain.refresh();
+    expect(plain.state().items[0].stuck).toBeUndefined();
+    plain.close();
+    const panel = todoPanel({
+      gather,
+      redact: (s) => s,
+      now: () => NOW,
+      stuck: (issue) => ({ mode: issue === "7" ? "error" : "decide", category: "沙箱出错", stage: "gate" }),
+    });
+    panel.refresh();
+    expect(panel.state().items[0].stuck).toEqual({ mode: "error", category: "沙箱出错", stage: "gate" });
+    panel.close();
+  });
+
+  it("注入抛错（latestStuck 失败）：refresh 不往外抛，行降级成 mode=error，不带脏字段", () => {
+    const gather = vi.fn(() => gatherInput(7));
+    const panel = todoPanel({
+      gather,
+      redact: (s) => s,
+      now: () => NOW,
+      stuck: () => {
+        throw new Error("issueComments 临时失败");
+      },
+    });
+    expect(() => panel.refresh()).not.toThrow();
+    expect(panel.state().items[0].stuck).toEqual({ mode: "error" });
+    panel.close();
+  });
+
+  it("注入结果畸形（mode 不是 decide/error、字段类型不对）：按 error 降级，脏字段不进快照", () => {
+    const gather = vi.fn(() => gatherInput(7));
+    const panel = todoPanel({
+      gather,
+      redact: (s) => s,
+      now: () => NOW,
+      stuck: () => ({ mode: "weird", category: 42, stage: null }) as unknown as StuckMark,
+    });
+    panel.refresh();
+    expect(panel.state().items[0].stuck).toEqual({ mode: "error" });
+    panel.close();
+  });
+
+  it("category / stage 按固定顺序清洗：先剥控制字符、再脱敏、最后按码点截 60", () => {
+    const base = gatherInput(7);
+    const panel = todoPanel({
+      gather: () => base,
+      redact: (s) => s.replaceAll(SECRET, "***"),
+      now: () => NOW,
+      stuck: () => ({ mode: "decide", category: `沙‮箱 ${SECRET}`, stage: `门‮槛 ${SECRET}` }),
+    });
+    panel.refresh();
+    const stuck = panel.state().items[0].stuck;
+    expect(stuck).toEqual({ mode: "decide", category: "沙箱 ***", stage: `门槛 ***` });
+    expect(JSON.stringify(stuck)).not.toContain(SECRET);
+    expect(JSON.stringify(stuck)).not.toContain("‮");
+    panel.close();
+  });
+
+  it("category / stage 超长截到 60 码点，截断不劈开代理对", () => {
+    const panel = todoPanel({
+      gather: () => gatherInput(7),
+      redact: (s) => s,
+      now: () => NOW,
+      stuck: () => ({ mode: "error", category: "长".repeat(59) + "😀x", stage: "gate" }),
+    });
+    panel.refresh();
+    const stuck = panel.state().items[0].stuck;
+    expect(stuck?.category).toBe("长".repeat(59) + "😀");
+    expect(stuck?.stage).toBe("gate");
+    panel.close();
+  });
+
+  it("只有非卡住行时注入不会被调用；stuck() 拿到的是不带 # 的议题号", () => {
+    const gather = vi.fn(() => gatherInput());
+    const stuck = vi.fn<(issue: string) => StuckMark>(() => ({ mode: "decide" }));
+    const panel = todoPanel({ gather, redact: (s) => s, now: () => NOW, stuck });
+    panel.refresh();
+    expect(stuck).not.toHaveBeenCalled();
+    panel.close();
+    const withStuck = vi.fn<(issue: string) => StuckMark>(() => ({ mode: "decide" }));
+    const panel2 = todoPanel({ gather: vi.fn(() => gatherInput(12)), redact: (s) => s, now: () => NOW, stuck: withStuck });
+    panel2.refresh();
+    expect(withStuck).toHaveBeenCalledWith("12");
+    panel2.close();
+  });
+});
+
 describe("todoPanelFor", () => {
   it("范围在 gather 里懒解析：建面板不连 forge，viewerLogin 第一次失败只算这一次，下一次 refresh 恢复（#686 评审）", async () => {
     const prev = process.env.SANDCASTLE_SCOPE;
@@ -214,5 +316,45 @@ describe("todoPanelFor", () => {
       else process.env.SANDCASTLE_SCOPE = prev;
       setTermLanguage("zh", {});
     }
+  });
+});
+
+describe("todoPanelFor 接上卡住分类（#1220）", () => {
+  it("卡住行按 forge 评论与事件流合并 mode / category / stage；issueComments 没接上时降级成 mode=error", async () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    // 事件流里给议题 5 留一条 gate 阶段的失败：stage 取它。 / The event stream keeps one gate-phase failure for
+    // issue 5: the stage comes from it.
+    writeFileSync(
+      join(root, ".sandcastle/logs/events.jsonl"),
+      `${JSON.stringify({ at: "2026-12-23T06:00:00.000Z", class: "code", issue: "5", phase: "gate", reason: "vitest failed" })}\n`,
+    );
+    const forge = {
+      name: "github",
+      listOpenIssues: (labels: string[]) => (labels[0] === DEFAULT_LABELS.stuck ? [issue(5)] : []),
+      findPr: () => undefined,
+      viewerLogin: () => "alice",
+      issueComments: () => [{ body: "Sandcastle 停下了：沙箱出错：WorktreeError: Provider 'podman' create failed", author: { login: "alice", bot: false } }],
+    } as unknown as Forge;
+    const loadProject = async () => ({ language: "zh", labels: DEFAULT_LABELS, forge, agentLogin: undefined }) as unknown as Project;
+    const panel = await todoPanelFor(root, { loadProject });
+    panel.refresh();
+    expect(panel.state().items.map((i) => i.issue)).toEqual(["5"]);
+    expect(panel.state().items[0].stuck).toEqual({ mode: "error", category: "沙箱出错", stage: "gate" });
+    panel.close();
+    // forge 没接 issueComments（类型上可选）：注入抛错，降级成 { mode: "error" }，refresh 不炸。 / The forge has
+    // no issueComments (optional in the type): the injection throws, degrading to { mode: "error" }, and refresh
+    // does not blow up.
+    const bare = {
+      name: "github",
+      listOpenIssues: (labels: string[]) => (labels[0] === DEFAULT_LABELS.stuck ? [issue(5)] : []),
+      findPr: () => undefined,
+      viewerLogin: () => "alice",
+    } as unknown as Forge;
+    const loadBare = async () => ({ language: "zh", labels: DEFAULT_LABELS, forge: bare, agentLogin: undefined }) as unknown as Project;
+    const panel2 = await todoPanelFor(root, { loadProject: loadBare });
+    expect(() => panel2.refresh()).not.toThrow();
+    expect(panel2.state().items[0].stuck).toEqual({ mode: "error" });
+    panel2.close();
   });
 });

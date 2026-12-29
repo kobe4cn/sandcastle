@@ -1513,10 +1513,13 @@ describe("startConsole", () => {
     expect(page).toContain("⟳ 已提交，等待控制器处理");
     expect(page).toContain("已回到队列（快照已确认）");
     expect(page).toContain("将在 GitHub #{n} 发表评论");
-    // 原因（agent 评论，不可信）整段进 textContent；解析不出选项就只剩文本框（hidden = 有可用选项）。 /
-    // The reason (an agent comment, untrusted) goes whole into textContent; with no parseable options only the
-    // textbox remains (hidden = usable options exist).
-    expect(page).toContain('document.getElementById("dc-reason").textContent = typeof s.reason === "string" ? s.reason : "";');
+    // 原因（agent 评论，不可信）整段进 textContent——#1220 起经 decideReason 三级兜底（问题 → 停评摘录 → 固定
+    // 句），页面不再直接读 s.reason；解析不出选项就只剩文本框（hidden = 有可用选项）。 / The reason (an agent
+    // comment, untrusted) goes whole into textContent — since #1220 through decideReason's three-tier fallback
+    // (question → stop-comment excerpt → fixed sentence), the page no longer reads s.reason directly; with no
+    // parseable options only the textbox remains (hidden = usable options exist).
+    expect(page).toContain("var res = decideReason(s, DC);");
+    expect(page).toContain('document.getElementById("dc-reason").textContent = res.text;');
     expect(page).toContain('document.getElementById("dc-write-wrap").hidden = usable.length > 0;');
     // radio 卡全由脚本建：role / aria-checked 走 setAttribute（键不拼进选择器）；A–I 直接选挂在弹窗自己的
     // keydown 上（全局单键处理在弹窗里一律退场）。 / Radio cards are built entirely by the script: role /
@@ -1550,10 +1553,17 @@ describe("startConsole", () => {
     expect(page).toContain("if (inboxPending[key] !== undefined) {");
     expect(page).toContain("if (todo && !todo.error && todo.fetchedAt) {");
     expect(page).toContain('toast(DC.toast.split("{n}").join(goneIssue));');
-    // 行键断言同步（#1008）：stuck 行的主动作换成 openDecide，其余行仍是打开链接。 / The row-key assertion is
-    // synced (#1008): a stuck row's primary action swaps to openDecide, the rest still open their link.
+    // 行键断言同步（#1008、#1220）：待决定的 stuck 行的主动作换成 openDecide，其余行（含出错停下的 stuck）
+    // 仍是打开链接。 / The row-key assertion is synced (#1008, #1220): a decide-mode stuck row's primary action
+    // swaps to openDecide, the rest (error-stopped stuck rows included) still open their link.
     expect(page).toContain('focusRow(li, primaryFn, "inbox:" + key);');
-    expect(page).toContain('if (it.kind === "stuck") primaryFn = function () { openDecide(it, key); };');
+    expect(page).toContain('var decide = it.kind === "stuck" && stuckMode(it) === "decide";');
+    expect(page).toContain("primary.textContent = decide ? DC.open : (usePr ? IB.openPr : IB.open);");
+    expect(page).toContain('if (decide) primaryFn = function () { openDecide(it, key); };');
+    // 出错停下的 stuck 行没有可用链接时主按钮也禁用（照其余 kind 的口径）；待决定的行不需要链接，不禁。 /
+    // An error-stopped stuck row without a usable link disables its primary button too (the other kinds' rule);
+    // a decide-mode row needs no link and stays enabled.
+    expect(page).toContain("} else if (!target && !decide) {");
     // 已提交待确认时行上 Enter 也不许重开弹窗：primaryFn 在待确认分支里换成空操作再交给 focusRow。 / While a
     // submit awaits confirmation the row's Enter must not reopen the dialog either: primaryFn swaps to a no-op in
     // the pending branch before focusRow gets it.
@@ -2546,6 +2556,160 @@ describe("startConsole", () => {
     expect(page).not.toContain('qEl.textContent = label("l-none")');
   });
 
+  // #1220：出错停下的卡住行——收件箱句子带归类短标签（没归类的用「出错停下」）、主按钮换「打开议题」；弹窗
+  // 原因永不为空（问题 → 停评摘录 + GitHub 链接 → 固定兜底句），并亮出「卡在：<阶段>，已等 <时长>」。句子与
+  // 两个纯函数抠出来真跑（常量桩，不碰 DOM），接线用源码锁。
+  // / #1220: a stuck row stopped on error — the inbox sentence carries the short category ("stopped on error"
+  // when unclassified) and the primary button swaps to "Open issue"; the dialog reason is never empty (the
+  // question → the stop-comment excerpt plus a GitHub link → the fixed fallback) above a "Stuck at <stage>,
+  // waited <duration>" line. The sentence and the two pure helpers are lifted out and run for real (constant
+  // stubs, no DOM); the wiring rides source locks.
+  describe("收件箱与决定弹窗的出错停下分类（#1220）", () => {
+    const grabOf = (page: string, name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+
+    it("隐藏文案与弹窗元素都在页面里（中文）", () => {
+      const page = consolePage();
+      expect(page).toContain('<span id="ib-st-cat-pre" hidden>（</span>');
+      expect(page).toContain('<span id="ib-st-cat-post" hidden>）</span>');
+      expect(page).toContain('<span id="ib-st-error" hidden>出错停下</span>');
+      expect(page).toContain('<span id="dc-stage-fmt" hidden>卡在：{s}，已等 {d}</span>');
+      expect(page).toContain('<span id="dc-stage-unknown" hidden>未知</span>');
+      expect(page).toContain('<span id="dc-reason-link" hidden>在 GitHub 查看完整评论</span>');
+      expect(page).toContain('<span id="dc-reason-fallback" hidden>没取到卡住评论，请到议题上查看。</span>');
+      expect(page).toContain('<p class="dc-stage" id="dc-stage" hidden></p>');
+      expect(page).toContain('<p id="dc-reason-link-wrap" hidden><a id="dc-reason-a" target="_blank" rel="noopener"></a></p>');
+      expect(page).toContain('stCatPre: label("ib-st-cat-pre")');
+      expect(page).toContain('stCatPost: label("ib-st-cat-post")');
+      expect(page).toContain('stError: label("ib-st-error")');
+      expect(page).toContain('stageFmt: label("dc-stage-fmt")');
+      expect(page).toContain('stageUnknown: label("dc-stage-unknown")');
+      expect(page).toContain('reasonLink: label("dc-reason-link")');
+      expect(page).toContain('reasonFallback: label("dc-reason-fallback")');
+    });
+
+    it("隐藏文案（英文）", () => {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+      try {
+        const page = consolePage();
+        expect(page).toContain('<span id="ib-st-cat-pre" hidden> (</span>');
+        expect(page).toContain('<span id="ib-st-cat-post" hidden>)</span>');
+        expect(page).toContain('<span id="ib-st-error" hidden>stopped on error</span>');
+        expect(page).toContain('<span id="dc-stage-fmt" hidden>Stuck at {s}, waited {d}</span>');
+        expect(page).toContain('<span id="dc-stage-unknown" hidden>unknown</span>');
+        expect(page).toContain('<span id="dc-reason-link" hidden>View the full comment on GitHub</span>');
+        expect(page).toContain('<span id="dc-reason-fallback" hidden>No stuck comment could be read; check the issue on GitHub.</span>');
+      } finally {
+        setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+      }
+    });
+
+    it("收件箱句子（中文）：出错停下带括注归类，没归类用「出错停下」；待决定的行照旧", () => {
+      const page = consolePage();
+      const sentence = new Function(
+        "var TODO_LABEL = { stuck: '卡住等人' };\nvar IB = { stCatPre: '（', stCatPost: '）', stError: '出错停下' };\n" +
+          grabOf(page, "stuckMode") + "\n" + grabOf(page, "inboxSentence") + "\nreturn inboxSentence;",
+      )() as (it: Record<string, unknown>) => string;
+      expect(sentence({ kind: "stuck", issue: "12", title: "修弹窗", stuck: { mode: "error", category: "沙箱出错" } })).toBe("卡住等人 #12（沙箱出错） 修弹窗");
+      expect(sentence({ kind: "stuck", issue: "12", title: "修弹窗", stuck: { mode: "error" } })).toBe("卡住等人 #12（出错停下） 修弹窗");
+      // 类别字段畸形（非字符串 / 空串）按没归处理。 / A malformed category (not a string, or empty) reads as
+      // unclassified.
+      expect(sentence({ kind: "stuck", issue: "12", title: "修弹窗", stuck: { mode: "error", category: "" } })).toBe("卡住等人 #12（出错停下） 修弹窗");
+      expect(sentence({ kind: "stuck", issue: "12", title: "修弹窗", stuck: { mode: "error", category: 42 } })).toBe("卡住等人 #12（出错停下） 修弹窗");
+      // 待决定与快照没带 stuck 字段的旧行照旧：不加括注。 / Decide rows and legacy rows without a stuck field
+      // stay as they were: no parenthesized note.
+      expect(sentence({ kind: "stuck", issue: "12", title: "修弹窗", stuck: { mode: "decide" } })).toBe("卡住等人 #12 修弹窗");
+      expect(sentence({ kind: "stuck", issue: "12", title: "修弹窗" })).toBe("卡住等人 #12 修弹窗");
+    });
+
+    it("收件箱句子（英文）：括注各带空格", () => {
+      const page = consolePage();
+      const sentence = new Function(
+        "var TODO_LABEL = { stuck: 'Stuck' };\nvar IB = { stCatPre: ' (', stCatPost: ')', stError: 'stopped on error' };\n" +
+          grabOf(page, "stuckMode") + "\n" + grabOf(page, "inboxSentence") + "\nreturn inboxSentence;",
+      )() as (it: Record<string, unknown>) => string;
+      expect(sentence({ kind: "stuck", issue: "12", title: "Demo", stuck: { mode: "error", category: "sandbox error" } })).toBe("Stuck #12 (sandbox error) Demo");
+      expect(sentence({ kind: "stuck", issue: "12", title: "Demo", stuck: { mode: "error" } })).toBe("Stuck #12 (stopped on error) Demo");
+      expect(sentence({ kind: "stuck", issue: "12", title: "Demo", stuck: { mode: "decide" } })).toBe("Stuck #12 Demo");
+    });
+
+    it("decideReason 三级兜底：问题 → 摘录 + safeUrl 过的链接 → 固定句，永不为空", () => {
+      const page = consolePage();
+      const reason = new Function(
+        grabOf(page, "safeUrl") + "\n" + grabOf(page, "decideReason") + "\nreturn decideReason;",
+      )() as (s: unknown, dc: { reasonFallback: string }) => { text: string; link: string | null };
+      const dc = { reasonFallback: "没取到卡住评论，请到议题上查看。" };
+      // 有问题（decide 模式）：原因原样，不带链接。 / A question (decide mode): the reason verbatim, no link.
+      expect(reason({ reason: "接入方式选哪个。", options: [{ key: "A" }] }, dc)).toEqual({ text: "接入方式选哪个。", link: null });
+      // 出错停下：摘录 + https 链接。 / Stopped on error: the excerpt plus the https link.
+      expect(reason({ reason: "", excerpt: "沙箱出错：EOF", url: "https://github.com/o/r/issues/12" }, dc)).toEqual({ text: "沙箱出错：EOF", link: "https://github.com/o/r/issues/12" });
+      // http 不过 safeUrl：摘录留下、链接不给。 / http fails safeUrl: the excerpt stays, the link goes.
+      expect(reason({ reason: "", excerpt: "摘录", url: "http://evil.example/issues/12" }, dc)).toEqual({ text: "摘录", link: null });
+      // 摘录也没有：固定兜底句（永不为空的最后一层）。 / No excerpt either: the fixed fallback (never-empty's
+      // last tier).
+      expect(reason({ reason: "", excerpt: "" }, dc)).toEqual({ text: dc.reasonFallback, link: null });
+      // 快照畸形（不可信）一律走兜底。 / A malformed snapshot (untrusted) all takes the fallback.
+      expect(reason(null, dc)).toEqual({ text: dc.reasonFallback, link: null });
+      expect(reason(undefined, dc)).toEqual({ text: dc.reasonFallback, link: null });
+      expect(reason({ reason: 42, excerpt: null, url: 7 }, dc)).toEqual({ text: dc.reasonFallback, link: null });
+    });
+
+    it("decideStage：阶段查泳道名、查不到原文，缺阶段「未知」，waitedMs 非有限数按 0，占位整串换", () => {
+      const page = consolePage();
+      const stage = new Function(
+        grabOf(page, "decideStage") + "\nreturn decideStage;",
+      )() as (it: unknown, dc: Record<string, string>, laneName: (s: string) => string, d: (ms: number) => string) => string;
+      const dc = { stageFmt: "卡在：{s}，已等 {d}", stageUnknown: "未知" };
+      const laneName = (s: string) => ({ gate: "门槛", implement: "实现" } as Record<string, string>)[s] || s;
+      expect(stage({ stuck: { stage: "gate" }, waitedMs: 5000 }, dc, laneName, (ms) => ms + "ms")).toBe("卡在：门槛，已等 5000ms");
+      // 泳道表里没有的阶段名显示原文。 / A stage outside the lane table shows verbatim.
+      expect(stage({ stuck: { stage: "sandbox" }, waitedMs: 0 }, dc, laneName, (ms) => String(ms))).toBe("卡在：sandbox，已等 0");
+      // 没带阶段 / 空串：未知。 / No stage, or empty: unknown.
+      expect(stage({ waitedMs: 1000 }, dc, laneName, (ms) => String(ms))).toBe("卡在：未知，已等 1000");
+      expect(stage({ stuck: { stage: "" }, waitedMs: 1000 }, dc, laneName, (ms) => String(ms))).toBe("卡在：未知，已等 1000");
+      // waitedMs 缺 / 非数按 0；行整个畸形也是未知 + 0。 / A missing or non-numeric waitedMs reads as 0; a
+      // wholly malformed row reads unknown plus 0.
+      expect(stage({ stuck: { stage: "gate" } }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 0");
+      expect(stage({ stuck: { stage: "gate" }, waitedMs: "x" }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 0");
+      expect(stage(null, dc, laneName, (ms) => String(ms))).toBe("卡在：未知，已等 0");
+      // 占位整串换：值里的 $ 序列不进替换模式（split().join()）。 / Placeholders swap whole: $ sequences in the
+      // values never read as replacement patterns (split().join()).
+      expect(stage({ stuck: { stage: "$&x" }, waitedMs: 3 }, dc, laneName, (ms) => String(ms))).toBe("卡在：$&x，已等 3");
+      expect(stage({ stuck: { stage: "gate" }, waitedMs: 3 }, { stageFmt: "Stuck at {s}, waited {d}", stageUnknown: "unknown" }, laneName, (ms) => String(ms))).toBe("Stuck at 门槛, waited 3");
+    });
+
+    it("接线源码锁：主按钮与主动作只对待决定的行开弹窗；openDecide 填卡在行并复位链接；renderDecide 走三级兜底", () => {
+      const page = consolePage();
+      // 出错停下的 stuck 行主按钮是「打开议题」、主动作走 openTarget；只有待决定的行才开弹窗（#1220）。
+      // / An error-stopped stuck row's primary button reads "Open issue" and its primary action opens the link;
+      // only a decide-mode row opens the dialog (#1220).
+      expect(page).toContain('var decide = it.kind === "stuck" && stuckMode(it) === "decide";');
+      expect(page).toContain("primary.textContent = decide ? DC.open : (usePr ? IB.openPr : IB.open);");
+      expect(page).toContain('if (decide) primaryFn = function () { openDecide(it, key); };');
+      // openDecide 一打开就填「卡在」行（阶段经 tlLaneName、时长走 dur）并复位链接；原因清空留给 renderDecide。
+      // / openDecide fills the "stuck at" line right at open (stage via tlLaneName, duration via dur) and resets
+      // the link; the reason clears for renderDecide.
+      const openPart = page.slice(page.indexOf("function openDecide("), page.indexOf("function setDecideBusy("));
+      expect(openPart).toContain('document.getElementById("dc-reason").textContent = "";');
+      expect(openPart).toContain('var stageEl = document.getElementById("dc-stage");');
+      expect(openPart).toContain('stageEl.textContent = decideStage(it, DC, function (s) { return tlLaneName(tlLabels(), s); }, dur);');
+      expect(openPart).toContain("stageEl.hidden = false;");
+      expect(openPart).toContain('var linkEl = document.getElementById("dc-reason-link-wrap");');
+      expect(openPart).toContain("linkEl.hidden = true;");
+      expect(openPart).toContain('document.getElementById("dc-reason-a").removeAttribute("href");');
+      // renderDecide：原因经 decideReason；摘录档才挂「在 GitHub 查看完整评论」链接（href 只收 decideReason
+      // 筛过的 https）。 / renderDecide: the reason via decideReason; only the excerpt tier hangs the "View the
+      // full comment on GitHub" link (the href only ever takes the https decideReason screened).
+      expect(page).toContain("var res = decideReason(s, DC);");
+      expect(page).toContain('document.getElementById("dc-reason").textContent = res.text;');
+      expect(page).toContain('linkA.textContent = DC.reasonLink;');
+      expect(page).toContain('linkA.setAttribute("href", res.link);');
+    });
+  });
+
   it("等审 PR 的一句话与队列卡（#1157）：收件箱 / 播报写 PR 号、议题号另注括号里，队列卡写 PR 号不出 only.txt 提示", () => {
     const page = consolePage();
     // inboxSentence 抠出来真跑（照 #1109 的常量桩写法，不碰 DOM）。 / inboxSentence lifted out and run for real
@@ -2556,7 +2720,7 @@ describe("startConsole", () => {
       return page.slice(s, page.indexOf("\n}", s) + 3);
     };
     const consts = ["var TODO_LABEL = { stuck: '卡住等人', prOpen: '等审 PR' };", "var IB = { prIssue: '（议题 #{n}）', prNoId: '议题 #{n} 等审 PR' };"].join("\n");
-    const sentence = new Function(`${consts}\n${grab("hasPrId")}\n${grab("inboxSentence")}\nreturn inboxSentence;`)() as (it: Record<string, unknown>) => string;
+    const sentence = new Function(`${consts}\n${grab("stuckMode")}\n${grab("hasPrId")}\n${grab("inboxSentence")}\nreturn inboxSentence;`)() as (it: Record<string, unknown>) => string;
     // prOpen 带 PR（labors #3044 / PR #3142 的形状，PR 号 ≠ 议题号）：总览写 PR 号，议题号在括号里另注（中文
     // 全角括号后不空格）。 / A prOpen item carrying its PR (the labors #3044 / PR #3142 shape, PR number ≠ issue
     // number): the overview names the PR number and notes the issue number in parentheses (no space after the

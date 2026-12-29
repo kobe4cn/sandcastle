@@ -523,23 +523,35 @@ from /api/settings's notify. -->
 <span id="ib-live-wait" hidden>${label("，已等", ", waited")}</span>
 <span id="ib-pr-issue" hidden>${label("（议题 #{n}）", " (issue #{n}) ")}</span>
 <span id="ib-pr-noid" hidden>${label("议题 #{n} 等审 PR", "Issue #{n} awaiting PR review")}</span>
+<!-- #1220：出错停下的卡住行的句子括注（左右括号中英各一套）与没归到类时的短标签。 / #1220: an error-stopped
+stuck row's sentence note (both parentheses, one set per language) and the short label for an unclassified row. -->
+<span id="ib-st-cat-pre" hidden>${label("（", " (")}</span>
+<span id="ib-st-cat-post" hidden>${label("）", ")")}</span>
+<span id="ib-st-error" hidden>${label("出错停下", "stopped on error")}</span>
 <span id="ib-empty-none" hidden>${label("现在没有等人处理的事：议题卡住、PR 等审或 main 坏了时会出现在这里。", "Nothing is waiting on you: stuck tickets, PRs awaiting review or a broken main will show up here.")}</span>
 <span id="ib-empty-pending" hidden>${label("待办还没拉取过：等下一次拉取（每 2 分钟），或刷新页面。", "The to-do hasn't been fetched yet: wait for the next pull (every 2 minutes) or reload the page.")}</span>
 <span id="ib-empty-nodata" hidden>${label("还没有待办数据：控制台没带待办面板，用 sandpipe ui 启动后再看。", "No to-do data yet: the console runs without a to-do panel; start it with sandpipe ui and come back.")}</span>
 <!-- 人工决定弹窗（#1008，ADR 0020）的文案：标题带 {n} 占位（脚本换成议题号）、后果预览句、已提交按钮、
 确认 toast；decfmt / textfmt 是决定评论的两条模板——decisionCommentBody 的默认是 messages() 而它默认 zh
 （控制台不读项目语言），所以这两条永远停留评论语言，预览才和将要发表的正文一字不差。占位都整串换、只用
-split().join()。 / The decide dialog's (#1008, ADR 0020) copy: the title carries an {n} placeholder (the script
-swaps in the issue number), the consequence sentence, the submitted button and the confirmation toast; decfmt /
-textfmt are the two decision-comment templates — decisionCommentBody's default is messages(), which defaults to
-zh (the console never reads the project language), so both stay in the comment language and the preview matches
-the body to be posted character for character. Placeholders are swapped whole, split().join() only. -->
+split().join()。#1220 再加四条：「卡在：<阶段>，已等 <时长>」模板（{s} / {d} 占位）、阶段未知兜底、原因摘录档
+的 GitHub 链接文字与取不到评论时的固定兜底句。 / The decide dialog's (#1008, ADR 0020) copy: the title carries an
+{n} placeholder (the script swaps in the issue number), the consequence sentence, the submitted button and the
+confirmation toast; decfmt / textfmt are the two decision-comment templates — decisionCommentBody's default is
+messages(), which defaults to zh (the console never reads the project language), so both stay in the comment
+language and the preview matches the body to be posted character for character. Placeholders are swapped whole,
+split().join() only. #1220 adds four more: the "Stuck at {s}, waited {d}" template, the unknown-stage fallback,
+the excerpt tier's GitHub link text and the fixed fallback for when no comment could be read. -->
 <span id="dc-title" hidden>${label("为议题 {n} 做决定", "Decide issue {n}")}</span>
 <span id="dc-open" hidden>${label("做决定", "Decide")}</span>
 <span id="dc-write" hidden>${label("自己写", "Write my own")}</span>
 <span id="dc-consfmt" hidden>${label("将在 GitHub #{n} 发表评论『{c}』并摘掉 stuck、ready-for-human 标签，议题回到队列。", "Will post “{c}” on #{n} and remove the stuck / ready-for-human labels; the issue returns to the queue.")}</span>
 <span id="dc-submitted" hidden>${label("⟳ 已提交，等待控制器处理", "⟳ Submitted; waiting for the controller")}</span>
 <span id="dc-toast" hidden>${label("#{n} 已回到队列（快照已确认）", "#{n} is back in the queue (snapshot confirmed)")}</span>
+<span id="dc-stage-fmt" hidden>${label("卡在：{s}，已等 {d}", "Stuck at {s}, waited {d}")}</span>
+<span id="dc-stage-unknown" hidden>${label("未知", "unknown")}</span>
+<span id="dc-reason-link" hidden>${label("在 GitHub 查看完整评论", "View the full comment on GitHub")}</span>
+<span id="dc-reason-fallback" hidden>${label("没取到卡住评论，请到议题上查看。", "No stuck comment could be read; check the issue on GitHub.")}</span>
 <span id="dc-decfmt" hidden>${escapeHtml(messages().decideOption("{c}"))}</span>
 <span id="dc-textfmt" hidden>${escapeHtml(messages().decideText("{c}"))}</span>
 <!-- 暂停 / 恢复议题弹窗（#1057，ADR 0020）的文案：标题按方向各一段（带 {n} 占位，评审意见 6：单写「暂停 /
@@ -864,14 +876,19 @@ runner's type / state / sandpipe tag, the possibly-incomplete list, plus both ta
 </dialog>
 <!-- 人工决定弹窗（#1008，ADR 0020）：原生 <dialog> + showModal；原因 <pre> 只收 textContent（agent 评论，
 不可信），radiogroup 的 radio 卡、后果预览和错误行都由脚本填；自己写文本框 2000 字上限与 decide 路由的
-TEXT_MAX 一致；轻提示固定在底部、role="status" 播报快照确认。 / The decide dialog (#1008, ADR 0020): a native
-<dialog> + showModal; the reason <pre> only ever takes textContent (an agent comment, untrusted), the radiogroup's
-radio cards, the consequence preview and the error line are all filled by the script; the write-my-own textbox's
-2000-char cap matches the decide route's TEXT_MAX; the toast sits pinned at the bottom, role="status", announcing
-the snapshot confirmation. -->
+TEXT_MAX 一致；轻提示固定在底部、role="status" 播报快照确认。#1220 起标题下多一行「卡在：<阶段>，已等
+<时长>」、原因下多一个「在 GitHub 查看完整评论」链接（href 只收 safeUrl 过的 https，两行都由脚本填）。 / The
+decide dialog (#1008, ADR 0020): a native <dialog> + showModal; the reason <pre> only ever takes textContent (an
+agent comment, untrusted), the radiogroup's radio cards, the consequence preview and the error line are all filled
+by the script; the write-my-own textbox's 2000-char cap matches the decide route's TEXT_MAX; the toast sits pinned
+at the bottom, role="status", announcing the snapshot confirmation. Since #1220 a "Stuck at <stage>, waited
+<duration>" line sits under the heading and a "View the full comment on GitHub" link under the reason (the href
+only ever takes the safeUrl-screened https; both lines are filled by the script). -->
 <dialog id="decide-dlg" class="dlg" aria-labelledby="dc-heading">
 <h2 id="dc-heading"></h2>
+<p class="dc-stage" id="dc-stage" hidden></p>
 <pre class="dc-reason" id="dc-reason" aria-label="${label("卡住原因", "Why it's stuck")}"></pre>
+<p id="dc-reason-link-wrap" hidden><a id="dc-reason-a" target="_blank" rel="noopener"></a></p>
 <div id="dc-options" role="radiogroup" aria-label="${label("选项", "Options")}"></div>
 <div id="dc-write-wrap" hidden>
 <textarea id="dc-text" maxlength="2000" rows="3" aria-label="${label("自己写", "Write my own")}"></textarea>
@@ -1497,18 +1514,26 @@ var IB = {
   wait: label("ib-wait"),
   prIssue: label("ib-pr-issue"),
   prNoId: label("ib-pr-noid"),
+  // #1220：出错停下卡住行的句子括注（左右括号）与没归到类的短标签。 / #1220: an error-stopped stuck row's
+  // sentence note (both parentheses) and the unclassified row's short label.
+  stCatPre: label("ib-st-cat-pre"),
+  stCatPost: label("ib-st-cat-post"),
+  stError: label("ib-st-error"),
   livePre: label("ib-live-pre"),
   liveWait: label("ib-live-wait"),
   emptyNone: label("ib-empty-none"),
   emptyPending: label("ib-empty-pending"),
   emptyNoData: label("ib-empty-nodata")
 };
-// 人工决定弹窗（#1008）的动态文案：open 是 stuck 行的主按钮、submitted 是待确认态按钮、decFmt / textFmt 是
-// 决定评论的两条模板（藏进 dc-decfmt / dc-textfmt 的 span，永远评论语言），cons 是后果预览句（{n}/{c} 占位）。
-// 都整串换、只用 split().join()（见后果预览处的注释）。 / The decide dialog's (#1008) dynamic copy: open is a
-// stuck row's primary button, submitted the pending-state button, decFmt / textFmt the two decision-comment
-// templates (hidden in the dc-decfmt / dc-textfmt spans, always the comment language), cons the consequence
-// sentence ({n}/{c} placeholders). All swapped whole, split().join() only (see the consequence preview's note).
+// 人工决定弹窗（#1008）的动态文案：open 是待决定 stuck 行的主按钮（#1220：出错停下的行换「打开议题」）、
+// submitted 是待确认态按钮、decFmt / textFmt 是决定评论的两条模板（藏进 dc-decfmt / dc-textfmt 的 span，
+// 永远评论语言），cons 是后果预览句（{n}/{c} 占位）；stageFmt / stageUnknown / reasonLink / reasonFallback
+// 是 #1220 的卡在行与原因兜底。都整串换、只用 split().join()（见后果预览处的注释）。 / The decide dialog's
+// (#1008) dynamic copy: open is a decide-mode stuck row's primary button (#1220: an error-stopped row swaps to
+// "Open issue"), submitted the pending-state button, decFmt / textFmt the two decision-comment templates (hidden
+// in the dc-decfmt / dc-textfmt spans, always the comment language), cons the consequence sentence ({n}/{c}
+// placeholders); stageFmt / stageUnknown / reasonLink / reasonFallback are #1220's stuck-at line and reason
+// fallbacks. All swapped whole, split().join() only (see the consequence preview's note).
 var DC = {
   title: label("dc-title"),
   open: label("dc-open"),
@@ -1517,7 +1542,14 @@ var DC = {
   submitted: label("dc-submitted"),
   toast: label("dc-toast"),
   decFmt: label("dc-decfmt"),
-  textFmt: label("dc-textfmt")
+  textFmt: label("dc-textfmt"),
+  // #1220：「卡在」行模板（{s} / {d} 占位）与阶段未知兜底、原因摘录档的链接文字和取不到评论的固定句。
+  // / #1220: the "stuck at" line's template ({s} / {d} placeholders) with the unknown-stage fallback, the
+  // excerpt tier's link text and the fixed sentence for when no comment could be read.
+  stageFmt: label("dc-stage-fmt"),
+  stageUnknown: label("dc-stage-unknown"),
+  reasonLink: label("dc-reason-link"),
+  reasonFallback: label("dc-reason-fallback")
 };
 // 暂停 / 恢复弹窗（#1057）的动态文案：菜单 / 详情按钮随 pausedHere 在 pause / resume 之间切、标题按方向分
 // pause / resume 两段（评审意见 6：不再共用一个「暂停 / 恢复议题 #n」）、cons 是后果说明、run 是「同时取消
@@ -1752,14 +1784,54 @@ function inboxMenuItem(text, fn, disabled) {
 function hasPrId(it) {
   return !!it && !!it.pr && typeof it.pr.id === "string" && it.pr.id !== "";
 }
+// 卡住行的两种口径（#1220）：出错停下（stuck.mode === "error"）的主按钮是「打开议题」、句子带归类短标签；
+// 待决定（decide，含快照没带 stuck 字段的旧行）照旧开决定弹窗。it 来自快照（不可信）：字段畸形一律按
+// decide 处理——弹窗里还有三级原因兜底，宁可多给信息，不给错分类。
+// The two readings of a stuck row (#1220): stopped on error (stuck.mode === "error") gets "Open issue" as its
+// primary button and a categorized sentence; awaiting a decision (decide, including legacy rows whose snapshot
+// carries no stuck field) keeps the decide dialog. it comes from the snapshot (untrusted): malformed fields all
+// read as decide — the dialog still has the three-tier reason fallback, better extra information than a wrong
+// classification.
+function stuckMode(it) {
+  return it && it.stuck && it.stuck.mode === "error" ? "error" : "decide";
+}
+// 决定弹窗原因的三级兜底（#1220：永不为空）：问题原文 → 最新停评摘录（服务端已脱敏截 600）配 GitHub 链接 →
+// 固定兜底句。url 经 safeUrl 筛（只放 https），筛掉的按没有链接处理；快照字段畸形走兜底。返回 { text, link }，
+// link 可为 null。
+// The decide dialog's reason in three fallback tiers (#1220: never empty): the question verbatim → the latest
+// stop comment's excerpt (redacted and capped at 600 server-side) with the GitHub link → the fixed fallback
+// sentence. url passes safeUrl (https only); a screened-out url reads as no link; malformed snapshot fields take
+// the fallback. Returns { text, link }, link possibly null.
+function decideReason(s, dc) {
+  var reason = s && typeof s.reason === "string" ? s.reason : "";
+  if (reason !== "") return { text: reason, link: null };
+  var excerpt = s && typeof s.excerpt === "string" ? s.excerpt : "";
+  var url = s && typeof s.url === "string" ? safeUrl(s.url) : null;
+  if (excerpt !== "") return { text: excerpt, link: url };
+  return { text: dc.reasonFallback, link: null };
+}
+// 「卡在：<阶段>，已等 <时长>」（#1220）：阶段先查时间线泳道名（laneName 注入，查不到原文）、缺了用「未知」；
+// 时长由注入的 dur 出（页面的 dur），waitedMs 非有限数按 0；行整个畸形也是未知 + 0。占位整串换、只用
+// split().join()（值里的 $ 序列不进替换模式）。
+// "Stuck at <stage>, waited <duration>" (#1220): the stage resolves through the timeline lane names first
+// (laneName injected, verbatim when unmapped), missing reads "unknown"; the duration comes from the injected dur
+// (the page's dur), a non-finite waitedMs reads as 0; a wholly malformed row reads unknown plus 0. Placeholders
+// swap whole, split().join() only ($ sequences in the values never read as replacement patterns).
+function decideStage(it, dc, laneName, d) {
+  var stage = it && it.stuck && typeof it.stuck.stage === "string" && it.stuck.stage !== "" ? laneName(it.stuck.stage) : dc.stageUnknown;
+  return dc.stageFmt.split("{s}").join(stage).split("{d}").join(d(Number(it && it.waitedMs) || 0));
+}
 // 收件箱行与 aria-live 播报共用的一句话（纯函数，#1157）：prOpen 且带 PR 时写「等审 PR #PR号（议题 #议题号）
 // 标题」——总览写 PR 号、议题号另注，不把议题号冒充 PR 号；prOpen 拿不到 PR 号时（#1174）写「议题 #议题号
-// 等审 PR 标题」，议题号不再跟在「PR」后面；其余照旧「类别 #议题号 标题」。it 来自快照（不可信）：这里只
+// 等审 PR 标题」，议题号不再跟在「PR」后面；出错停下的卡住行（#1220）写「卡住等人 #n（归类短标签） 标题」，
+// 没归到类的短标签是「出错停下」；其余照旧「类别 #议题号 标题」。it 来自快照（不可信）：这里只
 // 拼文本，写入走 textContent，标题里的 $ 序列不会被当成替换模式（占位整串 split/join）。
 // The sentence shared by the inbox row and the aria-live announcement (pure, #1157): a prOpen item carrying a PR
 // reads "PR awaiting review #PR (issue #issue) title" — the overview names the PR number and notes the issue
 // number separately, never passing the issue number off as the PR's; a prOpen item without a PR number (#1174)
-// reads "Issue #issue awaiting PR review title", the issue number no longer following "PR"; the rest stay
+// reads "Issue #issue awaiting PR review title", the issue number no longer following "PR"; a stuck row stopped
+// on error (#1220) reads "Stuck #issue (short category) title", the unclassified row's category reading
+// "stopped on error"; the rest stay
 // "kind #issue title". it comes from the snapshot (untrusted): this only builds text, written through
 // textContent, so a $ sequence in a title never reads as a replacement pattern (placeholders swapped whole via
 // split/join).
@@ -1775,6 +1847,15 @@ function inboxSentence(it) {
     // The fallback without a PR number (#1174): neither template carries a trailing space, one space before the
     // title in both languages.
     return IB.prNoId.split("{n}").join(String(it.issue)) + " " + (it.title || "");
+  }
+  if (it && it.kind === "stuck" && stuckMode(it) === "error") {
+    // 出错停下的卡住行（#1220）：句子带上归类短标签（括注来自隐藏 span，中英各一套括号），没归到类的用
+    // 「出错停下」；类别字段畸形（非字符串或空串）按没归处理。 / A stuck row stopped on error (#1220): the
+    // sentence carries the short category (the parentheses come from the hidden spans, one set per language);
+    // unclassified rows read "stopped on error"; a malformed category (not a string, or empty) reads as
+    // unclassified.
+    var cat = it.stuck && typeof it.stuck.category === "string" && it.stuck.category !== "" ? it.stuck.category : IB.stError;
+    return (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + IB.stCatPre + cat + IB.stCatPost + " " + (it.title || "");
   }
   return (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + " " + (it.title || "");
 }
@@ -1817,20 +1898,23 @@ function inboxRow(it, key) {
   waited.textContent = IB.wait + " " + dur(Number(it.waitedMs) || 0);
   wait.appendChild(waited);
   li.appendChild(wait);
-  // 一个主按钮（§1：需要动作实心、提醒描边；stuck 是「做决定」开弹窗、prOpen 打开 PR、其余打开议题），点击
-  // 打开链接的即已读。 / One primary button (§1: solid at the action level, outlined for reminders; stuck reads
-  // "Decide" and opens the dialog, prOpen opens the PR, the rest the issue), and the link-opening ones mark it
-  // read.
+  // 一个主按钮（§1：需要动作实心、提醒描边；待决定的 stuck 是「做决定」开弹窗、prOpen 打开 PR、其余打开
+  // 议题——#1220：出错停下的 stuck 也是打开议题），点击打开链接的即已读。 / One primary button (§1: solid at
+  // the action level, outlined for reminders; a decide-mode stuck reads "Decide" and opens the dialog, prOpen
+  // opens the PR, the rest the issue — #1220: an error-stopped stuck opens the issue too), and the link-opening
+  // ones mark it read.
   var actCell = document.createElement("span");
   actCell.className = "ib-act";
   var primary = document.createElement("button");
   primary.type = "button";
   primary.className = "ib-primary" + (act ? " ib-primary-act" : "");
-  // stuck 行的主动作是「做决定」（#1008），其余打开链接；已提交待确认的行换成「已提交」禁用态（快照确认前
-  // 不许再点，也不用开链接——要不要处理已经定了）。 / A stuck row's primary action is "Decide" (#1008), the
-  // rest open their link; a submitted, unconfirmed row swaps to the disabled "submitted" state (nothing to click
+  // 待决定 stuck 行的主动作是「做决定」（#1008），其余打开链接（#1220：出错停下的 stuck 打开议题）；已提交
+  // 待确认的行换成「已提交」禁用态（快照确认前不许再点，也不用开链接——要不要处理已经定了）。 / A decide-mode
+  // stuck row's primary action is "Decide" (#1008), the rest open their link (#1220: an error-stopped stuck
+  // opens the issue); a submitted, unconfirmed row swaps to the disabled "submitted" state (nothing to click
   // before a snapshot confirms it, and no link to open either — the call has been made).
-  primary.textContent = it.kind === "stuck" ? DC.open : (usePr ? IB.openPr : IB.open);
+  var decide = it.kind === "stuck" && stuckMode(it) === "decide";
+  primary.textContent = decide ? DC.open : (usePr ? IB.openPr : IB.open);
   // 没有可用链接（主按钮已禁用）时行上 Enter 也不标已读；标已读后立即重绘，未读点和标签页标题与菜单「标为
   // 已读」一样当场更新。 / With no usable link (primary disabled) an Enter on the row doesn't mark read either;
   // after marking, redraw at once so the unread dot and tab title update on the spot like the menu's "mark read".
@@ -1840,11 +1924,11 @@ function inboxRow(it, key) {
     if (last) renderInbox(last);
     window.open(target, "_blank", "noopener");
   };
-  // 主动作按行类别分派：stuck 开决定弹窗、其余 openTarget（Esc 还焦点、行上 Enter 走的都是它）。 /
-  // The primary action dispatches by kind: stuck opens the decide dialog, the rest openTarget (Esc hands focus
-  // back and the row's Enter both run it).
+  // 主动作按行类别分派：待决定的 stuck 开决定弹窗、其余 openTarget（Esc 还焦点、行上 Enter 走的都是它）。
+  // / The primary action dispatches by kind: a decide-mode stuck opens the decide dialog, the rest openTarget
+  // (Esc hands focus back and the row's Enter both run it).
   var primaryFn = openTarget;
-  if (it.kind === "stuck") primaryFn = function () { openDecide(it, key); };
+  if (decide) primaryFn = function () { openDecide(it, key); };
   if (inboxPending[key] !== undefined) {
     // 快照确认前不许再点：按钮禁用之外，交给 focusRow 的行上 Enter 也换成空操作，免得焦点退回行本身后再按
     // Enter（或 j/k 移来按 Enter）把弹窗重新打开。 / No second press before the snapshot confirms: beyond the
@@ -1853,7 +1937,10 @@ function inboxRow(it, key) {
     primaryFn = function () {};
     primary.disabled = true;
     primary.textContent = DC.submitted;
-  } else if (!target && it.kind !== "stuck") {
+  } else if (!target && !decide) {
+    // #1220：没链接就禁用的口径扩到出错停下的 stuck（照其余 kind）；待决定的行不需要链接（弹窗即动作），
+    // 不禁。 / #1220: the disable-without-link rule extends to error-stopped stuck rows (the other kinds' rule);
+    // a decide-mode row needs no link (the dialog is the action) and stays enabled.
     primary.disabled = true;
   } else {
     primary.onclick = primaryFn;
@@ -2103,6 +2190,18 @@ function openDecide(it, key) {
   setDecideBusy(false);
   document.getElementById("dc-heading").textContent = "";
   document.getElementById("dc-reason").textContent = "";
+  // 「卡在：<阶段>，已等 <时长>」（#1220）：一打开就按行数据填好（阶段查时间线泳道名、时长走 dur；行数据
+  // 不可信，decideStage 里畸形都兜底）。原因链接也复位：上次打开留下的文字 / href 清掉，等 renderDecide 按
+  // 快照决定挂不挂。 / "Stuck at <stage>, waited <duration>" (#1220): filled from the row right at open (the
+  // stage resolves through the timeline lane names, the duration via dur; the row is untrusted and decideStage
+  // falls back on any malformation). The reason link resets too: the previous open's text / href clear away
+  // until renderDecide hangs it or not by the snapshot.
+  var stageEl = document.getElementById("dc-stage");
+  stageEl.textContent = decideStage(it, DC, function (s) { return tlLaneName(tlLabels(), s); }, dur);
+  stageEl.hidden = false;
+  var linkEl = document.getElementById("dc-reason-link-wrap");
+  linkEl.hidden = true;
+  document.getElementById("dc-reason-a").removeAttribute("href");
   document.getElementById("dc-options").textContent = "";
   var err = document.getElementById("dc-error");
   err.textContent = "";
@@ -2154,10 +2253,12 @@ function decideBack(msg) {
   document.getElementById("dc-cancel").focus();
 }
 // 画弹窗内容（#1008）：标题「为议题 #n 做决定」；原因整段进 textContent（agent 评论，不可信，脱敏已在服务
-// 端做过）；选项过滤成 key 是单个 A–I 字母且 title 是字符串的项（快照来的数据不可信，宁缺毋滥），空了自动
-// 选中「自己写」只剩文本框（验收标准 2：解析不出就让人自己写）；decided 为真亮出已决定提示（提交由后果
-// 预览一并禁用）。 / Rendering the dialog (#1008): the heading "Decide issue #n"; the reason goes whole into
-// textContent (an agent comment, untrusted — redaction happened server-side already); options are filtered to
+// 端做过），#1220 起经 decideReason 三级兜底、永不为空，摘录档配 GitHub 链接；选项过滤成 key 是单个 A–I 字母
+// 且 title 是字符串的项（快照来的数据不可信，宁缺毋滥），空了自动选中「自己写」只剩文本框（验收标准 2：解析
+// 不出就让人自己写）；decided 为真亮出已决定提示（提交由后果预览一并禁用）。 / Rendering the dialog (#1008):
+// the heading "Decide issue #n"; the reason goes whole into textContent (an agent comment, untrusted — redaction
+// happened server-side already), and since #1220 through decideReason's three-tier fallback, never empty, the
+// excerpt tier carrying the GitHub link; options are filtered to
 // entries whose key is a single A–I letter and whose title is a string (snapshot data is untrusted — better
 // fewer than wrong), and an empty list auto-picks "write my own" leaving only the textbox (acceptance 2:
 // unparseable means write it yourself); decided reveals the already-decided note (submit gets disabled by the
@@ -2165,7 +2266,25 @@ function decideBack(msg) {
 function renderDecide(s) {
   if (decIssue === null || !document.getElementById("decide-dlg").open) return;
   document.getElementById("dc-heading").textContent = DC.title.split("{n}").join("#" + decIssue);
-  document.getElementById("dc-reason").textContent = typeof s.reason === "string" ? s.reason : "";
+  // 原因（agent 评论，不可信，脱敏已在服务端做过）经 decideReason 三级兜底：问题 → 停评摘录 → 固定句，
+  // 永不为空（#1220）；摘录档配「在 GitHub 查看完整评论」链接（href 只收 decideReason 里 safeUrl 筛过的
+  // https），链接文字走 textContent。 / The reason (an agent comment, untrusted — redaction happened
+  // server-side already) falls back three ways through decideReason: the question → the stop-comment excerpt →
+  // the fixed sentence, never empty (#1220); the excerpt tier carries the "View the full comment on GitHub"
+  // link (the href only ever takes the https safeUrl screened inside decideReason), the link's text via
+  // textContent.
+  var res = decideReason(s, DC);
+  document.getElementById("dc-reason").textContent = res.text;
+  var linkWrap = document.getElementById("dc-reason-link-wrap");
+  var linkA = document.getElementById("dc-reason-a");
+  if (res.link !== null) {
+    linkA.textContent = DC.reasonLink;
+    linkA.setAttribute("href", res.link);
+    linkWrap.hidden = false;
+  } else {
+    linkWrap.hidden = true;
+    linkA.removeAttribute("href");
+  }
   var usable = [];
   if (Array.isArray(s.options)) {
     for (var i = 0; i < s.options.length; i++) {

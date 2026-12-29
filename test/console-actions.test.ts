@@ -339,7 +339,7 @@ const commentsFor = (): ForgeComment[] => [
  * note 2 on #1059: the allow parses the guide's Protected paths first), with issues noting the read issue numbers;
  * reads and writes are only recorded, with removedIds / addedIds noting the issue numbers (#1057 asserts the right
  * issue was touched). */
-const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error; openIssues?: { number: number; title: string }[]; failList?: Error; failEnsure?: Error; failPrComment?: Error; issueBody?: string; failIssue?: Error }) => {
+const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error; openIssues?: { number: number; title: string }[]; failList?: Error; failEnsure?: Error; failPrComment?: Error; issueBody?: string; failIssue?: Error; issueUrl?: (id: string) => string | undefined }) => {
   // order 只记 #1059 放行关心的三个写调用（ensureLabel → addLabel → commentPr），断言放行的先后与「没混进别的写」。
   // / order records only the three write calls the #1059 allow cares about (ensureLabel → addLabel → commentPr),
   // asserting the allow's sequence and that no other write got mixed in.
@@ -406,6 +406,10 @@ const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; fai
       if (o.failIssue) throw o.failIssue;
       return { title: "", body: o.issueBody ?? PROTECTED_BODY };
     },
+    // #1220：弹窗的「在 GitHub 查看完整评论」链接指向议题页；issueUrl 可注入，不给就没有这个方法（forge.ts 里
+    // 它本来就是可选的）。 / #1220: the popup's "view the full comment on GitHub" link points at the issue page;
+    // issueUrl is injectable, and without it the method is absent (it is optional in forge.ts to begin with).
+    ...(o.issueUrl === undefined ? {} : { issueUrl: o.issueUrl }),
     viewerLogin: (): string => HOST_LOGIN,
   } as unknown as Forge;
   return { forge, calls };
@@ -719,13 +723,15 @@ describe("人工决定路由（#1004）", () => {
     const cookie = await cookieFor(c);
     const r = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
     expect(r.status).toBe(200);
-    const stuck = JSON.parse(r.body) as { reason: string; options: { key: string; title: string; note: string }[] };
+    const stuck = JSON.parse(r.body) as { reason: string; options: { key: string; title: string; note: string }[]; mode: string };
     expect(stuck.reason).toContain("要人拍板：接入方式选哪个。");
     expect(stuck.reason).not.toContain("sandcastle:needs-human");
     expect(stuck.options).toEqual([
       { key: "A", title: "webhook 直连", note: "改动小（推荐）" },
       { key: "B", title: "先走队列", note: "保守" },
     ]);
+    // #1220：有可信的 needs-human 问题就还是做决定。 / #1220: a trusted needs-human question still means decide.
+    expect(stuck.mode).toBe("decide");
     // 议题号不合格式 400；无 cookie 401（读路由）；POST 到读路由 405。 / Bad issue numbers 400; no cookie 401 (a
     // read route); POST to a read route 405.
     expect((await rawApi(c.port, "/api/stuck/abc", { cookie })).status).toBe(400);
@@ -741,6 +747,40 @@ describe("人工决定路由（#1004）", () => {
     const { deps: boomDeps } = manageDeps(boom.forge);
     const c2 = await started({ root: tempDir(), manage: boomDeps });
     expect((await rawApi(c2.port, `/api/stuck/${ISSUE}`, { cookie: await cookieFor(c2) })).status).toBe(502);
+  });
+
+  it("GET /api/stuck（#1220）：出错停下的卡住回 mode=error、归类短标签、剥前缀脱敏的摘录与议题链接；forge 没给 issueUrl 就没有 url 字段", async () => {
+    const root = tempDir();
+    const secret = "hush-err-secret";
+    registerSecret(secret);
+    // 出错停下：宿主机身份的沙箱出错评论，没有 needs-human 标记。 / Stopped on an error: the host identity's
+    // sandbox-error comment, no needs-human marker.
+    const { forge } = fakeDecideForge({
+      comments: [{ body: `Sandcastle 停下了：沙箱出错：WorktreeError: Provider 'podman' create failed ${secret}`, author: { login: HOST_LOGIN, bot: false } }],
+      issueUrl: (id) => `https://github.com/o/r/issues/${id}`,
+    });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
+    expect(r.status).toBe(200);
+    const stuck = JSON.parse(r.body) as { reason: string; options: unknown[]; decided: boolean; mode: string; category: string; excerpt: string; url: string };
+    expect(stuck.mode).toBe("error");
+    expect(stuck.category).toBe("沙箱出错");
+    expect(stuck.excerpt).toBe(`沙箱出错：WorktreeError: Provider 'podman' create failed ***`);
+    expect(stuck.reason).toBe("");
+    expect(stuck.options).toEqual([]);
+    expect(stuck.url).toBe(`https://github.com/o/r/issues/${ISSUE}`);
+    // forge 没给 issueUrl 时响应不带 url 字段；门槛服务停下的归类是「门槛服务连不上」。 / Without the forge's
+    // issueUrl the response carries no url field; a gate-service stop classifies as "gate service down".
+    const plain = fakeDecideForge({ comments: [{ body: "Sandcastle 停下了：门槛依赖的服务连不上（`vitest`），重试用完仍未恢复。先把服务起来，再去掉 sandcastle:stuck。", author: { login: HOST_LOGIN, bot: false } }] });
+    const { deps: deps2 } = manageDeps(plain.forge);
+    const c3 = await started({ root: tempDir(), manage: deps2 });
+    const r2 = await rawApi(c3.port, `/api/stuck/${ISSUE}`, { cookie: await cookieFor(c3) });
+    const stuck2 = JSON.parse(r2.body) as { mode: string; category: string; url?: string };
+    expect(stuck2.mode).toBe("error");
+    expect(stuck2.category).toBe("门槛服务连不上");
+    expect(stuck2).not.toHaveProperty("url");
   });
 
   it("GET /api/timeline：请求时现算七条泳道（没夹具的议题回全空）、整串 JSON 脱敏（日志名里的秘密值盖住）；议题号不合格 400、无 cookie 401、POST 405（#1030 验收标准 2）", async () => {

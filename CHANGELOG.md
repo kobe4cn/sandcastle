@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 起沙箱时其他 worktree 被删除（竞态）导致的 `podman run` 失败改为按临时错误重跑，不再卡住（#1221）：上游 `@ai-hero/sandcastle` 的 `protectGitMounts` 把 `.git/worktrees/` 下兄弟 worktree 的文件逐个挂进容器，某个 worktree 在 podman run 之前被删掉时 podman 报 `statfs …/.git/worktrees/…: no such file or directory`——`src/lifecycle.ts` 新增 `WORKTREE_RACE`（锚定 podman run failed 加 statfs 行，只认 `.git/worktrees/` 路径，不进 `PODMAN_TRANSIENT`）拼进 `TRANSIENT`，照现有机制整步重跑最多 3 次；3 次用完的 stuck 评论写明「沙箱创建时其他 worktree 被删除（竞态），已重试 3 次」（`src/i18n.ts` 的 `worktreeRace`，中英两份），不再泛称「沙箱出错」。失败事件的分类随之归 transient（`classifyFailure` 复用 `TRANSIENT`）。docs/internal 记了上游行为，留作向上游反馈或升级依赖时的参考。（closes #1221）
+- 控制台收件箱的卡住行分两种（#1220）：可信的 needs-human 问题未决定的是「做决定」行，其余（沙箱 / 门槛 / 基建出错的「Sandcastle 停下了：…」评论）是「出错停下」行——主按钮改「打开议题」，句子带停评论短类的括注（「卡住 #n（沙箱出错）<标题>」，认不出写「出错停下」），⋯ 菜单不变（`src/console/page.ts`、`src/console/todo-panel.ts` 的卡住标记）。决定弹窗的原因与卡点信息（#1220）：标题下先显「卡在：<阶段>，已等 <时长>」（阶段取最新事件的 phase 照时间线泳道名翻译、没有事件写「未知」）；原因绝不留空——没问题时改显最新停评论摘录（剥前缀、清洗脱敏、截 600 码点）并附「在 GitHub 查看完整评论」链接（safeUrl 只放行 https），摘录也拿不到写固定句指去议题页（`src/console/stuck.ts`、`src/console/server.ts`）。演示夹具加一个沙箱出错的卡住议题 #1103（`test/console-demo.ts`）。docs/design/console.md §1 / §6 同步。（closes #1220）
 
 ## 1.10.3
 

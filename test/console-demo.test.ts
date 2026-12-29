@@ -25,7 +25,7 @@ import type { CiConfig, InfraCi } from "../src/console/infra-ci.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoCi, demoDeps, demoDepsPanel, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -135,7 +135,10 @@ describe("控制台演示启动器（#1062）", () => {
     const snap = await firstFrame(c, cookie);
     expect(snap.controller).toBe("online");
     expect(snap.maxParallel).toBe(2);
-    expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue)).toEqual([ISSUE]);
+    // #1220 起出错停下的 1103 也进卡住行：两边等特都约等于当下，顺序不稳，按号排序比对。 / Since #1220 the
+    // error-stopped 1103 also joins the stuck rows: both waited times sit at about now, so the order is unstable —
+    // compare sorted by issue number.
+    expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue).sort()).toEqual([ISSUE, SANDBOX_ISSUE].sort());
     expect(snap.queue.status).toBe("fresh");
     // #1109：队列快照里带标题的在跑 258 与带原因的跳过 1101 首帧就在（议题页的标题与位置后原因取自这里）；
     // #1216 起还有与在跑 258 文件冲突的跳过 1102。
@@ -236,12 +239,49 @@ describe("控制台演示启动器（#1062）", () => {
     const c = await started({ root, todo, manage, maxParallel: 2 });
     const cookie = await cookieFor(c);
     const snap = await firstFrame(c, cookie);
-    expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.title)).toEqual(["要人拍板：接入方式选哪个"]);
+    expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.title).sort()).toEqual(["要人拍板：接入方式选哪个", SANDBOX_TITLE].sort());
     const r = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
     expect(r.status).toBe(200);
     const reason = (JSON.parse(r.body) as { reason: string }).reason;
     expect(reason).toContain("要人拍板：接入方式选哪个。");
     expect(reason).not.toMatch(/[\u202e\u0007]/);
+    todo.close();
+  });
+
+  // \u2014\u2014 #1220 \u6d4f\u89c8\u5668\u9a8c\u6536\uff1a\u6f14\u793a\u5939\u5177\u5e26\u4e00\u4e2a\u6c99\u7bb1\u51fa\u9519\u7684\u5361\u4f4f\u8bae\u9898 1103\u2014\u2014\u6536\u4ef6\u7bb1\u5feb\u7167\u6807\u300c\u51fa\u9519\u505c\u4e0b\u300d\uff08mode error\u3001
+  // \u77ed\u6807\u7b7e\u6c99\u7bb1\u51fa\u9519\u3001\u5361\u5728\u9636\u6bb5\u53d6\u6700\u65b0\u4e8b\u4ef6 phase=\u51c6\u5907\uff09\uff0cGET /api/stuck/1103 \u56de mode error\u3001\u65e0\u53ef\u9009\u95ee\u9898\u3001\u6458\u5f55\u6765\u81ea
+  // \u505c\u8bc4\u8bba\u3001\u94fe\u63a5\u53d6\u8bae\u9898\u9875\uff1b953 \u7684\u505a\u51b3\u5b9a\u884c\u4e0d\u53d7\u5f71\u54cd\uff08\u8fd8\u662f mode decide\u3001\u9009\u9879 A/B\uff09\u3002
+  // \u2014\u2014 Browser check on #1220: the demo fixture carries a sandbox-error stuck issue 1103 \u2014 the inbox snapshot
+  // marks it error-stopped (mode error, short label sandbox error, stuck-at stage from the latest event's
+  // phase=prep), GET /api/stuck/1103 answers mode error with no question to pick, an excerpt from the stop
+  // comment and the issue page link; 953's decide row is untouched (still mode decide, options A/B).
+  it("\u6c99\u7bb1\u51fa\u9519\u5939\u5177\uff08#1220 \u9a8c\u6536\u6807\u51c6 3\uff09\uff1a1103 \u8fdb\u5361\u4f4f\u884c\u4e14\u5feb\u7167\u5e26 mode error \u7684\u6807\u8bb0\uff0c/api/stuck/1103 \u56de\u6458\u5f55\u539f\u56e0\u4e0e\u8bae\u9898\u9875\u94fe\u63a5\uff0c953 \u4ecd\u662f\u505a\u51b3\u5b9a\u884c", async () => {
+    expect(SANDBOX_STOP).toContain("\u6c99\u7bb1\u51fa\u9519\uff1a");
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    const stuck = snap.todo?.items.filter((i) => i.kind === "stuck") ?? [];
+    expect(stuck.map((i) => i.issue).sort()).toEqual([ISSUE, SANDBOX_ISSUE].sort());
+    const err = stuck.find((i) => i.issue === SANDBOX_ISSUE);
+    expect(err?.title).toBe(SANDBOX_TITLE);
+    expect(err?.stuck).toEqual({ mode: "error", category: "\u6c99\u7bb1\u51fa\u9519", stage: "prep" });
+    const raw = await rawApi(c.port, `/api/stuck/${SANDBOX_ISSUE}`, { cookie });
+    expect(raw.status).toBe(200);
+    const mark = JSON.parse(raw.body) as { mode: string; category: string; options: { key: string }[]; decided: boolean; excerpt: string; url: string };
+    expect(mark.mode).toBe("error");
+    expect(mark.category).toBe("\u6c99\u7bb1\u51fa\u9519");
+    expect(mark.options).toEqual([]);
+    expect(mark.decided).toBe(false);
+    expect(mark.excerpt).toContain("WorktreeError");
+    expect(mark.url).toBe(`https://github.com/example/demo/issues/${SANDBOX_ISSUE}`);
+    // 953 \u7684\u505a\u51b3\u5b9a\u884c\u539f\u6837\uff1amode decide\u3001\u5e26\u95ee\u9898\u4e0e\u9009\u9879 A/B\u3002 / 953's decide row as before: mode decide, with the
+    // question and options A/B.
+    const decide = JSON.parse((await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie })).body) as { mode: string; options: { key: string }[] };
+    expect(decide.mode).toBe("decide");
+    expect(decide.options.map((o) => o.key)).toEqual(["A", "B"]);
     todo.close();
   });
 

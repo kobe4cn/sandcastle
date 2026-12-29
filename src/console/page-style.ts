@@ -265,6 +265,13 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
 /* 原因块（agent 评论原样展示）：等宽、pre-wrap、超高滚动；长串按字符断行。 / The reason block (the agent's
    comment verbatim): monospace, pre-wrap, scrolls past a cap; long unbroken runs break per character. */
 .dc-reason { margin:0 0 12px; padding:8px 10px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); font:12px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:12rem; overflow:auto; }
+/* 卡在行（#1220：卡在：<阶段>，已等 <时长>）与原因下的 GitHub 链接（只摘录档才亮）。 / The stuck-at line
+   (#1220: stuck at <stage>, waited <duration>) and the GitHub link under the reason (shown on the excerpt tier
+   only). */
+.dc-stage { margin:0 0 12px; color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
+.dc-stage + .dc-reason { margin-top:0; }
+#dc-reason-link-wrap { margin:-4px 0 12px; }
+#dc-reason-link-wrap a { color:var(--running); text-decoration:underline; overflow-wrap:anywhere; }
 /* radio 卡竖排（弹窗在 main 外，main button 的样式够不着，这里显式写全）；选中态 --focus 描边加 16% 底再
    铺一个 ✓ 徽（打回意见 5：深色主题里 6% 底加描边几乎看不出选中，勾选标记 + 更厚的淡底才一眼可辨；token
    只用已有的 --focus，不加新 token）。键盘焦点圈另有全局 :focus-visible。 / Radio cards stack vertically (the
