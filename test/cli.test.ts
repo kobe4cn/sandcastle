@@ -80,6 +80,47 @@ describe("在项目外运行", () => {
   }, 30_000);
 });
 
+// 参数严格校验（#1259）：分派前统一校验，未知参数 / 缺值退出码 2、stderr 带该子命令的用法行，动作不执行——
+// 空目录里跑，连配置都不加载（stderr 不出现 sandcastle.config.ts not found）、stdout 为空、不写任何文件。
+// Strict argument validation (#1259): one unified check before dispatch; unknown flags / missing values exit 2
+// with the subcommand's usage line on stderr and run nothing — in an empty directory not even the config is
+// loaded (no sandcastle.config.ts not found on stderr), stdout stays empty and no files are written.
+describe("参数严格校验（#1259）", () => {
+  it("run --scop x：退出码 2、stderr 带用法，不加载配置", () => {
+    const r = runCli(["run", "--scop", "x"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("Unknown argument: --scop");
+    expect(r.stderr).toContain("(usage: sandpipe run");
+    expect(r.stderr).not.toContain("sandcastle.config.ts not found");
+    expect(r.stdout).toBe("");
+  }, 30_000);
+
+  it("onboard --model（缺值）：退出码 2、stderr 带用法，不执行 onboard、不写任何文件（验收标准 1）", () => {
+    const r = runCli(["onboard", "--model"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("Missing value: --model");
+    expect(r.stderr).toContain("(usage: sandpipe onboard");
+    expect(r.stderr).not.toContain("sandcastle.config.ts not found");
+    expect(r.stdout).toBe("");
+    expect(readdirSync(dir)).toEqual([]);
+  }, 30_000);
+
+  it("status --bogus：退出码 2、stderr 带用法，不打印汇总（验收标准 1）", () => {
+    const r = runCli(["status", "--bogus"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("Unknown argument: --bogus");
+    expect(r.stderr).toContain("(usage: sandpipe status [--json])");
+    expect(r.stdout).toBe("");
+  }, 30_000);
+
+  it("中文报错带「不认识的参数」和用法（验收标准 1）", () => {
+    const r = runCli(["run", "--scop", "x"], { SANDPIPE_LANG: "zh" });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("不认识的参数：--scop");
+    expect(r.stderr).toContain("用法：sandpipe run [--scope label:<标签名>|assignee:<登录名>]");
+  }, 30_000);
+});
+
 // crashed 通知认全部目标（#1043）：配置读得到就逐目标发；这条用 enforce 阻断（main.ts 顶层、任何 gh 调用之前
 // throw）制造一次崩溃，接收端只开本机 loopback，不连外网。配置读不到退回默认键由上面两个用例覆盖。
 // The crashed notification recognizes every target (#1043): with the config readable one notification goes out per

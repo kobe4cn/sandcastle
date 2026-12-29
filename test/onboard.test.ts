@@ -1193,6 +1193,43 @@ describe("questionsPrompt / --questions-only", () => {
   it("--questions-only 和 --no-agent 不能同时给", async () => {
     await expect(onboard(["--questions-only", "--no-agent"], nodeRepo())).rejects.toThrow("--questions-only");
   });
+
+  // --model / --lang 缺值（#1259）：下一项缺失或以 - 开头时 onboard 自己报错，不再拿到 undefined 当默认值；
+  // 报错发生在任何文件动作之前。
+  // Missing --model / --lang values (#1259): onboard itself errors when the next item is absent or starts with -,
+  // instead of yielding undefined as a default; the error lands before any file action.
+  it("--model / --lang 缺值时报错，不执行 onboard（#1259 验收标准 3）", async () => {
+    const root = nodeRepo();
+    await expect(onboard(["--model"], root)).rejects.toThrow("--model 需要一个值");
+    await expect(onboard(["--model", "--lang", "en"], root)).rejects.toThrow("--model 需要一个值");
+    await expect(onboard(["--lang"], root)).rejects.toThrow("--lang 需要一个值");
+    await expect(onboard(["--lang", "--no-agent"], root)).rejects.toThrow("--lang 需要一个值");
+    await expect(onboard(["--model="], root)).rejects.toThrow("--model 需要一个值");
+    expect(existsSync(join(root, ".sandcastle"))).toBe(false);
+  });
+
+  it("--model=<值> / --lang=<值> 的等号写法也认（#1259）", async () => {
+    const root = nodeRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/PROJECT.md"), "人改过");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // vitest 固定 SANDPIPE_LANG=zh：空串算没设，--lang=en 才生效
+    // vitest pins SANDPIPE_LANG=zh: an empty string counts as unset so --lang=en takes effect
+    vi.stubEnv("SANDPIPE_LANG", "");
+    try {
+      await onboard(["--no-agent", "--model=opus", "--lang=en"], root, async () => "keep");
+      const out = [...log.mock.calls.flat(), ...warn.mock.calls.flat()].join("\n");
+      expect(out).not.toMatch(/[一-鿿]/);
+      expect(out).toMatch(/^Language  English \(from --lang/m);
+    } finally {
+      vi.unstubAllEnvs();
+      // onboard 改了全局终端语言，复原成中文 / onboard changed the global terminal language; restore Chinese
+      setTermLanguage("zh", {});
+      log.mockRestore();
+      warn.mockRestore();
+    }
+  });
 });
 
 describe("生成文件的语言 / language of generated files", () => {

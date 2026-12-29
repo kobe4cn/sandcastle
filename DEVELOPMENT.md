@@ -18,6 +18,7 @@
 | 路径 | 内容 |
 |---|---|
 | `src/cli.ts` | 命令行入口：`run`（默认）、`onboard`、`doctor`、`notify`、`baseline`、`ui` |
+| `src/cli-args.ts` | CLI 参数的规格表与统一校验（#1259）：`COMMANDS` 每个子命令声明 flag（是否带值）与位置参数个数 [min, max]，cli.ts 分派前调纯函数 `validateArgs`——未知参数 / 缺值报中英文错加该子命令用法行、退出码 2，不执行任何动作；支持 `--flag=value`（只对带值 flag），`--help` / `-h` 与不认识的子命令不进规格（走 cli.ts 原路径）；`clear <档案>`、runner 二级子命令 `setup` 这类语义检查仍留在各命令模块 |
 | `src/doctor.ts` | 跑之前的检查：配置、宿主机 env 文件、PROJECT.md、浏览器验收（有网页界面时）、合并条件（有 CI workflow 却设了 `checks: "none"` 时警告）、GitLab Runner（有 `.gitlab-ci.yml` 却没有项目可用的在线 Runner——含群组、共享——时警告）、受保护路径（列出配置的正则）、缺口清单、models.json、.env、平台登录与权限、agent 的 token（配了 `agentApp` 时现签一个探权限）与 agent 身份（和宿主机不是同一个账号）、标签、Sandcastle 议题的 Blocked by 引用、开着的 main-broken 议题、分议题范围（`scope.required` 打开而没设时报错）、其他控制进程的活跃认领、远端分支、镜像、机器资源（CPU / 内存 vs maxParallel）、hook、.gitignore |
 | `src/main.ts` | 编排（调度、build、land）。不含项目细节，不直接调 gh |
 | `src/main-deps.ts` | main.ts 的最小依赖注入接缝（#1244）：`mainDeps` 的 `loadProject` / `createSandbox` / `run` 默认值就是生产实现，`setMainDeps` 只换传入键、`resetMainDeps` 全还原；生产路径不走它，集成测试（`test/integration.test.ts`）靠它把假 forge / 假沙箱 / 假 prep 会话接进 main.ts，不 mock main.ts 的任何内部函数 |
