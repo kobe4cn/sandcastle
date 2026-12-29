@@ -838,7 +838,7 @@ unrecognized one reads "unknown", #1230); the service health translations (podma
 <span id="h-ie-dur" hidden>${label("运行时长", "Runtime")}</span>
 <span id="h-ie-name" hidden>${label("名称", "Name")}</span>
 <span id="h-ie-health" hidden>${label("健康", "Health")}</span>
-<!-- CI 卡片（#1126）的文案：四处查不了的本体化说明（#1230 评审：原因含 gh / glab 原始报错，只进悬停
+<!-- CI 卡片（#1126）的文案：四处查不了的本地化说明（#1230 评审：原因含 gh / glab 原始报错，只进悬停
 title、不上正文）、等待时长未知、warn 提示、off 结论、排队 job 行与「至少」、空列表、Runner 的类型 / 状态 /
 sandpipe 标签、列表可能不完整，加 GitHub 与 GitLab 两张表的表头。 / The CI card's (#1126) copy: the four
 localized look-up-failed wordings (#1230's review: the reason carries the raw gh / glab error and lives only in
@@ -1163,7 +1163,7 @@ var INFRA = {
   healthStarting: label("if-health-starting"),
   healthUnhealthy: label("if-health-unhealthy"),
   // CI 卡片（#1126）的文案键。 / The copy keys for the CI card (#1126).
-  // 四处查不了的本体化说明（#1230 评审）：正文只写这句，原因（含 gh / glab 原始报错）进 title。 / The four
+  // 四处查不了的本地化说明（#1230 评审）：正文只写这句，原因（含 gh / glab 原始报错）进 title。 / The four
   // localized look-up-failed wordings (#1230's review): the body reads only these, the reason (raw gh / glab
   // error included) goes to the title.
   ciFetchFail: label("if-ci-fetchfail"),
@@ -6722,7 +6722,7 @@ function ciRunnerState(rn) {
 // 状态失败」；GitHub 表每条 PR 一行（排队 / 运行中 / 失败 / 通过计数加最早排队检查的等待时长，warn 行整行
 // 标黄、等待格带「⚠」小标——文字不只靠颜色；单条 PR 查不了整行「查检查失败」，绝不默认算通过），表下提示
 // 行写列表可能不完整；GitLab 表每台 Runner 一行（类型 / 状态 / sandpipe 标签，runners 半块 unknown 或空各占
-// 一行），表下排队 job 行写条数或「至少 N」（pending 半块独立 fail-closed）。四处查不了都只写本体化说明，
+// 一行），表下排队 job 行写条数或「至少 N」（pending 半块独立 fail-closed）。四处查不了都只写本地化说明，
 // 原因（含 gh / glab 原始报错，#1230 评审）只进悬停 title。每次重画先清表与三行文案。
 // Draws the CI card (#1126): branch on kind first — off is one verdict line, unknown (and an unrecognized shape,
 // fail-visible) one line reading "CI status lookup failed"; the GitHub table carries one row per PR (queued /
