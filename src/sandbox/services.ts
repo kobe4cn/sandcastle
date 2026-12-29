@@ -1,7 +1,7 @@
 // 共享服务容器（S07b、#210 之二；ADR 0011、受保护目录 src/sandbox/、ADR 0008）：控制进程启动时为声明了的服务各起一个容器，
 // 接到项目网络上（internal 接 egress 的 internal 网络；default 建项目自建的普通 bridge 网络，沙箱也改接这张网），打归属 label，
-// 就绪后经 stdin 做管理员初始化。密码只用 newPassword 生成、存内存、登记脱敏；postgres 经 -e POSTGRES_PASSWORD 传入
-//（只有宿主机 podman inspect 看得到，沙箱看不到），redis 的 ACL 文本经 stdin 送进容器，都不进命令行参数。
+// 就绪后经 stdin 做管理员初始化。密码只用 newPassword 生成、存内存、登记脱敏；postgres 的口令经 0600 的 --env-file 传入
+//（#1247，命令行和 ps 里都看不到，只有宿主机 podman inspect 看得到，沙箱看不到），redis 的 ACL 文本经 stdin 送进容器，都不进命令行参数。
 // 每议题租户（S07c）也在这里：createTenants / dropTenants 按议题建删租户（pg 的库加角色、redis 的 ACL 用户），SQL / ACL 文本同样经 stdin。
 // Per-ticket tenants (S07c) also live here: createTenants / dropTenants create and drop a ticket's tenants (postgres database plus role,
 // redis ACL user), with the SQL / ACL texts fed via stdin the same way.
@@ -15,8 +15,8 @@
 // startup, one container per declared service, attached to the project network (internal joins the egress internal network; default
 // creates a project-owned ordinary bridge network that sandboxes switch to as well), labeled for ownership, and initialized as admin via
 // stdin once ready. Passwords come from newPassword, live in memory only and are registered for redaction; postgres receives its admin
-// password via -e POSTGRES_PASSWORD (visible only to the host's podman inspect, not to sandboxes) and redis gets its ACL text via stdin —
-// neither ever lands on a command line.
+// password via a 0600 --env-file (#1247 — hidden from the command line and ps, visible only to the host's podman inspect, not to
+// sandboxes) and redis gets its ACL text via stdin — neither ever lands on a command line.
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
@@ -27,6 +27,7 @@ import {
 import { redactKnown, registerSecret } from "../redact.ts";
 import { machineId } from "../lease.ts";
 import { t } from "../term.ts";
+import { withEnvFile } from "./env-file.ts";
 import type { Run } from "../lifecycle.ts";
 import { egressNames, type NetworkMode } from "./network.ts";
 
@@ -212,18 +213,19 @@ export function foreignServiceError(foreign: readonly ServiceContainer[], host: 
 
 /**
  * 服务容器的 podman run 参数（纯函数，测试直接断言）：-d、--name、--network、--network-alias（沙箱里用 kind 当主机名访问）、
- * 每个 label 一条 --label、env 各一条 -e（postgres 的 POSTGRES_PASSWORD 从这里传）；redis 不用默认命令，改跑不落盘的
- * `redis-server --save "" --appendonly no`（测试数据随容器删掉，别写进镜像层的卷）。
+ * 每个 label 一条 --label、一条 --env-file（postgres 的 POSTGRES_PASSWORD 由调用方经 withEnvFile 写进 0600 文件从这里传，
+ * #1247）；redis 不用默认命令，改跑不落盘的 `redis-server --save "" --appendonly no`（测试数据随容器删掉，别写进镜像层的卷）。
  * The podman run arguments for a service container (pure, asserted in tests): -d, --name, --network, --network-alias (sandboxes reach the
- * service by the kind as host name), one --label per label, one -e per env entry (postgres's POSTGRES_PASSWORD goes through here); redis
- * replaces the default command with the no-persistence `redis-server --save "" --appendonly no` (test data dies with the container instead of landing in an image-layer volume).
+ * service by the kind as host name), one --label per label, one --env-file (postgres's POSTGRES_PASSWORD goes through here, written by the
+ * caller into a 0600 file via withEnvFile, #1247); redis replaces the default command with the no-persistence `redis-server --save ""
+ * --appendonly no` (test data dies with the container instead of landing in an image-layer volume).
  */
-export function serviceRunArgs(o: { name: string; kind: ServiceKind; image: string; network: string; labels: Record<string, string>; env: Record<string, string>; /** 打 --network-alias <kind>（shared 的默认）：沙箱里用 kind 当 DNS 主机名访问；perTicket 用容器名访问，传 false 不打别名，免得两个议题的别名冲突。 / Emits --network-alias <kind> (the shared default): sandboxes reach a shared container by the kind as DNS host; a perTicket instance is reached by its container name and passes false so two tickets never collide on an alias. */ alias?: boolean }): string[] {
+export function serviceRunArgs(o: { name: string; kind: ServiceKind; image: string; network: string; labels: Record<string, string>; /** 0600 的临时 env 文件（withEnvFile 生成）：POSTGRES_PASSWORD 不再以 -e K=V 出现在命令行里，ps 看不到凭据（#1247）。 / The 0600 temp env file (from withEnvFile): POSTGRES_PASSWORD no longer appears as -e K=V on the command line, so ps sees no credentials (#1247). */ envFile: string; /** 打 --network-alias <kind>（shared 的默认）：沙箱里用 kind 当 DNS 主机名访问；perTicket 用容器名访问，传 false 不打别名，免得两个议题的别名冲突。 / Emits --network-alias <kind> (the shared default): sandboxes reach a shared container by the kind as DNS host; a perTicket instance is reached by its container name and passes false so two tickets never collide on an alias. */ alias?: boolean }): string[] {
   return [
     "run", "-d", "--name", o.name,
     "--network", o.network, ...(o.alias === false ? [] : ["--network-alias", o.kind]),
     ...Object.entries(o.labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]),
-    ...Object.entries(o.env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+    "--env-file", o.envFile,
     o.image,
     ...(o.kind === "redis" ? ["redis-server", "--save", "", "--appendonly", "no"] : []),
   ];
@@ -282,20 +284,22 @@ let started: Promise<RunningServices> | undefined;
 export function ensureServices(podman: Podman, o: EnsureServicesOptions): Promise<RunningServices> {
   started ??= startServices(podman, o).catch((e: unknown) => {
     started = undefined;
-    // podman 的报错可能带整条命令行（execFile 的 Command failed: podman run … -e POSTGRES_PASSWORD=<管理员密码>），顶层原样打 e.message：
-    // 这里统一过 redactKnown（密码在 run 之前已登记），注入的 podman / exec 怎么报错都不会把密码带出去。
-    // podman errors may carry the whole command line (execFile's Command failed: podman run … -e POSTGRES_PASSWORD=<admin password>) and the
-    // top level prints e.message verbatim: run it through redactKnown here (the password is registered before run), whatever the injected podman / exec throws.
+    // podman 的报错可能带整条命令行（execFile 的 Command failed: podman run …），顶层原样打 e.message：
+    // 这里统一过 redactKnown（密码在 run 之前已登记；#1247 后口令走 --env-file 不在命令行上，这层兜底留给以后可能出现的值），
+    // 注入的 podman / exec 怎么报错都不会把密码带出去。
+    // podman errors may carry the whole command line (execFile's Command failed: podman run …) and the top level prints e.message
+    // verbatim: run it through redactKnown here (the password is registered before run; since #1247 it travels via --env-file and is off
+    // the command line — this safety net stays for values that may return to one), whatever the injected podman / exec throws.
     throw new Error(redactKnown(e instanceof Error ? e.message : String(e)));
   });
   return started;
 }
 
 /**
- * 默认的 Podman 实现（main 注入 ensureServices）：execFile 跑 podman，非零退出抛双语错误。error.message 带整条命令行，可能含
- * -e POSTGRES_PASSWORD=<管理员密码>，所以先过 redactKnown 再拼进错误。
+ * 默认的 Podman 实现（main 注入 ensureServices）：execFile 跑 podman，非零退出抛双语错误。error.message 带整条命令行
+ *（管理员口令 #1247 起走 0600 的 env 文件、不在其中），所以先过 redactKnown 再拼进错误。
  * The default Podman (main injects it into ensureServices): runs podman via execFile and throws a bilingual error on a non-zero exit.
- * error.message carries the whole command line, possibly including -e POSTGRES_PASSWORD=<admin password>, so it goes through redactKnown first.
+ * error.message carries the whole command line (the admin password rides in a 0600 env file since #1247, not here), so it goes through redactKnown first.
  */
 export function podmanRun(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -329,11 +333,14 @@ const startServices = async (podman: Podman, o: EnsureServicesOptions): Promise<
     registerSecret(adminPassword);
     const name = serviceContainerName(repoHash, kind, process.pid);
     await podman(containerRmArgs(name)).catch(() => "");
-    await podman(serviceRunArgs({
-      name, kind, image: cfg.image, network,
-      labels: serviceLabels(repoHash, kind, process.pid, machineId()),
-      env: kind === "postgres" ? { POSTGRES_PASSWORD: adminPassword } : {},
-    }));
+    // 口令经 0600 的 env 文件传（#1247，withEnvFile 用完即删）：--env-file 只在 run 时由客户端读一次，run 返回（成功或失败）后文件就删。
+    // The password travels in a 0600 env file (#1247, withEnvFile removes it right after): --env-file is read by the client once at run time, and the file is removed once run returns (success or failure).
+    await withEnvFile(kind === "postgres" ? { POSTGRES_PASSWORD: adminPassword } : {}, (envFile) =>
+      podman(serviceRunArgs({
+        name, kind, image: cfg.image, network,
+        labels: serviceLabels(repoHash, kind, process.pid, machineId()),
+        envFile,
+      })));
     o.onCreated?.(name);
     await waitReady(podman, kind, name, o.sleep);
     // 管理员初始化经 stdin：postgres 带 ON_ERROR_STOP（SQL 失败也返回 0，不带就静默漏过）；redis 就绪 ping 必须在初始化之前——
@@ -477,11 +484,13 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
   const startInstance = async (kind: ServiceKind, image: string, env: Record<string, string>, initArgv: string[], initInput: string): Promise<string> => {
     const container = perTicketContainerName(h6, kind, name);
     doing = { kind, container };
-    await o.podman(serviceRunArgs({
-      name: container, kind, image, network: running.network,
-      labels: perTicketLabels(h6, kind, process.pid, { issue: o.issue, tenant: name, now: o.now, ticketS: o.ticketS, machine: machineId() }),
-      env, alias: false,
-    }));
+    // 同 startServices：口令经 0600 的 env 文件传，用完即删（#1247）。 / Same as startServices: the password travels in a 0600 env file, removed right after (#1247).
+    await withEnvFile(env, (envFile) =>
+      o.podman(serviceRunArgs({
+        name: container, kind, image, network: running.network,
+        labels: perTicketLabels(h6, kind, process.pid, { issue: o.issue, tenant: name, now: o.now, ticketS: o.ticketS, machine: machineId() }),
+        envFile, alias: false,
+      })));
     o.onCreated?.(container);
     await waitReady(o.podman, kind, container, o.sleep);
     await run(container, initArgv, initInput);

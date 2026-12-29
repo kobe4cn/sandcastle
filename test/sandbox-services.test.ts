@@ -5,6 +5,7 @@
 // and the ensureServices orchestration (create the network, remove-then-run the containers, readiness polling, admin init via stdin,
 // once per process). podman / execStdin / sleep are all injected; no real podman runs.
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import { egressNames } from "../src/sandbox/network.ts";
@@ -51,19 +52,19 @@ describe("serviceRunArgs", () => {
   const hash6 = createHash("sha256").update(REPO).digest("hex").slice(0, 6);
   const labels = serviceLabels(hash6, "postgres", 1234);
 
-  it("postgres：-d、--name、--network、--network-alias、三个 label、-e POSTGRES_PASSWORD，镜像在最后", () => {
-    const args = serviceRunArgs({ name: "c1", kind: "postgres", image: "postgres:17-alpine", network: "net1", labels, env: { POSTGRES_PASSWORD: "pw" } });
+  it("postgres：-d、--name、--network、--network-alias、三个 label、--env-file，镜像在最后", () => {
+    const args = serviceRunArgs({ name: "c1", kind: "postgres", image: "postgres:17-alpine", network: "net1", labels, envFile: "/tmp/e/env" });
     expect(args.slice(0, 7)).toEqual(["run", "-d", "--name", "c1", "--network", "net1", "--network-alias"]);
     expect(args[7]).toBe("postgres");
     expect(args).toEqual([
       "run", "-d", "--name", "c1", "--network", "net1", "--network-alias", "postgres",
       "--label", `sandpipe.repo=${hash6}`, "--label", `sandpipe.owner=1234@${hostname()}`, "--label", "sandpipe.service=postgres",
-      "-e", "POSTGRES_PASSWORD=pw", "postgres:17-alpine",
+      "--env-file", "/tmp/e/env", "postgres:17-alpine",
     ]);
   });
 
   it("redis：命令是 redis-server --save \"\" --appendonly no，没有 -e", () => {
-    const args = serviceRunArgs({ name: "c2", kind: "redis", image: "redis:7-alpine", network: "net1", labels: serviceLabels(hash6, "redis", 1234), env: {} });
+    const args = serviceRunArgs({ name: "c2", kind: "redis", image: "redis:7-alpine", network: "net1", labels: serviceLabels(hash6, "redis", 1234), envFile: "/tmp/e/env" });
     expect(args.slice(-6)).toEqual(["redis:7-alpine", "redis-server", "--save", "", "--appendonly", "no"]);
     expect(args).not.toContain("-e");
   });
@@ -87,11 +88,16 @@ describe("ensureServices", () => {
     const calls: string[][] = [];
     const events: string[] = [];
     const execCalls: { container: string; argv: string[]; input: string }[] = [];
+    // run 时的 env 文件（#1247）：路径、0600 模式与内容都在调用现场读——文件只在 run 调用期间存在，返回前就删了。
+    // The run call's env file (#1247): path, 0600 mode and body are read at the call site — the file exists only during the run call and is gone by the time it returns.
+    const envFiles: { file: string; mode: number; body: string }[] = [];
     const podman = async (args: string[]): Promise<string> => {
       calls.push(args);
       if (args[0] === "network" && args[1] === "exists") throw new Error("missing");
       if (args[0] === "run") {
         events.push(`run ${args[3]}`);
+        const f = args[args.indexOf("--env-file") + 1]!;
+        envFiles.push({ file: f, mode: statSync(f).mode & 0o777, body: readFileSync(f, "utf8") });
         return "cid";
       }
       if (args[0] === "exec") {
@@ -107,7 +113,7 @@ describe("ensureServices", () => {
       events.push(`init ${container} ${argv[0]}`);
       return "";
     };
-    return { calls, events, execCalls, podman, exec, sleep: async () => {} };
+    return { calls, events, execCalls, envFiles, podman, exec, sleep: async () => {} };
   };
 
   it("default：建项目自建网络（不带 --internal），容器名 / --network-alias / 三个 label 都打上，先 rm -f -v 再 run", async () => {
@@ -137,7 +143,7 @@ describe("ensureServices", () => {
     expect(r.calls.find((c) => c[0] === "run")!.join(" ")).toContain(`--network ${egressNames(REPO).network}`);
   });
 
-  it("就绪后经 stdin 初始化：psql 带 ON_ERROR_STOP 跑 pgInitSql、redis-cli 跑 redisInitAcl；密码只在 stdin 里（postgres 的 -e 除外）", async () => {
+  it("就绪后经 stdin 初始化：psql 带 ON_ERROR_STOP 跑 pgInitSql、redis-cli 跑 redisInitAcl；密码只在 stdin 和 0600 的 env 文件里（#1247）", async () => {
     const r = rig();
     const rs = await ensureServices(r.podman, { hostRepoPath: REPO, services: BOTH, networkMode: "default", exec: r.exec, sleep: r.sleep });
     const psql = r.execCalls.find((c) => c.argv[0] === "psql")!;
@@ -145,11 +151,19 @@ describe("ensureServices", () => {
     expect(psql.input).toBe(pgInitSql());
     const cli = r.execCalls.find((c) => c.argv[0] === "redis-cli")!;
     expect(cli.input).toBe(redisInitAcl(rs.containers.redis!.adminPassword));
+    // 命令行上不再有密码（#1247）：-e 没了，POSTGRES_PASSWORD 落在 run 现场读到的 0600 env 文件里，run 返回后文件已删。
+    // No password on the command line anymore (#1247): -e is gone, POSTGRES_PASSWORD lives in the 0600 env file read at the run call, removed once run returns.
+    const pgRun = r.calls.find((c) => c[0] === "run" && c.includes("postgres:17-alpine"))!;
+    expect(pgRun).not.toContain("-e");
+    expect(pgRun.join(" ")).not.toContain(rs.containers.postgres!.adminPassword);
+    const pgEnv = r.envFiles.find((e) => e.body.includes("POSTGRES_PASSWORD"))!;
+    expect(pgEnv.mode).toBe(0o600);
+    expect(pgEnv.body).toContain(`POSTGRES_PASSWORD=${rs.containers.postgres!.adminPassword}`);
+    expect(existsSync(pgEnv.file)).toBe(false);
+    // redis 的 env 是空的：也走一遍 withEnvFile（空文件），里面没有密码。 / redis's env is empty: it still goes through withEnvFile (an empty file) with no password inside.
+    const rdEnv = r.envFiles.find((e) => e.body.includes("REDIS")) ?? r.envFiles[1]!;
+    expect(rdEnv.body).toBe("");
     for (const args of r.calls) {
-      if (args[0] === "run" && args.includes("postgres:17-alpine")) {
-        expect(args.join(" ")).toContain(`POSTGRES_PASSWORD=${rs.containers.postgres!.adminPassword}`);
-        continue;
-      }
       expect(args.join(" ")).not.toContain(rs.containers.postgres!.adminPassword);
       expect(args.join(" ")).not.toContain(rs.containers.redis!.adminPassword);
     }
@@ -188,12 +202,14 @@ describe("ensureServices", () => {
     expect(ok2.containers.postgres!.name).toBe(pgName);
   });
 
-  it("podman run 失败的错误信息里带了管理员密码（execFile 的 Command failed: podman run … -e POSTGRES_PASSWORD=…）：拒绝时已脱敏", async () => {
+  it("podman run 失败的错误信息里可能带整条命令行：拒绝时已脱敏；失败路径的 env 文件也删掉（#1247）", async () => {
     const r = rig();
     let pw = "";
+    let envFile = "";
     const failing: typeof r.podman = async (args) => {
       if (args[0] === "run") {
-        pw = args.find((a) => a.startsWith("POSTGRES_PASSWORD="))!.slice("POSTGRES_PASSWORD=".length);
+        envFile = args[args.indexOf("--env-file") + 1]!;
+        pw = readFileSync(envFile, "utf8").match(/^POSTGRES_PASSWORD=(.+)$/m)![1]!;
         throw new Error(`Command failed: podman ${args.join(" ")}\nError: image not known`);
       }
       return r.podman(args);
@@ -204,6 +220,7 @@ describe("ensureServices", () => {
     expect(err).toBeInstanceOf(Error);
     expect(err!.message).toContain("image not known");
     expect(err!.message).not.toContain(pw);
+    expect(existsSync(envFile)).toBe(false);
   });
 });
 
@@ -620,11 +637,16 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
     const calls: string[][] = [];
     const execCalls: { container: string; argv: string[]; input: string }[] = [];
     const events: string[] = [];
+    // run 时的 env 文件（#1247）：路径、0600 模式与内容都在调用现场读——文件只在 run 调用期间存在，返回前就删了。
+    // The run call's env file (#1247): path, 0600 mode and body are read at the call site — the file exists only during the run call and is gone by the time it returns.
+    const envFiles: { file: string; mode: number; body: string }[] = [];
     const podman = async (args: string[]): Promise<string> => {
       calls.push(args);
       if (args[0] === "network" && args[1] === "exists") throw new Error("missing");
       if (args[0] === "run") {
         events.push(`run ${args[3]}`);
+        const f = args[args.indexOf("--env-file") + 1]!;
+        envFiles.push({ file: f, mode: statSync(f).mode & 0o777, body: readFileSync(f, "utf8") });
         return "cid";
       }
       if (args[0] === "rm") {
@@ -648,7 +670,7 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
       }
       return "";
     };
-    return { calls, execCalls, events, podman, exec, sleep: async () => {} };
+    return { calls, execCalls, events, envFiles, podman, exec, sleep: async () => {} };
   };
 
   it("perTicketContainerName / perTicketLabels：名字带租户名，label 是共享三个加 issue / tenant / expires（ticketS 缺省按 6 小时 + 1 小时余量）", () => {
@@ -732,9 +754,15 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
     const rdCall = r.execCalls.find((c) => c.container === "rd-c")!;
     expect(rdCall.input.split("\n")[0]).toBe("AUTH sp_admin rd-admin-pw");
     expect(rdCall.input.split("\n").slice(1).join("\n")).toBe(redisTenantAcl(name, rd.password));
-    // 管理员密码登记脱敏、租户密码不进任何 argv。 / The admin password is registered for redaction and tenant passwords never hit argv.
-    const adminPw = pgRun[pgRun.indexOf("-e") + 1]!.slice("POSTGRES_PASSWORD=".length);
+    // 管理员密码登记脱敏、租户密码不进任何 argv（#1247：密码在 run 现场的 0600 env 文件里，不在命令行上）。
+    // The admin password is registered for redaction and tenant passwords never hit argv (#1247: it lives in the 0600 env file read at the run call, not on the command line).
+    const adminPw = r.envFiles.find((e) => e.body.includes("POSTGRES_PASSWORD"))!.body.match(/^POSTGRES_PASSWORD=(.+)$/m)![1]!;
     expect(redactKnown(adminPw)).not.toBe(adminPw);
+    expect(pgRun).not.toContain("-e");
+    // perTicket 的 env 文件同样 0600、run 返回后已删（#1247）。 / The perTicket env file is 0600 too and gone once run returns (#1247).
+    const pgEnv = r.envFiles.find((e) => e.body.includes("POSTGRES_PASSWORD"))!;
+    expect(pgEnv.mode).toBe(0o600);
+    expect(existsSync(pgEnv.file)).toBe(false);
     for (const t of tenants) {
       for (const c of r.calls) expect(c.join(" ")).not.toContain(t.password);
       for (const c of r.execCalls) expect(c.argv.join(" ")).not.toContain(t.password);
