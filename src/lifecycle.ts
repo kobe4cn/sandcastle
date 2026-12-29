@@ -683,7 +683,16 @@ export function worktreeRaceLine(e: unknown): string | null {
   return redactKnown(line).slice(0, 500);
 }
 
-export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files|${EXEC_SESSION_LOST.source}|${EXEC_DISCONNECT_PREFIX}|${WORKTREE_RACE.source}`, "i");
+// undici（Node fetch）的网络错误 message 只有 TypeError: fetch failed 一句：真正的码（ECONNRESET 等）在 cause 里，
+// retryTransient / classifyFailure 拿文本拿不到它。所以 lifecycle 这一侧把 fetch failed 拼进 TRANSIENT 按临时错误
+// 重跑；shell.ts 的 REMOTE_TRANSIENT 不加——那边的正则还认 git 远端输出，git fetch 的失败输出没有这个词，加了
+// 只是白放宽。
+// undici's (Node fetch's) network error carries nothing but "TypeError: fetch failed" in its message: the real code
+// (ECONNRESET etc.) rides the cause, unreachable through the text retryTransient / classifyFailure read. Lifecycle
+// therefore adds fetch failed to TRANSIENT and reruns as transient; shell.ts's REMOTE_TRANSIENT stays untouched — its
+// regex also matches git remote output, and a failed git fetch never says those words, so adding them there would only
+// widen it for nothing.
+export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|fetch failed|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files|${EXEC_SESSION_LOST.source}|${EXEC_DISCONNECT_PREFIX}|${WORKTREE_RACE.source}`, "i");
 export const TRANSIENT_RETRY_WAITS_MS = [60_000, 300_000, 900_000];
 
 // 不重试的错误文本（S09c-1，#289 的防御）：人工取消传播途中的信号 / abort 痕迹（events.ts 的 INTERRUPT 同款）和
@@ -751,6 +760,12 @@ export async function retryTransient<T>(
         attempt--;
         continue;
       }
+      // Spot 回收用完单独计数后照旧原样抛出（#501 的上限就是上限）：回收文本首行正是 TypeError: fetch failed，
+      // 不挡住的话 #1232 拼进 TRANSIENT 的 fetch failed 会让它再吃 3 次普通退避（多等 21 分钟）才卡住。
+      // Once the Spot budget is spent the reclaim error is still thrown as-is (#501's cap is a cap): the reclaim text's
+      // first line is exactly TypeError: fetch failed, and without this guard #1232's fetch failed in TRANSIENT would
+      // hand it the three ordinary backoffs (21 extra minutes of waiting) before finally getting stuck.
+      if (spotReclaimedLine(e) !== null) throw e;
       const wait = TRANSIENT_RETRY_WAITS_MS[attempt];
       // 基础设施被外部停掉（#357）：沙箱容器不在了（整步重跑会新建沙箱），或测试服务容器停了（先 podman start 拉起来，
       // 容器没 --rm，数据和管理员密码都还在；拉不起来就照旧 stuck）。人工取消、超时、资源超限在上面已先排除。
