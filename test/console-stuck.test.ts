@@ -1,14 +1,31 @@
-// 控制台人工决定（#1004）的纯函数：latestStuck 只采信宿主机 / agent 身份写的评论（陌生作者带 needs-human 标记
-// 或 `## 选项` 的也不采信）、取最新一条、reason 去掉标记行后过脱敏再截 4000（代理对不劈开）；stripCommentMarkers
-// 循环去定界符，`<!<!---->--` 这类拼接残留也不留。畸形输入不抛错。
-// The manual decision's (#1004) pure functions: latestStuck honours only comments by the host / agent identities
-// (a stranger's comment is refused even when it carries the needs-human marker or `## 选项`), takes the latest one,
-// and its reason drops the marker lines, goes through redaction and is capped at 4000 (no surrogate split down the
-// middle); stripCommentMarkers loops the delimiters away, leaving no residue from spliced constructs like
-// `<!<!---->--`. Malformed input never throws.
+// 控制台人工决定（#1004）与卡住分类（#1220）的纯函数：latestStuck 只采信宿主机 / agent 身份写的评论（陌生作者
+// 带 needs-human 标记或 `## 选项` 的也不采信）、取最新一条、reason 去掉标记行后过脱敏再截 4000（代理对不劈开）；
+// 并把卡住分成两种——有可信的 needs-human 问题且未决定、之后没有出错停下评论的是 decide（做决定），其余（沙箱
+// / 门槛 / 落地出错这类宿主机停下评论）是 error，归类短标签与摘录都取自最新一条停下评论；stopCategory 只认中英
+// 两种停下文案的前缀，认不出返回空串。stripCommentMarkers 循环去定界符，`<!<!---->--` 这类拼接残留也不留。
+// 畸形输入不抛错。
+// The manual decision's (#1004) and the stuck classification's (#1220) pure functions: latestStuck honours only
+// comments by the host / agent identities (a stranger's comment is refused even when it carries the needs-human
+// marker or `## 选项`), takes the latest one, and its reason drops the marker lines, goes through redaction and is
+// capped at 4000 (no surrogate split down the middle); stuck tickets come in two kinds — decide (do decide) when a
+// trusted needs-human question is undecided and no error stop comment follows it, error (stopped on error) for the
+// rest (sandbox / gate / landing stops), with the category label and excerpt taken from the latest stop comment;
+// stopCategory only honours the stop-copy prefixes in either language and returns "" when nothing matches.
+// stripCommentMarkers loops the delimiters away, leaving no residue from spliced constructs like `<!<!---->--`.
+// Malformed input never throws.
 import { describe, expect, it } from "vitest";
-import { isDecisionBody, latestStuck, stripCommentMarkers, stuckLogins, STUCK_REASON_MAX } from "../src/console/stuck.ts";
+import {
+  isDecisionBody,
+  lastEventPhase,
+  latestStuck,
+  STUCK_EXCERPT_MAX,
+  stopCategory,
+  stripCommentMarkers,
+  stuckLogins,
+  STUCK_REASON_MAX,
+} from "../src/console/stuck.ts";
 import type { ForgeComment } from "../src/forge.ts";
+import { setTermLanguage } from "../src/term.ts";
 
 /** 一条假评论。 / One fake comment. */
 const comment = (login: string, body: string): ForgeComment => ({ body, author: { login, bot: login === "sandcastle-agent" } });
@@ -137,10 +154,125 @@ describe("latestStuck", () => {
     expect(latestStuck([comment("host-user[bot]", stuckBody)], stuckLogins("host-user", "bot-x"), identity).options).toEqual([]);
   });
 
-  it("没有卡住评论返回空 reason 和空选项，不抛错", () => {
-    expect(latestStuck([], ["host-user"], identity)).toEqual({ reason: "", options: [], found: false, decided: false });
-    expect(latestStuck([comment("host-user", "普通讨论，没有标记")], ["host-user"], identity)).toEqual({ reason: "", options: [], found: false, decided: false });
-    expect(latestStuck([comment("stranger", stuckBody)], ["host-user"], identity)).toEqual({ reason: "", options: [], found: false, decided: false });
+  it("没有卡住评论返回空 reason 和空选项，不抛错（#1220 起没有停下评论也归不了类，mode=error）", () => {
+    const empty = { reason: "", options: [], found: false, decided: false, mode: "error", category: "", excerpt: "" };
+    expect(latestStuck([], ["host-user"], identity)).toEqual(empty);
+    expect(latestStuck([comment("host-user", "普通讨论，没有标记")], ["host-user"], identity)).toEqual(empty);
+    expect(latestStuck([comment("stranger", stuckBody)], ["host-user"], identity)).toEqual(empty);
+  });
+});
+
+describe("stopCategory 与卡住分类（#1220）", () => {
+  /** 宿主机的托管停下评论（needsDecision 文案原文）。 / The host's companion stop comment (verbatim needsDecision copy). */
+  const companion =
+    "Sandcastle 停下了：implementer 遇到必须由人拍板的设计决定（见上面 implementer 的评论）。拍板后在议题上回复，去掉 sandcastle:stuck 即可接着跑。";
+  /** agent 的 needs-human 问题评论。 / The agent's needs-human question comment. */
+  const question = [
+    "<!-- sandcastle:needs-human -->",
+    "要人拍板：接入方式选哪个。",
+    "",
+    "## 选项",
+    "- A：webhook 直连 —— 改动小（推荐）",
+    "- B：先走队列 —— 保守",
+  ].join("\n");
+
+  it("宿主机停下评论按开头归类：沙箱、podman、门槛、落地、要人拍板", () => {
+    expect(stopCategory("Sandcastle 停下了：沙箱出错：WorktreeError: Provider 'podman' create failed")).toBe("沙箱出错");
+    expect(stopCategory("Sandcastle 停下了：podman 连不上（重试多次仍失败）：EOF")).toBe("podman 连不上");
+    expect(stopCategory("Sandcastle 停下了：门槛依赖的服务连不上（`vitest`），重试用完仍未恢复。")).toBe("门槛服务连不上");
+    expect(stopCategory("Sandcastle 停下了：落地（push / 开 PR / 合并）出错，本地分支 `sandcastle/x` 保留。\n\ngit push 被拒。")).toBe("落地出错");
+    expect(stopCategory(companion)).toBe("要人拍板");
+  });
+
+  it("英文停下评论也归类，归类标签跟随当前语言（SANDPIPE_LANG=en 时出英文）", () => {
+    try {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+      expect(stopCategory("Sandcastle stopped: sandbox error: WorktreeError: Provider 'podman' create failed")).toBe("sandbox error");
+      expect(stopCategory("Sandcastle stopped: A service the gate depends on is unreachable (`vitest`) and still wasn't back after the retries.")).toBe("gate service down");
+      expect(stopCategory("Sandcastle stopped: landing (push / open PR / merge) failed; the local branch `x` is kept.")).toBe("landing error");
+      // 中文正文在英文界面下也认（前缀两种语言都认），标签出英文。 / The Chinese body still classifies (prefixes
+      // match either language); the label comes out in English.
+      expect(stopCategory("Sandcastle 停下了：沙箱出错：boom")).toBe("sandbox error");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("认不出的正文返回空串：普通评论、没见过的机器话、needs-human 问题评论都不归类", () => {
+    expect(stopCategory("普通讨论，没有标记")).toBe("");
+    expect(stopCategory("Sandcastle 停下了：完全没见过的机器话")).toBe("");
+    expect(stopCategory("<!-- sandcastle:needs-human -->\n要人拍板：接入方式选哪个。")).toBe("");
+    expect(stopCategory("")).toBe("");
+  });
+
+  it("出错停下的卡住：没有 needs-human 标记时 mode=error，category 与 excerpt 取最后一条宿主机停下评论", () => {
+    const out = latestStuck(
+      [comment("host-user", "Sandcastle 停下了：沙箱出错：WorktreeError: Provider 'podman' create failed")],
+      ["host-user"],
+      identity,
+    );
+    expect(out).toEqual({
+      reason: "",
+      options: [],
+      found: false,
+      decided: false,
+      mode: "error",
+      category: "沙箱出错",
+      excerpt: "沙箱出错：WorktreeError: Provider 'podman' create failed",
+    });
+  });
+
+  it("有可信的 needs-human 问题、没决定、之后没有别的停下：mode=decide，category 与 excerpt 都空", () => {
+    const out = latestStuck([comment("host-user", question)], ["host-user"], identity);
+    expect(out).toMatchObject({ found: true, decided: false, mode: "decide", category: "", excerpt: "" });
+    expect(out.options.map((o) => o.key)).toEqual(["A", "B"]);
+  });
+
+  it("托管停下（要人拍板）的宿主机评论跟在问题后面：仍算 decide，category 归「要人拍板」（excerpt 照算，页面在 decide 模式不用它）", () => {
+    const out = latestStuck([comment("host-user", question), comment("host-user", companion)], ["host-user"], identity);
+    expect(out).toMatchObject({ found: true, decided: false, mode: "decide", category: "要人拍板" });
+    expect(out.excerpt).toContain("拍板后在议题上回复");
+  });
+
+  it("问题之后宿主机又发了出错停下的评论：mode=error（弹窗原因改用 excerpt，不再拿旧问题）", () => {
+    const out = latestStuck([comment("host-user", question), comment("host-user", "Sandcastle 停下了：podman 连不上（重试多次仍失败）：EOF")], ["host-user"], identity);
+    expect(out).toMatchObject({ mode: "error", category: "podman 连不上", decided: false });
+    expect(out.excerpt).toBe("podman 连不上（重试多次仍失败）：EOF");
+  });
+
+  it("已有决定评论的仍是 error：行按钮不再回到做决定", () => {
+    const out = latestStuck([comment("host-user", question), comment("host-user", companion), comment("host-user", "决定：A（经控制台）")], ["host-user"], identity);
+    expect(out).toMatchObject({ decided: true, mode: "error" });
+  });
+
+  it("excerpt 脱敏并按码点截 600，先脱敏后截断、剥掉停下前缀", () => {
+    const redact = (s: string): string => s.replaceAll("hush-secret", "***");
+    const out = latestStuck([comment("host-user", `Sandcastle 停下了：沙箱出错：${"x".repeat(650)} hush-secret`)], ["host-user"], redact);
+    expect(out.excerpt).not.toContain("hush-secret");
+    expect(out.excerpt).toHaveLength(STUCK_EXCERPT_MAX);
+    expect(out.excerpt.startsWith("沙箱出错：")).toBe(true);
+  });
+
+  it("excerpt 按固定顺序清洗（#1088）：U+202E 与 BEL 剥掉、其余顺序不变", () => {
+    const out = latestStuck([comment("host-user", "Sandcastle 停下了：沙箱出错：a‮b\u0007c")], ["host-user"], identity);
+    expect(out.excerpt).toBe("沙箱出错：abc");
+  });
+});
+
+describe("lastEventPhase（#1220：卡在哪个阶段）", () => {
+  /** 一条失败事件。 / One failure event. */
+  const ev = (issue: string, phase: string, time: string) => ({ time, kind: "fail", issue, phase, reason: "" });
+
+  it("取该议题最后一条事件的 phase；别的议题的事件跳过", () => {
+    const events = [ev("1", "prep", "2026-12-29T01:00:00.000Z"), ev("2", "gate", "2026-12-29T02:00:00.000Z"), ev("1", "implement", "2026-12-29T03:00:00.000Z")];
+    expect(lastEventPhase(events, "1")).toBe("implement");
+    expect(lastEventPhase(events, "2")).toBe("gate");
+  });
+
+  it("没有匹配事件或 phase 缺失时返回 undefined，不抛错", () => {
+    expect(lastEventPhase([], "1")).toBeUndefined();
+    expect(lastEventPhase([ev("2", "gate", "2026-12-29T02:00:00.000Z")], "1")).toBeUndefined();
+    expect(lastEventPhase([{ time: "", kind: "fail", issue: "1" }], "1")).toBeUndefined();
   });
 });
 

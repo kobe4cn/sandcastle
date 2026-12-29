@@ -403,6 +403,20 @@ const zh = {
 
   // —— issue 评论：停下 / 退回 —— / Issue comments: stop / send back
   stuck: (reason: string) => `Sandcastle 停下了：${reason}`,
+  // #1220：出错停下的卡住在收件箱行内的短归类（「卡住 #n（沙箱出错）」），控制台按停下评论的开头认归类。 / #1220: the inbox row's short categories for tickets stuck on an error ("stuck #n (sandbox error)"); the console classifies by the stop comment's opening.
+  stuckCategorySandbox: "沙箱出错",
+  stuckCategoryPodman: "podman 连不上",
+  stuckCategoryGate: "门槛服务连不上",
+  stuckCategoryLand: "落地出错",
+  stuckCategoryDecision: "要人拍板",
+  stuckCategoryService: "服务容器停了",
+  stuckCategoryUnreachable: "服务不可达",
+  stuckCategoryAuth: "认证失效",
+  stuckCategoryIdle: "agent 空闲超时",
+  stuckCategoryBudget: "花费超限",
+  stuckCategoryBlocker: "依赖没就绪",
+  stuckCategoryIncomplete: "没跑完",
+  stuckCategoryNoChange: "没有改动",
   missingBlocker: (blockers: string, stuckLabel: string) =>
     `\`## Blocked by\` 里的 ${blockers} 在本仓库查不到（议题号写错，或者是从别的仓库复制来的）。改正 Blocked by 或者删掉这一行，然后去掉 ${stuckLabel} 就能继续。`,
   blockerOnOtherBranch: (blocker: string, mergedOn: string, target: string, stuckLabel: string) =>
@@ -888,6 +902,20 @@ const en: Messages = {
   integrityBroken: "the integrity check failed",
 
   stuck: (reason) => `Sandcastle stopped: ${reason}`,
+  // #1220: the inbox row's short categories for tickets stuck on an error ("stuck #n (sandbox error)"); the console classifies by the stop comment's opening. / #1220：出错停下的卡住在收件箱行内的短归类（「卡住 #n（沙箱出错）」），控制台按停下评论的开头认归类。
+  stuckCategorySandbox: "sandbox error",
+  stuckCategoryPodman: "podman unreachable",
+  stuckCategoryGate: "gate service down",
+  stuckCategoryLand: "landing error",
+  stuckCategoryDecision: "needs a decision",
+  stuckCategoryService: "service container down",
+  stuckCategoryUnreachable: "service unreachable",
+  stuckCategoryAuth: "auth failure",
+  stuckCategoryIdle: "agent idle timeout",
+  stuckCategoryBudget: "spend cap reached",
+  stuckCategoryBlocker: "dependency not ready",
+  stuckCategoryIncomplete: "incomplete run",
+  stuckCategoryNoChange: "no changes",
   missingBlocker: (blockers, stuckLabel) =>
     `${blockers} in \`## Blocked by\` can't be found in this repository (a mistyped number, or copied from another repository). Fix Blocked by or delete that line, then remove ${stuckLabel} to continue.`,
   blockerOnOtherBranch: (blocker, mergedOn, target, stuckLabel) =>
