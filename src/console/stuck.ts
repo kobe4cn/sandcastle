@@ -202,16 +202,69 @@ export type StuckState = {
 };
 
 /**
- * 该议题在事件流里最后一条事件的 phase（#1220：弹窗的「卡在：<阶段>」）：markStuck 的沙箱出错不写 stuck 事件，
- * 所以就取最后一条；别的议题的事件跳过，phase 缺失或非字符串返回 undefined（页面显示「未知」）。
- * The phase of the last event this ticket has in the event stream (#1220: the popup's "stuck at <phase>"):
- * markStuck's sandbox errors write no stuck event, so any last event counts; other tickets' events are skipped,
- * and a missing or non-string phase returns undefined (the page shows "unknown").
+ * 弹窗「卡在：<阶段>」取的阶段（#1224，不再取最新一条事件）：按优先级——①needs-human 对应的事件：同议题、
+ * `notify === "stuck"` 且 reason（或 evidence，两者谁在认谁）经 isDecisionStop 认出是 needsDecision 停下；这条
+ * 事件的 phase 由 markStuck 默认值写成 land，而 needsDecision 只在 implement 收尾触发，land 读作 implement；
+ * ②「本次交付」里最近一条 `notify === "stuck"` 的事件的 phase；③最近一条 phase 不是 land 的事件；④都没有返回
+ * undefined（页面只写「已等 <时长>」）。「本次交付」= 该议题最后一条带 delivery 的事件的 delivery 值 D，候选只留
+ * delivery 等于 D 或没写 delivery 的事件（没写 delivery 说明交付状态当时读不到，认不出属于别的交付，不当成另一
+ * 次交付排除——演示 953 的 stuck 事件就是这么写的）；该议题一条带 delivery 的都没有时 D 不存在、用它的全部事件。
+ * 数组按写入顺序（不是按 at）从后往前扫，事件行是不可信输入：字段一律先校验类型。别的议题的事件跳过，phase
+ * 缺失 / 非字符串 / 空串的事件跳过。
+ * The stage for the popup's "stuck at <phase>" (#1224; no longer the latest event): by priority — ① the
+ * needs-human event: same issue, `notify === "stuck"`, and the reason (or evidence, whichever is present)
+ * recognized by isDecisionStop as a needsDecision stop; that event's phase is written as land by markStuck's
+ * default while needsDecision only fires at implement's end, so land reads as implement; ② the latest
+ * `notify === "stuck"` event's phase within "this delivery"; ③ the latest event whose phase isn't land; ④ none of
+ * them returns undefined (the page writes only "waited <duration>"). "This delivery" = the delivery value D of the
+ * ticket's last event carrying one; candidates keep only delivery === D or events with no delivery at all (no
+ * delivery means the delivery state was unreadable at the time — the event can't be pinned to another delivery, so
+ * it is not dropped as one — the demo's 953 stuck event is written exactly like that); when the ticket has no
+ * delivery-bearing event there is no D and all its events count. The array scans backwards in write order (not by
+ * at); event rows are untrusted input, so every field is type-checked first. Other tickets' events are skipped,
+ * and an event with a missing, non-string or empty phase is skipped too.
  */
-export const lastEventPhase = (events: readonly { readonly issue?: unknown; readonly phase?: unknown; readonly [key: string]: unknown }[], issue: string): string | undefined => {
+export const stuckPhase = (
+  events: readonly { readonly issue?: unknown; readonly delivery?: unknown; readonly phase?: unknown; readonly reason?: unknown; readonly evidence?: unknown; readonly notify?: unknown; readonly [key: string]: unknown }[],
+  issue: string,
+): string | undefined => {
+  /** 事件的 phase 校验成非空字符串，畸形给 undefined。 / The event's phase validated to a non-empty string, undefined when malformed. */
+  const phaseOf = (e: { readonly phase?: unknown }): string | undefined => (typeof e.phase === "string" && e.phase !== "" ? e.phase : undefined);
+  // D：该议题最后一条（文件序最后）带 delivery 的事件的值。 / D: the value on the ticket's last (latest in file
+  // order) event carrying a delivery.
+  let delivery: string | undefined;
+  for (const e of events) {
+    if (e.issue === issue && typeof e.delivery === "string" && e.delivery !== "") delivery = e.delivery;
+  }
+  // 候选范围：delivery 等于 D，或压根没写 delivery（认不出别的交付）；没有 D 时全部事件都算。
+  // / The candidate scope: delivery === D, or no delivery written at all (another delivery can't be pinned); with
+  // no D every event of the ticket counts.
+  const inScope = (e: { readonly issue?: unknown; readonly delivery?: unknown }): boolean =>
+    e.issue === issue && (delivery === undefined || typeof e.delivery !== "string" || e.delivery === "" || e.delivery === delivery);
+  // ①：needs-human 对应的 needsDecision 停下事件。 / ①: the needs-human event, a needsDecision stop.
   for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
-    if (e.issue === issue && typeof e.phase === "string" && e.phase !== "") return e.phase;
+    const e = events[i]!;
+    if (e.issue !== issue || e.notify !== "stuck") continue;
+    const text = typeof e.reason === "string" ? e.reason : typeof e.evidence === "string" ? e.evidence : "";
+    if (!isDecisionStop(text)) continue;
+    const p = phaseOf(e);
+    if (p === undefined) continue;
+    return p === "land" ? "implement" : p;
+  }
+  // ②：本次交付里最近一条 stuck 事件。 / ②: the latest stuck event within this delivery.
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (!inScope(e) || e.notify !== "stuck") continue;
+    const p = phaseOf(e);
+    if (p !== undefined) return p;
+  }
+  // ③：最近一条非 land 的失败事件（events.jsonl 每一行都是失败事件）。 / ③: the latest non-land failure event
+  // (every line in events.jsonl is a failure event).
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (!inScope(e)) continue;
+    const p = phaseOf(e);
+    if (p !== undefined && p !== "land") return p;
   }
   return undefined;
 };

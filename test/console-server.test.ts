@@ -2577,7 +2577,8 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="ib-st-cat-post" hidden>）</span>');
       expect(page).toContain('<span id="ib-st-error" hidden>出错停下</span>');
       expect(page).toContain('<span id="dc-stage-fmt" hidden>卡在：{s}，已等 {d}</span>');
-      expect(page).toContain('<span id="dc-stage-unknown" hidden>未知</span>');
+      expect(page).toContain('<span id="dc-waited-fmt" hidden>已等 {d}</span>');
+      expect(page).not.toContain('dc-stage-unknown');
       expect(page).toContain('<span id="dc-reason-link" hidden>在 GitHub 查看完整评论</span>');
       expect(page).toContain('<span id="dc-reason-fallback" hidden>没取到卡住评论，请到议题上查看。</span>');
       expect(page).toContain('<p class="dc-stage" id="dc-stage" hidden></p>');
@@ -2586,7 +2587,7 @@ describe("startConsole", () => {
       expect(page).toContain('stCatPost: label("ib-st-cat-post")');
       expect(page).toContain('stError: label("ib-st-error")');
       expect(page).toContain('stageFmt: label("dc-stage-fmt")');
-      expect(page).toContain('stageUnknown: label("dc-stage-unknown")');
+      expect(page).toContain('waitedFmt: label("dc-waited-fmt")');
       expect(page).toContain('reasonLink: label("dc-reason-link")');
       expect(page).toContain('reasonFallback: label("dc-reason-fallback")');
     });
@@ -2599,7 +2600,7 @@ describe("startConsole", () => {
         expect(page).toContain('<span id="ib-st-cat-post" hidden>)</span>');
         expect(page).toContain('<span id="ib-st-error" hidden>stopped on error</span>');
         expect(page).toContain('<span id="dc-stage-fmt" hidden>Stuck at {s}, waited {d}</span>');
-        expect(page).toContain('<span id="dc-stage-unknown" hidden>unknown</span>');
+        expect(page).toContain('<span id="dc-waited-fmt" hidden>Waited {d}</span>');
         expect(page).toContain('<span id="dc-reason-link" hidden>View the full comment on GitHub</span>');
         expect(page).toContain('<span id="dc-reason-fallback" hidden>No stuck comment could be read; check the issue on GitHub.</span>');
       } finally {
@@ -2657,28 +2658,65 @@ describe("startConsole", () => {
       expect(reason({ reason: 42, excerpt: null, url: 7 }, dc)).toEqual({ text: dc.reasonFallback, link: null });
     });
 
-    it("decideStage：阶段查泳道名、查不到原文，缺阶段「未知」，waitedMs 非有限数按 0，占位整串换", () => {
+    it("decideStage：有阶段走「卡在」模板，缺阶段只写「已等」，waitedMs 非有限数按 0，占位整串换", () => {
       const page = consolePage();
       const stage = new Function(
         grabOf(page, "decideStage") + "\nreturn decideStage;",
       )() as (it: unknown, dc: Record<string, string>, laneName: (s: string) => string, d: (ms: number) => string) => string;
-      const dc = { stageFmt: "卡在：{s}，已等 {d}", stageUnknown: "未知" };
+      const dc = { stageFmt: "卡在：{s}，已等 {d}", waitedFmt: "已等 {d}" };
       const laneName = (s: string) => ({ gate: "门槛", implement: "实现" } as Record<string, string>)[s] || s;
       expect(stage({ stuck: { stage: "gate" }, waitedMs: 5000 }, dc, laneName, (ms) => ms + "ms")).toBe("卡在：门槛，已等 5000ms");
-      // 泳道表里没有的阶段名显示原文。 / A stage outside the lane table shows verbatim.
-      expect(stage({ stuck: { stage: "sandbox" }, waitedMs: 0 }, dc, laneName, (ms) => String(ms))).toBe("卡在：sandbox，已等 0");
-      // 没带阶段 / 空串：未知。 / No stage, or empty: unknown.
-      expect(stage({ waitedMs: 1000 }, dc, laneName, (ms) => String(ms))).toBe("卡在：未知，已等 1000");
-      expect(stage({ stuck: { stage: "" }, waitedMs: 1000 }, dc, laneName, (ms) => String(ms))).toBe("卡在：未知，已等 1000");
-      // waitedMs 缺 / 非数按 0；行整个畸形也是未知 + 0。 / A missing or non-numeric waitedMs reads as 0; a
-      // wholly malformed row reads unknown plus 0.
+      // 没带阶段 / 空串：不写「卡在」，只写「已等」（#1224，不再写「卡在：未知」）。 / No stage, or empty: no
+      // "stuck at", only "waited" (#1224, no more "stuck at unknown").
+      expect(stage({ waitedMs: 1000 }, dc, laneName, (ms) => String(ms))).toBe("已等 1000");
+      expect(stage({ stuck: { stage: "" }, waitedMs: 1000 }, dc, laneName, (ms) => String(ms))).toBe("已等 1000");
+      // waitedMs 缺 / 非数按 0；行整个畸形也只写已等 + 0。 / A missing or non-numeric waitedMs reads as 0; a
+      // wholly malformed row reads waited plus 0.
       expect(stage({ stuck: { stage: "gate" } }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 0");
       expect(stage({ stuck: { stage: "gate" }, waitedMs: "x" }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 0");
-      expect(stage(null, dc, laneName, (ms) => String(ms))).toBe("卡在：未知，已等 0");
+      expect(stage(null, dc, laneName, (ms) => String(ms))).toBe("已等 0");
       // 占位整串换：值里的 $ 序列不进替换模式（split().join()）。 / Placeholders swap whole: $ sequences in the
       // values never read as replacement patterns (split().join()).
       expect(stage({ stuck: { stage: "$&x" }, waitedMs: 3 }, dc, laneName, (ms) => String(ms))).toBe("卡在：$&x，已等 3");
-      expect(stage({ stuck: { stage: "gate" }, waitedMs: 3 }, { stageFmt: "Stuck at {s}, waited {d}", stageUnknown: "unknown" }, laneName, (ms) => String(ms))).toBe("Stuck at 门槛, waited 3");
+      expect(stage({ stuck: { stage: "gate" }, waitedMs: 3 }, { stageFmt: "Stuck at {s}, waited {d}", waitedFmt: "Waited {d}" }, laneName, (ms) => String(ms))).toBe("Stuck at 门槛, waited 3");
+      expect(stage({ waitedMs: 5 }, { stageFmt: "Stuck at {s}, waited {d}", waitedFmt: "Waited {d}" }, laneName, (ms) => String(ms))).toBe("Waited 5");
+    });
+
+    it("tlLaneName：land 与未知 phase 都走映射（中英两套），原始键名不出现在输出里（验收 2）", () => {
+      // 页面隐藏 span 的文本当 label 桩的取值来源，抽出 tlLabels + tlLaneName 真跑（TL 缓存在函数内自建）。
+      // / The page's hidden span texts feed a label stub; tlLabels plus tlLaneName are lifted out and run for
+      // real (the TL cache is built inside the function).
+      const spans = (page: string): Record<string, string> => {
+        const out: Record<string, string> = {};
+        for (const m of page.matchAll(/<span id="([^"]+)" hidden>([\s\S]*?)<\/span>/g)) out[m[1]!] = m[2]!;
+        return out;
+      };
+      const laneNameOf = (page: string): ((lane: unknown) => string) =>
+        new Function(
+          "var spans = " + JSON.stringify(spans(page)) + ";\nvar label = function (id) { return spans[id]; };\nvar TL = null;\n" +
+            grabOf(page, "tlLabels") + "\n" + grabOf(page, "tlLaneName") + "\nreturn function (lane) { return tlLaneName(tlLabels(), lane); };",
+        )() as (lane: unknown) => string;
+      const zh = laneNameOf(consolePage());
+      expect(zh("land")).toBe("落地");
+      expect(zh("implement")).toBe("实现");
+      // 未知键（含 Object.prototype 上的键）都归「其他阶段」，原始键名不出现在输出里。 / Unknown keys (including
+      // Object.prototype's own) read "another stage"; the raw key never shows up in the output.
+      expect(zh("sandbox")).toBe("其他阶段");
+      expect(zh("constructor")).toBe("其他阶段");
+      expect(zh("constructor")).not.toContain("constructor");
+      expect(zh("")).toBe("其他阶段");
+      expect(zh(undefined)).toBe("其他阶段");
+      setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+      try {
+        const en = laneNameOf(consolePage());
+        expect(en("land")).toBe("Land");
+        expect(en("prep")).toBe("Prep");
+        expect(en("nope")).toBe("another stage");
+        expect(en("constructor")).toBe("another stage");
+        expect(en("constructor")).not.toContain("constructor");
+      } finally {
+        setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+      }
     });
 
     it("接线源码锁：主按钮与主动作只对待决定的行开弹窗；openDecide 填卡在行并复位链接；renderDecide 走三级兜底", () => {
@@ -3084,7 +3122,7 @@ describe("startConsole", () => {
     // 动态文案走服务端隐藏 span（§6）：泳道名、段状态、重试、合计与表头。 / Dynamic copy goes through the
     // server's hidden spans (§6): lane names, segment states, retries, totals, and the table headers.
     for (const id of ["tl-aria", "tl-none", "tl-resumed", "tl-times", "tl-approx", "tl-at",
-      "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
+      "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge", "tl-lane-land", "tl-lane-other",
       "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted", "tl-seg-unknown", "tl-seg-awaiting",
       "tl-kind-implement", "tl-kind-verify", "tl-kind-revise", "tl-kind-fix",
       "h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]) {

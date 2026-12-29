@@ -33,7 +33,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, resolveAllowTarget, settingsSnapshot, type ActionName, type ManageDeps } from "./actions.ts";
-import { lastEventPhase, latestStuck, stuckLogins } from "./stuck.ts";
+import { latestStuck, stuckLogins, stuckPhase } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
@@ -888,13 +888,15 @@ export async function todoPanelFor(
 
 /**
  * 卡住分类的查取工厂（#1220）：按议题号读该议题的评论取 mode / category（latestStuck 与 decide 路由共用同一份
- * 判断），stage 取事件流里该议题最后一条事件的 phase（readEvents 读不了当空事件流，stage 留空、页面显示
- * 「未知」）。事件流每次查取重读一次（阶段要新鲜；查取只在面板 refresh 里按卡住行发生，每 2 分钟几次小文件
- * 读）；forge 或文件出抛错由面板的 stuckMark 降级，不影响清单本身。控制台服务（todoPanelFor）和演示器
- * （test/console-demo.ts 的 demoDeps）共用这一个接法，页面快照里的卡住行与弹窗才是一个口径。
+ * 判断），stage 走 stuckPhase 按优先级取（needs-human 的 needsDecision 事件 → 本次交付最近一条 stuck 事件 →
+ * 最近一条非 land 事件，#1224；readEvents 读不了当空事件流，stage 留空、页面只写「已等 <时长>」）。事件流每次
+ * 查取重读一次（阶段要新鲜；查取只在面板 refresh 里按卡住行发生，每 2 分钟几次小文件读）；forge 或文件出抛错由
+ * 面板的 stuckMark 降级，不影响清单本身。控制台服务（todoPanelFor）和演示器（test/console-demo.ts 的
+ * demoDeps）共用这一个接法，页面快照里的卡住行与弹窗才是一个口径。
  * The stuck classification's lookup factory (#1220): per issue number the issue's comments give mode / category
- * (latestStuck, one check shared with the decide route), and the stage comes from the issue's last event's phase
- * in the event stream (an unreadable stream counts as empty, the stage stays unset, the page shows "unknown").
+ * (latestStuck, one check shared with the decide route), and the stage goes through stuckPhase's priority (the
+ * needs-human needsDecision event → this delivery's latest stuck event → the latest non-land event, #1224; an
+ * unreadable stream counts as empty, the stage stays unset, the page writes only "waited <duration>").
  * The stream re-reads per lookup (the stage must be fresh; lookups only happen per stuck row inside the panel's
  * refresh — a few small file reads every 2 minutes); a throwing forge or file degrades through the panel's
  * stuckMark — the list itself is never affected. The console server (todoPanelFor) and the demo launcher
@@ -914,7 +916,7 @@ export function stuckLookupFor(
       // 读不了就当空事件流：stage 留空，页面显示「未知」。 / Unreadable counts as an empty stream: the stage
       // stays unset, the page shows "unknown".
     }
-    const stage = lastEventPhase(events, issue);
+    const stage = stuckPhase(events, issue);
     return { mode: s.mode, ...(s.category === "" ? {} : { category: s.category }), ...(stage === undefined ? {} : { stage }) };
   };
 }

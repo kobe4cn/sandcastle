@@ -135,9 +135,10 @@ describe("控制台演示启动器（#1062）", () => {
     const snap = await firstFrame(c, cookie);
     expect(snap.controller).toBe("online");
     expect(snap.maxParallel).toBe(2);
-    // #1220 起出错停下的 1103 也进卡住行：两边等特都约等于当下，顺序不稳，按号排序比对。 / Since #1220 the
-    // error-stopped 1103 also joins the stuck rows: both waited times sit at about now, so the order is unstable —
-    // compare sorted by issue number.
+    // #1220 起出错停下的 1103 也进卡住行：两边的等待起点都是 makeForge 里算好的同一时刻（#1224 的 25 分钟前），
+    // 顺序仍按号排序比对。 / Since #1220 the error-stopped 1103 also joins the stuck rows: both waiting starts
+    // are the one moment makeForge computed (#1224's 25 minutes back), so the comparison still sorts by issue
+    // number.
     expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue).sort()).toEqual([ISSUE, SANDBOX_ISSUE].sort());
     expect(snap.queue.status).toBe("fresh");
     // #1109：队列快照里带标题的在跑 258 与带原因的跳过 1101 首帧就在（议题页的标题与位置后原因取自这里）；
@@ -249,12 +250,12 @@ describe("控制台演示启动器（#1062）", () => {
   });
 
   // \u2014\u2014 #1220 \u6d4f\u89c8\u5668\u9a8c\u6536\uff1a\u6f14\u793a\u5939\u5177\u5e26\u4e00\u4e2a\u6c99\u7bb1\u51fa\u9519\u7684\u5361\u4f4f\u8bae\u9898 1103\u2014\u2014\u6536\u4ef6\u7bb1\u5feb\u7167\u6807\u300c\u51fa\u9519\u505c\u4e0b\u300d\uff08mode error\u3001
-  // \u77ed\u6807\u7b7e\u6c99\u7bb1\u51fa\u9519\u3001\u5361\u5728\u9636\u6bb5\u53d6\u6700\u65b0\u4e8b\u4ef6 phase=\u51c6\u5907\uff09\uff0cGET /api/stuck/1103 \u56de mode error\u3001\u65e0\u53ef\u9009\u95ee\u9898\u3001\u6458\u5f55\u6765\u81ea
-  // \u505c\u8bc4\u8bba\u3001\u94fe\u63a5\u53d6\u8bae\u9898\u9875\uff1b953 \u7684\u505a\u51b3\u5b9a\u884c\u4e0d\u53d7\u5f71\u54cd\uff08\u8fd8\u662f mode decide\u3001\u9009\u9879 A/B\uff09\u3002
+  // \u77ed\u6807\u7b7e\u6c99\u7bb1\u51fa\u9519\u3001\u5361\u5728\u9636\u6bb5\u53d6\u672c\u6b21\u4ea4\u4ed8 stuck \u4e8b\u4ef6\u7684 phase=\u51c6\u5907\uff09\uff0cGET /api/stuck/1103 \u56de mode error\u3001\u65e0\u53ef\u9009\u95ee\u9898\u3001
+  // \u6458\u5f55\u6765\u81ea\u505c\u8bc4\u8bba\u3001\u94fe\u63a5\u53d6\u8bae\u9898\u9875\uff1b953 \u7684\u505a\u51b3\u5b9a\u884c\u4e0d\u53d7\u5f71\u54cd\uff08\u8fd8\u662f mode decide\u3001\u9009\u9879 A/B\uff09\u3002
   // \u2014\u2014 Browser check on #1220: the demo fixture carries a sandbox-error stuck issue 1103 \u2014 the inbox snapshot
-  // marks it error-stopped (mode error, short label sandbox error, stuck-at stage from the latest event's
-  // phase=prep), GET /api/stuck/1103 answers mode error with no question to pick, an excerpt from the stop
-  // comment and the issue page link; 953's decide row is untouched (still mode decide, options A/B).
+  // marks it error-stopped (mode error, short label sandbox error, stuck-at stage from this delivery's stuck
+  // event's phase=prep), GET /api/stuck/1103 answers mode error with no question to pick, an excerpt from the
+  // stop comment and the issue page link; 953's decide row is untouched (still mode decide, options A/B).
   it("\u6c99\u7bb1\u51fa\u9519\u5939\u5177\uff08#1220 \u9a8c\u6536\u6807\u51c6 3\uff09\uff1a1103 \u8fdb\u5361\u4f4f\u884c\u4e14\u5feb\u7167\u5e26 mode error \u7684\u6807\u8bb0\uff0c/api/stuck/1103 \u56de\u6458\u5f55\u539f\u56e0\u4e0e\u8bae\u9898\u9875\u94fe\u63a5\uff0c953 \u4ecd\u662f\u505a\u51b3\u5b9a\u884c", async () => {
     expect(SANDBOX_STOP).toContain("\u6c99\u7bb1\u51fa\u9519\uff1a");
     const root = tempDir();
@@ -268,6 +269,16 @@ describe("控制台演示启动器（#1062）", () => {
     const err = stuck.find((i) => i.issue === SANDBOX_ISSUE);
     expect(err?.title).toBe(SANDBOX_TITLE);
     expect(err?.stuck).toEqual({ mode: "error", category: "\u6c99\u7bb1\u51fa\u9519", stage: "prep" });
+    // #1224\uff1a\u4e24\u6761\u5361\u4f4f\u884c\u7684\u300c\u5df2\u7b49\u300d\u5728 25 \u5206\u949f\u4e0a\u4e0b\uff0824\u201326 \u5206\u7a97\uff09\u2014\u2014\u6f14\u793a\u7684\u7b49\u5f85\u8d77\u70b9\u53d6 makeForge \u7b97\u597d\u7684 updatedAt
+    // \uff0825 \u5206\u949f\u524d\uff09\uff0c\u65e7\u7684\u6bcf\u6b21\u53d6\u5f53\u4e0b\u4f1a\u8ba9\u5b83\u53ea\u5269\u51e0\u6beb\u79d2\uff1b953 \u7684\u300c\u5361\u5728\u300d\u53d6\u672c\u6b21\u4ea4\u4ed8\uff08\u65e0 delivery \u7684 stuck \u4e8b\u4ef6\u7b97\u5728
+    // \u5185\uff09\u6700\u8fd1\u4e00\u6761 stuck \u4e8b\u4ef6\u7684 implement\uff0c\u4e0d\u518d\u53d6\u6700\u65b0\u4e00\u6761\u4e8b\u4ef6\uff08\u65f6\u95f4\u7ebf\u5939\u5177\u8ffd\u52a0\u7684 8 \u5929\u524d gate \u4e8b\u4ef6\uff09\u3002
+    // / #1224: both stuck rows' waited times sit around 25 minutes (a 24\u201326 minute window) \u2014 the demo's waiting
+    // start is the updatedAt makeForge computed (25 minutes back), where the old per-call current moment left a
+    // few milliseconds; 953's "stuck at" takes this delivery's latest stuck event's implement (a delivery-less
+    // stuck event counts in), no longer the latest event (the timeline fixture's appended 8-days-ago gate event).
+    expect(stuck.every((i) => i.waitedMs >= 24 * 60_000 && i.waitedMs <= 26 * 60_000)).toBe(true);
+    const row953 = stuck.find((i) => i.issue === ISSUE);
+    expect(row953?.stuck).toEqual({ mode: "decide", stage: "implement" });
     const raw = await rawApi(c.port, `/api/stuck/${SANDBOX_ISSUE}`, { cookie });
     expect(raw.status).toBe(200);
     const mark = JSON.parse(raw.body) as { mode: string; category: string; options: { key: string }[]; decided: boolean; excerpt: string; url: string };
