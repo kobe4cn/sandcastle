@@ -376,7 +376,7 @@ describe("mergeTreeProbe", () => {
     expect(probe.status).toBe("clean");
     expect(probe.files).toEqual([]);
     // main 是 origin/T 的祖先：合并后的树就是 origin/T 的树。 / main is an ancestor of origin/T: the merged tree is origin/T's tree.
-    expect(probe.tree).toBe(git(work, "rev-parse", `origin/${T}^{tree}`).trim());
+    expect(probe.status === "clean" && probe.tree).toBe(git(work, "rev-parse", `origin/${T}^{tree}`).trim());
   });
 
   it("有冲突：conflict 带冲突文件列表，树 id 之后的空行与说明段不混进文件列表", () => {

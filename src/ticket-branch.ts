@@ -120,8 +120,13 @@ export const diffNamesCommand = (range: string): string => `git diff --name-only
  * `conflict` with the conflicting file list (after the tree id, before the blank line); `failed` the probe itself
  * failed (a bad ref, an old git without `--write-tree`, a timeout, an unrecognizable output) — out is the
  * explanation for the caller's log. failed and conflict never push nor carry on (fail-closed).
+ * 按 status 区分的联合类型：只有 clean 带 tree，调用方判过 status 后直接取用，不用非空断言。
+ * A union discriminated on status: only clean carries tree, so callers use it after checking status, no non-null assertion.
  */
-export type MergeTreeResult = { status: "clean" | "conflict" | "failed"; tree?: string; files: string[]; out: string };
+export type MergeTreeResult =
+  | { status: "clean"; tree: string; files: []; out: string }
+  | { status: "conflict"; files: string[]; out: string }
+  | { status: "failed"; files: []; out: string };
 
 /** spawnSync 返回值的窄化形状（测试注入假 exec 用；spawnSync 的返回结构兼容）。 / The narrowed shape of spawnSync's return (for fake exec injection in tests; spawnSync's return is structurally compatible). */
 type ProbeRun = { status: number | null; stdout: string; stderr: string; error?: { message: string } };
@@ -152,8 +157,9 @@ export function mergeTreeProbe(a: string, b: string, exec: (cmd: string, args: s
   const lines = r.stdout.split("\n\n")[0]!.split("\n").filter(Boolean);
   // 第一行是树 id，其余是冲突文件；空行隔开的说明段（Auto-merging、CONFLICT 等信息）不进文件列表。
   // The first line is the tree id, the rest the conflicting files; the informational section after the blank line (Auto-merging, CONFLICT and the like) stays out of the file list.
-  if (r.status === 0 && lines.length === 1) return { status: "clean", tree: lines[0], files: [], out: r.stdout };
-  if (r.status === 1 && lines.length > 1) return { status: "conflict", files: lines.slice(1), out: r.stdout };
+  const [tree, ...files] = lines;
+  if (r.status === 0 && tree !== undefined && files.length === 0) return { status: "clean", tree, files: [], out: r.stdout };
+  if (r.status === 1 && files.length > 0) return { status: "conflict", files, out: r.stdout };
   return { status: "failed", files: [], out: failureText };
 }
 
@@ -196,7 +202,7 @@ export function syncTargetBranch(
   const probe = mergeTreeProbe(`${remote}/${target}`, `${remote}/${base}`);
   if (probe.status === "failed") return { status: "failed", warn: probe.out };
   if (probe.status === "conflict") return { status: "conflict", files: probe.files };
-  const committed = run("git", ["commit-tree", probe.tree!, "-p", `${remote}/${target}`, "-p", `${remote}/${base}`, "-m", `Merge ${base} into ${target} (sandpipe sync)`]);
+  const committed = run("git", ["commit-tree", probe.tree, "-p", `${remote}/${target}`, "-p", `${remote}/${base}`, "-m", `Merge ${base} into ${target} (sandpipe sync)`]);
   if (!committed.ok) return { status: "failed", warn: committed.out };
   const pushed = run("git", ["push", remote, `${committed.out.trim()}:refs/heads/${target}`]);
   return pushed.ok ? { status: "synced" } : { status: "failed", warn: pushed.out };
