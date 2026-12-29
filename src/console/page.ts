@@ -838,11 +838,17 @@ unrecognized one reads "unknown", #1230); the service health translations (podma
 <span id="h-ie-dur" hidden>${label("运行时长", "Runtime")}</span>
 <span id="h-ie-name" hidden>${label("名称", "Name")}</span>
 <span id="h-ie-health" hidden>${label("健康", "Health")}</span>
-<!-- CI 卡片（#1126）的文案：未知、等待时长未知、warn 提示、off 结论、排队 job 行与「至少」、空列表、Runner 的
-类型 / 状态 / sandpipe 标签、列表可能不完整，加 GitHub 与 GitLab 两张表的表头。 / The CI card's (#1126) copy:
-unknown, wait unknown, the warn note, the off verdict, the pending-jobs line and "at least", the empty lists, the
-runner's type / state / sandpipe tag, the possibly-incomplete list, plus both tables' headers. -->
-<span id="if-ci-unknown" hidden>${label("未知：{r}", "Unknown: {r}")}</span>
+<!-- CI 卡片（#1126）的文案：四处查不了的本体化说明（#1230 评审：原因含 gh / glab 原始报错，只进悬停
+title、不上正文）、等待时长未知、warn 提示、off 结论、排队 job 行与「至少」、空列表、Runner 的类型 / 状态 /
+sandpipe 标签、列表可能不完整，加 GitHub 与 GitLab 两张表的表头。 / The CI card's (#1126) copy: the four
+localized look-up-failed wordings (#1230's review: the reason carries the raw gh / glab error and lives only in
+the hover title, never on the body), wait unknown, the warn note, the off verdict, the pending-jobs line and "at
+least", the empty lists, the runner's type / state / sandpipe tag, the possibly-incomplete list, plus both
+tables' headers. -->
+<span id="if-ci-fetchfail" hidden>${label("查 CI 状态失败", "CI status lookup failed")}</span>
+<span id="if-ci-checkfail" hidden>${label("查检查失败", "Check lookup failed")}</span>
+<span id="if-ci-runnerfail" hidden>${label("查 Runner 失败", "Runner lookup failed")}</span>
+<span id="if-ci-pendingfail" hidden>${label("查排队 job 失败", "Pending-jobs lookup failed")}</span>
 <span id="if-ci-wait-unknown" hidden>${label("等待时长未知", "Wait unknown")}</span>
 <span id="if-ci-warn" hidden>${label("可能是 Actions 并发或额度满了", "Possibly Actions concurrency or a full quota")}</span>
 <span id="if-ci-off" hidden>${label("本项目合并不等 CI", "CI is not a merge gate in this project")}</span>
@@ -1157,7 +1163,13 @@ var INFRA = {
   healthStarting: label("if-health-starting"),
   healthUnhealthy: label("if-health-unhealthy"),
   // CI 卡片（#1126）的文案键。 / The copy keys for the CI card (#1126).
-  ciUnknown: label("if-ci-unknown"),
+  // 四处查不了的本体化说明（#1230 评审）：正文只写这句，原因（含 gh / glab 原始报错）进 title。 / The four
+  // localized look-up-failed wordings (#1230's review): the body reads only these, the reason (raw gh / glab
+  // error included) goes to the title.
+  ciFetchFail: label("if-ci-fetchfail"),
+  ciCheckFail: label("if-ci-checkfail"),
+  ciRunnerFail: label("if-ci-runnerfail"),
+  ciPendingFail: label("if-ci-pendingfail"),
   ciWaitUnknown: label("if-ci-wait-unknown"),
   ciWarn: label("if-ci-warn"),
   ciOff: label("if-ci-off"),
@@ -6706,19 +6718,22 @@ function ciRunnerState(rn) {
   if (rn.online === true) return INFRA.ciOnline;
   return INFRA.ciOffline;
 }
-// 画 CI 卡片（#1126）：先按 kind 分流——off 一行结论、unknown（与认不出的形状，fail-visible）一行带原因；
-// GitHub 表每条 PR 一行（排队 / 运行中 / 失败 / 通过计数加最早排队检查的等待时长，warn 行整行标黄、等待格带
-// 「⚠」小标——文字不只靠颜色；单条 PR 查不了整行「未知」带原因，绝不默认算通过），表下提示行写列表可能
-// 不完整；GitLab 表每台 Runner 一行（类型 / 状态 / sandpipe 标签，runners 半块 unknown 或空各占一行），表下
-// 排队 job 行写条数或「至少 N」（pending 半块独立 fail-closed）。每次重画先清表与三行文案。
+// 画 CI 卡片（#1126）：先按 kind 分流——off 一行结论、unknown（与认不出的形状，fail-visible）一行「查 CI
+// 状态失败」；GitHub 表每条 PR 一行（排队 / 运行中 / 失败 / 通过计数加最早排队检查的等待时长，warn 行整行
+// 标黄、等待格带「⚠」小标——文字不只靠颜色；单条 PR 查不了整行「查检查失败」，绝不默认算通过），表下提示
+// 行写列表可能不完整；GitLab 表每台 Runner 一行（类型 / 状态 / sandpipe 标签，runners 半块 unknown 或空各占
+// 一行），表下排队 job 行写条数或「至少 N」（pending 半块独立 fail-closed）。四处查不了都只写本体化说明，
+// 原因（含 gh / glab 原始报错，#1230 评审）只进悬停 title。每次重画先清表与三行文案。
 // Draws the CI card (#1126): branch on kind first — off is one verdict line, unknown (and an unrecognized shape,
-// fail-visible) one line with its reason; the GitHub table carries one row per PR (queued / running / failed /
-// passed counts plus the oldest queued check's wait, a warn row flagged whole with a ⚠ mark on the wait cell —
-// text, never color alone; a PR that can't be queried reads unknown whole with its reason, never defaulting to a
-// pass), with a note line under the table for a possibly incomplete list; the GitLab table carries one row per
-// runner (type / state / sandpipe tag, the runners half's unknown or empty each taking one row), with the
-// pending-jobs line under it carrying the count or "at least N" (the pending half fails closed on its own).
-// Every redraw clears the table and the three copy lines first.
+// fail-visible) one line reading "CI status lookup failed"; the GitHub table carries one row per PR (queued /
+// running / failed / passed counts plus the oldest queued check's wait, a warn row flagged whole with a ⚠ mark
+// on the wait cell — text, never color alone; a PR that can't be queried reads the localized "check lookup
+// failed" whole, never defaulting to a pass), with a note line under the table for a possibly incomplete list;
+// the GitLab table carries one row per runner (type / state / sandpipe tag, the runners half's unknown or empty
+// each taking one row), with the pending-jobs line under it carrying the count or "at least N" (the pending half
+// fails closed on its own). All four look-up failures read only the localized wording, the reason (raw gh / glab
+// error included, #1230's review) living in the hover title. Every redraw clears the table and the three copy
+// lines first.
 function renderInfraCi(data) {
   var offEl = document.getElementById("infra-ci-off");
   var statusEl = document.getElementById("infra-ci-status");
@@ -6738,10 +6753,16 @@ function renderInfraCi(data) {
     return;
   }
   if (kind !== "github" && kind !== "gitlab") {
-    // unknown（整块查不了）与认不出的 kind 都走这里；reason 缺失写「加载失败」。 / Both an unknown (the whole
-    // block unqueryable) and an unrecognized kind land here; a missing reason reads "failed to load".
-    var r = kind === "unknown" && typeof data.reason === "string" && data.reason !== "" ? data.reason : INFRA.envLoadFail;
-    statusEl.textContent = INFRA.ciUnknown.split("{r}").join(r);
+    // unknown（整块查不了）与认不出的 kind 都走这里：正文只写「查 CI 状态失败」（#1230 评审，原始报错不上
+    // 正文），原因（含 gh 原始输出）只进 title 悬停可见；reason 缺失就没有 title。 / Both an unknown (the
+    // whole block unqueryable) and an unrecognized kind land here: the body reads only the localized "CI status
+    // lookup failed" (#1230's review, the raw error never on the body), the reason (raw gh output included)
+    // living only in the hover title; a missing reason leaves no title.
+    var r = kind === "unknown" && typeof data.reason === "string" && data.reason !== "" ? data.reason : "";
+    statusEl.textContent = INFRA.ciFetchFail;
+    // title 每次重画都重写（上一轮的原因不残留）。 / The title is rewritten each redraw (no reason left over
+    // from the previous round).
+    statusEl.title = r;
     statusEl.hidden = false;
     tbl.hidden = true;
     return;
@@ -6764,10 +6785,12 @@ function renderInfraCi(data) {
         var br = o && typeof o.branch === "string" && o.branch !== "" ? o.branch : "—";
         var un = o && o.unknown && typeof o.unknown.reason === "string" && o.unknown.reason !== "" ? o.unknown.reason : null;
         if (un !== null) {
-          // 单条 PR 查不了：号与分支照写、整行「未知」带原因（fail-visible，绝不默认算通过）。 / This PR
-          // can't be queried: the number and branch stay, the whole row reads unknown with its reason
-          // (fail-visible, never defaulting to a pass).
-          row(tbl, [{ text: num }, { text: br }, { text: INFRA.ciUnknown.split("{r}").join(un), span: 5 }]);
+          // 单条 PR 查不了：号与分支照写、整行「查检查失败」跨五列（fail-visible，绝不默认算通过），原因
+          // （含 gh 原始报错，#1230 评审）只进 title 悬停可见。 / This PR can't be queried: the number and
+          // branch stay, the whole row reads the localized "check lookup failed" across five (fail-visible,
+          // never defaulting to a pass), the reason (raw gh error included, #1230's review) living only in the
+          // hover title.
+          row(tbl, [{ text: num }, { text: br }, { text: INFRA.ciCheckFail, span: 5, title: un }]);
           return;
         }
         if (o === null) {
@@ -6803,8 +6826,11 @@ function renderInfraCi(data) {
   var half = data.runners && data.runners.ok === true && Array.isArray(data.runners.runners) ? data.runners.runners : null;
   head(tbl, ["h-ic-runner", "h-ic-type", "h-ic-state", "h-ic-tag"]);
   if (half === null) {
-    var rr = data.runners && typeof data.runners.reason === "string" && data.runners.reason !== "" ? data.runners.reason : INFRA.envLoadFail;
-    row(tbl, [{ text: INFRA.ciUnknown.split("{r}").join(rr), span: 4 }]);
+    // runners 半块查不了：整行「查 Runner 失败」跨四列，原因（含 glab 原始输出，#1230 评审）只进 title
+    // 悬停可见。 / An unqueryable runners half: the whole row reads the localized "runner lookup failed"
+    // across four, the reason (raw glab output included, #1230's review) living only in the hover title.
+    var rr = data.runners && typeof data.runners.reason === "string" && data.runners.reason !== "" ? data.runners.reason : "";
+    row(tbl, [{ text: INFRA.ciRunnerFail, span: 4, title: rr }]);
   } else if (half.length === 0) {
     row(tbl, [{ text: INFRA.ciNoRunner, span: 4 }]);
   } else {
@@ -6822,8 +6848,12 @@ function renderInfraCi(data) {
     var v = data.pending.atLeast === true ? INFRA.ciAtLeast.split("{n}").join(n) : n;
     pendEl.textContent = INFRA.ciPending.split("{n}").join(v);
   } else {
-    var pr = data.pending && typeof data.pending.reason === "string" && data.pending.reason !== "" ? data.pending.reason : INFRA.envLoadFail;
-    pendEl.textContent = INFRA.ciPending.split("{n}").join(INFRA.ciUnknown.split("{r}").join(pr));
+    // pending 半块查不了：行写「查排队 job 失败」，原因（含 glab 原始输出，#1230 评审）只进 title 悬停可见。
+    // / An unqueryable pending half: the line reads the localized "pending-jobs lookup failed", the reason
+    // (raw glab output included, #1230's review) living only in the hover title.
+    var pr = data.pending && typeof data.pending.reason === "string" && data.pending.reason !== "" ? data.pending.reason : "";
+    pendEl.textContent = INFRA.ciPendingFail;
+    pendEl.title = pr;
   }
   pendEl.hidden = false;
 }
