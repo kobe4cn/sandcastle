@@ -26,7 +26,7 @@ import { listRunnerPages, parseRunnerItems } from "./gitlab-runners.ts";
 import { blockersOf } from "./guide.ts";
 import { messages } from "./i18n.ts";
 import { buildImageArgs, containerfileHash, findContainerfile, imageLabel } from "./lifecycle.ts";
-import { credentialUniverse, formatK, inspectModels, readAllUsage } from "./models.ts";
+import { credentialUniverse, formatK, inspectModels, readAllUsage, sandcastleFile } from "./models.ts";
 import { sendTestToTargets } from "./notify-cmd.ts";
 import { notifyEnvKeys, type ResolvedNotifyTarget } from "./notify-targets.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
@@ -49,7 +49,6 @@ export type Level = "ok" | "warn" | "fail";
 export type Check = { name: string; level: Level; detail: string; fix?: string };
 export type Runner = (cmd: string, args: string[]) => TryResult;
 
-const ENV_FILE = ".sandcastle/.env";
 const CLAUDE_KEYS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
 
 /**
@@ -657,7 +656,8 @@ export async function diagnose(opts: {
     // level stays ok, and an unreadable config (same fallback as scanEnvFiles) means no hint.
     const networkMode = project.runPolicy.network?.mode ?? "default";
     const remotes = run("git", ["-C", cwd, "remote", "-v"]);
-    const models = existsSync(join(cwd, ".sandcastle", "models.json")) ? readFileSync(join(cwd, ".sandcastle", "models.json"), "utf8") : undefined;
+    const modelsPath = sandcastleFile("models.json", cwd, env);
+    const models = existsSync(modelsPath) ? readFileSync(modelsPath, "utf8") : undefined;
     const scope = networkScope(networkMode, allowList(extraHosts(models, remotes.ok ? remotes.out : "")));
     const svc = project.isolation.services ?? {};
     const internalFix =
@@ -772,12 +772,12 @@ export async function diagnose(opts: {
 
   // ---- .env ----
   let agentToken: string | undefined;
-  const envPath = join(cwd, ENV_FILE);
+  const envPath = sandcastleFile(".env", cwd, env);
   // .env 不存在时 vars 当空对象：下面的「通知」一节也读它（变量不存在就当没配 webhook）。
   // An absent .env leaves vars empty: the Notify section below reads it too (a missing variable means no webhook).
   const vars = existsSync(envPath) ? parseEnv(readFileSync(envPath, "utf8")) : {};
   if (!existsSync(envPath)) {
-    add(".env", "fail", t(`没有 ${ENV_FILE}`, `No ${ENV_FILE}`), t(`cp ${ENV_FILE}.example ${ENV_FILE}，填 token`, `cp ${ENV_FILE}.example ${ENV_FILE} and fill in the tokens`));
+    add(".env", "fail", t(`没有 ${envPath}`, `No ${envPath}`), t(`cp ${envPath}.example ${envPath}，填 token`, `cp ${envPath}.example ${envPath} and fill in the tokens`));
   } else {
     const has = (k: string) => k in vars && Boolean(vars[k] || env[k]);
     const missing: string[] = [];
@@ -787,11 +787,17 @@ export async function diagnose(opts: {
     // 配了 agentApp 时沙箱改用现签的安装 token，.env 的 GH_TOKEN 不再需要（#188、#191）
     // With agentApp configured the sandbox uses freshly minted installation tokens, so .env's GH_TOKEN is no longer needed (#188, #191)
     if (forge && !project?.agentApp && !has(forge.tokenEnv)) missing.push(forge.tokenEnv);
-    const ignored = run("git", ["-C", cwd, "check-ignore", "-q", ENV_FILE]).ok;
-    if (!ignored) add(
+    // git 忽略检查只对仓库内的路径有意义：.env 在仓库外（SANDCASTLE_PROJECT_DIR 指到别处）时 check-ignore 会报
+    // outside repository，跳过不查、按通过（#1258）。
+    // The git-ignore check only makes sense for paths inside the repository: when .env lives outside (SANDCASTLE_PROJECT_DIR
+    // points elsewhere) check-ignore reports "outside repository", so skip it and pass (#1258).
+    const relEnv = relative(cwd, envPath);
+    const inRepo = !relEnv.startsWith("..");
+    const ignored = inRepo && run("git", ["-C", cwd, "check-ignore", "-q", relEnv]).ok;
+    if (inRepo && !ignored) add(
         ".env",
         "fail",
-        t(`${ENV_FILE} 没被 git 忽略，token 会被提交`, `${ENV_FILE} isn't ignored by git; tokens would be committed`),
+        t(`${envPath} 没被 git 忽略，token 会被提交`, `${envPath} isn't ignored by git; tokens would be committed`),
         t("在 .sandcastle/.gitignore 里加一行 .env", "Add a line .env to .sandcastle/.gitignore"),
       );
     else if (missing.length)
@@ -799,8 +805,8 @@ export async function diagnose(opts: {
         ".env",
         "fail",
         t(
-          `缺 ${missing.join("、")} 的值：${ENV_FILE} 里没填，宿主机也没有同名环境变量（键要列在文件里，值空着时取宿主机的环境变量）`,
-          `No value for ${missing.join(", ")}: empty in ${ENV_FILE} and not set in the host environment (the key must be listed in the file; an empty value falls back to the host's variable of the same name)`,
+          `缺 ${missing.join("、")} 的值：${envPath} 里没填，宿主机也没有同名环境变量（键要列在文件里，值空着时取宿主机的环境变量）`,
+          `No value for ${missing.join(", ")}: empty in ${envPath} and not set in the host environment (the key must be listed in the file; an empty value falls back to the host's variable of the same name)`,
         ),
         // 新用户常拿自己账号的 token 填 GH_TOKEN，下一项身份检查就报同账号（#380），这里先说清楚。
         // New users often fill GH_TOKEN with their own account's token and the identity check right after flags it as the same account (#380), so say it here first.
@@ -809,7 +815,7 @@ export async function diagnose(opts: {
           "Generate a Claude subscription token with claude setup-token; generate the forge token from a separate account for the agent (or configure agentApp), see agentApp in docs/config.md",
         ),
       );
-    else add(".env", "ok", t("token 齐全，已被 git 忽略", "tokens present, ignored by git"));
+    else add(".env", "ok", inRepo ? t("token 齐全，已被 git 忽略", "tokens present, ignored by git") : t("token 齐全；.env 在仓库外，不查 git 忽略", "tokens present; .env is outside the repository, git-ignore not checked"));
     // 配了 agentApp 时不能拿 .env 残留的旧 GH_TOKEN 去测（#191）：平台段会现签一个安装 token。
     // With agentApp configured, a stale GH_TOKEN left in .env must not be tested (#191): the forge section mints an installation token instead.
     agentToken = forge && !project?.agentApp ? vars[forge.tokenEnv] || env[forge.tokenEnv] : undefined;
@@ -974,7 +980,7 @@ export async function diagnose(opts: {
           errText(e),
           project.agentApp
             ? t("检查 GitHub App 的安装和仓库权限（Issues 读写、Pull requests 读）", "Check the GitHub App's installation and repository permissions (Issues read/write, Pull requests read)")
-            : t(`重新生成 token，填进 ${ENV_FILE}`, `Generate a new token and put it in ${ENV_FILE}`) + classicHint,
+            : t(`重新生成 token，填进 ${envPath}`, `Generate a new token and put it in ${envPath}`) + classicHint,
         );
       }
     }
@@ -1021,8 +1027,8 @@ export async function diagnose(opts: {
           fix = t("agentLogin / agentApp.botLogin 配成了宿主机账号，改成 App 的 bot 登录名", "agentLogin / agentApp.botLogin is set to the host's account; change it to the App's bot login");
         else if (forge.name === "gitlab")
           fix = t(
-            `建一个 project access token（或换成另一个用户的 token），填进 ${ENV_FILE} 的 ${forge.tokenEnv}`,
-            `Create a project access token (or switch to another user's token) and put it in ${ENV_FILE} as ${forge.tokenEnv}`,
+            `建一个 project access token（或换成另一个用户的 token），填进 ${envPath} 的 ${forge.tokenEnv}`,
+            `Create a project access token (or switch to another user's token) and put it in ${envPath} as ${forge.tokenEnv}`,
           );
         else
           fix = t("建一个 GitHub App 并在 sandcastle.config.ts 里配 agentApp（见 docs/config.md），或换成另一个机器人账号的 token", "Create a GitHub App and configure agentApp in sandcastle.config.ts (see docs/config.md), or switch to another bot account's token");
@@ -1449,7 +1455,7 @@ export async function diagnose(opts: {
   return checks;
 }
 
-/** models.ts 按 cwd 读 .sandcastle/models.json 与 .env。 / models.ts reads .sandcastle/models.json and .env relative to cwd. */
+/** models.ts 按 configDir 读 models.json 与 .env（SANDCASTLE_PROJECT_DIR，默认 `<cwd>/.sandcastle/`），cwd 只用于解析相对路径与旧路径回退。 / models.ts reads models.json and .env via configDir (SANDCASTLE_PROJECT_DIR, default `<cwd>/.sandcastle/`); cwd only resolves relative paths and the old-path fallback. */
 function withCwd<T>(cwd: string, fn: () => T): T {
   const before = process.cwd();
   if (resolve(before) === resolve(cwd)) return fn();

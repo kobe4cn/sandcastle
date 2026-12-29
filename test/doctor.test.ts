@@ -217,7 +217,9 @@ describe("diagnose", () => {
       已推送: "ok",
     });
     const text = formatChecks(first);
-    expect(text).toContain("cp .sandcastle/.env.example .sandcastle/.env");
+    // #1258 起 .env 路径走 sandcastleFile（解析出的完整路径）
+    // Since #1258 the .env path goes through sandcastleFile (the resolved full path)
+    expect(text).toContain(`cp ${join(root, ".sandcastle/.env.example")} ${join(root, ".sandcastle/.env")}`);
     expect(text).toMatch(/podman build -t \S+ --label sandpipe\.containerfile=[0-9a-f]{64} -f \.sandcastle\/Containerfile \.sandcastle/);
     expect(text).toContain("doctor --fix");
 
@@ -2004,6 +2006,33 @@ describe("diagnose 的出错分支", () => {
     writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\n");
     const again = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
     expect(check(again, ".env")?.level).toBe("ok");
+  });
+
+  // #1258：SANDCASTLE_PROJECT_DIR 指到仓库外（配置目录本身，不带 .sandcastle 一层），models.json 与 .env 从那里读；
+  // .env 不在仓库内时 git check-ignore 跳过、按通过。
+  // #1258: with SANDCASTLE_PROJECT_DIR pointing outside the repository (the config directory itself, no .sandcastle
+  // level), models.json and .env read from there; with .env outside the repo, git check-ignore is skipped and passes.
+  it("SANDCASTLE_PROJECT_DIR 指到仓库外：models.json 与 .env 从那里读，git 忽略检查跳过", async () => {
+    const root = readyRepo();
+    const ext = mkdtempSync(join(tmpdir(), "sc-doctor-ext-"));
+    writeFileSync(join(ext, "sandcastle.config.ts"), readFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "utf8"));
+    // ext 的 models.json 用一个 root 里没有的档案名，看到它就说明读的是 ext 那份
+    // ext's models.json uses a profile name absent from root's, so seeing it proves ext's copy is the one read
+    writeFileSync(
+      join(ext, "models.json"),
+      JSON.stringify({ profiles: { outsider: { model: "ext-model", limitPattern: "quota" } }, phases: Object.fromEntries(["prep", "implement", "review", "revise", "fix", "rebase"].map((p) => [p, ["outsider"]])) }),
+    );
+    writeFileSync(join(ext, ".env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    process.env.SANDCASTLE_PROJECT_DIR = ext;
+    try {
+      const checks = await diagnose({ cwd: root, env: { SANDCASTLE_PROJECT_DIR: ext }, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+      expect(check(checks, "models.json")).toMatchObject({ level: "ok", detail: expect.stringContaining("outsider") });
+      const envCheck = check(checks, ".env");
+      expect(envCheck).toMatchObject({ level: "ok", detail: expect.stringContaining("仓库外") });
+      expect(formatChecks(checks)).not.toContain("没被 git 忽略");
+    } finally {
+      delete process.env.SANDCASTLE_PROJECT_DIR;
+    }
   });
 
   it("models.json 没写 verify / accept：级别仍 ok，行尾注明沿用哪个阶段、按 PHASES 排序（#905）", async () => {

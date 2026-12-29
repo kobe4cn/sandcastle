@@ -134,7 +134,7 @@
 5. 跑：`npx tsx <本仓库>/src/cli.ts`（`SANDCASTLE_ONLY=12,13` 只做这几个议题）。onboard 生成的配置是 `autoMerge: false`、`maxParallel: 1`：
    全部通过的议题也只留 PR。金丝雀议题、真实小议题都没问题后再放开，完整步骤见 [docs/onboarding-checklist.md](docs/onboarding-checklist.md)。
 
-不想往项目里放 `PROJECT.md` / `sandcastle.config.ts`（试用、配置放别处）时，设 `SANDCASTLE_PROJECT_DIR=<配置目录>`，例如 `SANDCASTLE_PROJECT_DIR=<本仓库>/examples/duckdb_crm`。`models.json`、`.env`、`logs/` 仍在项目的 `.sandcastle/` 里。
+不想往项目里放 `PROJECT.md` / `sandcastle.config.ts`（试用、配置放别处）时，设 `SANDCASTLE_PROJECT_DIR=<配置目录>`，例如 `SANDCASTLE_PROJECT_DIR=<本仓库>/examples/duckdb_crm`。`models.json`、`.env` 跟配置目录走（那里没有、项目 `.sandcastle/` 里还有时沿用旧路径并告警），`logs/` 仍在项目的 `.sandcastle/` 里。
 
 ## 提示词怎么拼出来
 

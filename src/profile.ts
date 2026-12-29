@@ -43,10 +43,10 @@ export const CONFIG_FILE = "sandcastle.config.ts";
 /**
  * 项目配置目录：sandcastle.config.ts、PROJECT.md、可选的 prompts/ 放在这里。默认是目标项目的 `.sandcastle/`；
  * 设了 SANDCASTLE_PROJECT_DIR 就用它（相对路径按 cwd 解析），这样不往目标仓库里放文件也能跑（试用、外置配置）。
- * models.json、.env、logs/ 仍在目标项目的 `.sandcastle/`，不随它走。
+ * models.json、.env 也在这里（这里没有时回退 `<cwd>/.sandcastle/` 的旧路径并 warn，见 models.ts 的 sandcastleFile）；logs/ 仍在目标项目。
  * Project config directory: sandcastle.config.ts, PROJECT.md and optional prompts/ live here. Defaults to the target project's `.sandcastle/`;
  * SANDCASTLE_PROJECT_DIR overrides it (relative to cwd), so it can run without putting files in the target repo (trials, external config).
- * models.json, .env and logs/ stay in the target project's `.sandcastle/` regardless.
+ * models.json and .env live here too (falling back to the old `<cwd>/.sandcastle/` path with a warning when missing, see sandcastleFile in models.ts); logs/ stay in the target project regardless.
  */
 export function configDir(cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env): string {
   return env.SANDCASTLE_PROJECT_DIR ? resolve(cwd, env.SANDCASTLE_PROJECT_DIR) : join(cwd, ".sandcastle");
