@@ -65,7 +65,7 @@ describe("代理容器参数", () => {
   });
 
   it("沙箱容器的 runArgs 只接给定的网络；不给就不加 --network", () => {
-    const base = { name: "sandcastle-x", image: "img", workdir: "/w", env: {}, mounts: [] };
+    const base = { name: "sandcastle-x", image: "img", workdir: "/w", envFile: "/tmp/sandpipe-env-x/env", mounts: [] };
     expect(runArgs({ ...base, network: "sandpipe-int-x" }).join(" ")).toContain("--network sandpipe-int-x");
     expect(runArgs(base)).not.toContain("--network");
   });

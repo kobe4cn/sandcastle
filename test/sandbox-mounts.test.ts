@@ -150,7 +150,7 @@ describe("formatMount", () => {
 describe("provider 侧", () => {
   it("runArgs：/dev/null 只加 ro、不加 :z，其余照旧", () => {
     const args = runArgs({
-      name: "n", image: "i", workdir: SANDBOX_WORKSPACE, env: {},
+      name: "n", image: "i", workdir: SANDBOX_WORKSPACE, envFile: "/tmp/sandpipe-env-x/env",
       mounts: [{ hostPath: wt, sandboxPath: SANDBOX_WORKSPACE }, { hostPath: git, sandboxPath: git, readonly: true }, { hostPath: "/dev/null", sandboxPath: `${SANDBOX_WORKSPACE}/.env`, readonly: true }],
     });
     const vs = args.flatMap((a, i) => (args[i - 1] === "-v" ? [a] : []));
