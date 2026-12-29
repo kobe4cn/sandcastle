@@ -213,7 +213,7 @@ Sandcastle：#7 https://github.com/acme/app/issues/7 — 议题卡住了
 
 不是每个议题都该直接合进 `baseBranch`：一批改动可以先聚在一个集成分支上，要上线时再由人对 `baseBranch` 开 PR、审核后合并。一个议题的目标分支按下面的顺序解析（ADR 0016）：
 
-1. 议题上的 `branch:<分支名>` 标签——只按第一个冒号切、后面的整个都是值；值要是合法的分支名（`git check-ref-format --branch` 的规则），议题上有多个 `branch:` 标签是硬错误（不猜；值等于 `baseBranch` 不算错误，照用）；
+1. 议题上的 `branch:<分支名>` 标签——只按第一个冒号切、后面的整个都是值；值要是合法的分支名（#1235：只允许 `A-Z a-z 0-9 . _ / -` 再套 `git check-ref-format --branch` 的规则——分支名会被放进 shell 命令行，shell 元字符与非 ASCII 一律拒绝），议题上有多个 `branch:` 标签是硬错误（不猜；值等于 `baseBranch` 不算错误，照用）；
 2. 这里的 `branches` 规则，按数组顺序，第一条命中的生效：
 
 ```ts
@@ -226,7 +226,7 @@ branches: [
 
 3. 都没有就用 `baseBranch`——和不配时完全一样。
 
-既没写 `assignee` 又没写 `label` 的规则匹配不了任何议题，配置校验会拦下它，同样被拦下的还有 `branch` 不是合法分支名的规则、`branch` 等于 `baseBranch` 的规则（要合回 `baseBranch` 的议题不用写规则）。想要「满足其一」就拆成两条规则。
+既没写 `assignee` 又没写 `label` 的规则匹配不了任何议题，配置校验会拦下它，同样被拦下的还有 `branch` 不是合法分支名的规则（同一套白名单 + `check-ref-format` 校验，#1235）、`branch` 等于 `baseBranch` 的规则（要合回 `baseBranch` 的议题不用写规则）。想要「满足其一」就拆成两条规则。
 
 解析结果已经接线生效（#592）：工作分支从 `<remote>/<目标分支>` 切出，PR 的 base、门槛前 rebase、冲突处理和「相对 base 没有改动」的判断都用目标分支；目标分支在远端不存在时先从 `baseBranch` 建出来推上去（日志写明），目标分支等于 `baseBranch` 时行为一字不差。合并前守卫核对 PR 的 base 与目标分支一致（#594）：不一致或读不到都拒绝自动合并、留 PR 给人；合到非 `baseBranch` 的集成分支时由 Sandcastle 关议题并留言「已合并到 `<分支>`（PR #n），上线需 `sandpipe promote <分支>`」。从集成分支对人开的 PR 已提供（#586）：`sandpipe promote <分支>` 对 `baseBranch` 开 PR——正文列出分支上合入的议题与相对 `baseBranch` 的提交数，只开不合并、不打任何放行标签，审核与合并都由人决定。
 

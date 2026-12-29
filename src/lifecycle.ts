@@ -9,7 +9,7 @@ import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { leaseValid, machineId, procStartTime, readLease, refreshHeartbeat, type Lease, type LeaseDeps } from "./lease.ts";
 import { redactKnown } from "./redact.ts";
-import { REMOTE_TRANSIENT, trySh, type TryResult } from "./shell.ts";
+import { REMOTE_TRANSIENT, shellQuote, trySh, type TryResult } from "./shell.ts";
 import { t } from "./term.ts";
 
 // ---------------------------------------------------------------------------
@@ -1365,9 +1365,11 @@ export function implementOutcome(complete: boolean, filesChanged: boolean): "don
  * Whether the ticket branch has file changes against baseRef in the sandbox: a three-dot diff (against the merge base, as ticketDiffFiles in main.ts does).
  * A reused branch may lag main: a two-dot diff would count main's new changes as the branch's, and even empty-only commits as changes, reopening empty PRs (#387).
  * Any non-zero exit counts as changed — including git errors (e.g. 128 when baseRef is missing): "changed" at worst opens an empty PR for a human, while "no change" hands the ticket over as no-change-needed, so the conservative pick is the former.
+ * baseRef 由议题的 `branch:` 标签解析而来（任何人可打），range 整体 shellQuote 防元字符（#1235）。
+ * baseRef resolves from the ticket's `branch:` label (anyone can set it), so the range as a whole is shellQuote'd against metacharacters (#1235).
  */
 export async function hasTicketChanges(exec: (cmd: string) => Promise<{ exitCode: number }>, baseRef: string): Promise<boolean> {
-  const diff = await exec(`git diff --quiet ${baseRef}...HEAD`);
+  const diff = await exec(`git diff --quiet ${shellQuote(`${baseRef}...HEAD`)}`);
   return diff.exitCode !== 0;
 }
 

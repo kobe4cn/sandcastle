@@ -14,13 +14,11 @@ describe("isValidBranchName", () => {
     "develop",
     "feat/login",
     "release-1.2",
+    "release/1.2",
     "sandcastle/issue-582",
     "a/b/c",
     "v1.0",
-    "集成分支",
-    "user@host",
     "trailing/dot.mid",
-    "a@b",
     "x/-y",
     "HEADS",
     "feat/HEAD",
@@ -32,6 +30,21 @@ describe("isValidBranchName", () => {
     ["含 ..", "a..b"],
     ["含 @{", "a@{b"],
     ["含 //", "a//b"],
+    // 白名单（#1235）：分支名会进宿主机 / 沙箱的 shell 命令，shell 元字符与非 ASCII 一律拒绝。
+    // Whitelist (#1235): branch names end up in host / sandbox shell commands, so shell metacharacters and non-ASCII are all refused.
+    ["含 ;", "a;b"],
+    ["含 $()", "$(id)"],
+    ["含 $() 嵌在中间", "a$(id)b"],
+    ["含反引号", "a`id`b"],
+    ["含 |", "a|b"],
+    ["含 &", "a&b"],
+    ["含 '", "a'b"],
+    ["含 \"", "a\"b"],
+    ["含 <", "a<b"],
+    ["含 >", "a>b"],
+    ["含 @（白名单外）", "user@host"],
+    ["含 @（白名单外）", "a@b"],
+    ["非 ASCII（白名单外）", "集成分支"],
     ["含空格", "a b"],
     ["含制表符", "a\tb"],
     ["含 ~", "a~b"],
@@ -85,6 +98,11 @@ describe("resolveTargetBranch", () => {
   it("branch: 标签的值是不合法分支名时报错", () => {
     expect(() => resolveTargetBranch(issue(["branch:a..b"]), rules, "main")).toThrow();
     expect(() => resolveTargetBranch(issue(["branch:"]), rules, "main")).toThrow();
+  });
+
+  it("branch: 标签的值带 shell 元字符时报错并写明白名单字符集，不回退默认分支（#1235）", () => {
+    expect(() => resolveTargetBranch(issue(["branch:main;id"]), rules, "main")).toThrow(/A-Z a-z 0-9 . _ \/ -/);
+    expect(() => resolveTargetBranch(issue(["branch:main;id"]), rules, "main")).toThrow(/main;id/);
   });
 
   it("议题上有多个 branch: 标签时报错，不猜", () => {
