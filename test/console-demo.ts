@@ -657,6 +657,42 @@ export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoSta
   return { forge, todo, manage };
 };
 
+/** --gh-fail 档待办拉取失败的 gh 报错（照 todo-panel 的真实形状：gh 命令输出原文）。 / The --gh-fail mode's to-do pull gh error (shaped like todo-panel's real one: raw gh output). */
+export const DEMO_TODO_ERROR = "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)";
+/** --gh-fail 档依赖面板拉取失败的 gh 报错。 / The --gh-fail mode's deps panel pull gh error. */
+export const DEMO_DEPS_ERROR = "gh: GraphQL: Could not resolve to a Repository with the name 'example/demo'. (repository)";
+
+/**
+ * --gh-fail 档（#1230 评审浏览器验收）：包住待办与依赖面板，读快照时各挂一条 gh 报错（上一轮的条目照留，
+ * 和真面板拉取失败时一样），并把头一条卡住行的 waitedMs 去掉——待办「拉取失败 <时刻>」、收件箱错误行、依赖
+ * 面板错误行与「已等 —」在浏览器里都看得到。只包读口、不改原面板，refresh / close 照转。
+ * The --gh-fail mode (#1230's review browser check): wraps the to-do and deps panels so each snapshot read
+ * carries a gh error (the previous round's items kept, as the real panels do on a failed pull) and the first
+ * stuck row loses its waitedMs — the to-do "fetch failed <time>", the inbox error line, the deps panel error
+ * line and "waited —" all become visible in the browser. Only the read side is wrapped, the original panels
+ * untouched, refresh / close passed through.
+ */
+export const failDemoPulls = <T extends { state(): TodoState; refresh(): void; close(): void }, D extends { state(): DepsState; close(): void }>(p: { todo: T; deps: D }): { todo: T; deps: D } => {
+  const todo = {
+    ...p.todo,
+    state: (): TodoState => {
+      const s = p.todo.state();
+      let dropped = false;
+      const items = s.items.map((it) => {
+        if (dropped || it.kind !== "stuck") return it;
+        dropped = true;
+        const { waitedMs: _drop, ...rest } = it;
+        return rest as typeof it;
+      });
+      return { ...s, items, error: DEMO_TODO_ERROR };
+    },
+    refresh: (): void => p.todo.refresh(),
+    close: (): void => p.todo.close(),
+  };
+  const deps = { ...p.deps, state: (): DepsState => ({ ...p.deps.state(), error: DEMO_DEPS_ERROR }), close: (): void => p.deps.close() };
+  return { todo, deps };
+};
+
 /**
  * 演示 CI 块的档（#1125 浏览器验收）：--ci github（缺省）/ gitlab / off 是正常数据；其余是 fail-closed 档——
  * github-badjson（PR 列表不是 JSON）、github-badshape（PR 列表元素 number 是字符串）、github-flaky（前两次 PR
@@ -807,8 +843,8 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
   return { forge: kind.startsWith("gitlab") ? "gitlab" : "github", checks: "required", run, now };
 };
 
-// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] ——
-// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] ——
+// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] ——
+// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] ——
 
 /** 端口默认 5190（PROJECT.md 的浏览器验收步骤写死它）；--url-file 默认 /tmp/console-url。 / The port defaults to 5190 (the PROJECT.md browser steps pin it); --url-file defaults to /tmp/console-url. */
 const DEFAULT_PORT = 5190;
@@ -868,7 +904,10 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   };
   // deps 面板（#1035）：依赖图页在演示里有父子、跨层角标与环可看。 / The deps panel (#1035): the deps page gets
   // parent-child, cross-layer badges and a cycle to look at in the demo.
-  const console_ = await startConsole({ root, port, todo, manage, deps: demoDepsPanel(), maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root) });
+  // --gh-fail（#1230 评审）：待办 / 依赖拉取失败、头一条卡住行没有 waitedMs。 / --gh-fail (#1230's review): the
+  // to-do / deps pulls fail and the first stuck row has no waitedMs.
+  const panels = args.includes("--gh-fail") ? failDemoPulls({ todo, deps: demoDepsPanel() }) : { todo, deps: demoDepsPanel() };
+  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root) });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);
