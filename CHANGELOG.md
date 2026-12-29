@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- forge 三处小修（#1237 拆出，#1251）：GitHub `prChecks` 在 `checks: "required"` 下遇到仓库没配必需检查（gh 报「no required checks reported on the '…' branch」）不再当错误、改返回空列表——照旧宽限后按没有检查通过，不再轮询到超时留 PR（正则放宽为 `no (required )?checks reported`，其他 gh 报错照旧抛出；`src/forges/github.ts`）；GitLab `createIssue` 的标签名含逗号时明确抛错、不发 glab 请求——`-f labels=a,b` 的值在 GitLab 侧按逗号拆，一个名字会被拆成两个标签（`src/forges/gitlab.ts`，逐个传参留给 #1253）；`redactingForge` 补包 `requestChangesAs`——agent 身份发的验收打回正文先过 `redact` 再发出，token 原样传不脱敏（它不是正文），原 forge 没有这个方法时包装后仍是 undefined（`src/redact.ts`）。docs/internal/sandcastle.md 同步。（closes #1251）
+
 - 可信作者收紧（#1242）：`github-actions`（`github-actions[bot]` / `app/github-actions` 三种写法）默认不可信——它不是固定的 agent，仓库里任何工作流都能用 GITHUB_TOKEN 开议题、发评论（测试报告、表单或崩溃上报转成的议题、响应外人评论的命令回帖、`pull_request_target` 等），外人可以借这个 bot 身份绕过可信作者检查，把内容当可信指令交给控制器；其他 bot（renovate、dependabot、自己的 GitHub App 等）照旧默认可信，不新增配置。要信任它就把 `github-actions` 加进 `trustedAuthors` 白名单（三种写法都命中，比较不分大小写、认 `app/` 和 `[bot]` 写法；`src/trust.ts` 的 `createTrust`）。升级提示：仓库靠工作流开议题并需要自动处理的，升级后要把 `github-actions` 加进 `trustedAuthors`；宿主机身份是 github-actions（在 CI 里跑）时，宿主机开的议题也会变成不可信，同样加白名单解决。docs/config、docs/team-guide 中英与 docs/internal/sandcastle.md、ADR 0006 同步。（closes #1242）
 
 - podman 沙箱的容器环境变量改走 0600 权限的临时 env 文件（`podman run --env-file`，`src/sandbox/podman.ts` 的 `writeEnvFile`），不再以 `-e K=V` 拼在命令行里——宿主机上 `ps` 看不到变量值；文件放在 `os.tmpdir()` 下的 mkdtemp 目录（0700）里，容器创建后（不论成败）立即删除。变量进不了 env 文件（键为空、含 `=` / 空白 / 换行 / NUL 或以 `#` 开头，值含换行 / `\r` / `\0`）时 fail-closed 拒绝起沙箱，报错只写键名、不写值；`runArgs` 的入参相应从 `env` 换成 `envFile`。顺带修掉容器泄漏（#1236）：`limitedPodman` 起容器改为先登记再 run（`trackContainer` 提前），run 失败或超时时补删一次 `podman rm -f --ignore -v`（失败路径原来会把 `-e TOKEN=…` 带进报错文本，改后消失）；`close` 改成 rm 成功后才注销登记，rm 失败时登记保留，交给退出清理或 gc 再删。（closes #1236）
