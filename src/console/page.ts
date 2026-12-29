@@ -6745,6 +6745,13 @@ function renderInfraCi(data) {
   statusEl.hidden = true;
   pendEl.hidden = true;
   noteEl.hidden = true;
+  // title 跟着一起复位（#1230 评审）：上一轮 unknown / pending 查不了挂上的原因（含 gh / glab 原始报错），
+  // 下一轮走「无 PR」或 pending 成功时不残留在悬停提示上。 / The titles reset alongside (#1230's review): a
+  // reason the previous unknown / failed pending round hung up (raw gh / glab error included) doesn't linger
+  // in the hover tip when the next round takes "no PR" or a successful pending.
+  statusEl.title = "";
+  pendEl.title = "";
+  noteEl.title = "";
   var kind = data && typeof data === "object" ? data.kind : null;
   if (kind === "off") {
     offEl.textContent = INFRA.ciOff;

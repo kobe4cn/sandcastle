@@ -827,6 +827,29 @@ describe("startConsole", () => {
     expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).colSpan).toBe(4);
     expect(el("infra-ci-pending").textContent).toBe("查排队 job 失败");
     expect(el("infra-ci-pending").title).toBe("gl jobs: boom");
+    // title 不残留（#1230 评审）：上一轮 unknown / pending 失败挂上的原因，下一轮 github 空列表与 pending
+    // 成功重画时必须清掉，原始报错不留在悬停提示上。 / No leftover title (#1230's review): the reason an
+    // earlier unknown / failed pending round hung up must be cleared when the next github empty list and
+    // successful pending redraw, so no raw error lingers in the hover tip.
+    api.renderInfraCi({ kind: "unknown", reason: "gh: HTTP 502" });
+    expect(el("infra-ci-status").title).toBe("gh: HTTP 502");
+    api.renderInfraCi({ kind: "github", prs: [] });
+    expect(el("infra-ci-status").textContent).toBe("没有开着的 sandcastle/ PR");
+    expect(el("infra-ci-status").title).toBe("");
+    api.renderInfraCi({
+      kind: "gitlab",
+      runners: { ok: false, reason: "gl: HTTP 403" },
+      pending: { ok: false, reason: "gl jobs: boom" },
+    });
+    expect(el("infra-ci-pending").title).toBe("gl jobs: boom");
+    api.renderInfraCi({
+      kind: "gitlab",
+      runners: { ok: true, runners: [] },
+      pending: { ok: true, jobs: 2 },
+    });
+    expect(el("infra-ci-pending").textContent).toBe("排队中 job：2");
+    expect(el("infra-ci-pending").title).toBe("");
+    expect(el("infra-ci-note").title).toBe("");
   });
 
   // 运行环境页沙箱状态翻译、加载中提示与两处时长口径（#1158）：sbxStatus 抠出来配 INFRA 桩真跑——认识的
