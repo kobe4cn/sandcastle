@@ -1,19 +1,21 @@
-// 集成测试：正常路径（#1244）与 gate 失败一次后修复再通过（#1245）——假 forge、假沙箱、假会话，议题从 prep 走到合并。
+// 集成测试：正常路径（#1244）、gate 失败一次后修复再通过（#1245）与「与 main 冲突 → rebase → 合并」（#1246）
+// ——假 forge、假沙箱、假会话，议题从 prep 走到合并。
 // 只装接缝（src/main-deps.ts），main.ts 原样跑：不 mock 它的任何内部函数，git、worktree、门槛都是真的。
 // 不真调 gh / podman / 网络：forge 是内存对象（test/integration-fixtures.ts），沙箱是宿主机 git worktree，
 // 门槛脚本、安装命令默认都是 `true`（gate 用例换成真 sh 脚本）。夹具输入全是假值，没有任何真实令牌、邮箱或 IP。
-// Integration tests: the happy path (#1244) and "gate fails once, fix, then merge" (#1245) — a fake forge, a fake
-// sandbox and fake sessions carry a ticket from prep all the way to a merge. Only the seam (src/main-deps.ts) is
-// swapped in and main.ts runs as written: none of its internals are mocked; git, worktrees and the gate are real.
-// Nothing calls gh / podman / the network for real: the forge is an in-memory object (test/integration-fixtures.ts),
-// the sandbox is a host git worktree, and the gate / install commands default to `true` (the gate case swaps in a real
-// sh script). Every fixture value is fake — no real tokens, emails or IPs anywhere.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+// Integration tests: the happy path (#1244), "gate fails once, fix, then merge" (#1245) and "conflict with main →
+// rebase → merge" (#1246) — a fake forge, a fake sandbox and fake sessions carry a ticket from prep all the way to a
+// merge. Only the seam (src/main-deps.ts) is swapped in and main.ts runs as written: none of its internals are
+// mocked; git, worktrees and the gate are real. Nothing calls gh / podman / the network for real: the forge is an
+// in-memory object (test/integration-fixtures.ts), the sandbox is a host git worktree, and the gate / install
+// commands default to `true` (the gate case swaps in a real sh script). Every fixture value is fake — no real tokens,
+// emails or IPs anywhere.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { readEvents } from "../src/events.ts";
-import { createTicketPipeline, type MemoryForge, type TicketPipeline } from "./integration-fixtures.ts";
+import { createTicketPipeline, git, type MemoryForge, type TicketPipeline } from "./integration-fixtures.ts";
 
 // vitest 没有全局的慢用例预算（默认 5 秒），用例真跑 git 与整条流水线，显式给 30 秒（验收标准 1）。
 // Vitest has no global slow-case budget (the default is 5s) and the cases really run git plus the whole
@@ -189,6 +191,81 @@ it(
     // prepped/reviewed, while neither merging nor pr-open may linger.
     expect(pipeline.git("ls-remote", "--heads", "origin").stdout).not.toContain("sandcastle/issue-8");
     const finalLabels = pipeline.forge.issueRecord("8")?.labels ?? [];
+    expect(finalLabels).toContain("Sandcastle");
+    expect(finalLabels).not.toContain("sandcastle:merging");
+    expect(finalLabels).not.toContain("sandcastle:pr-open");
+  },
+  TIMEOUT,
+);
+
+/** 在 bare origin 的 main 上推一个与议题分支冲突的提交：另 clone 一份 bare origin，给 fake-change.md 写不同内容（与 implement 会话的提交成 add/add 冲突）。 / Push a commit onto the bare origin's main that conflicts with the ticket branch: clone the bare origin afresh and give fake-change.md different content (an add/add conflict against the implement session's commit). */
+function pushConflictingMainCommit(origin: string, root: string): void {
+  const clone = join(root, "conflict-clone");
+  git(root, ["clone", origin, clone]);
+  git(clone, ["config", "user.email", "fixture@example.invalid"]);
+  git(clone, ["config", "user.name", "fixture-author"]);
+  writeFileSync(join(clone, "fake-change.md"), "# main 上的冲突版本（集成测试，全部假数据）\n\n与议题分支改同一文件。\n");
+  git(clone, ["add", "fake-change.md"]);
+  git(clone, ["commit", "-m", "chore: main 上的冲突提交（夹具）"]);
+  git(clone, ["push", "origin", "main"]);
+}
+
+it(
+  "与 main 冲突 → rebase → 合并：冲突提交触发 rebase 补救，解冲突后合并、议题关闭",
+  async () => {
+    isolateHome();
+    // 冲突提交挂在 onCreatePr：PR 一开，bare origin 的 main 上就有改同一文件的提交（add/add 冲突）。
+    // prMergeable 恒 clean（waitForChecks 的冲突判定要连续两轮、间隔 30 秒，快测里靠不上），所以夹具的 mergePr
+    // 按「分支没包含 main 就抛错」来触发 rebase 补救——这正是生产路径撞冲突时的入口（merge-flow.ts）。
+    // The conflicting commit hangs off onCreatePr: the moment the PR opens, the bare origin's main carries a commit
+    // touching the same file (an add/add conflict). prMergeable is always clean (waitForChecks' conflict verdict needs
+    // two consecutive rounds 30s apart — unusable in a fast test), so the fixture's mergePr throws when the branch
+    // doesn't contain main, which is exactly the entry the production path hits on a conflict (merge-flow.ts).
+    const pipeline = createTicketPipeline({
+      issue: { number: 9, title: "夹具议题三：与 main 冲突后 rebase 合并", body: "开 PR 后 main 出现冲突提交、走 rebase 补救的用例，不需要真的实现什么。" },
+      onCreatePr: () => pushConflictingMainCommit(pipeline.origin, pipeline.root),
+    });
+    restores.push(() => pipeline.cleanup());
+    isolateRunEnv(pipeline, "9");
+    const exit = interceptExit();
+
+    pipeline.install();
+    // 同前两个用例：换带查询串的导入让 main.ts 重新执行，而 src/main-deps.ts 不带查询串、注入不断开。
+    // Same as the other two cases: a query-stringed import re-runs main.ts, while the plain src/main-deps.ts import
+    // keeps the injection connected.
+    await runMain("../src/main.ts?case=conflict-rebase", pipeline.forge);
+    await awaitExit(exit.code);
+
+    // rebase 解冲突恰好一次：会话顺序全程就是 prep → implement → review → rebase → re-review
+    // （冲突会话之后复审是必经阶段，多出或漏掉的阶段都会在这里红）。
+    // Conflict resolution ran exactly once: the session order across the run is prep → implement → review → rebase →
+    // re-review (a re-review always follows the conflict session — any extra or missing phase turns this red).
+    expect(pipeline.sessions).toEqual(["prep", "implement", "review", "rebase", "re-review"]);
+
+    // 恰好一条合并记录：mergePr 第一次抛错（分支没包含 main）不进 merges，rebase 后的合并才成功。
+    // Exactly one merge record: mergePr's first throw (branch without main) never lands in merges; the merge after
+    // the rebase did.
+    expect(pipeline.forge.merges).toEqual([{ id: "1", method: "rebase" }]);
+    expect(pipeline.forge.issueState("9")).toBe("closed");
+
+    // bare origin 的 main 同时装着 main 上的冲突提交和议题分支的提交，fake-change.md 是解决后的内容。
+    // The bare origin's main carries both the conflict commit from main and the ticket branch's commit, and
+    // fake-change.md holds the resolved content.
+    const subjects = git(pipeline.origin, ["log", "--format=%s", "main"]);
+    expect(subjects).toContain("chore: main 上的冲突提交（夹具）");
+    expect(subjects).toContain("feat: 夹具议题三：与 main 冲突后 rebase 合并");
+    expect(git(pipeline.origin, ["show", "main:fake-change.md"])).toContain("冲突已解决");
+
+    // push 前发的 rebase-from 标记评论在 PR 上（#914 的 fail-closed 标记，force-push 之前发）。 / The rebase-from
+    // marker posted before the push is on the PR (the #914 fail-closed marker, posted before the force-push).
+    const pr = pipeline.forge.pulls.get("1");
+    expect(pr?.comments.some((c) => c.body.startsWith("<!-- sandcastle:rebase-from last="))).toBe(true);
+
+    // 合并尾段删远端分支；标签终态同前两个用例：节流清不掉 prepped/reviewed，merging / pr-open 不残留。
+    // The merge tail deleted the remote branch; the labels' final state matches the other two cases: the throttle
+    // keeps prepped/reviewed, while neither merging nor pr-open may linger.
+    expect(pipeline.git("ls-remote", "--heads", "origin").stdout).not.toContain("sandcastle/issue-9");
+    const finalLabels = pipeline.forge.issueRecord("9")?.labels ?? [];
     expect(finalLabels).toContain("Sandcastle");
     expect(finalLabels).not.toContain("sandcastle:merging");
     expect(finalLabels).not.toContain("sandcastle:pr-open");

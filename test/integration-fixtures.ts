@@ -22,9 +22,9 @@ const FIXTURE_NAME = "fixture-author";
 /** implement 假会话的完成信号，与 main.ts 的 COMPLETE 一字不差。 / The fake implement session's completion signal, byte-identical to main.ts's COMPLETE. */
 const COMPLETE = "<promise>COMPLETE</promise>";
 
-/** 在某目录跑一条 git 命令，返回 stdout；失败直接抛（夹具搭建失败就该响）。 / Run one git command in a directory, return stdout; throw on failure (fixture setup should be loud). */
-function git(cwd: string, args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+/** 在某目录跑一条 git 命令，返回 stdout；失败直接抛（夹具搭建失败就该响）。env 传了就整份替换（rebase --continue 要 GIT_EDITOR=true 免交互编辑器）。夹具内部和测试断言共用（导出给冲突提交的搭建用）。 / Run one git command in a directory, return stdout; throw on failure (fixture setup should be loud). A given env replaces the whole environment (rebase --continue needs GIT_EDITOR=true to stay non-interactive). Shared by the fixture internals and test assertions (exported for the conflict commit's setup). */
+export function git(cwd: string, args: string[], opts: { env?: NodeJS.ProcessEnv } = {}): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: opts.env });
 }
 
 /**
@@ -213,20 +213,44 @@ export type MemoryForge = Forge & {
 };
 
 /**
+ * bare 仓库里 `merge-base --is-ancestor`：退出码 0 是祖先、1 是不是，其他退出码是命令真失败了
+ * （夹具坏了就该响，不能把坏夹具当成「不能合并」）。
+ * `merge-base --is-ancestor` in a bare repo: exit 0 means ancestor, 1 means not, any other code is a real failure
+ * (a broken fixture should be loud, not masquerade as "unmergeable").
+ */
+function isAncestor(cwd: string, from: string, to: string): boolean {
+  try {
+    git(cwd, ["merge-base", "--is-ancestor", from, to]);
+    return true;
+  } catch (e) {
+    if ((e as { status?: number }).status === 1) return false;
+    throw e;
+  }
+}
+
+/**
  * 内存假 forge：实现 src/forge.ts 的全部必选接口，记录 mergePr / 评论 / 标签调用；prChecks 恒通过、
  * repoPermission 恒 write、prMergeable 恒 clean；mergePr 会按平台习惯按正文里的 `Closes #N` 关议题。
  * 返回对象字面量（方法和 githubForge 一样是自有属性）：main.ts 会用 redactingForge / invalidatingForge
  * 包它，两者都靠 `{...forge}` 展开——类实例的方法在原型上，展开后会整个丢掉。
- * mergePr 不碰 git：合并只落在记录里（真平台才会把提交搬进 main，夹具里流水线怎么处理假合并才是被测对象）。
+ * 给了 opts.origin 时 mergePr 真按真平台合并：分支已包含 main 才成功（把 bare main 快进到分支顶端，
+ * main 上有冲突提交时按不能快进抛错，触发流水线的 rebase 补救）；没给就只落记录。
  * The in-memory fake forge: implements every required member of src/forge.ts and records mergePr / comment / label
  * calls; prChecks always pass, repoPermission is always write, prMergeable always clean; mergePr closes the issues
  * named by the body's `Closes #N`, as the real hosts do. It returns an object literal (methods are own properties,
  * like githubForge): main.ts wraps it with redactingForge / invalidatingForge, both of which spread `{...forge}` —
  * a class instance's methods live on the prototype and would be dropped wholesale by the spread.
- * mergePr doesn't touch git: the merge only lands in the records (a real host moves the commits into main; what the
- * pipeline does around the fake merge is what's tested).
+ * With opts.origin set, mergePr merges like the real hosts: it only succeeds when the branch already contains main
+ * (the bare main is fast-forwarded to the branch tip; with a conflicting commit on main it throws as unmergeable,
+ * triggering the pipeline's rebase rescue), and without one it only records the merge.
  */
-export function createMemoryForge(seed: { number: number; title: string; body: string }): MemoryForge {
+export function createMemoryForge(
+  seed: { number: number; title: string; body: string },
+  // origin 给了就按真平台合并（见 mergePr）；onCreatePr 在 PR 记录完调用，用例在回调里往 bare origin 的 main 推冲突提交。
+  // With an origin the merge follows the real hosts (see mergePr); onCreatePr fires once the PR is recorded, and the
+  // case pushes the conflicting commit to the bare origin's main from that callback.
+  opts: { origin?: string; onCreatePr?: () => void } = {},
+): MemoryForge {
   const issues = new Map<string, MemIssue>();
   const pulls = new Map<string, MemPr>();
   const repoLabels = new Set<string>();
@@ -394,6 +418,7 @@ export function createMemoryForge(seed: { number: number; title: string; body: s
       note(`createPr(${pr.head} -> ${pr.base})`);
       const id = String(nextPrId++);
       pulls.set(id, { id, branch: pr.head, base: pr.base, body: pr.body, open: true, merged: false, comments: [] });
+      opts.onCreatePr?.();
       return id;
     },
     prBody: (id: string) => mustPull(id).body,
@@ -408,6 +433,20 @@ export function createMemoryForge(seed: { number: number; title: string; body: s
     mergePr: (id: string, method: MergeMethod) => {
       note(`mergePr(${id}, ${method})`);
       const pr = mustPull(id);
+      // 学真平台：给 origin 时分支没包含 main 就抛「不能快进」——文案要避开分支保护 / 外部额度的特征，
+      // 否则 merge-flow 会改走留 PR / 等额度、不走 rebase。记录与关议题都放在 git 判断之后：失败的合并不进
+      // merges、main 也不动。合并成功把 bare main 快进到分支顶端，和真平台把提交搬进 main 一样。
+      // Like the real hosts: with an origin, a branch that doesn't contain main throws as "cannot fast-forward" —
+      // the wording must dodge the branch-protection / external-quota signatures, or merge-flow would leave the PR /
+      // wait for quota instead of rebasing. The record and the issue close both sit after the git check: a failed
+      // merge never lands in merges and main stays put. A successful merge fast-forwards the bare main to the branch
+      // tip, exactly as a real host moves the commits into main.
+      if (opts.origin !== undefined) {
+        if (!isAncestor(opts.origin, "main", pr.branch)) {
+          throw new Error("fake-forge：不能快进到 main（夹具）/ fake-forge: cannot fast-forward to main (fixture)");
+        }
+        git(opts.origin, ["update-ref", "refs/heads/main", pr.branch]);
+      }
       pr.open = false;
       pr.merged = true;
       merges.push({ id, method });
@@ -436,17 +475,20 @@ export function createMemoryForge(seed: { number: number; title: string; body: s
 const FAKE_PROVIDER: sandcastle.SandboxProvider = { name: "fake", env: {}, sandboxHomedir: undefined };
 
 /**
- * implement / review / fix / re-review 的假会话（假沙箱的 run）：implement 在 worktree 里真提交一个假文件、
+ * implement / review / rebase / fix / re-review 的假会话（假沙箱的 run）：implement 在 worktree 里真提交一个假文件、
  * 写验收说明（不提交），返回 COMPLETE；review 与 re-review 都给 `<verdict>merge</verdict>`、commits 为空——
- * 复审绝不提交（main.ts 取会话前后的 HEAD 对比，提交会被按不通过处理、PR 留着，#72）；fix 会话是内联 prompt
+ * 复审绝不提交（main.ts 取会话前后的 HEAD 对比，提交会被按不通过处理、PR 留着，#72）；rebase 是解冲突会话，
+ * 把冲突文件写成解决后的内容、git add 后继续 rebase（GIT_EDITOR=true 免交互）；fix 会话是内联 prompt
  * （main.ts 的 project.texts.fixPrompt），写 fix-applied.md 并真提交，门槛重跑靠这个文件转绿；每次会话把阶段名
- * 记进 sessions（按序），断言 fix 恰好一次用。其他阶段夹具不支持，直接抛错。
- * The fake implement / review / fix / re-review sessions (the fake sandbox's run): implement really commits one fake
- * file in the worktree and writes the acceptance notes (uncommitted), returning COMPLETE; review and re-review both
- * answer `<verdict>merge</verdict>` with no commits — a re-review must never commit (main.ts diffs HEAD across the
- * session, and a commit counts as not passing and leaves the PR open, #72); the fix session takes an inline prompt
- * (main.ts's project.texts.fixPrompt), writes fix-applied.md and really commits — that file is what turns the gate
- * rerun green; every session records its phase name into sessions (in order), for asserting fix ran exactly once.
+ * 记进 sessions（按序），断言 fix / rebase 恰好一次用。其他阶段夹具不支持，直接抛错。
+ * The fake implement / review / rebase / fix / re-review sessions (the fake sandbox's run): implement really commits
+ * one fake file in the worktree and writes the acceptance notes (uncommitted), returning COMPLETE; review and
+ * re-review both answer `<verdict>merge</verdict>` with no commits — a re-review must never commit (main.ts diffs
+ * HEAD across the session, and a commit counts as not passing and leaves the PR open, #72); rebase is the
+ * conflict-resolution session, rewriting the conflicting file with the resolved content, git add, then continuing the
+ * rebase (GIT_EDITOR=true to stay non-interactive); the fix session takes an inline prompt (main.ts's
+ * project.texts.fixPrompt), writes fix-applied.md and really commits — that file is what turns the gate rerun green;
+ * every session records its phase name into sessions (in order), for asserting fix / rebase ran exactly once.
  * Any other phase throws.
  */
 async function fakeSandboxRun(worktreePath: string, sessions: string[], options: sandcastle.SandboxRunOptions): Promise<sandcastle.SandboxRunResult> {
@@ -467,6 +509,17 @@ async function fakeSandboxRun(worktreePath: string, sessions: string[], options:
   if (file === "review.md") {
     sessions.push("review");
     return { iterations: [], stdout: "<review-summary>夹具评审通过（假会话）</review-summary>\n<verdict>merge</verdict>\n", commits: [] };
+  }
+  if (file === "rebase.md") {
+    sessions.push("rebase");
+    // 解冲突：写与 implement 不同的内容（断言能从 main:fake-change.md 读出「冲突已解决」认出它），add 后继续
+    // rebase；GIT_EDITOR=true 免交互编辑器。 / Resolution: write content distinct from implement's (the assertion
+    // recognizes it by reading "冲突已解决" out of main:fake-change.md), add, then continue the rebase;
+    // GIT_EDITOR=true keeps the editor out of the way.
+    writeFileSync(join(worktreePath, "fake-change.md"), "# 冲突已解决（集成测试，全部假数据）\n\nrebase 会话解决后的内容。\n");
+    git(worktreePath, ["add", "fake-change.md"]);
+    git(worktreePath, ["rebase", "--continue"], { env: { ...process.env, GIT_EDITOR: "true" } });
+    return { iterations: [], stdout: "夹具解冲突完成（假会话）\n", commits: [] };
   }
   if (file === "re-review.md") {
     sessions.push("re-review");
@@ -562,6 +615,8 @@ async function fakePrepRun(forge: MemoryForge, sessions: string[], options: sand
 export type TicketPipeline = {
   /** 临时目录的根（origin 与 work 的父目录；gate-runs 这类测试观测文件放这里，不进 diff）。 / The temp directory's root (parent of origin and work; test observables like gate-runs live here, out of the diff). */
   readonly root: string;
+  /** bare origin 仓库的绝对路径（mergePr 的 git 判断跑在这里，测试也用它读合并后的 main）。 / Absolute path of the bare origin repo (where mergePr's git check runs; tests also read the merged main here). */
+  readonly origin: string;
   /** work clone 的绝对路径（main.ts 的 cwd）。 / Absolute path of the work clone (main.ts's cwd). */
   readonly work: string;
   readonly forge: MemoryForge;
@@ -579,18 +634,22 @@ export type TicketPipeline = {
  * 组装一条议题流水线的全部夹具：临时仓库 + 内存 forge + 三样假依赖，一次调用全部就绪。
  * gateScript 是门槛脚本（可带 `{ROOT}` 占位符，替换成 shellQuote 过的流水线根目录——gate-runs 这类
  * 观测文件写在 worktree 之外就不进 diff），默认 `true` 恒通过（正常路径用例不用配）。
+ * onCreatePr 在 PR 开好后调用（#1246）：冲突用例在回调里往 bare origin 的 main 推冲突提交。
  * Assemble every fixture for one ticket pipeline: the temp repo, the in-memory forge and the three fake
  * dependencies, all ready from this one call. gateScript is the gate script and may carry a `{ROOT}` placeholder,
  * replaced with the shell-quoted pipeline root — observables like gate-runs stay outside the worktree and out of
  * the diff. The default `true` always passes (the happy-path case doesn't set it).
+ * onCreatePr fires once the PR is open (#1246): the conflict case pushes the conflicting commit onto the bare
+ * origin's main from that callback.
  */
 export function createTicketPipeline(seed: {
   issue: { number: number; title: string; body: string };
   gateScript?: string;
+  onCreatePr?: () => void;
 }): TicketPipeline {
   const repo = createTempRepo();
   const sessions: string[] = [];
-  const forge = createMemoryForge(seed.issue);
+  const forge = createMemoryForge(seed.issue, { origin: repo.origin, onCreatePr: seed.onCreatePr });
   // loadProject 替身：直接给 resolveProject 喂全显式配置（自定义沙箱 → 不查 podman；门槛/安装/typecheck 全是 `true`）。
   // The loadProject stand-in: feed resolveProject a fully explicit config (a custom sandbox → no podman checks; gate /
   // install / typecheck are all `true`).
@@ -627,6 +686,7 @@ export function createTicketPipeline(seed: {
   };
   return {
     root: repo.root,
+    origin: repo.origin,
     work: repo.work,
     forge,
     sessions,
