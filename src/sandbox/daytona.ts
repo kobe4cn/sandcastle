@@ -91,8 +91,11 @@ async function listAll<T>(r: AsyncIterable<T> | Promise<unknown>): Promise<T[]> 
  * 建 Daytona provider 工厂（配置里 `sandbox: await daytonaSandbox()`）。async 是因为要先加载 `@daytona/sdk` 构造镜像。
  * Builds the Daytona provider factory (`sandbox: await daytonaSandbox()` in the config). Async because `@daytona/sdk` is loaded first to
  * build the image.
+ *
+ * `deps.provider` 是测试注入点（#1255），类型同上游 `daytona` 工厂；不传时照旧用上游的。
+ * `deps.provider` is a test injection point (#1255), typed like the upstream `daytona` factory; when omitted the upstream one is used as before.
  */
-export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?: { Image: { fromDockerfile(p: string): unknown }; Daytona: new (c: { apiKey: string; target?: string }) => DaytonaClient }; root?: string } = {}): Promise<ReapingSandboxFactory> {
+export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?: { Image: { fromDockerfile(p: string): unknown }; Daytona: new (c: { apiKey: string; target?: string }) => DaytonaClient }; root?: string; provider?: typeof daytona } = {}): Promise<ReapingSandboxFactory> {
   // 模块名放变量里：可选依赖，类型检查和打包都不去解析它。 / The module name sits in a variable: an optional dependency that neither the type check nor the bundle resolves.
   const sdkName = "@daytona/sdk";
   const sdk = deps.sdk ?? ((await import(sdkName).catch(() => {
@@ -110,7 +113,7 @@ export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?
   const image = o.image ?? sdk.Image.fromDockerfile(resolve(root, o.containerfile ?? ".sandcastle/Containerfile"));
   const repo = repoLabel(root);
   const factory = ((env: Record<string, string>) =>
-    daytona({
+    (deps.provider ?? daytona)({
       apiKey,
       target: o.target,
       env,
