@@ -143,6 +143,14 @@ main button { height:26px; padding:0 10px; border-radius:var(--r); border:1px so
 main button:hover { background:var(--surface-2); }
 
 /* ---------- 状态色与提示行 / Status colors and note lines ---------- */
+/* 写操作的就近结果（#1241）：一条 p.act-note 写在被点按钮所在卡片里（表格之外），成功 / 失败分色复用
+   t-ok / t-action；opacity 过渡淡出照 toast（reduced-motion 时全局禁过渡、落为瞬切），淡出完成后由页面脚本
+   整行藏起（hidden），不留空占位。 / A write's card-local result (#1241): a p.act-note inside the clicked
+   button's card (outside the table), success / failure colors reusing t-ok / t-action; the opacity fade rides
+   toast's transition (reduced-motion kills transitions globally — a snap), and the page script hides the line
+   (hidden) once the fade is done so no placeholder space stays behind. */
+.act-note { margin:8px 16px 0; font-size:13px; opacity:0; transition:opacity 200ms ease-out; }
+.act-note.act-show { opacity:1; }
 .t-action { color:var(--action); }
 .t-warn { color:var(--warn); }
 .t-running { color:var(--running); }

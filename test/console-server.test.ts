@@ -223,23 +223,33 @@ describe("startConsole", () => {
     }
   });
 
-  it("页面操作按钮：取消和清除限额弹窗确认，重试和恢复不弹；nonce 走 x-sandpipe-nonce 头（#685 验收标准 3）", () => {
+  it("页面操作按钮：取消和清除限额弹窗确认，重试和恢复不弹；nonce 走 x-sandpipe-nonce 头（#685 验收标准 3）；按钮传进 action 就近写结果（#1241）", () => {
     const page = consolePage();
-    for (const id of ["a-cancel", "a-retry", "a-resume", "a-clear", "a-clearall"]) expect(page).toContain(`<span id="${id}" hidden>`);
+    for (const id of ["a-cancel", "a-retry", "a-resume", "a-clear", "a-clearall", "a-busy"]) expect(page).toContain(`<span id="${id}" hidden>`);
     for (const id of ["a-confirm-cancel", "a-confirm-clear", "a-confirm-clearall"]) expect(page).toContain(`<span id="${id}" hidden>`);
     expect(page).toContain('id="action-msg"');
     expect(page).toContain('id="clear-all"');
-    // 取消 / 清除的调用带确认文案（action 第二个参数非空才 confirm()）。 / Cancel / clear pass the confirm copy.
-    expect(page).toContain('action("/api/cancel/" + encodeURIComponent(r.delivery), ACT.confirmCancel);');
-    expect(page).toContain('action("/api/limits/clear/" + encodeURIComponent(r.profile), ACT.confirmClear);');
-    expect(page).toContain('action("/api/limits/clear", ACT.confirmClearAll);');
+    // 取消 / 清除的调用带确认文案（action 第二个参数非空才 confirm()）与被点的按钮（#1241 第三个参数）。 /
+    // Cancel / clear pass the confirm copy (action's second parameter gates confirm()) and the clicked button
+    // (the third one since #1241).
+    expect(page).toContain("action(cancelPath, ACT.confirmCancel, b);");
+    expect(page).toContain('fn: function (b) { action("/api/limits/clear/" + encodeURIComponent(r.profile), ACT.confirmClear, b); }');
+    expect(page).toContain('action("/api/limits/clear", ACT.confirmClearAll, document.getElementById("clear-all"));');
     expect(page).toContain("if (ask && !confirm(ask)) return;");
-    // 重试 / 恢复只传路径，没有第二个参数，就不弹窗。 / Retry / resume pass only the path, so no dialog.
-    expect(page).toMatch(/action\("\/api\/retry\/" \+ encodeURIComponent\(r\.delivery\)\);/);
-    expect(page).toMatch(/action\("\/api\/resume\/" \+ encodeURIComponent\(r\.delivery\)\);/);
+    // 重试 / 恢复第二参数为空，不弹窗；按钮同样传进 action（#1241）。 / Retry / resume leave the second
+    // parameter empty, no dialog; the button rides into action too (#1241).
+    expect(page).toContain("action(retryPath, null, b);");
+    expect(page).toContain("action(resumePath, null, b);");
+    // 路径算一次给两处用：opButton 的 path 查 actBusy、点击回调传给 action。 / The path is computed once for
+    // both uses: opButton's path consults actBusy, the click callback hands it to action.
+    expect(page).toContain('opButton(ACT.cancel, function (b) { action(cancelPath, ACT.confirmCancel, b); }, cancelPath)');
+    expect(page).toContain('opButton(ACT.retry, function (b) { action(retryPath, null, b); }, retryPath)');
+    expect(page).toContain('opButton(ACT.resume, function (b) { action(resumePath, null, b); }, resumePath)');
+    expect(page).toContain("opButton(c.btn.text, c.btn.fn, c.btn.path)");
     expect(page).toContain('headers: { "x-sandpipe-nonce": n.nonce }');
     // vitest 固定中文。 / Vitest pins Chinese.
     expect(page).toContain("取消这张交付的当前尝试？");
+    expect(page).toContain("处理中…");
   });
 
   it("英文页面：操作确认文案用英文（#685）", () => {
@@ -254,9 +264,259 @@ describe("startConsole", () => {
       expect(page).toContain(">Cancel<");
       expect(page).toContain(">Retry<");
       expect(page).toContain(">Resume<");
+      // #1241 的忙碌文案英文档是 Working…。 / #1241's busy copy reads Working… under the English profile.
+      expect(page).toContain('<span id="a-busy" hidden>Working…</span>');
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
+  });
+
+  // #1241 验收标准 1：写操作的结果就近显示——被点按钮禁用 +「处理中…」，返回后在按钮所在卡片里的
+  // p.act-note 写结果（成功 t-ok / 失败 t-action）、顶部 action-msg 照旧、actBusy 删账重画；网络错也解忙；
+  // 确认框点取消不进 busy；busy 期间重建的按钮查 actBusy 建成禁用 + 处理中。opButton / actNote / action
+  // 抠出来配假 document / fetch / confirm / 定时器真跑。
+  // / #1241's criterion 1: write results land beside the button — the clicked one sits disabled at
+  // "working", then the result lands in a p.act-note inside its card (t-ok on success / t-action on failure)
+  // with the top action-msg kept as is, actBusy dropped before the redraw; a network error un-busies too;
+  // cancelling the confirm never goes busy; buttons rebuilt mid-busy consult actBusy and build disabled at
+  // "working". opButton / actNote / action are lifted out with a fake document / fetch / confirm / clock and
+  // really run.
+  it("写操作就近显示（#1241）：点下按钮禁用 + 处理中，返回后卡片内 act-note 分色写结果、顶部照旧、actBusy 清账，网络错与确认取消都解忙，重建的按钮照表画忙碌", async () => {
+    const page = consolePage();
+    const lift = (name: string) => {
+      const at = page.indexOf(`function ${name}(`);
+      expect(at, name).toBeGreaterThan(0);
+      return page.slice(at, page.indexOf("\n}\n", at) + 3);
+    };
+    class FakeEl {
+      kids: FakeEl[] = [];
+      parent: FakeEl | null = null;
+      tag = "";
+      #text = "";
+      className = "";
+      disabled = false;
+      hidden = false;
+      fadeTimer: number | null = null;
+      onclick: ((e: { stopPropagation(): void }) => void) | null = null;
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.#text = v;
+      }
+      classList = {
+        remove: (c: string): void => {
+          this.className = this.className.split(" ").filter((x) => x !== c).join(" ");
+        },
+        add: (c: string): void => {
+          this.className = (this.className + " " + c).trim();
+        },
+        toggle(): void {},
+      };
+      appendChild(c: FakeEl): void {
+        c.parent = this;
+        this.kids.push(c);
+      }
+      // closest 只认本测试用到的 section.card。 / closest only knows this test's section.card.
+      closest(sel: string): FakeEl | null {
+        let e: FakeEl | null = this;
+        while (e) {
+          if (e.tag === sel) return e;
+          e = e.parent;
+        }
+        return null;
+      }
+      // querySelector 只认本测试用到的 p.act-note（tag p + class 里有 act-note）。 / querySelector only knows
+      // this test's p.act-note (tag p with act-note among the classes).
+      querySelector(sel: string): FakeEl | null {
+        const want = (e: FakeEl): boolean => sel === "p.act-note" && e.tag === "p" && e.className.split(" ").includes("act-note");
+        const walk = (e: FakeEl): FakeEl | null => {
+          for (const k of e.kids) {
+            if (want(k)) return k;
+            const found = walk(k);
+            if (found) return found;
+          }
+          return null;
+        };
+        return walk(this);
+      }
+    }
+    // 手动时钟：actNote 的淡出定时器进队，测试按需触发；两跳（5 秒淡出 + 250 毫秒藏行）一口气跑完。
+    // / A manual clock: actNote's fade timers queue up for the test to fire; both hops (the 5s fade plus the
+    // 250ms hide) run in one go.
+    let clock: (() => void)[] = [];
+    const setTimeoutFake = (fn: () => void): number => {
+      clock.push(fn);
+      return clock.length;
+    };
+    const clearTimeoutFake = (id: number): void => {
+      clock = clock.filter((_, i) => i !== id - 1);
+    };
+    const runClock = (): void => {
+      while (clock.length) clock.shift()!();
+    };
+    const els = new Map<string, FakeEl>();
+    const doc = {
+      getElementById: (id: string): FakeEl => {
+        let e = els.get(id);
+        if (!e) {
+          e = new FakeEl();
+          els.set(id, e);
+        }
+        return e;
+      },
+      createElement: (tag: string): FakeEl => {
+        const e = new FakeEl();
+        e.tag = tag;
+        return e;
+      },
+    };
+    const el = (id: string): FakeEl => doc.getElementById(id);
+    const card = new FakeEl();
+    card.tag = "section.card";
+    const shows: unknown[] = [];
+    const ACT = { failed: "操作失败，稍后再试。", busy: "处理中…" };
+    const actBusy: Record<string, boolean> = Object.create(null);
+    const LAST: Record<string, unknown> = { at: "x" };
+    // fetch 桩：/api/nonce 恒回新 nonce；写路径的返回体由 postBody 定、postReject 时按网络错处理。 / The
+    // fetch stub: /api/nonce always answers a fresh nonce; the write path's body comes from postBody, and
+    // postReject answers it with a network error.
+    let postBody: unknown = null;
+    let postReject = false;
+    const fetchCalls: string[] = [];
+    const fetchFake = (url: string): Promise<{ json(): Promise<unknown> }> => {
+      fetchCalls.push(url);
+      if (url === "/api/nonce") return Promise.resolve({ json: () => Promise.resolve({ nonce: "n" }) });
+      if (postReject) return Promise.reject(new TypeError("fetch failed"));
+      return Promise.resolve({ json: () => Promise.resolve(postBody) });
+    };
+    let confirmYes = true;
+    const api = new Function(
+      "document", "ACT", "actBusy", "confirm", "fetch", "setTimeout", "clearTimeout", "last", "show",
+      lift("opButton") + "\n" + lift("actNote") + "\n" + lift("action") + "\nreturn { opButton: opButton, action: action };",
+    )(doc, ACT, actBusy, () => confirmYes, fetchFake, setTimeoutFake, clearTimeoutFake, LAST, (snap: unknown) => {
+      shows.push(snap);
+    }) as { opButton(text: string, fn: (b: FakeEl) => void, path?: string): FakeEl; action(path: string, ask: string | null, btn: FakeEl): void };
+    // 只等微任务在本环境里冲不干净整条链，改走 setTimeout 宏任务兜底。
+    // Microtasks alone don't drain the whole chain in this environment; fall back to setTimeout macrotasks.
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+    const click = (b: FakeEl): void => b.onclick!({ stopPropagation(): void {} });
+    const PATH = "/api/limits/clear/glm";
+
+    // 建在卡片里的按钮（closest 找得到卡）。 / A button inside the card (closest finds the card).
+    const btn = api.opButton("清除", (b) => api.action(PATH, "清除这条限额记录？", b), PATH);
+    card.appendChild(btn);
+
+    // 确认框点取消：不进 busy、不发请求。 / The confirm cancelled: no busy, no request.
+    confirmYes = false;
+    click(btn);
+    await flush();
+    expect(fetchCalls).toHaveLength(0);
+    expect(btn.disabled).toBe(false);
+    expect(btn.textContent).toBe("清除");
+    expect(Object.keys(actBusy)).toHaveLength(0);
+
+    // 确认通过：进 busy——按钮禁用 + 处理中，actBusy 记账，nonce 先取。 / The confirm accepted: busy — the
+    // button disabled at "working", actBusy booked, the nonce fetched first.
+    confirmYes = true;
+    click(btn);
+    expect(fetchCalls).toEqual(["/api/nonce"]);
+    expect(btn.disabled).toBe(true);
+    expect(btn.textContent).toBe("处理中…");
+    expect(actBusy[PATH]).toBe(true);
+
+    // busy 期间重建的按钮（每 2 秒 SSE 帧都会重建表格）：查 actBusy 建成禁用 + 处理中，忙碌态不被冲掉。
+    // / A button rebuilt mid-busy (tables rebuild with every 2s SSE frame): actBusy builds it disabled at
+    // "working", the busy state survives the rebuild.
+    const rebuilt = api.opButton("清除", () => {}, PATH);
+    expect(rebuilt.disabled).toBe(true);
+    expect(rebuilt.textContent).toBe("处理中…");
+    // 没在进行中的路径照旧可点。 / A path not in flight stays clickable.
+    const idle = api.opButton("清除", () => {}, "/api/limits/clear/opus");
+    expect(idle.disabled).toBe(false);
+    expect(idle.textContent).toBe("清除");
+
+    // 成功返回：卡片里 p.act-note 写结果（t-ok + act-show，就近可见）、顶部 action-msg 照旧、actBusy 删账、
+    // 重画、按钮解禁。 / The success return: the card's p.act-note carries the result (t-ok + act-show,
+    // visible beside the button), the top action-msg keeps it too, actBusy drops, the view redraws and the
+    // button un-busies.
+    postBody = { ok: true, message: "已清掉档案 glm 的限额记录" };
+    await flush();
+    expect(fetchCalls).toEqual(["/api/nonce", PATH]);
+    const msg = el("action-msg");
+    expect(msg.textContent).toBe("已清掉档案 glm 的限额记录");
+    const note = card.querySelector("p.act-note")!;
+    expect(note).not.toBeNull();
+    expect(note.textContent).toBe("已清掉档案 glm 的限额记录");
+    expect(note.className).toBe("act-note t-ok act-show");
+    expect(Object.keys(actBusy)).toHaveLength(0);
+    expect(btn.disabled).toBe(false);
+    expect(shows).toHaveLength(1);
+    expect(shows[0]).toBe(LAST);
+    // 淡出定时器已挂上。 / The fade timer is armed.
+    expect(clock).toHaveLength(1);
+
+    // 到点淡出 + 藏行（两跳一口气跑完）。 / On expiry the fade fires and the line hides (both hops in one go).
+    runClock();
+    expect(note.className).toBe("act-note t-ok");
+    expect(note.hidden).toBe(true);
+    expect(note.textContent).toBe("");
+
+    // 失败返回（ok:false）：t-action 分色，文案照写。 / A failed return (ok:false): t-action, copy as is.
+    click(btn);
+    postBody = { ok: false, message: "没找到这张交付" };
+    await flush();
+    const note2 = card.querySelector("p.act-note")!;
+    expect(note2.textContent).toBe("没找到这张交付");
+    expect(note2.className).toBe("act-note t-action act-show");
+    expect(msg.textContent).toBe("没找到这张交付");
+    expect(Object.keys(actBusy)).toHaveLength(0);
+    expect(clock).toHaveLength(1);
+    runClock();
+
+    // 网络错：也解忙、也就近写失败文案——不解忙按钮会一直禁用。 / A network error un-busies too and writes the
+    // failure copy beside the button — without it the button would stay disabled forever.
+    postReject = true;
+    click(btn);
+    await flush();
+    const note3 = card.querySelector("p.act-note")!;
+    expect(note3.textContent).toBe("操作失败，稍后再试。");
+    expect(note3.className).toBe("act-note t-action act-show");
+    expect(msg.textContent).toBe("操作失败，稍后再试。");
+    expect(Object.keys(actBusy)).toHaveLength(0);
+    expect(btn.disabled).toBe(false);
+    expect(shows).toHaveLength(3);
+    runClock();
+
+    // 重复点击重置淡出定时器：两次写完只有一条定时器在队、文案是后一条。 / A repeat click resets the fade
+    // timer: after two writes only one timer sits in the queue and the copy is the later one.
+    postReject = false;
+    postBody = { ok: true, message: "一" };
+    click(btn);
+    await flush();
+    postBody = { ok: true, message: "二" };
+    click(btn);
+    await flush();
+    expect(card.querySelector("p.act-note")!.textContent).toBe("二");
+    expect(clock).toHaveLength(1);
+    // 没有卡片可挂（按钮不在卡里）时只留顶部一行，不抛错；这颗常驻按钮（清除全部，不在 show 的重画范围）
+    // 的文案也要还原——忙碌改写「处理中…」后必须亲手放回原字。 / With no card to hang on (the button outside
+    // one) only the top line stays, no throw; the resident button's label (clear-all, outside show's redraw)
+    // must be restored too — once busy rewrote it to "working" only action puts the original text back.
+    const free = new FakeEl();
+    free.textContent = "清除全部";
+    api.action("/api/limits/clear", "清除全部限额记录？", free);
+    expect(free.disabled).toBe(true);
+    expect(free.textContent).toBe("处理中…");
+    postBody = { ok: true, message: "已清掉全部限额记录" };
+    await flush();
+    expect(msg.textContent).toBe("已清掉全部限额记录");
+    expect(Object.keys(actBusy)).toHaveLength(0);
+    expect(free.disabled).toBe(false);
+    expect(free.textContent).toBe("清除全部");
   });
 
   it("外壳骨架：左导航六项、主区六个路由区块、状态条五项和主题按钮（#1005 验收标准 1、3）", () => {
@@ -532,7 +792,9 @@ describe("startConsole", () => {
     expect(page).toContain("if (seq !== infraCiSeq || visibleRoute !== \"route-infra\") return;");
     expect(page.indexOf("btn.disabled = true;")).toBeGreaterThan(-1);
     expect(page.indexOf("btn.disabled = true;")).toBeLessThan(page.indexOf('fetch("/api/infra/ci"'));
-    expect(page.split("btn.disabled = false;").length - 1).toBe(2);
+    // 两处原是 CI 刷新按钮的解禁，#1241 的 action() 完成后解禁按钮再加一处。
+    // Two were originally the CI refresh button's re-enable; #1241's action() adds one more after finishing.
+    expect(page.split("btn.disabled = false;").length - 1).toBe(3);
     // 新画的整段脚本不碰 innerHTML（loadInfraCi + renderInfraCi 落在 renderInfraEnv 之后、show 之前）。
     // The newly drawn script never touches innerHTML (loadInfraCi + renderInfraCi sit after renderInfraEnv,
     // before show).
@@ -1484,7 +1746,9 @@ describe("startConsole", () => {
       },
     };
     const fns = new Function(
-      "document", "label", "ACT", "expanded", "last", "show", "focusRow", "action", "UNITS", "LANG", "TL",
+      // opButton（#1241）读外层 actBusy 记账表，抽函数一起截进来、参数传入置空。
+      // / opButton (#1241) reads the outer actBusy ledger; lifted along, passed in as a parameter set to empty.
+      "document", "label", "ACT", "actBusy", "expanded", "last", "show", "focusRow", "action", "UNITS", "LANG", "TL",
       grab("dur") + grab("elapsed") + grab("opButton") + grab("head") + grab("runRow") + grab("tailRow") +
         // 阶段列走 tlLaneName（#1228），抽函数一起截进来；TL 是页面脚本的外层缓存，参数传入置空。
         // / The phase column goes through tlLaneName (#1228), lifted along; TL is the page script's outer
@@ -1499,6 +1763,7 @@ describe("startConsole", () => {
         return v;
       },
       { cancel: "取消", retry: "重试", resume: "恢复", confirmCancel: "", confirmClear: "" },
+      Object.create(null) as Record<string, true>,
       {} as Record<string, boolean>, null, () => {}, () => {}, () => {},
       { h: "小时", m: "分", s: "秒" }, "zh", null,
     ) as {
@@ -1588,7 +1853,9 @@ describe("startConsole", () => {
       };
       const copy = spans(pg);
       return new Function(
-        "document", "label", "ACT", "expanded", "last", "show", "focusRow", "action", "UNITS", "LANG", "TL",
+        // opButton（#1241）读外层 actBusy 记账表，抽函数一起截进来、参数传入置空。
+        // / opButton (#1241) reads the outer actBusy ledger; lifted along, passed in as a parameter set to empty.
+        "document", "label", "ACT", "actBusy", "expanded", "last", "show", "focusRow", "action", "UNITS", "LANG", "TL",
         grab("dur") + grab("elapsed") + grab("opButton") + grab("tlLabels") + grab("tlLaneName") + grab("runRow") +
           "return runRow;",
       )(
@@ -1599,6 +1866,7 @@ describe("startConsole", () => {
           return v;
         },
         { cancel: "取消", retry: "重试", resume: "恢复", confirmCancel: "", confirmClear: "" },
+        Object.create(null) as Record<string, true>,
         {} as Record<string, boolean>, null, () => {}, () => {}, () => {},
         { h: "小时", m: "分", s: "秒" }, "zh", null,
       ) as (r: { phase?: unknown }, snap: { at: string }) => FakeEl;
