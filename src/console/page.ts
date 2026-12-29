@@ -325,7 +325,7 @@ an aria-label and their own data table. -->
 <div class="card kpi" id="tr-card-merged"><span class="kpi-label">${label("合并的 PR", "Merged PRs")}<span class="kpi-help" tabindex="0" title="${label("窗口内 merges.jsonl 的合并条数；同一张票重开后再合并，每条都算一次", "Merges recorded in merges.jsonl within the window; a reopened issue re-merging counts again")}" aria-label="${label("窗口内 merges.jsonl 的合并条数；同一张票重开后再合并，每条都算一次", "Merges recorded in merges.jsonl within the window; a reopened issue re-merging counts again")}">?</span></span><span class="kpi-value"><b id="tr-val-merged">—</b><span class="kpi-unit" id="tr-unit-merged"></span></span><span class="kpi-delta" id="tr-delta-merged"></span><span class="spark" id="tr-spark-merged"></span></div>
 <div class="card kpi" id="tr-card-cycle"><span class="kpi-label">${label("中位周期", "Median cycle")}<span class="kpi-help" tabindex="0" title="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}" aria-label="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}">?</span></span><span class="kpi-value"><b id="tr-val-cycle">—</b><span class="kpi-unit" id="tr-unit-cycle"></span></span><span class="kpi-delta" id="tr-delta-cycle"></span><span class="spark" id="tr-spark-cycle"></span></div>
 <div class="card kpi" id="tr-card-firstPass"><span class="kpi-label">${label("首次过门槛率", "First-pass rate")}<span class="kpi-help" tabindex="0" title="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}" aria-label="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}">?</span></span><span class="kpi-value"><b id="tr-val-firstPass">—</b><span class="kpi-unit" id="tr-unit-firstPass"></span></span><span class="kpi-delta" id="tr-delta-firstPass"></span><span class="spark" id="tr-spark-firstPass"></span></div>
-<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("需人工介入的议题", "Issues needing a human")}<span class="kpi-help" tabindex="0" title="${label("窗口里需要人介入过的议题数（卡住、rebase / 合并失败留给人、在控制台做过决定；等人合并、policy 阻断不算，同一议题只算一次）", "Issues a human had to step into within the window (stuck, a failed rebase / merge left to a human, decided in the console; awaiting a merge or a policy block does not count; each issue once)")}" aria-label="${label("窗口里需要人介入过的议题数（卡住、rebase / 合并失败留给人、在控制台做过决定；等人合并、policy 阻断不算，同一议题只算一次）", "Issues a human had to step into within the window (stuck, a failed rebase / merge left to a human, decided in the console; awaiting a merge or a policy block does not count; each issue once)")}">?</span></span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
+<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("需人工介入的议题", "Issues needing a human")}<span class="kpi-help" tabindex="0" title="${label("窗口里需要人介入过的议题数（卡住、rebase / 合并失败留给人、在控制台做过决定；等人合并、策略阻断不算，同一议题只算一次）", "Issues a human had to step into within the window (stuck, a failed rebase / merge left to a human, decided in the console; awaiting a merge or a policy block does not count; each issue once)")}" aria-label="${label("窗口里需要人介入过的议题数（卡住、rebase / 合并失败留给人、在控制台做过决定；等人合并、策略阻断不算，同一议题只算一次）", "Issues a human had to step into within the window (stuck, a failed rebase / merge left to a human, decided in the console; awaiting a merge or a policy block does not count; each issue once)")}">?</span></span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
 </div>
 <p class="tr-loading" id="tr-loading-note" role="status" hidden></p>
 <section class="card" id="tr-daily-card">
@@ -337,7 +337,7 @@ an aria-label and their own data table. -->
 </div>
 </div>
 <div class="card-body" id="tr-daily-body">
-<div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("异常事件（虚线）", "Anomalies (dashed)")}<span class="kpi-help" tabindex="0" title="${label("每次门槛不过、审查打回、断连重试、限额都记一条；落地留给人审、policy 阻断、等人合并的不算（rebase / 合并失败留给人的照算），同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately")}" aria-label="${label("每次门槛不过、审查打回、断连重试、限额都记一条；落地留给人审、policy 阻断、等人合并的不算（rebase / 合并失败留给人的照算），同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately")}">?</span></span></div>
+<div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("异常事件（虚线）", "Anomalies (dashed)")}<span class="kpi-help" tabindex="0" title="${label("每次门槛不过、审查打回、断连重试、限额都记一条；落地留给人审、策略阻断、等人合并的不算（rebase / 合并失败留给人的照算），同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately")}" aria-label="${label("每次门槛不过、审查打回、断连重试、限额都记一条；落地留给人审、策略阻断、等人合并的不算（rebase / 合并失败留给人的照算），同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately")}">?</span></span></div>
 <div id="tr-daily-chart"></div>
 <details id="tr-daily-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-daily-tbody"></tbody></table></details>
 </div>
@@ -508,6 +508,7 @@ from /api/settings's notify. -->
 <span id="t-fetched" hidden>${label("拉取于", "fetched at")}</span>
 <span id="t-failed" hidden>${label("拉取失败，数据来自", "fetch failed; data from")}</span>
 <span id="t-pending" hidden>${label("尚未拉取", "not fetched yet")}</span>
+<span id="lbl-unknown" hidden>${label("未知", "Unknown")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
 <span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
 <span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
@@ -732,6 +733,11 @@ gate / review / limit / transient / other (§5). -->
 <span id="tl-lane-pr" hidden>${label("开 PR", "Open PR")}</span>
 <span id="tl-lane-accept" hidden>${label("PR 验收", "PR acceptance")}</span>
 <span id="tl-lane-merge" hidden>${label("合并", "Merge")}</span>
+<span id="tl-lane-verify" hidden>${label("验证", "Verify")}</span>
+<span id="tl-lane-revise" hidden>${label("修改", "Revise")}</span>
+<span id="tl-lane-fix" hidden>${label("修复", "Fix")}</span>
+<span id="tl-lane-rebase" hidden>${label("变基", "Rebase")}</span>
+<span id="tl-lane-re-review" hidden>${label("复审", "Re-review")}</span>
 <span id="tl-lane-land" hidden>${label("落地", "Land")}</span>
 <span id="tl-lane-other" hidden>${label("其他阶段", "another stage")}</span>
 <span id="tl-seg-done" hidden>${label("完成", "Done")}</span>
@@ -823,6 +829,9 @@ translations (podman State.Status values; an unrecognized one shows as-is). -->
 <span id="if-sbx-initialized" hidden>${label("已初始化", "Initialized")}</span>
 <span id="if-sbx-dead" hidden>${label("僵死", "Dead")}</span>
 <span id="if-sbx-unknown" hidden>${label("未知", "Unknown")}</span>
+<span id="if-health-healthy" hidden>${label("健康", "Healthy")}</span>
+<span id="if-health-starting" hidden>${label("启动中", "Starting")}</span>
+<span id="if-health-unhealthy" hidden>${label("不健康", "Unhealthy")}</span>
 <span id="h-ie-issue" hidden>${label("议题", "Issue")}</span>
 <span id="h-ie-status" hidden>${label("状态", "Status")}</span>
 <span id="h-ie-dur" hidden>${label("运行时长", "Runtime")}</span>
@@ -1005,6 +1014,19 @@ var QUEUE_LABEL = {
   gone: label("q-gone"),
   skipped: label("q-skipped")
 };
+// 查表认不出的键统一写「未知」（#1230）：原始键名不出现在页面上。 / A lookup miss always reads "unknown"
+// (#1230): a raw key name never shows on the page.
+var LBL_UNKNOWN = label("lbl-unknown");
+// 标签查表只认自有属性（#1230）：TODO_LABEL / QUEUE_LABEL / LABEL 这类是普通对象，写 LBL[k] || 原值的兜底
+// 会把 Object.prototype 上的 constructor 查成函数源码拼进页面；键必须是自有属性才算数，查不到统一回「未知」，
+// 跟 tlLaneName 的 hasOwnProperty 口径一致（#1224）。sbxStatus / svcHealth 用无原型表，不走这里。
+// / Label lookups honour own properties only (#1230): TODO_LABEL / QUEUE_LABEL / LABEL are plain objects, and
+// the old LBL[k] || raw fallback would look constructor up the prototype chain and splice a function's source
+// into the page; a key counts only as an own property, and a miss always answers "unknown", matching
+// tlLaneName's hasOwnProperty rule (#1224). sbxStatus / svcHealth use prototype-less maps and skip this.
+function lblOf(map, key) {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : LBL_UNKNOWN;
+}
 var ACT = {
   cancel: label("a-cancel"),
   retry: label("a-retry"),
@@ -1128,6 +1150,11 @@ var INFRA = {
   sbxInitialized: label("if-sbx-initialized"),
   sbxDead: label("if-sbx-dead"),
   sbxUnknown: label("if-sbx-unknown"),
+  // 服务健康（podman ps Health.Status 取值）的翻译键（#1230）。 / The translation keys for a service's health
+  // (podman ps's Health.Status values, #1230).
+  healthHealthy: label("if-health-healthy"),
+  healthStarting: label("if-health-starting"),
+  healthUnhealthy: label("if-health-unhealthy"),
   // CI 卡片（#1126）的文案键。 / The copy keys for the CI card (#1126).
   ciUnknown: label("if-ci-unknown"),
   ciWaitUnknown: label("if-ci-wait-unknown"),
@@ -1440,7 +1467,7 @@ function todoItem(it) {
   var url = isPr ? (safeUrl(it.pr && it.pr.url) || safeUrl(it.url)) : safeUrl(it.url);
   if (!isPr) {
     var kind = document.createElement("span");
-    kind.textContent = (TODO_LABEL[it.kind] || it.kind) + " ";
+    kind.textContent = lblOf(TODO_LABEL, it.kind) + " ";
     li.appendChild(kind);
   }
   var title = document.createElement(url ? "a" : "span");
@@ -1471,9 +1498,16 @@ function renderTodo(snap) {
   // (#1145: HH:MM the same day, MM/DD HH:MM across days, the raw ISO never shows) with the full ISO on the
   // hover title, cleared when never fetched (renderStrip's pattern).
   if (todo && todo.error) {
-    meta.textContent = TODO_META.failed + " " + (todo.fetchedAt ? fmtShort(todo.fetchedAt, Date.now()) : "—") + " " + todo.error;
-    if (todo.fetchedAt) meta.setAttribute("title", todo.fetchedAt);
-    else meta.removeAttribute("title");
+    // gh 报错原文不摆上正文（#1230）：正文只写本地化说明（「拉取失败，数据来自 <短时刻>」），原文连完整
+    // ISO 时刻一起进 title 悬停可见——两行，第一行 ISO、第二行报错原文；没拉过只放报错原文。gh 的报错
+    // 服务端已脱敏截断，但仍是外部文本，一律走属性而不是正文。
+    // / The raw gh error never lands in the body text (#1230): the body carries only the localized note
+    // ("fetch failed; data from <short moment>"), while the raw text joins the full ISO moment on the hover
+    // title — two lines, the ISO first then the error; with no fetch moment yet the error rides alone. The gh
+    // error is redacted and capped server-side, but still outside text — always an attribute, never the body.
+    meta.textContent = TODO_META.failed + " " + (todo.fetchedAt ? fmtShort(todo.fetchedAt, Date.now()) : "—");
+    if (todo.fetchedAt) meta.setAttribute("title", todo.fetchedAt + "\\n" + todo.error);
+    else meta.setAttribute("title", todo.error);
   } else if (todo && todo.fetchedAt) {
     meta.textContent = TODO_META.fetched + " " + fmtShort(todo.fetchedAt, Date.now());
     meta.setAttribute("title", todo.fetchedAt);
@@ -1822,16 +1856,18 @@ function decideReason(s, dc) {
 }
 // 「卡在：<阶段>，已等 <时长>」（#1220）：阶段先查时间线泳道名（laneName 注入；页面注入的 tlLaneName 对认不
 // 出的键回「其他阶段」，不出原始键名，#1224）；没有阶段（服务端取不到，#1224）不再写「卡在：未知」，整行退
-// 成只写已等的 waitedFmt；时长由注入的 dur 出（页面的 dur），waitedMs 非有限数按 0；行整个畸形也是已等 + 0。
-// 占位整串换、只用 split().join()（值里的 $ 序列不进替换模式）。
+// 成只写已等的 waitedFmt；时长由注入的 dur 出（页面的 dur），waitedMs 非有限数按 waitedDur 写「—」不出
+// 「已等 0 秒」（#1230）；行整个畸形也是已等 + 「—」。占位整串换、只用 split().join()（值里的 $ 序列不进
+// 替换模式）。
 // "Stuck at <stage>, waited <duration>" (#1220): the stage resolves through the timeline lane names first
 // (laneName injected; the page-injected tlLaneName answers "another stage" for unmapped keys, never a raw key
 // name, #1224); with no stage (the server couldn't pick one, #1224) the line no longer reads "stuck at unknown"
 // and degrades to the waited-only waitedFmt; the duration comes from the injected dur (the page's dur), a
-// non-finite waitedMs reads as 0; a wholly malformed row reads waited plus 0. Placeholders swap whole,
-// split().join() only ($ sequences in the values never read as replacement patterns).
+// non-finite waitedMs reads the em dash through waitedDur, never "waited 0s" (#1230); a wholly malformed row
+// reads waited plus the dash. Placeholders swap whole, split().join() only ($ sequences in the values never
+// read as replacement patterns).
 function decideStage(it, dc, laneName, d) {
-  var waited = d(Number(it && it.waitedMs) || 0);
+  var waited = waitedDur(it && it.waitedMs, d);
   var stage = it && it.stuck && typeof it.stuck.stage === "string" && it.stuck.stage !== "" ? laneName(it.stuck.stage) : null;
   if (stage === null) return dc.waitedFmt.split("{d}").join(waited);
   return dc.stageFmt.split("{s}").join(stage).split("{d}").join(waited);
@@ -1855,7 +1891,7 @@ function inboxSentence(it) {
     // 中文全角括号后不空格、英文的空格在模板里（「 (issue #n) 」尾带一格），标题直接接上。
     // No space after the full-width zh paren; the en template carries its own trailing space, so the title joins
     // straight on.
-    return (TODO_LABEL.prOpen || it.kind) + " #" + it.pr.id + IB.prIssue.split("{n}").join(String(it.issue)) + (it.title || "");
+    return lblOf(TODO_LABEL, "prOpen") + " #" + it.pr.id + IB.prIssue.split("{n}").join(String(it.issue)) + (it.title || "");
   }
   if (it && it.kind === "prOpen") {
     // 无 PR 号的兜底（#1174）：中英文模板都不带尾空格，标题前统一补一格。
@@ -1870,9 +1906,9 @@ function inboxSentence(it) {
     // unclassified rows read "stopped on error"; a malformed category (not a string, or empty) reads as
     // unclassified.
     var cat = it.stuck && typeof it.stuck.category === "string" && it.stuck.category !== "" ? it.stuck.category : IB.stError;
-    return (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + IB.stCatPre + cat + IB.stCatPost + " " + (it.title || "");
+    return lblOf(TODO_LABEL, it.kind) + " #" + it.issue + IB.stCatPre + cat + IB.stCatPost + " " + (it.title || "");
   }
-  return (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + " " + (it.title || "");
+  return lblOf(TODO_LABEL, it.kind) + " #" + it.issue + " " + (it.title || "");
 }
 function inboxRow(it, key) {
   var act = LEVEL[it.kind] === "act";
@@ -1910,7 +1946,9 @@ function inboxRow(it, key) {
     wait.appendChild(over);
   }
   var waited = document.createElement("span");
-  waited.textContent = IB.wait + " " + dur(Number(it.waitedMs) || 0);
+  // 等待时长只认有限数（#1230）：取不到写「已等 —」，不再拼「已等 0 秒」。 / The waited duration honours finite
+  // numbers only (#1230): an unreadable one reads "waited —", never the spliced "waited 0s".
+  waited.textContent = IB.wait + " " + waitedDur(it.waitedMs, dur);
   wait.appendChild(waited);
   li.appendChild(wait);
   // 一个主按钮（§1：需要动作实心、提醒描边；待决定的 stuck 是「做决定」开弹窗、prOpen 打开 PR、其余打开
@@ -2088,7 +2126,7 @@ function renderInbox(snap) {
       if (!firstFrame && LEVEL[it.kind] === "act") {
         inboxNewAt[key] = Date.now();
         inboxTimers[key] = setTimeout(function () { fadeNewInbox(key); }, 3000);
-        announce.push(IB.livePre + inboxSentence(it) + IB.liveWait + " " + dur(Number(it.waitedMs) || 0));
+        announce.push(IB.livePre + inboxSentence(it) + IB.liveWait + " " + waitedDur(it.waitedMs, dur));
       }
     }
     list.appendChild(inboxRow(it, key));
@@ -2115,12 +2153,14 @@ function renderInbox(snap) {
   } else empty.hidden = true;
   var err = document.getElementById("inbox-error");
   if (failed) {
-    // 错误行的拉取时刻与待办面板同格式（#1145）：fmtShort 短格式，完整 ISO 放 title。 / The failure line's
-    // fetch moment reads the to-do panel's format (#1145): fmtShort's short format with the full ISO on the
-    // title.
-    err.textContent = TODO_META.failed + " " + (todo.fetchedAt ? fmtShort(todo.fetchedAt, Date.now()) : "—") + " " + todo.error;
-    if (todo.fetchedAt) err.setAttribute("title", todo.fetchedAt);
-    else err.removeAttribute("title");
+    // 错误行的拉取时刻与待办面板同格式（#1145）：fmtShort 短格式；gh 报错原文不摆上正文（#1230，同
+    // renderTodo），连完整 ISO 时刻一起进 title——两行，第一行 ISO、第二行报错原文，没拉过只放报错原文。
+    // / The failure line's fetch moment reads the to-do panel's format (#1145): fmtShort's short format; the
+    // raw gh error never lands in the body text (#1230, renderTodo's rule), joining the full ISO moment on
+    // the title — two lines, the ISO first then the error, the error alone with no fetch moment yet.
+    err.textContent = TODO_META.failed + " " + (todo.fetchedAt ? fmtShort(todo.fetchedAt, Date.now()) : "—");
+    if (todo.fetchedAt) err.setAttribute("title", todo.fetchedAt + "\\n" + todo.error);
+    else err.setAttribute("title", todo.error);
     err.hidden = false;
   } else err.hidden = true;
 }
@@ -3398,7 +3438,7 @@ function renderQueue(snap) {
     num.appendChild(issue);
     tr.appendChild(num);
     var state = document.createElement("td");
-    state.textContent = QUEUE_LABEL[r.state] || r.state;
+    state.textContent = lblOf(QUEUE_LABEL, r.state);
     tr.appendChild(state);
     var why = document.createElement("td");
     if (r.reason) why.appendChild(document.createTextNode(r.reason + " "));
@@ -3456,7 +3496,7 @@ function issueIndex(snap) {
     s.todo = true;
     if (!s.state) {
       var ts = TODO_STATE[it.kind] || { icon: "i-idle", cls: "t-idle" };
-      s.state = { icon: ts.icon, cls: ts.cls, text: TODO_LABEL[it.kind] || it.kind };
+      s.state = { icon: ts.icon, cls: ts.cls, text: lblOf(TODO_LABEL, it.kind) };
     }
     if (s.title === "—" && it.title) s.title = it.title;
   });
@@ -3472,7 +3512,7 @@ function issueIndex(snap) {
     s.queue = true;
     if (!s.state) {
       var qs = QUEUE_STATE[r.state] || QUEUE_STATE.skipped;
-      s.state = { icon: qs.icon, cls: qs.cls, text: QUEUE_LABEL[r.state] || r.state };
+      s.state = { icon: qs.icon, cls: qs.cls, text: lblOf(QUEUE_LABEL, r.state) };
       // 显示状态取自队列且是跳过行才记没开工的原因（和总览队列面板同一份文案，已在服务端清洗过）。
       // / The reason is recorded only when the shown state comes from the queue and the row is skipped (the same
       // copy as the overview queue panel, already cleaned server-side).
@@ -3641,7 +3681,7 @@ function renderIssue(num) {
   // an old snapshot, and fresh restores the normal color.
   qEl.className = qp && qp.status === "stale" ? "lease q-dim" : "lease";
   if (q) {
-    qEl.appendChild(document.createTextNode((QUEUE_LABEL[q.state] || q.state) + (q.reason ? " · " + q.reason : "")));
+    qEl.appendChild(document.createTextNode(lblOf(QUEUE_LABEL, q.state) + (q.reason ? " · " + q.reason : "")));
     (q.links || []).forEach(function (l, i) {
       if (i > 0 || q.reason) qEl.appendChild(document.createTextNode(" "));
       var url = safeUrl(l.href);
@@ -3777,6 +3817,16 @@ function dur(ms) {
   if (m > 0) return m + " " + UNITS.m + " " + sec + " " + UNITS.s;
   return sec + " " + UNITS.s;
 }
+// 等待时长照 tlNum 的口径只认有限数（#1230）：缺字段 / null / 非数 / NaN / Infinity 都写长破折号，不再按 0
+// 拼出「已等 0 秒」——不知道等了多久就如实写不出时长；总览收件箱的排序（renderInbox 的 items.sort）仍按
+// 0，不打乱「同级等待从长到短」。d 是注入的时长格式化（页面的 dur）。
+// / The waited duration honours finite numbers only, tlNum's rule (#1230): a missing field / null / non-number /
+// NaN / Infinity all read the em dash instead of the old 0-based "waited 0s" — when the wait can't be told,
+// no duration is honestly better than a fake one; the inbox's sorting (renderInbox's items.sort) still counts
+// 0, leaving "longest waited first" intact. d is the injected duration formatter (the page's dur).
+function waitedDur(v, d) {
+  return typeof v === "number" && isFinite(v) ? d(v) : "—";
+}
 // 议题时间线（#1030）：进 #/issue/<n> 时向 /api/timeline/<n> 取一次（服务端请求时现算、整串脱敏），按议题号
 // 缓存；取回后重放 renderIssue（快照里没这个议题也显示卡片）再画 SVG。取不到（接口失败）不动卡片。SVG 全程
 // createElementNS + setAttribute / textContent，不拼 HTML；颜色只写 token，不写 hex；版式按 docs/design/console.md
@@ -3803,12 +3853,16 @@ function tlLabels() {
       aria: label("tl-aria"), none: label("tl-none"), resumed: label("tl-resumed"), times: label("tl-times"), timesOne: label("tl-times-one"),
       approx: label("tl-approx"), at: label("tl-at"),
       logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logMoreOne: label("log-more-n-one"), logPruned: label("log-pruned"),
-      // lanes 的 7 条是时间线泳道（timeline.ts 固定 7 条）；land 与 other 给决定弹窗「卡在」的阶段名用
-      // （#1224：事件 phase 有 land，其他认不出的键都归 other），时间线画不到它们。
-      // / The lanes' seven are the timeline's lanes (timeline.ts has a fixed seven); land and other serve the
-      // decide dialog's "stuck at" stage names (#1224: an event's phase can be land, and every unmapped key
-      // falls to other), which the timeline never draws.
-      lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge"), land: label("tl-lane-land") },
+      // lanes 的 7 条是时间线泳道（timeline.ts 固定 7 条）；其余键给阶段名映射用——land 是决定弹窗「卡在」
+      // 的（#1224：事件 phase 有 land），verify / revise / fix / rebase / re-review 是 models.ts 的真实阶段，
+      // 用量表与运行环境页的槽位卡 / 等 CI 卡画「阶段 X」时同走这张表（#1230），时间线都画不到它们；other
+      // 是查不到时的兜底。
+      // / The lanes' seven are the timeline's lanes (timeline.ts has a fixed seven); the rest serve stage-name
+      // mapping — land the decide dialog's "stuck at" (#1224: an event's phase can be land), verify / revise /
+      // fix / rebase / re-review the real phases in models.ts, the same table the usage table and the infra
+      // page's slot / CI-wait cards read for their "phase X" lines (#1230) — none of them drawn by the
+      // timeline; other is the lookup's fallback.
+      lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge"), verify: label("tl-lane-verify"), revise: label("tl-lane-revise"), fix: label("tl-lane-fix"), rebase: label("tl-lane-rebase"), "re-review": label("tl-lane-re-review"), land: label("tl-lane-land") },
       other: label("tl-lane-other"),
       kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise"), fix: label("tl-kind-fix") },
       status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted"), unknown: label("tl-seg-unknown"), awaiting: label("tl-seg-awaiting") },
@@ -4255,7 +4309,7 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trac
   // styling the grey ground plus the pause mark (the awaiting branch below).
   // 悬停时刻强制带秒（#1178，与数据表同口径）。 / The hover moment always carries seconds (#1178, same rule
   // as the table).
-  var line = segName(L, s) + " · " + (s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtShort(s.end, Date.now(), true)) + (s.approx ? L.approx : "");
+  var line = segName(L, s) + " · " + (s.interrupted === true ? L.status.interrupted : lblOf(L.status, s.status)) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtShort(s.end, Date.now(), true)) + (s.approx ? L.approx : "");
   var title = document.createElementNS(SVGNS, "title");
   title.textContent = line;
   r.appendChild(title);
@@ -4582,7 +4636,11 @@ function showTables(snap) {
     // form, the full number (with separators) riding title for hover (#1116).
     row(ut, [
       { text: r.profile },
-      { text: r.phase },
+      // 阶段列走泳道名映射（#1230）：models.ts 的真实阶段各出映射名，认不出的键归「其他阶段」，原始键名
+      // 不出现在表里。 / The phase column rides the lane-name mapping (#1230): every real phase in models.ts
+      // reads its mapped name, an unmapped key falls to "another stage", and a raw key name never shows in the
+      // table.
+      { text: tlLaneName(tlLabels(), r.phase) },
       { text: compactTokens(r.today, LANG), title: groupTokens(r.today), cls: "num" },
       { text: compactTokens(r.week, LANG), title: groupTokens(r.week), cls: "num" }
     ]);
@@ -4621,7 +4679,7 @@ function renderStrip(snap) {
   var c = CTRL[snap.controller] || CTRL.otherHost;
   document.getElementById("controller-use").setAttribute("href", "#" + c.icon);
   var el = document.getElementById("controller");
-  el.textContent = LABEL[snap.controller] || snap.controller;
+  el.textContent = lblOf(LABEL, snap.controller);
   el.className = c.cls;
   var lease = snap.lease;
   var leaseText = lease ? "pid " + lease.pid + " @ " + (lease.host || "-") : "";
@@ -4987,12 +5045,16 @@ function renderDeps(snap) {
   tbody.textContent = "";
   var ok = d !== null && typeof d === "object" && Array.isArray(d.views) && Array.isArray(d.issues);
   if (ok && typeof d.error === "string" && d.error !== "") {
-    // 拉取失败：显示原因（服务端已脱敏截 300），不画图；fetchedAt 是上次成功时刻，改写「上次成功」。
-    // / Fetch failed: show the reason (redacted and capped at 300 server-side) and draw no graph; fetchedAt is the
-    // last success's moment, so the line reads "last succeeded".
+    // 拉取失败：正文只写本地化说明（「拉取失败，数据来自 <短时刻>」，复用 TODO_META.failed 的文案），gh 报错
+    // 原文不摆上正文（#1230，同 renderTodo）——原文进 title 悬停可见；fetchedAt 是上次成功时刻，上方的
+    // fetched 行改写「上次成功」。 / Fetch failed: the body carries only the localized note ("fetch failed;
+    // data from <short moment>", reusing TODO_META.failed's copy), the raw gh error never lands in the body
+    // text (#1230, renderTodo's rule) — it rides the hover title; fetchedAt is the last success's moment, so
+    // the fetched line above reads "last succeeded".
     empty.hidden = true;
     failed.hidden = false;
-    err.textContent = d.error;
+    err.textContent = TODO_META.failed + " " + (d.fetchedAt ? fmtT(d.fetchedAt) : "—");
+    err.setAttribute("title", d.error);
     wrap.hidden = true;
     sel.hidden = true;
     det.hidden = true;
@@ -6117,7 +6179,9 @@ function infraBusyCell(r, snap, title) {
   var meta = document.createElement("div");
   meta.className = "slot-meta";
   var phase = document.createElement("span");
-  phase.textContent = INFRA.phase + " " + r.phase;
+  // 阶段名走泳道名映射（#1230）：不出原始键名，认不出的键归「其他阶段」。 / The phase name rides the
+  // lane-name mapping (#1230): no raw key name, an unmapped key falls to "another stage".
+  phase.textContent = INFRA.phase + " " + tlLaneName(tlLabels(), r.phase);
   meta.appendChild(phase);
   var el = document.createElement("span");
   el.textContent = INFRA.elapsed + " " + elapsed(r.startedAt, snap.at);
@@ -6176,7 +6240,9 @@ function infraHoldCell(r, snap, title, stateText) {
   var meta = document.createElement("div");
   meta.className = "slot-meta";
   var phase = document.createElement("span");
-  phase.textContent = INFRA.phase + " " + r.phase;
+  // 阶段名走泳道名映射（#1230）：同占用格。 / The phase name rides the lane-name mapping (#1230), as in a busy
+  // cell.
+  phase.textContent = INFRA.phase + " " + tlLaneName(tlLabels(), r.phase);
   meta.appendChild(phase);
   var el = document.createElement("span");
   el.textContent = INFRA.elapsed + " " + elapsed(r.startedAt, snap.at);
@@ -6386,12 +6452,12 @@ function infraBackendName(b) {
   return INFRA.envBUnknown;
 }
 // 沙箱 / 服务的状态照 podman State.Status 的取值翻成文案（只是文案映射，不算判断逻辑，ADR 0018）；没见过
-// 的原始值原样显示（podman 以后加新状态也不会画出错误信息），空值仍写 —。共享服务的状态来自 podman ps 的
-// State，取值同一族，同一张表共用。
+// 的原始值写「未知」（#1230，原始键名不出现在页面上），空值仍写 —。共享服务的状态来自 podman ps 的 State，
+// 取值同一族，同一张表共用。
 // / A sandbox / service's status translates podman's State.Status values into words (a copy mapping only, no
-// judgment logic — ADR 0018); an unrecognized raw value shows as-is (a state podman adds later won't draw
-// wrong information either), an empty one still reads —. A shared service's status comes from podman ps's
-// State, the same value family, so one table serves both.
+// judgment logic — ADR 0018); an unrecognized raw value reads "unknown" (#1230, a raw key name never shows on
+// the page), an empty one still reads —. A shared service's status comes from podman ps's State, the same
+// value family, so one table serves both.
 function sbxStatus(s) {
   if (typeof s !== "string" || s === "") return "—";
   // 无原型对象：状态来自 podman 输出（服务端清洗过仍是外部文本），__proto__ / constructor 这类键撞不上
@@ -6409,7 +6475,23 @@ function sbxStatus(s) {
   map.initialized = INFRA.sbxInitialized;
   map.dead = INFRA.sbxDead;
   map.unknown = INFRA.sbxUnknown;
-  return map[s] || s;
+  return map[s] || INFRA.sbxUnknown;
+}
+// 服务健康照 podman ps Health.Status 的取值翻成文案（#1230，做法照 sbxStatus：只是文案映射，ADR 0018）；
+// 没配健康检查（空值 / 非字符串）写「未配置健康检查」，没见过的原始值写「未知」，原始键名不出现在页面上。
+// / A service's health translates podman ps's Health.Status values into words (#1230, sbxStatus's pattern: a
+// copy mapping only, ADR 0018); no health check (an empty or non-string value) reads "no health check
+// configured", an unrecognized raw value reads "unknown", and a raw key name never shows on the page.
+function svcHealth(s) {
+  if (typeof s !== "string" || s === "") return INFRA.envNoHealth;
+  // 无原型对象：健康值来自 podman 输出（服务端清洗过仍是外部文本），__proto__ / constructor 这类键撞不上
+  // 原型链。 / A prototype-less map: the health value comes from podman's output (cleaned server-side, still
+  // outside text), so __proto__ / constructor-like keys never hit the prototype chain.
+  var map = Object.create(null);
+  map.healthy = INFRA.healthHealthy;
+  map.starting = INFRA.healthStarting;
+  map.unhealthy = INFRA.healthUnhealthy;
+  return map[s] || INFRA.sbxUnknown;
 }
 // 画「沙箱与服务」：状态行先给结论——未知（podman 报错、拉取失败）带原因整块露出，fail-visible 不留白；
 // 正常是「后端 X · 在跑交付 n」。Podman 下两张表照数据画（状态照 podman State.Status 走 sbxStatus 翻译、
@@ -6544,7 +6626,7 @@ function renderInfraEnv(data) {
       row(svcEl, [
         { text: r.name || "—" },
         { text: sbxStatus(r.status), tag: r.stale === true ? "⚠ " + INFRA.envStale : "" },
-        { text: r.health === null || r.health === undefined || r.health === "" ? INFRA.envNoHealth : r.health }
+        { text: svcHealth(r.health) }
       ]);
     });
   }
