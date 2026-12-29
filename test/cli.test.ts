@@ -121,6 +121,31 @@ describe("参数严格校验（#1259）", () => {
   }, 30_000);
 });
 
+// 缺 install 的配置（#1283）：加载阶段就报配置错误点名 install，退出码 1，不打 TypeError 堆栈。
+// A config missing install (#1283): a config error naming install at load time, exit code 1, no TypeError stack.
+describe("缺 install 的配置", () => {
+  it("run 报配置错误点名 install，退出码 1，不带 TypeError 堆栈", () => {
+    const root = mkdtempSync(join(tmpdir(), "sandpipe-cli-"));
+    mkdirSync(join(root, ".sandcastle"), { recursive: true });
+    // package.json 标 ESM：tsx 对没有它的目录按 CommonJS 转译 .ts 配置，而配置 import 的 src/profile.ts 链到只有
+    // import 条件的包；标了 ESM 配置才加载得起来（照 crashed 用例的写法）。
+    // package.json marks ESM: tsx transpiles .ts configs in a directory without one as CommonJS, and the config's
+    // import of src/profile.ts chains to a package with an import-only exports map; with ESM marked the config loads
+    // (following the crashed case).
+    writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
+    writeFileSync(
+      join(root, ".sandcastle", "sandcastle.config.ts"),
+      `import { defineProject } from ${JSON.stringify(resolve("src/profile.ts"))};
+export default defineProject({ isolation: { env: () => ({}) }, gate: { script: () => "true", testFile: /t/, typecheck: "true" } });`,
+    );
+    const r = runCli(["run"], {}, root);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/^✗ .*sandcastle\.config\.ts: install must be an object/m);
+    expect(r.stderr).not.toContain("TypeError");
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+  }, 30_000);
+});
+
 // crashed 通知认全部目标（#1043）：配置读得到就逐目标发；这条用 enforce 阻断（main.ts 顶层、任何 gh 调用之前
 // throw）制造一次崩溃，接收端只开本机 loopback，不连外网。配置读不到退回默认键由上面两个用例覆盖。
 // The crashed notification recognizes every target (#1043): with the config readable one notification goes out per

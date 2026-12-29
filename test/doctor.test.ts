@@ -738,6 +738,19 @@ describe("diagnose：合并条件", () => {
     expect(check(checks, "合并条件")).toBeUndefined();
   });
 
+  it("配置缺 install：fail 点名 install，不带 TypeError 字样（#1283）", async () => {
+    const root = readyRepo();
+    // 不 import 工具、纯对象字面量也行：语法合法、只缺 install，加载阶段就该报配置错误。
+    // No tool import, a plain object literal works: valid syntax with only install missing, a config error at load time.
+    writeFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "export default { isolation: { env: () => ({}) } };\n");
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+    const config = check(checks, "配置");
+    expect(config?.level).toBe("fail");
+    expect(config?.detail).toContain("install");
+    expect(config?.detail).not.toContain("Cannot destructure");
+    expect(config?.detail).not.toContain("TypeError");
+  });
+
   it("autoMerge 为 false：通过，即使 checks 为 none 且有 workflow", async () => {
     const c = await run({ merge: '  autoMerge: false,\n  mergeRequires: { checks: "none" },', workflow: "ci.yml" });
     expect(c).toMatchObject({ level: "ok", detail: expect.stringContaining("autoMerge: false") });

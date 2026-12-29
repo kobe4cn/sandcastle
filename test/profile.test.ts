@@ -245,6 +245,37 @@ describe("resolveProject", () => {
     expect(() => resolveProject({ ...minimal, install: { onSandboxReady: "npm ci", cache: { paths } } } as unknown as ProjectProfile)).toThrow("install.cache.paths");
   });
 
+  // Bad install configs: install itself missing or mistyped is a config error naming the field (#1283), not the raw TypeError.
+  const badInstalls: [string, unknown][] = [
+    ["缺失", undefined],
+    ["不是对象", "npm ci"],
+    ["null", null],
+    ["数组", ["node_modules"]],
+    ["空对象", {}],
+    ["onSandboxReady 非字符串", { onSandboxReady: 1 }],
+    ["copyToWorktree 非数组", { onSandboxReady: "npm ci", copyToWorktree: "node_modules" }],
+  ];
+  it.each(badInstalls)("install %s：报配置错误点名 install，不抛 TypeError（#1283）", (_name, install) => {
+    const boom = (): unknown => resolveProject({ ...minimal, install } as unknown as ProjectProfile);
+    expect(boom).toThrow(/sandcastle\.config\.ts.*install/);
+    expect(boom).not.toThrow(TypeError);
+  });
+
+  it("install.onSandboxReady 空串合法：表示不装依赖，照常通过（#1283）", () => {
+    expect(resolveProject({ ...minimal, install: { onSandboxReady: "" } }).install).toEqual({ copyToWorktree: [], onSandboxReady: "" });
+  });
+
+  it("英文文案：install 缺失与 onSandboxReady 不是字符串的报错（#1283）", () => {
+    setTermLanguage("en", {});
+    try {
+      expect(() => resolveProject({ ...minimal, install: undefined } as unknown as ProjectProfile)).toThrow("install must be an object (the field is missing), e.g. install: { onSandboxReady: \"pnpm install\" }");
+      expect(() => resolveProject({ ...minimal, install: {} } as unknown as ProjectProfile)).toThrow("install.onSandboxReady must be a string (the dependency install command run once the sandbox is ready; an empty string skips it)");
+      expect(() => resolveProject({ ...minimal, install: { onSandboxReady: "npm ci", copyToWorktree: "node_modules" } } as unknown as ProjectProfile)).toThrow("install.copyToWorktree must be an array of strings");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
   it("needsTriage / trusted 标签默认值，只覆盖一个时另一个取默认值", () => {
     expect([DEFAULT_LABELS.needsTriage, DEFAULT_LABELS.trusted]).toEqual(["needs-triage", "sandcastle:trusted"]);
     const p = resolveProject({ ...minimal, labels: { trusted: "ok-to-run" } });
@@ -688,6 +719,18 @@ export default defineProject({ maxParallel: 5, install: { onSandboxReady: "x" },
   gate: { script: () => "true", testFile: /t/, typecheck: "true" } });`,
     );
     expect((await loadProject(join(dir, ".sandcastle"))).maxParallel).toBe(5);
+  });
+
+  it("缺 install 的配置在加载时报配置错误点名 install，不抛 TypeError（#1283）", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sc-profile-"));
+    mkdirSync(join(dir, ".sandcastle"));
+    const profileTs = resolve("src/profile.ts");
+    writeFileSync(
+      join(dir, ".sandcastle/sandcastle.config.ts"),
+      `import { defineProject } from ${JSON.stringify(profileTs)};
+export default defineProject({ isolation: { env: () => ({}) }, gate: { script: () => "true", testFile: /t/, typecheck: "true" } });`,
+    );
+    await expect(loadProject(join(dir, ".sandcastle"))).rejects.toThrow(/sandcastle\.config\.ts.*install/);
   });
 
   it("配置目录默认是 <cwd>/.sandcastle，SANDCASTLE_PROJECT_DIR 可以改到别处（相对路径按 cwd 解析）", () => {

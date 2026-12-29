@@ -46,6 +46,8 @@ export default defineProject({
 | `gate.typecheck` | 等人审的 PR rebase 之后只跑这条命令 |
 | `gate.services` | 可选。门槛依赖的服务，`[{ name, host, port }]`（比如 `[{ name: "postgres", host: "localhost", port: 5432 }]`）。`sandpipe run` 启动时逐个用 TCP 连一次，有连不上的就报错退出，写明服务名和 `host:port`；`sandpipe doctor` 每个服务输出一行 ok / fail。`host` 写宿主机能直连的地址 |
 
+缺 `install`、`install` 不是对象、或 `install.onSandboxReady` 不是字符串时，加载配置就报错（`sandpipe run` / `sandpipe doctor` 都会点出字段）。
+
 门槛脚本的输出约定（可选，用来按依赖选测试、识别偶发失败）：
 
 - 输出一行 `GATE_TIER: selected …`，表示只跑了按依赖选出的测试；没有这一行就算完整测试。
