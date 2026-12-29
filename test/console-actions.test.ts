@@ -25,16 +25,20 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import { startConsole } from "../src/console/server.ts";
+import { latestStuck, stuckLogins } from "../src/console/stuck.ts";
 import { type TodoState } from "../src/console/todo-panel.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
-import type { Forge, ForgeComment, IssueState } from "../src/forge.ts";
+import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
+import { splitPicked } from "../src/issue-lists.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { readLimits } from "../src/models.ts";
 import { CANCEL_REQUESTS_DIR } from "../src/ops.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
+import { reviewContext } from "../src/review-context.ts";
 import { setTermLanguage } from "../src/term.ts";
+import type { Author } from "../src/trust.ts";
 import { type TodoItem } from "../src/todo.ts";
 
 const dirs: string[] = [];
@@ -2085,5 +2089,99 @@ describe("设置页保存（#1058）", () => {
     } finally {
       restore();
     }
+  });
+});
+
+// —— 卡住恢复链（#1231）：决定弹窗发的决定评论怎么让议题回到可开工，以及不可信作者的决定为什么不算 ——
+// —— The stuck-recovery chain (#1231): how a decision comment posted from the decide dialog gets a ticket back to
+// startable, and why a stranger's decision comment counts for nothing ——
+
+/** splitPicked 用的标签名（照 main.ts 的 LABEL / DEFAULT_LABELS 同一套）。 / The label names for splitPicked (the same set as main.ts's LABEL / DEFAULT_LABELS). */
+const LIST_LABELS = { prepped: DEFAULT_LABELS.prepped, prOpen: DEFAULT_LABELS.prOpen, stuck: DEFAULT_LABELS.stuck, needsTriage: DEFAULT_LABELS.needsTriage };
+
+/** 代拍板标记（main.ts 的 DECIDED_MARK，只认宿主机 / agent 身份写的）。 / The decision marker (main.ts's DECIDED_MARK, honoured only from the host / agent identities). */
+const DECIDED_MARK = "<!-- sandcastle:decided -->";
+
+/** 卡住 / 恢复用例里的议题（卡住时带 picked + prepped + stuck + ready-for-human）。 / The ticket in the stuck / recovery cases (stuck it carries picked + prepped + stuck + ready-for-human). */
+const relisted = (labels: string[]): ForgeIssue => ({ number: Number(ISSUE), title: "接入方式选哪个", body: "", labels, updatedAt: "", author: { login: "kobe", bot: false } });
+
+/** reviewContext 的选项：宿主机身份有写权限（可信），agent 与陌生人都不可信。 / reviewContext's options: the host identity has write access (trusted); the agent and strangers don't. */
+const ctxOpts = { trusted: (a: Author) => a.login === HOST_LOGIN, markLogins: [HOST_LOGIN, AGENT_LOGIN], decidedMark: DECIDED_MARK };
+
+describe("卡住恢复链（#1231）", () => {
+  it("验收 1：决定弹窗发「决定：B（经控制台）」并摘 stuck / ready-for-human → splitPicked 下一轮进 candidates → 决定正文进实现上下文 → latestStuck 认已决定", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r.status).toBe(200);
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+    expect(calls.removed).toEqual([DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]);
+    expect(calls.removedIds).toEqual([ISSUE, ISSUE]);
+    // 标签变化按断言到的 removed 调用记到议题上（fakeDecideForge 不保存标签状态）：摘掉后只剩 picked + prepped。
+    // / The label moves land on the ticket per the asserted removed calls (fakeDecideForge keeps no label state):
+    // after removal only picked + prepped remain.
+    const labelsBefore = [DEFAULT_LABELS.picked, DEFAULT_LABELS.prepped, DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman];
+    const labelsAfter = labelsBefore.filter((l) => !calls.removed.includes(l));
+    expect(labelsAfter).toEqual([DEFAULT_LABELS.picked, DEFAULT_LABELS.prepped]);
+    // 卡住时同一份 picked 列表不进 candidates；摘掉标签后下一轮列出的就是它——可开工。
+    // / While stuck the same picked listing yields no candidate; with the labels off, the next listing is this one —
+    // startable.
+    expect(splitPicked([relisted(labelsBefore)], LIST_LABELS).candidates).toEqual([]);
+    const { candidates, waiting } = splitPicked([relisted(labelsAfter)], LIST_LABELS);
+    expect(candidates.map((i) => i.number)).toEqual([Number(ISSUE)]);
+    expect(waiting).toEqual([]);
+    // 实现上下文：下一轮以宿主机身份读到的评论（卡住评论 + 发出的决定）拼进注入 Markdown——决定正文在里面，
+    // 卡住问题本身是 agent 写的、不可信，不进。 / The implementation context: the comments the next gather reads
+    // as the host (stuck comment plus the posted decision) assemble into the injected Markdown — the decision body
+    // is in it; the stuck question itself is the agent's, untrusted, and stays out.
+    const decidedComments: ForgeComment[] = [...commentsFor(), { body: calls.comments[0]!, author: { login: HOST_LOGIN, bot: false } }];
+    const ctx = reviewContext(
+      { issue: { title: "接入方式选哪个", body: "## What to build\n照选项 B 接。" }, comments: decidedComments, pr: null, refs: [] },
+      ctxOpts,
+    );
+    expect(ctx).toContain("决定：B（经控制台）");
+    expect(ctx).not.toContain("要人拍板：接入方式选哪个。");
+    // 决定之后弹窗与 decide 路由共用的 latestStuck 认「已决定」。 / After the decision, latestStuck — shared by the
+    // popup and the decide route — reads it as decided.
+    const stuck = latestStuck(decidedComments, stuckLogins(HOST_LOGIN, AGENT_LOGIN), (s) => s);
+    expect(stuck.found).toBe(true);
+    expect(stuck.decided).toBe(true);
+  });
+
+  it("验收 2：陌生作者写「决定：A」不生效——splitPicked 仍排除、上下文里没有、latestStuck 不认已决定，/api/decide 照常可提交", async () => {
+    // 陌生作者（无写权限、不在可信名单）在卡住评论之后写「决定：A」：forge 返回的全部评论里它就在，
+    // 三个读数（调度、上下文、决定弹窗）都不能把它当决定。 / A stranger (no write access, not on the trusted
+    // list) writes "决定：A" after the stuck comment: it sits in the full comment list the forge returns, and none
+    // of the three readings (scheduling, context, decide dialog) may take it as a decision.
+    const withStranger: ForgeComment[] = [...commentsFor(), { body: "决定：A", author: { login: "stranger", bot: false } }];
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: withStranger });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    // stuck 标签没人摘：同一份 picked 列表不进 candidates。 / Nobody removed the stuck label: the same picked
+    // listing yields no candidate.
+    const { candidates, waiting } = splitPicked([relisted([DEFAULT_LABELS.picked, DEFAULT_LABELS.prepped, DEFAULT_LABELS.stuck])], LIST_LABELS);
+    expect(candidates).toEqual([]);
+    expect(waiting).toEqual([]);
+    // 上下文里没有陌生人的决定。 / The context does not carry the stranger's decision.
+    const ctx = reviewContext(
+      { issue: { title: "接入方式选哪个", body: "## What to build\n照选项 B 接。" }, comments: withStranger, pr: null, refs: [] },
+      ctxOpts,
+    );
+    expect(ctx).not.toContain("决定：A");
+    // latestStuck 不认已决定——弹窗照旧可打开。 / latestStuck does not read it as decided — the popup still opens.
+    const stuck = latestStuck(withStranger, stuckLogins(HOST_LOGIN, AGENT_LOGIN), (s) => s);
+    expect(stuck.found).toBe(true);
+    expect(stuck.decided).toBe(false);
+    // /api/decide 照常可提交：决定照发、两个标签照摘（控制台的决定不受陌生评论影响）。 / /api/decide still
+    // submits: the decision posts and both labels come off (a console decision is untouched by the stranger's comment).
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r.status).toBe(200);
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+    expect(calls.removed).toEqual([DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]);
   });
 });
