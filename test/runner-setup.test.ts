@@ -154,7 +154,7 @@ describe("runner setup", () => {
     await setupRunner({ yes: false }, deps);
     expect(calls.map(joined)).toEqual([
       "glab api projects/:id",
-      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe&per_page=100&page=1",
       "podman info",
       `podman ${INSPECT}`,
       expect.stringMatching(/^confirm /),
@@ -167,7 +167,7 @@ describe("runner setup", () => {
       "podman exec sandpipe-gitlab-runner chmod 600 /etc/gitlab-runner/config.toml",
       "podman exec sandpipe-gitlab-runner stat -c %a /etc/gitlab-runner/config.toml",
       "podman exec sandpipe-gitlab-runner gitlab-runner verify",
-      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe&per_page=100&page=1",
     ]);
     // 确认前列出了将做的事：常驻容器、项目级 Runner、令牌落盘。
     expect(confirmMessages).toHaveLength(1);
@@ -201,7 +201,7 @@ describe("runner setup", () => {
     await setupRunner({ yes: false }, deps);
     expect(calls.map(joined)).toEqual([
       "glab api projects/:id",
-      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe&per_page=100&page=1",
     ]);
     expect(logs.join("\n")).toContain("已在线");
     expect(logs.join("\n")).toContain("#7");
@@ -219,13 +219,35 @@ describe("runner setup", () => {
     expect(seq.some((s) => s.startsWith("podman exec"))).toBe(false);
   });
 
+  it("项目级 Runner 超过一页：翻页读完，第二页的在线 Runner 也找得到（#1252）", async () => {
+    // 第一页 100 台全离线（满页继续翻），第二页一台在线：判「已在线」，不新建
+    // Page 1 holds 100 offline runners (a full page keeps paging), page 2 one online: reports "already online", builds nothing.
+    const fullPage = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: i, status: "offline" })));
+    const { deps, logs, calls } = baseDeps(happyRoutes([fullPage, ONLINE_RUNNER]));
+    await setupRunner({ yes: false }, deps);
+    expect(logs.join("\n")).toContain("已在线");
+    const runnerCalls = calls.filter((c) => c.cmd === "glab" && c.args[1]?.includes("runners?type=")).map(joined);
+    expect(runnerCalls).toEqual([
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe&per_page=100&page=1",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe&per_page=100&page=2",
+    ]);
+  });
+
+  it("查询失败时报错不往下建（tryExec 的失败走原来的失败报错，#1252）", async () => {
+    const routes = happyRoutes();
+    const runners = routes.find((r) => r.args === "api projects/:id/runners")!;
+    runners.error = "GET https://gitlab.com/api/v4/projects/:id/runners: 403 Forbidden";
+    const { deps } = baseDeps(routes);
+    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("查项目级 Runner 列表失败");
+  });
+
   it("非 TTY 又没给 --yes 拒绝执行：只读检查跑完就停，不做任何系统改动", async () => {
     const { deps, calls } = baseDeps(happyRoutes(), { isTTY: false });
     await expect(setupRunner({ yes: false }, deps)).rejects.toThrow("--yes");
     const seq = calls.map(joined);
     expect(seq).toEqual([
       "glab api projects/:id",
-      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe&per_page=100&page=1",
       "podman info",
       `podman ${INSPECT}`,
     ]);
@@ -316,7 +338,7 @@ describe("runner setup", () => {
     // 注册判断与 GitLab 侧有效性核实都是只读的、在确认之前；确认之后只 start、核对权限、verify、轮询。
     expect(seq.slice(0, 7)).toEqual([
       "glab api projects/:id",
-      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe",
+      "glab api projects/:id/runners?type=project_type&tag_list=sandpipe&per_page=100&page=1",
       "podman info",
       `podman ${INSPECT}`,
       expect.stringMatching(/^podman exec sandpipe-gitlab-runner sh -c /),

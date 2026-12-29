@@ -2442,13 +2442,37 @@ describe("diagnose：GitLab Runner（#1099）", () => {
     return { ok: false, out: "unexpected" };
   };
 
-  it("调用参数不带 type：查 projects/:id/runners（项目可用的全部 Runner，不按项目级过滤）", () => {
+  it("调用参数不带 type：查 projects/:id/runners（项目可用的全部 Runner，不按项目级过滤），分页参数带 per_page=100&page=1（#1252）", () => {
     const root = ciRepo();
     const calls: string[][] = [];
     const c = gitlabRunnerCheck(runRecording('[{"id":9,"status":"online"}]', calls), root, "all", "gitlab");
-    expect(calls).toEqual([["api", "projects/:id/runners"]]);
+    expect(calls).toEqual([["api", "projects/:id/runners?per_page=100&page=1"]]);
     expect(calls.map((a) => a.join(" ")).join(" ")).not.toContain("type=");
     expect(c).toMatchObject({ level: "ok" });
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("第一页 100 台全离线、第二页有在线 Runner：ok，不再误报「没有 Runner」（#1252）", () => {
+    const root = ciRepo();
+    // 按页出输出的假 run：第一页 100 台离线（满页翻页继续）、第二页一台在线
+    // A page-aware fake run: page 1 holds 100 offline runners (a full page keeps paging), page 2 one online
+    const offline = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: i, status: "offline" })));
+    const run: Runner = (cmd, args) => {
+      if (cmd !== "glab" || args[0] !== "api") return { ok: false, out: "unexpected" };
+      const page = Number(/page=(\d+)$/.exec(args[1] ?? "")?.[1] ?? 0);
+      return { ok: true, out: page === 1 ? offline : '[{"id":100,"status":"online"}]' };
+    };
+    const c = gitlabRunnerCheck(run, root, "all", "gitlab");
+    expect(c).toMatchObject({ level: "ok" });
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("只有第一页 20 台（短页即停）：只请求一页（#1252 翻页语义不影响单页小项目）", () => {
+    const root = ciRepo();
+    const calls: string[][] = [];
+    const c = gitlabRunnerCheck(runRecording("[]", calls), root, "all", "gitlab");
+    expect(calls).toEqual([["api", "projects/:id/runners?per_page=100&page=1"]]);
+    expect(c?.level).toBe("warn");
     rmSync(root, { recursive: true, force: true });
   });
 

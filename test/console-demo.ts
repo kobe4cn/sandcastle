@@ -825,7 +825,9 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
           return { ok: false, out: "HTTP 502: Bad Gateway (https://api.github.com/graphql)" };
       }
     }
-    if (cmd === "glab" && args[1] === "projects/:id/runners") {
+    // #1252 起查询带 per_page=100&page=1：按前缀匹配（3 台是短页，翻页一次即停）
+    // Since #1252 the query carries per_page=100&page=1: matched by prefix (3 runners make a short page, so paging stops after one).
+    if (cmd === "glab" && args[1]?.startsWith("projects/:id/runners?per_page=")) {
       if (kind === "gitlab-bad") return { ok: true, out: "<!DOCTYPE html><title>GitLab is not responding</title>" };
       return ok([
         { id: 11, description: "demo project runner", token: "glrt-demo-not-a-secret", runner_type: "project_type", status: "online", paused: false },
