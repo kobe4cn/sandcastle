@@ -604,6 +604,10 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .topbar { flex-wrap:wrap; height:auto; padding:8px 12px; gap:8px; }
   .status-strip { order:3; flex-basis:100%; flex-wrap:wrap; overflow:visible; }
   .brand { width:auto; }
+  /* 顶栏按钮组窄屏能换行：英文三个按钮合起来比 390px 宽，不换行会把整页撑到 394px（#1289 验收发现）。
+     / The top bar's action group wraps on narrow screens: the three English buttons together are wider than
+     390px and would otherwise push the page to 394px (found in #1289's check). */
+  .top-actions { flex-wrap:wrap; min-width:0; }
   .nav { flex-direction:row; overflow-x:auto; padding:6px 8px; border-right:0; border-bottom:1px solid var(--border); }
   .nav a { white-space:nowrap; }
   .nav a[aria-current="page"] { box-shadow:inset 0 -2px 0 var(--fg); }
