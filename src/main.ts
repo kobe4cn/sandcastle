@@ -190,7 +190,7 @@ import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailur
 import { isAfterMainFix, keepWaitingMainOnQuota, labelsToRemoveOnLeave, labelsToRemoveOnQuotaCancel, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
-import { closeAfterMerge, createClosedThisRun } from "./closed-this-run.ts";
+import { closeAfterMerge, closedGuard, clearClosedLabels, createClosedThisRun, isClosedNow } from "./closed-this-run.ts";
 import { reopenCandidates, splitPicked } from "./issue-lists.ts";
 import { isForgeQuota, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue, untilForgeQuota } from "./schedule-quota.ts";
 
@@ -1604,17 +1604,13 @@ function endorseSplitChildren(parent: number) {
  * spends quota, so cleanupClosedIssues calls this under sweepLabels (#867, once per 30 minutes).
  */
 function clearClosedIssueLabels() {
-  for (const label of [LABEL.prepped, LABEL.prOpen, LABEL.merging, LABEL.reviewed, LABEL.stuck, LABEL.waitingMain]) {
-    const closed = attempt(() => forge.listClosedIssueNumbers(label));
-    if (!closed.ok) {
-      console.warn(t(`  ⚠ 查带 ${label} 的已关闭议题失败：`, `  ⚠ Listing closed tickets labelled ${label} failed: `) + closed.out.slice(0, 200));
-      continue;
-    }
-    const cleared: string[] = [];
-    for (const n of closed.value.map(String)) {
-      const edited = attempt(() => forge.removeLabel(n, label));
-      if (edited.ok) cleared.push(`#${n}`);
-      else console.warn(t(`  ⚠ 去掉 #${n} 的 ${label} 失败：`, `  ⚠ Removing ${label} from #${n} failed: `) + edited.out.slice(0, 200));
+  // 循环本体在 closed-this-run.ts 的 clearClosedLabels（#1232，有测试）；这里只管终端输出，文案逐字不变。
+  // The loop itself is closed-this-run.ts's clearClosedLabels (#1232, tested there); this function only prints, the
+  // copy stays byte-identical.
+  for (const { label, cleared, warns } of clearClosedLabels(forge, [LABEL.prepped, LABEL.prOpen, LABEL.merging, LABEL.reviewed, LABEL.stuck, LABEL.waitingMain])) {
+    for (const w of warns) {
+      if (w.id !== undefined) console.warn(t(`  ⚠ 去掉 #${w.id} 的 ${label} 失败：`, `  ⚠ Removing ${label} from #${w.id} failed: `) + w.out.slice(0, 200));
+      else console.warn(t(`  ⚠ 查带 ${label} 的已关闭议题失败：`, `  ⚠ Listing closed tickets labelled ${label} failed: `) + w.out.slice(0, 200));
     }
     if (cleared.length > 0) console.log(t(`  🧹 已关闭的议题去掉 ${label}：${cleared.join("、")}`, `  🧹 Removed ${label} from closed tickets: ${cleared.join(", ")}`));
   }
@@ -3984,12 +3980,14 @@ function releaseTicket(id: string, target = id): void {
 }
 
 /**
- * issue 已关闭（人在运行中途合并了 PR、或手动关了议题）。查不到时当作没关。
- * The issue is closed (a human merged the PR or closed the ticket mid-run). Treated as open when the lookup fails.
+ * issue 已关闭（人在运行中途合并了 PR、或手动关了议题）。查不到时当作没关；判断在 closed-this-run.ts 的
+ * isClosedNow（只有 forge 明确返回 closed 才算，查询抛错也当没关，有测试）。
+ * The issue is closed (a human merged the PR or closed the ticket mid-run). Treated as open when the lookup fails;
+ * the judgement is closed-this-run.ts's isClosedNow (only an explicit closed from the forge counts, a throw counts
+ * as open too, tested there).
  */
 function issueClosed(id: string) {
-  const r = attempt(() => forge.issueState(id));
-  return r.ok && r.value === "closed";
+  return isClosedNow(forge, id);
 }
 
 /**
@@ -4767,22 +4765,39 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // A direct main-broken hold after the checks (merge-flow's holdOf) is policy too: withMergeEvents also wraps mainBrokenHold,
   // so a non-empty result (fail-closed included) makes leaveForHuman record merge / policy, matching held → policy on the rebase path (ADR 0007).
   let rebaseEvent = false;
+  // 等检查 / 合并的每个出口前再查一次议题状态（#1232）：落地入口查过没关，等 CI 期间人手动合并了 PR 或关了议题时，
+  // mergePr 会失败、流程接着走 rebase 补救（开沙箱、可能 force-push），然后给已关闭的议题贴 pr-open、在已合并的
+  // PR 上评论「没合并」。守卫包在 rebase / leave 两个回调外面（merge-flow.ts 的形状不能改，ADR 0003）：已关就不再
+  // 补救、不留 PR，打一行跳过并记进 closedThisRun（#519 同款）；查询出错当没关照常走（closed-this-run.ts 有测试）。
+  // Re-check the ticket state at every exit of the checks / merge wait (#1232): the landing entry point checked once,
+  // and when a human merges the PR or closes the ticket while CI runs, mergePr fails and the flow goes on to rebase
+  // recovery (opens a sandbox, may force-push), then sticks pr-open on the closed ticket and comments "not merged" on
+  // the merged PR. The guard wraps the rebase / leave callbacks (merge-flow.ts's shape can't change, ADR 0003): when
+  // closed, no recovery and no PR left open — one skipped line and a note into closedThisRun (the #519 rule); a failed
+  // lookup counts as open and everything proceeds (tested in closed-this-run.ts).
+  const closed = closedGuard(
+    () => isClosedNow(forge, issue.id),
+    () => {
+      console.log(t(`  ⏭ #${issue.id} 已被关闭（等检查 / 合并期间有人合并了 PR 或关了议题），跳过收尾`, `  ⏭ #${issue.id} was closed (someone merged the PR or closed it while checks or the merge ran); skipping the finish`));
+      closedThisRun.note(issue.id);
+    },
+  );
   const r = await mergeWhenReady(
     {
       issueId: issue.id,
       pr,
       chainOk,
       brokenOut: forceRebase ? M.mainFixedRebase(checkBranchArg(issue.target)) : `${integrityBroken()}。`,
-      rebase: async () => {
+      rebase: closed.rebase(async () => {
         const rr = await untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host), undefined, { comment: limitedComment(issue.id) });
         if (!rr.ok) {
           recordIssueFailure(rr.reason, { issue: issue.id, phase: "rebase", class: mergeFailureClass(rr), notify: "leftForHuman" });
           rebaseEvent = true;
         }
         return rr;
-      },
+      }),
     },
-    withMergeEvents(mergeDeps(issue, pr, host), (reason, event) => leaveForHuman(issue, pr, reason, event, rerunAction(reason, actionPrLink(issue, pr), M)), () => rebaseEvent),
+    withMergeEvents(mergeDeps(issue, pr, host), closed.leave((reason, event) => leaveForHuman(issue, pr, reason, event, rerunAction(reason, actionPrLink(issue, pr), M))), () => rebaseEvent),
   );
   if (r === "left") return "left";
   await gitRemote(["push", REMOTE, "--delete", issue.branch]);

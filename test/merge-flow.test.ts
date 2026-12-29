@@ -560,6 +560,30 @@ describe("mergeWhenReady", () => {
     if (!chainOk) expect(f.events).not.toContain("wait");
   });
 
+  // #1232 验收 1：锁住现有行为——CI 失败 / 超时 → 留 PR 给人（leaveForHuman），不重推、不走 rebase 补救、不合并。
+  // 修复循环不存在（见 #1240）；这两条把「没有循环」也锁住：rebase 回调、mergePr、PR 评论都不得出现。
+  // #1232 acceptance 1: locks the existing behaviour — CI failure / timeout leaves the PR for a human (leaveForHuman),
+  // no re-push, no rebase recovery, no merge. The fix loop doesn't exist (#1240); these two also lock its absence:
+  // the rebase callback, mergePr and PR comments must not appear.
+  it.each<{ name: string; opts: Opts; reason: string }>([
+    { name: "CI 失败不重推：不调 rebase、不 mergePr、不在 PR 上评论，leaveForHuman 一次", opts: { wait: { ok: false, why: "fail", checks: [ci] } }, reason: M.reasonChecksFailed(failList) },
+    { name: "CI 超时不重推：不调 rebase、不 mergePr、不在 PR 上评论，leaveForHuman 一次", opts: { wait: { ok: false, why: "timeout", checks: [lint] } }, reason: M.reasonChecksTimeout(timeoutList, 30) },
+  ])("$name", async ({ opts, reason }) => {
+    const f = fakeDeps(opts);
+    let rebaseCalls = 0;
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { rebaseCalls++; return { ok: true }; } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(rebaseCalls).toBe(0);
+    expect(f.events.filter((e) => e.startsWith("mergePr") || e.startsWith("commentPr"))).toEqual([]);
+    expect(f.left).toEqual([reason]);
+    // leaveForHuman 就是「留 PR」这一步本身，所以事件比成功路径多出这一条；除此之外一个不多。
+    // leaveForHuman is the "leave the PR" step itself, so events gain exactly that one over the success path.
+    expect(f.events).toEqual([...order, "leaveForHuman"]);
+  });
+
   it("合并撞 forge 限流 → 抛限流错误交外层等待，不留 PR、不 rebase（#392/#871）", async () => {
     const f = fakeDeps({ merges: [RATE_LIMIT] });
     let rebaseCalls = 0;

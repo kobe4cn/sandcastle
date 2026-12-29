@@ -28,6 +28,7 @@ import { nodeRepo } from "./fixtures.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import type { TryResult } from "../src/shell.ts";
+import { REMOTE_TRANSIENT } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sandpipe-lifecycle-"));
@@ -692,6 +693,77 @@ describe("临时错误重跑（#176）", () => {
     expect(calls).toBe(4);
     expect(sleeps).toEqual([60_000, 300_000, 900_000]);
     expect(err).toBe(e);
+  });
+
+  // #1232：网络错误也按临时错误整步重跑。ECONNRESET / ETIMEDOUT 本就在 TRANSIENT 拼的 REMOTE_TRANSIENT 里；
+  // undici 抛的 TypeError: fetch failed 的 message 只有这一句（真正的码在 cause 里，retryTransient / classifyFailure
+  // 拿不到），所以 lifecycle 这一侧把 fetch failed 拼进 TRANSIENT，shell.ts 的 REMOTE_TRANSIENT 不动（那边的正则
+  // 还用于 git 远端重试）。
+  // #1232: network errors rerun as transient too. ECONNRESET / ETIMEDOUT are already inside REMOTE_TRANSIENT, which
+  // TRANSIENT assembles; undici's TypeError: fetch failed carries nothing but that sentence in its message (the real
+  // code sits in the cause, out of retryTransient / classifyFailure's reach), so lifecycle adds fetch failed to
+  // TRANSIENT while shell.ts's REMOTE_TRANSIENT stays (its regex still serves git remote retries).
+  it("网络错误 ECONNRESET（stderr 带码）：等 60 秒整步重跑，onRetry 回调一次、序号 1（#1232）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const sleeps: number[] = [];
+    const retries: number[] = [];
+    const out = await retryTransient(
+      "#1232",
+      async () => {
+        if (++calls === 1) throw Object.assign(new Error("request to https://api.github.com/graphql failed"), { stderr: "Error: ECONNRESET" });
+        return "done";
+      },
+      { sleep: async (ms) => void sleeps.push(ms), onRetry: (n) => void retries.push(n) },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([60_000]);
+    expect(retries).toEqual([1]);
+    warn.mockRestore();
+  });
+
+  it("网络错误 ETIMEDOUT（message 带码）：等 60 秒整步重跑，原样抛出的重试耗尽路径不变（#1232）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const sleeps: number[] = [];
+    const out = await retryTransient(
+      "#1232",
+      async () => {
+        if (++calls === 1) throw new Error("connect ETIMEDOUT 10.0.0.8:443");
+        return "done";
+      },
+      { sleep: async (ms) => void sleeps.push(ms) },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([60_000]);
+    warn.mockRestore();
+  });
+
+  it("网络错误 undici 的 TypeError: fetch failed（码在 cause 里、外面拿不到）：等 60 秒整步重跑（#1232）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const sleeps: number[] = [];
+    const retries: number[] = [];
+    const out = await retryTransient(
+      "#1232",
+      async () => {
+        if (++calls === 1) throw new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+        return "done";
+      },
+      { sleep: async (ms) => void sleeps.push(ms), onRetry: (n) => void retries.push(n) },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([60_000]);
+    expect(retries).toEqual([1]);
+    warn.mockRestore();
+  });
+
+  it("TRANSIENT 认 TypeError: fetch failed；REMOTE_TRANSIENT 仍不认（git 远端那一侧不加，#1232）", () => {
+    expect(TRANSIENT.test("TypeError: fetch failed")).toBe(true);
+    expect(REMOTE_TRANSIENT.test("TypeError: fetch failed")).toBe(false);
   });
 });
 

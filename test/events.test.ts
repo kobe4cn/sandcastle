@@ -82,6 +82,11 @@ describe("classifyFailure", () => {
     expect(classifyFailure(new Error("podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/worktrees/sandcastle-issue-3055/config.worktree: no such file or directory"), { phase: "implement" }).class).toBe("transient");
   });
 
+  it("transient：undici 的 TypeError: fetch failed（网络断开，码在 cause 里拿不到，#1232）归临时错误", () => {
+    expect(classifyFailure(new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) }), { phase: "implement" }).class).toBe("transient");
+    expect(classifyFailure(new Error("fetch failed"), { phase: "merge" }).class).toBe("transient");
+  });
+
   it("transient：会话 exec 断连包成的 ExecDisconnectError（带固定前缀，#957）归临时错误；包了 (FiberFailure) 的也认", () => {
     expect(classifyFailure(new Error("exec disconnected: Error: claude-code exited with code 137:"), { phase: "implement" }).class).toBe("transient");
     expect(classifyFailure(new Error("(FiberFailure) Error: exec disconnected: dispatch failed: no exec session with ID xyz found"), { phase: "review" }).class).toBe("transient");
