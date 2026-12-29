@@ -1,10 +1,13 @@
-// gc 命令（S10e，#282：所有权 + 租约 + 回收策略，支持 --dry-run）：gcPlan 按五类候选出计划（容器 / 产物 / 日志 /
-// 交付历史 / 请求文件），applyPlan 按同一份计划删，--dry-run 只列不删。用例覆盖验收 1（只清本工具拥有、无有效租约、
-// 满足回收策略的资源）和验收 2（dry-run 列的候选与真实运行删掉的完全一致，dry-run 本身不删不写）。
-// gc command (S10e, #282: ownership + lease + reclaim policy, with --dry-run): gcPlan builds the plan of five
-// candidate kinds (container / artifact / log / history / request), applyPlan removes per that same plan, --dry-run
-// only lists. The cases cover criterion 1 (only this tool's own resources with no valid lease and past the policy) and
-// criterion 2 (dry-run's candidates match exactly what a real run removes; dry-run itself deletes and writes nothing).
+// gc 命令（S10e，#282：所有权 + 租约 + 回收策略，支持 --dry-run）：gcPlan 按七类候选出计划（容器 / 服务容器 / 远端
+// 沙箱 / 产物 / 日志 / 交付历史 / 请求文件），applyPlan 按同一份计划删，--dry-run 只列不删。用例覆盖验收 1（只清本
+// 工具拥有、无有效租约、满足回收策略的资源）和验收 2（dry-run 列的候选与真实运行删掉的完全一致，dry-run 本身不删
+// 不写），#1256 加远端沙箱候选（三个条件 + 跳过 / 失败路径）。
+// gc command (S10e, #282: ownership + lease + reclaim policy, with --dry-run): gcPlan builds the plan of seven
+// candidate kinds (container / service container / remote sandbox / artifact / log / history / request), applyPlan
+// removes per that same plan, --dry-run only lists. The cases cover criterion 1 (only this tool's own resources with
+// no valid lease and past the policy) and criterion 2 (dry-run's candidates match exactly what a real run removes;
+// dry-run itself deletes and writes nothing); #1256 adds the remote-sandbox candidates (three conditions plus the
+// skip / failure paths).
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,6 +17,8 @@ import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts"
 import { applyPlan, gc, gcPlan } from "../src/gc.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath, type Run } from "../src/lifecycle.ts";
+import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
+import { repoLabel } from "../src/sandbox/daytona.ts";
 import { repoHash6 } from "../src/sandbox/services.ts";
 import type { TryResult } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -168,6 +173,11 @@ const snapshot = (root: string): string[] => {
   }
 };
 
+/** 桩掉 console.log，事后用 logged 拼回全文断言。 / Stub console.log; assemble the text afterwards with logged for assertions. */
+const spyOnLog = (): { mock: { calls: unknown[][] } } => vi.spyOn(console, "log").mockImplementation(() => {});
+/** 桩掉的 console.log 的全部输出拼成一段。 / All output of a stubbed console.log joined into one string. */
+const logged = (log: ReturnType<typeof spyOnLog>): string => log.mock.calls.map((c) => c.join(" ")).join("\n");
+
 describe("gcPlan：回收策略（验收标准 1）", () => {
   it("五类候选：超过 14 天且不是当前交付的产物 / 历史、过期日志、被取代或过期请求；14 天内、当前交付、usage.jsonl / *.json / .tmp- / 议题目录普通文件都不在计划里", async () => {
     const plan = await gcPlan(seeded(), deps());
@@ -253,22 +263,22 @@ describe("gcPlan：回收策略（验收标准 1）", () => {
   });
 
   it("loadProject 抛错或 customSandbox：跳过容器（打印一行原因，不进计划、不抛）", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = spyOnLog();
     const broken = await gcPlan(seeded(), { ...deps(), loadProject: async () => { throw new Error("找不到 sandcastle.config.ts"); } });
     expect(broken.filter((c) => c.kind === "container")).toEqual([]);
     const custom = await gcPlan(seeded(), deps());
     expect(custom.filter((c) => c.kind === "container")).toEqual([]);
-    const text = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    const text = logged(log);
     expect(text).toContain("跳过容器");
   });
 
   it("podman 列不出容器（ps 失败）：gc 不抛、打印跳过、没有容器候选", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = spyOnLog();
     const root = seeded();
     const plan = await gcPlan(root, { ...deps(), run: () => ({ ok: false, out: "Cannot connect to Podman" }), loadProject: async () => ({ customSandbox: false }) });
     expect(plan.filter((c) => c.kind === "container")).toEqual([]);
     await expect(gc(["--dry-run"], root, { ...deps(), run: () => ({ ok: false, out: "" }), loadProject: async () => ({ customSandbox: false }) })).resolves.toBeUndefined();
-    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("跳过容器");
+    expect(logged(log)).toContain("跳过容器");
   });
 
   it("空 root：没有候选", async () => {
@@ -281,13 +291,131 @@ describe("gcPlan：回收策略（验收标准 1）", () => {
   });
 });
 
+describe("remote 候选（#1256：远端沙箱 gc，验收标准 2 / 3）", () => {
+  /** 一条 listOwned 的返回：id 加标签表。 / One listOwned item: an id plus a label table. */
+  const owned = (id: string, repo: string, labels: Record<string, string> = {}): unknown => ({ id, labels: { "sandpipe.repo": repo, ...labels } });
+  /** 带回收方法的假沙箱工厂（鸭子类型上和 ECS 工厂同形）：listOwned 照表回或照表抛、reclaim 记 id 按表回。 / A fake sandbox factory carrying the reclaim methods (duck-shaped like the ECS factory): listOwned answers or throws per the table, reclaim records ids and answers per it. */
+  const reclaimer = (items: unknown[] | Error, answers: (boolean | Error)[] = []): { sandbox: unknown; reclaimed: string[] } => {
+    const reclaimed: string[] = [];
+    const sandbox = Object.assign(() => { throw 0; }, {
+      listOwned: items instanceof Error
+        ? async (): Promise<unknown[]> => { throw items; }
+        : async (): Promise<unknown[]> => items,
+      reclaim: async (id: string): Promise<boolean> => {
+        reclaimed.push(id);
+        const a = answers[reclaimed.length - 1];
+        if (a instanceof Error) throw a;
+        return a ?? true;
+      },
+    });
+    return { sandbox, reclaimed };
+  };
+  const load = (sandbox: unknown): { customSandbox: boolean; sandbox: unknown } => ({ customSandbox: false, sandbox });
+
+  it("只收三个条件都满足的：本仓库标签 + 有 issue 标签 + 交付已 ended；别的仓库、没结束、读不到状态、无 issue 标签、形状不对的都不进（验收标准 2）", async () => {
+    const root = seeded();
+    const repo = repoLabel(root);
+    const { sandbox } = reclaimer([
+      owned("arn:ok", repo, { "sandpipe.issue": "259" }),
+      owned("arn:running", repo, { "sandpipe.issue": "258" }),
+      owned("arn:nostate", repo, { "sandpipe.issue": "999" }),
+      owned("arn:other", "zzzzzz", { "sandpipe.issue": "259" }),
+      owned("arn:noissue", repo),
+      { id: "arn:nolabels" },
+      "garbage",
+    ]);
+    const plan = await gcPlan(root, { ...deps(), loadProject: async () => load(sandbox) });
+    const remote = plan.filter((c) => c.kind === "remote");
+    expect(remote.map((c) => c.target)).toEqual(["arn:ok"]);
+    expect(remote[0]?.reason).toBe("交付已结束");
+  });
+
+  it("listOwned 抛错：打一行跳过远端沙箱（原因经 redactKnown 脱敏）、不进计划，其余候选照常（验收标准 3）", async () => {
+    registerSecret("aws_secret_LIST");
+    const log = spyOnLog();
+    const { sandbox } = reclaimer(new Error("listing failed with aws_secret_LIST"));
+    const plan = await gcPlan(seeded(), { ...deps(), loadProject: async () => load(sandbox) });
+    expect(plan.filter((c) => c.kind === "remote")).toEqual([]);
+    expect(plan.filter((c) => c.kind === "log").length).toBeGreaterThan(0);
+    const text = logged(log);
+    expect(text).toContain("跳过远端沙箱");
+    expect(text).not.toContain("aws_secret_LIST");
+    resetSecretsForTest();
+  });
+
+  it("loadProject 读不到：跳过远端沙箱一行（原因经 redactKnown 脱敏），其余各类候选照常进计划（验收标准 3）", async () => {
+    registerSecret("aws_secret_CFG");
+    const log = spyOnLog();
+    const plan = await gcPlan(seeded(), {
+      ...deps(),
+      loadProject: async () => { throw new Error("config leaked aws_secret_CFG"); },
+    });
+    expect(plan.filter((c) => c.kind === "remote")).toEqual([]);
+    expect(plan.filter((c) => c.kind === "log").length).toBeGreaterThan(0);
+    const text = logged(log);
+    expect(text).toContain("跳过远端沙箱");
+    expect(text).not.toContain("aws_secret_CFG");
+    resetSecretsForTest();
+  });
+
+  it("工厂没有 listOwned / reclaim（用户自定义沙箱）：静默不出候选、不打跳过行；customSandbox 时容器类照旧跳过（验收标准 2）", async () => {
+    const log = spyOnLog();
+    const root = seeded();
+    const plain = await gcPlan(root, { ...deps(), loadProject: async () => ({ customSandbox: true, sandbox: () => { throw 0; } }) });
+    const bare = await gcPlan(root, deps());
+    expect(plain.filter((c) => c.kind === "remote")).toEqual([]);
+    expect(bare.filter((c) => c.kind === "remote")).toEqual([]);
+    const text = logged(log);
+    expect(text).not.toContain("跳过远端沙箱");
+    expect(text).toContain("跳过容器");
+  });
+
+  it("gc --dry-run 不调 reclaim；真实运行对每个候选调 reclaim，false / 抛错算没删掉、不中断其余（验收标准 2 / 3）", async () => {
+    const root = tempDir();
+    const repo = repoLabel(root);
+    for (const issue of ["259", "260", "261"]) {
+      saveDeliveryState(root, state({ issue, delivery: `${issue}-20261120000000`, phase: "ended", phaseResult: "ok" }));
+    }
+    const items = [owned("arn:a", repo, { "sandpipe.issue": "259" }), owned("arn:b", repo, { "sandpipe.issue": "260" }), owned("arn:c", repo, { "sandpipe.issue": "261" })];
+    const log = spyOnLog();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dry = reclaimer(items);
+    await gc(["--dry-run"], root, { ...deps(), loadProject: async () => load(dry.sandbox) });
+    expect(dry.reclaimed).toEqual([]);
+    const real = reclaimer(items, [true, false, new Error("throttled")]);
+    await gc([], root, { ...deps(), loadProject: async () => load(real.sandbox) });
+    expect(real.reclaimed).toEqual(["arn:a", "arn:b", "arn:c"]);
+    expect(logged(log)).toContain("已清理 1/3");
+    const warned = warn.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(warned).toContain("arn:b");
+    expect(warned).toContain("arn:c");
+  });
+
+  it("英文文案：reason 与跳过行都是英文（setTermLanguage en）（验收标准 3）", async () => {
+    setTermLanguage("en", {});
+    const root = seeded();
+    const repo = repoLabel(root);
+    const log = spyOnLog();
+    const { sandbox: bad } = reclaimer(new Error("listing failed"));
+    await gcPlan(root, { ...deps(), loadProject: async () => load(bad) });
+    const broken = await gcPlan(root, { ...deps(), loadProject: async () => { throw new Error("unreadable"); } });
+    expect(broken.filter((c) => c.kind === "remote")).toEqual([]);
+    const { sandbox } = reclaimer([owned("arn:ok", repo, { "sandpipe.issue": "259" })]);
+    const plan = await gcPlan(root, { ...deps(), loadProject: async () => load(sandbox) });
+    expect(plan.find((c) => c.kind === "remote")?.reason).toBe("delivery ended");
+    const text = logged(log);
+    expect(text).toContain("Skipping remote sandboxes");
+    expect(text).not.toContain("跳过");
+  });
+});
+
 describe("dry-run 与真实运行一致（验收标准 2）", () => {
   it("同一 now 下 gcPlan 的 target 与 applyPlan 返回值相同，真删后这些路径不存在", async () => {
     const root = seeded();
     const now = Date.now();
     const d = { ...deps(), run: fakeRun(inspectOut(root)), loadProject: async () => ({ customSandbox: false }) };
     const plan = await gcPlan(root, { ...d, now });
-    const removed = applyPlan(root, plan, d);
+    const removed = await applyPlan(root, plan, d);
     expect(removed.sort()).toEqual(plan.map((c) => c.target).sort());
     for (const c of plan) {
       if (c.kind === "container") continue; // 容器走假 podman，本地本就没有
@@ -299,11 +427,11 @@ describe("dry-run 与真实运行一致（验收标准 2）", () => {
     const root = seeded();
     const rms: string[][] = [];
     const before = snapshot(root);
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = spyOnLog();
     await gc(["--dry-run"], root, { ...deps(), run: fakeRun(inspectOut(root), rms), loadProject: async () => ({ customSandbox: false }) });
     expect(snapshot(root)).toEqual(before);
     expect(rms).toEqual([]);
-    const text = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    const text = logged(log);
     expect(text).toContain(".sandcastle/logs/implement-12-1.log");
     expect(text).toContain("sandcastle-2");
     expect(text).not.toContain("无有效租约"); // 有效租约下 reason 是「有效租约下已退出」
@@ -314,14 +442,14 @@ describe("dry-run 与真实运行一致（验收标准 2）", () => {
     const now = Date.now();
     const h = repoHash6(root);
     const rms: string[][] = [];
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = spyOnLog();
     await gc(["--dry-run"], root, {
       ...deps({ alive: () => false }), now,
       run: svcRun(svcOut(h, `${process.pid}@here`, now), rms),
       loadProject: async () => ({ customSandbox: false }),
     });
     expect(rms).toEqual([]);
-    const text = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    const text = logged(log);
     expect(text).toContain(`sandpipe-svc-${h}-postgres-999`);
     expect(text).toContain("服务容器");
   });
@@ -331,20 +459,20 @@ describe("dry-run 与真实运行一致（验收标准 2）", () => {
     const now = Date.now();
     const h = repoHash6(root);
     const rms: string[][] = [];
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = spyOnLog();
     await gc([], root, {
       ...deps({ alive: () => false }), now,
       run: svcRun(svcOut(h, `${process.pid}@here`, now), rms),
       loadProject: async () => ({ customSandbox: false }),
     });
     expect(rms.map((argv) => argv.join(" ")).sort()).toEqual([`rm -f -v sandpipe-svc-${h}-postgres-999`, `rm -f -v sandpipe-svc-${h}-redis-998`].sort());
-    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("已清理 2/2");
+    expect(logged(log)).toContain("已清理 2/2");
   });
 
   it("gc 真实运行：容器走 podman rm -f -v、文件真删、当前交付和数据文件保留、打印清理数（验收标准 2）", async () => {
     const root = seeded();
     const rms: string[][] = [];
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = spyOnLog();
     await gc([], root, { ...deps({ alive: () => false }), run: fakeRun(inspectOut(root), rms), loadProject: async () => ({ customSandbox: false }) });
     expect(rms.map((argv) => argv.join(" ")).sort()).toEqual(["rm -f -v sandcastle-1", "rm -f -v sandcastle-2", "rm -f -v sandcastle-6"].sort());
     for (const gone of [".sandcastle/logs/implement-12-1.log", ".sandcastle/logs/errors.log.1", `.sandcastle/artifacts/258/${B}`, `.sandcastle/logs/deliveries/258/${B}-1.json`, `.sandcastle/logs/requests/cancel-${B}`]) {
@@ -353,13 +481,13 @@ describe("dry-run 与真实运行一致（验收标准 2）", () => {
     for (const keep of [`.sandcastle/artifacts/258/${A}`, `.sandcastle/artifacts/259/${C}`, ".sandcastle/logs/usage.jsonl", ".sandcastle/logs/errors.log", ".sandcastle/logs/deliveries/258.json", `.sandcastle/logs/deliveries/258/${A}-1.json`]) {
       expect(existsSync(join(root, keep))).toBe(true);
     }
-    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("已清理 11/11");
+    expect(logged(log)).toContain("已清理 11/11");
   });
 
   it("没有候选时只提示、退出码 0（不抛）", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = spyOnLog();
     await gc(["--dry-run"], tempDir(), deps());
-    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("没有可回收");
+    expect(logged(log)).toContain("没有可回收");
     expect(process.exitCode ?? 0).toBe(0);
   });
 });
@@ -371,9 +499,9 @@ describe("英文文案", () => {
     const d = { hostname: "here", lease: { alive: () => false, procStart: () => "111" }, run: fakeRun(inspectOut(root)), loadProject: async () => ({ customSandbox: false }) };
     const plan = await gcPlan(root, d);
     expect(plan.find((c) => c.kind === "container")?.reason).toBe("no valid lease");
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = spyOnLog();
     await gc(["--dry-run"], root, d);
-    const text = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    const text = logged(log);
     expect(text).toContain("gc candidates");
     expect(text).not.toContain("exited under a valid lease"); // 无租约时 reason 是 no valid lease
   });
