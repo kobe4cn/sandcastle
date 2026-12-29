@@ -330,6 +330,16 @@ describe("stuckPhase（#1224：卡在哪个阶段，按 needs-human 事件 → �
     expect(stuckPhase(events, "7")).toBe("gate");
   });
 
+  it("旧交付的 needsDecision 事件不算（#1226）：本次交付的 stuck 事件落到第②档，取 gate", () => {
+    const events = [fev("7", "implement", { delivery: "old", notify: "stuck", evidence: decisionReason }), fev("7", "gate", { delivery: "new", notify: "stuck" })];
+    expect(stuckPhase(events, "7")).toBe("gate");
+  });
+
+  it("不带 delivery 的 needsDecision 事件算在本次交付里（#1226，规则同第②档）：后跟带 delivery 的 stuck gate 仍取 implement", () => {
+    const events = [fev("7", "land", { notify: "stuck", evidence: decisionReason }), fev("7", "gate", { delivery: "d1", notify: "stuck" })];
+    expect(stuckPhase(events, "7")).toBe("implement");
+  });
+
   it("不带 delivery 的 stuck 事件算在本次交付里（953 演示形状：交付状态读不到时事件没有 delivery）", () => {
     const events = [fev("7", "implement", { notify: "stuck" }), fev("7", "gate", { delivery: "d1" })];
     expect(stuckPhase(events, "7")).toBe("implement");
