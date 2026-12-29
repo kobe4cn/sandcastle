@@ -913,8 +913,8 @@ export function stuckLookupFor(
     try {
       events = readEvents(root, MAX_BYTES);
     } catch {
-      // 读不了就当空事件流：stage 留空，页面显示「未知」。 / Unreadable counts as an empty stream: the stage
-      // stays unset, the page shows "unknown".
+      // 读不了就当空事件流：stage 留空，页面只写「已等 <时长>」（#1224）。 / Unreadable counts as an empty
+      // stream: the stage stays unset, the page writes only "waited <duration>" (#1224).
     }
     const stage = stuckPhase(events, issue);
     return { mode: s.mode, ...(s.category === "" ? {} : { category: s.category }), ...(stage === undefined ? {} : { stage }) };
