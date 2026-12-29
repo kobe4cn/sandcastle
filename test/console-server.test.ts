@@ -472,7 +472,10 @@ describe("startConsole", () => {
     expect(page).toContain('<p class="lease" id="infra-ci-status" hidden></p>');
     // 隐藏文案 span（中文页面原文）；表头 span 照 head() 的取法。 / The hidden copy spans (the zh page's exact text); header spans follow head()'s lookup.
     for (const [id, text] of [
-      ["if-ci-unknown", "未知：{r}"],
+      ["if-ci-fetchfail", "查 CI 状态失败"],
+      ["if-ci-checkfail", "查检查失败"],
+      ["if-ci-runnerfail", "查 Runner 失败"],
+      ["if-ci-pendingfail", "查排队 job 失败"],
       ["if-ci-wait-unknown", "等待时长未知"],
       ["if-ci-warn", "可能是 Actions 并发或额度满了"],
       ["if-ci-off", "本项目合并不等 CI"],
@@ -504,7 +507,10 @@ describe("startConsole", () => {
       expect(page).toContain(`<span id="${id}" hidden>${text}</span>`);
     }
     // INFRA 对象带上对应键。 / The INFRA object carries the matching keys.
-    expect(page).toContain('ciUnknown: label("if-ci-unknown")');
+    expect(page).toContain('ciFetchFail: label("if-ci-fetchfail")');
+    expect(page).toContain('ciCheckFail: label("if-ci-checkfail")');
+    expect(page).toContain('ciRunnerFail: label("if-ci-runnerfail")');
+    expect(page).toContain('ciPendingFail: label("if-ci-pendingfail")');
     expect(page).toContain('ciWaitUnknown: label("if-ci-wait-unknown")');
     expect(page).toContain('ciWarn: label("if-ci-warn")');
     expect(page).toContain('ciOff: label("if-ci-off")');
@@ -537,7 +543,10 @@ describe("startConsole", () => {
     setTermLanguage("en", {});
     const en = consolePage();
     expect(en).toContain('<div class="card-head"><h2>CI</h2><button type="button" class="btn-ghost" id="infra-ci-refresh">Refresh</button></div>');
-    expect(en).toContain('<span id="if-ci-unknown" hidden>Unknown: {r}</span>');
+    expect(en).toContain('<span id="if-ci-fetchfail" hidden>CI status lookup failed</span>');
+    expect(en).toContain('<span id="if-ci-checkfail" hidden>Check lookup failed</span>');
+    expect(en).toContain('<span id="if-ci-runnerfail" hidden>Runner lookup failed</span>');
+    expect(en).toContain('<span id="if-ci-pendingfail" hidden>Pending-jobs lookup failed</span>');
     expect(en).toContain('<span id="if-ci-wait-unknown" hidden>Wait unknown</span>');
     expect(en).toContain('<span id="if-ci-warn" hidden>Possibly Actions concurrency or a full quota</span>');
     expect(en).toContain('<span id="if-ci-off" hidden>CI is not a merge gate in this project</span>');
@@ -552,15 +561,17 @@ describe("startConsole", () => {
     setTermLanguage("zh", {});
   });
 
-  it("运行环境页 CI 卡片绘制（#1126）：off / unknown 整块换一行结论、GitHub 表七列（计数右对齐、等待时长按 N 分 M 秒、warn 行标黄带 ⚠ 小标、单条 PR 查不了整行未知）、GitLab 表 Runner 三态与 sandpipe 标签、排队 job 行独立 fail-closed", () => {
+  it("运行环境页 CI 卡片绘制（#1126）：off / unknown 整块换一行结论、GitHub 表七列（计数右对齐、等待时长按 N 分 M 秒、warn 行标黄带 ⚠ 小标、单条 PR 查不了整行「查检查失败」）、GitLab 表 Runner 三态与 sandpipe 标签、排队 job 行独立 fail-closed——四处查不了的正文只有本地化说明、原因只进 title（#1230 评审）", () => {
     const page = consolePage();
     const fn = page.slice(page.indexOf("var infraCiSeq = 0;"), page.indexOf("function show(snap)"));
     expect(fn.length).toBeGreaterThan(0);
-    // off 一行结论；unknown（与认不出的 kind）走状态行带原因，reason 缺失写「加载失败」。 / off is one verdict
-    // line; unknown (and an unrecognized kind) goes to the status line with its reason, a missing reason reading
-    // "failed to load".
+    // off 一行结论；unknown（与认不出的 kind）走状态行只写「查 CI 状态失败」，原因（含 gh 原始报错）只进
+    // title——整段 CI 绘制不再有把原因拼进正文的 ciUnknown。 / off is one verdict line; unknown (and an
+    // unrecognized kind) takes the status line reading only the localized "CI status lookup failed", the reason
+    // (raw gh error included) living in the title — no ciUnknown left interpolating a reason into a body.
     expect(fn).toContain("offEl.textContent = INFRA.ciOff;");
-    expect(fn).toContain('kind === "unknown" && typeof data.reason === "string" && data.reason !== "" ? data.reason : INFRA.envLoadFail');
+    expect(fn).toContain('kind === "unknown" && typeof data.reason === "string" && data.reason !== "" ? data.reason : ""');
+    expect(fn).not.toContain("INFRA.ciUnknown");
     // GitHub：七列表头，计数列右对齐（复用用量表的 num）；等待时长统一走 dur（#1145），取不到写
     // 「等待时长未知」；warn 行整行 ci-warn、等待格带 ⚠ 小标；单条 PR 查不了整行「未知」带原因。 / GitHub: a
     // seven-column head, count columns right-aligned (the usage table's num reused); the wait rides the shared
@@ -571,7 +582,7 @@ describe("startConsole", () => {
     expect(fn).toContain("return INFRA.ciWaitUnknown;");
     expect(fn).toContain('tbl.lastChild.className = "ci-warn";');
     expect(fn).toContain('tag: o.warn === true ? "⚠ " + INFRA.ciWarn : ""');
-    expect(fn).toContain('{ text: INFRA.ciUnknown.split("{r}").join(un), span: 5 }');
+    expect(fn).toContain('{ text: INFRA.ciCheckFail, span: 5, title: un }');
     expect(fn).toContain("noteEl.textContent = INFRA.ciTruncated;");
     // GitLab：Runner 表（类型 / 状态 / sandpipe 标签，两半各自 fail-closed），排队 job 行写条数或「至少 N」。
     // GitLab: the runner table (type / state / sandpipe tag, both halves failing closed on their own), the
@@ -585,11 +596,13 @@ describe("startConsole", () => {
     expect(fn).not.toContain("innerHTML");
   });
 
-  // 抠 CI 绘制函数出来配桩真跑（#1126）：off / unknown 整行、GitHub warn 行与未知行、GitLab Runner 行与排队
-  // job 行、等待时长边界，全程只碰 textContent。 / The CI drawing functions are lifted out with stubs and
-  // really run (#1126): the off / unknown whole lines, the GitHub warn and unknown rows, the GitLab runner and
-  // pending-jobs lines, and the wait boundaries — textContent only, throughout.
-  it("运行环境页 CI 卡片绘制真跑（#1126）：warn 行整行 ci-warn、等待格「11 分 0 秒」带 ⚠ 小标、单条 PR 未知与坏行 fail-visible、GitLab Runner 三态与排队 job「至少 N」、等待时长人话边界", () => {
+  // 抠 CI 绘制函数出来配桩真跑（#1126）：off / unknown 整行、GitHub warn 行与查不了行、GitLab Runner 行与排队
+  // job 行、等待时长边界；四处查不了的正文只有本地化说明、原因（gh / glab 原始报错）只在 title（#1230 评审），
+  // 全程只碰 textContent / title。 / The CI drawing functions are lifted out with stubs and really run (#1126):
+  // the off / unknown whole lines, the GitHub warn and unqueryable rows, the GitLab runner and pending-jobs
+  // lines, and the wait boundaries; all four look-up failures keep the raw gh / glab error off the body and in
+  // the title alone (#1230's review) — textContent / title only, throughout.
+  it("运行环境页 CI 卡片绘制真跑（#1126）：warn 行整行 ci-warn、等待格「11 分 0 秒」带 ⚠ 小标、单条 PR 查不了整行「查检查失败」与坏行 fail-visible、GitLab Runner 三态与排队 job「至少 N」、等待时长人话边界——查不了的原文只在 title（#1230 评审）", () => {
     const page = consolePage();
     const lift = (name: string) => {
       const at = page.indexOf(`function ${name}(`);
@@ -603,6 +616,9 @@ describe("startConsole", () => {
       hidden = true;
       lastChild: FakeEl | null = null;
       colSpan = 0;
+      // title 悬停提示照真 DOM：赋值存下来供断言（row() 与正文分支都走它）。 / The hover title follows the real
+      // DOM: assignment keeps it for the assertions (row() and the body branches both write it).
+      title = "";
       // textContent 照真 DOM 语义：赋值先清空子节点（否则重画时行会越叠越多）。 / textContent follows real DOM
       // semantics: assignment clears the children first (otherwise redraws pile rows up).
       get textContent(): string {
@@ -634,7 +650,10 @@ describe("startConsole", () => {
     // INFRA 文案照页面隐藏 span 的中文原样给桩（{r} / {n} 占位符也在）。 / The INFRA copy stubs carry the page
     // hidden spans' Chinese text verbatim ({r} / {n} placeholders included).
     const INFRA = {
-      ciUnknown: "未知：{r}",
+      ciFetchFail: "查 CI 状态失败",
+      ciCheckFail: "查检查失败",
+      ciRunnerFail: "查 Runner 失败",
+      ciPendingFail: "查排队 job 失败",
       ciWaitUnknown: "等待时长未知",
       ciWarn: "可能是 Actions 并发或额度满了",
       ciOff: "本项目合并不等 CI",
@@ -682,12 +701,15 @@ describe("startConsole", () => {
     expect(el("infra-ci-off").textContent).toBe("本项目合并不等 CI");
     expect(el("infra-ci-off").hidden).toBe(false);
     expect(el("infra-ci-table").hidden).toBe(true);
-    // unknown 带原因；认不出的 kind 落到「加载失败」（fail-visible）。 / unknown carries its reason; an
-    // unrecognized kind falls to "failed to load" (fail-visible).
+    // unknown 带原因：正文只写「查 CI 状态失败」、gh 原文只进 title；认不出的 kind 同一行，没有原因就没有
+    // title（fail-visible）。 / unknown carries its reason: the body reads only the localized verdict, the raw
+    // gh text living in the title alone; an unrecognized kind takes the same line, no title without a reason.
     api.renderInfraCi({ kind: "unknown", reason: "gh: HTTP 502" });
-    expect(el("infra-ci-status").textContent).toBe("未知：gh: HTTP 502");
+    expect(el("infra-ci-status").textContent).toBe("查 CI 状态失败");
+    expect(el("infra-ci-status").title).toBe("gh: HTTP 502");
     api.renderInfraCi({ kind: "wat" });
-    expect(el("infra-ci-status").textContent).toBe("未知：加载失败");
+    expect(el("infra-ci-status").textContent).toBe("查 CI 状态失败");
+    expect(el("infra-ci-status").title).toBe("");
     // 等待时长人话边界：600 秒整「10 分 0 秒」，不足一分只写秒，取不到 / 负数写「等待时长未知」；计数取不到
     // 写 —。 / Wait boundaries in words: 600s flat "10 分 0 秒", under a minute seconds only, unreadable /
     // negative reading "wait unknown"; unreadable counts read —.
@@ -728,7 +750,9 @@ describe("startConsole", () => {
     expect((warnRow.kids[6] as FakeEl).kids[0]?.textContent).toBe("⚠ 可能是 Actions 并发或额度满了");
     const unRow = tbl.kids[2] as FakeEl;
     expect(unRow.kids).toHaveLength(3);
-    expect((unRow.kids[2] as FakeEl).textContent).toBe("未知：gh pr checks 777: boom");
+    expect((unRow.kids[2] as FakeEl).textContent).toBe("查检查失败");
+    expect((unRow.kids[2] as FakeEl).textContent).not.toContain("boom");
+    expect((unRow.kids[2] as FakeEl).title).toBe("gh pr checks 777: boom");
     expect((unRow.kids[2] as FakeEl).colSpan).toBe(5);
     const dashRow = tbl.kids[3] as FakeEl;
     expect((dashRow.kids[1] as FakeEl).textContent).toBe("—");
@@ -786,9 +810,10 @@ describe("startConsole", () => {
     expect((r10.kids[2] as FakeEl).textContent).toBe("已暂停");
     expect((r10.kids[3] as FakeEl).textContent).toBe("不带 sandpipe 标签");
     expect(el("infra-ci-pending").textContent).toBe("排队中 job：至少 100");
-    // runners 半块查不了整行未知跨四列；pending 半块独立 fail-closed（「排队中 job：未知：<原因>」）。
-    // / An unqueryable runners half reads unknown whole spanning four; the pending half fails closed on its
-    // own ("排队中 job：未知：<reason>").
+    // runners 半块查不了整行「查 Runner 失败」跨四列、原文只在 title；pending 半块独立 fail-closed（行写
+    // 「查排队 job 失败」、原文只在 title）。 / An unqueryable runners half reads the localized "runner lookup
+    // failed" whole spanning four with the raw text in the title alone; the pending half fails closed on its
+    // own (the line reading "pending-jobs lookup failed", raw text in the title alone).
     api.renderInfraCi({
       kind: "gitlab",
       runners: { ok: false, reason: "gl: HTTP 403" },
@@ -797,9 +822,11 @@ describe("startConsole", () => {
     const fb = el("infra-ci-table");
     expect(fb.kids).toHaveLength(2);
     expect((fb.kids[1] as FakeEl).kids).toHaveLength(1);
-    expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).textContent).toBe("未知：gl: HTTP 403");
+    expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).textContent).toBe("查 Runner 失败");
+    expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).title).toBe("gl: HTTP 403");
     expect(((fb.kids[1] as FakeEl).kids[0] as FakeEl).colSpan).toBe(4);
-    expect(el("infra-ci-pending").textContent).toBe("排队中 job：未知：gl jobs: boom");
+    expect(el("infra-ci-pending").textContent).toBe("查排队 job 失败");
+    expect(el("infra-ci-pending").title).toBe("gl jobs: boom");
   });
 
   // 运行环境页沙箱状态翻译、加载中提示与两处时长口径（#1158）：sbxStatus 抠出来配 INFRA 桩真跑——认识的
