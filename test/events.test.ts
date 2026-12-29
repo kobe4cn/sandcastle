@@ -78,6 +78,10 @@ describe("classifyFailure", () => {
     expect(classifyFailure(new Error("claude-code exited with code 125:\nError: no exec session with ID abc found: no such exec session"), { phase: "review" }).class).toBe("transient");
   });
 
+  it("transient：起沙箱时其他 worktree 被删掉、podman run 报 statfs（#1221）归临时错误", () => {
+    expect(classifyFailure(new Error("podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/worktrees/sandcastle-issue-3055/config.worktree: no such file or directory"), { phase: "implement" }).class).toBe("transient");
+  });
+
   it("transient：会话 exec 断连包成的 ExecDisconnectError（带固定前缀，#957）归临时错误；包了 (FiberFailure) 的也认", () => {
     expect(classifyFailure(new Error("exec disconnected: Error: claude-code exited with code 137:"), { phase: "implement" }).class).toBe("transient");
     expect(classifyFailure(new Error("(FiberFailure) Error: exec disconnected: dispatch failed: no exec session with ID xyz found"), { phase: "review" }).class).toBe("transient");

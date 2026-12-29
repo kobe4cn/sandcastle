@@ -212,6 +212,18 @@ describe("gateEnvDown（#54）", () => {
   });
 });
 
+describe("worktreeRace（#1221）", () => {
+  it("中英文首行都写明 worktree 竞态与已重试 3 次，报错行原样带出，并提示去掉 stuck", () => {
+    const line = "Error: statfs /repo/.git/worktrees/sandcastle-issue-3055/config.worktree: no such file or directory";
+    const zh = messages("zh").worktreeRace(line, "`sandcastle:stuck`");
+    expect(zh.startsWith("沙箱创建时其他 worktree 被删除（竞态），已重试 3 次：Error: statfs")).toBe(true);
+    expect(zh).toContain("`sandcastle:stuck`");
+    const en = messages("en").worktreeRace(line, "`sandcastle:stuck`");
+    expect(en.startsWith("sandbox creation raced with another worktree being removed; retried 3 times: Error: statfs")).toBe(true);
+    expect(en).toContain("`sandcastle:stuck`");
+  });
+});
+
 describe("resourceLimit（S09c-1，#289）", () => {
   it("中文写明超限那一行、不进 fix、证据位置，并提示调大限额后去掉 stuck", () => {
     const zh = messages("zh").resourceLimit("[sandpipe] 资源超限：内存超过上限 512 MiB，进程被 OOM 杀掉（runPolicy.resources.memoryMb）", "`sandcastle:stuck`");

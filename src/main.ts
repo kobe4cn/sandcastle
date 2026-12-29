@@ -113,7 +113,7 @@ import { inOnlyScope, nextScope, onlyReloadAction, resolveOnlyRoots } from "./on
 import { inheritSplitMilestones } from "./split-milestones.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
-  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman, worktreeRaceLine,
   implementOutcome, hasTicketChanges, landNoChange, stopTimeoutMs,
 } from "./lifecycle.ts";
 import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, retryGitSetup, withGitSetupRetry } from "./git-setup-retry.ts";
@@ -4317,6 +4317,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     else if (outcome.reason instanceof ResourceLimitError) stuckMessage = M.resourceLimit(outcome.reason.message, LABEL.stuck);
     else if (authLine !== null) stuckMessage = M.authExhausted(authLine, LABEL.stuck);
     else if (envDown !== null) stuckMessage = M.gateEnvDown(envDown, LABEL.stuck);
+    // 起沙箱时其他 worktree 被删除（竞态，#1221）：写明是竞态、已重试 3 次，不泛称沙箱出错。 / Another worktree was deleted while the sandbox was created (the race, #1221): name the race and the 3 reruns rather than a generic sandbox error.
+    else if (worktreeRaceLine(outcome.reason) !== null) stuckMessage = M.worktreeRace(worktreeRaceLine(outcome.reason)!, LABEL.stuck);
     else if (PODMAN_TRANSIENT.test(String(outcome.reason))) stuckMessage = M.podmanDown(errorLine(outcome.reason));
     // 沙箱容器被外部停掉（整体验收 D4）：写明是容器没了，不只写 exit 137；retryTransient 已新建沙箱重跑过（#357），到这里是重跑用完。
     // The sandbox container was stopped outside (acceptance D4): say the container is gone rather than just exit 137; retryTransient already reran in fresh sandboxes (#357), so reaching here means the reruns ran out.
