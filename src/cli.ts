@@ -3,6 +3,7 @@
 // sandpipe CLI entry (run in the target project's root). Usage is in help(). Terminal language starts from the environment (SANDPIPE_LANG / LANG) and follows the project once its config is loaded.
 import { t, termLanguage } from "./term.ts";
 import { scopeArg } from "./scope.ts";
+import { validateArgs } from "./cli-args.ts";
 import type { NotifyTarget } from "./notify-targets.ts";
 
 const help = () =>
@@ -151,6 +152,17 @@ const [cmd = "run", ...rest] = process.argv.slice(2);
 if (rest.includes("--help") || rest.includes("-h")) {
   console.log(help());
   process.exit(0);
+}
+
+// 分派前的统一参数校验（#1259）：未知参数 / 缺值打印中英文报错加该子命令的用法行、退出码 2，不执行任何动作
+// （不加载配置、不改文件、不调 agent）。规格与判定在 cli-args.ts 的纯函数里。
+// Unified argument validation before dispatch (#1259): unknown flags / missing values print a zh/en error with the
+// subcommand's usage line and exit 2, running nothing (no config load, no file writes, no agent call). The spec and
+// the decision live in cli-args.ts as pure functions.
+const checked = validateArgs(cmd, rest);
+if (!checked.ok) {
+  console.error(checked.message);
+  process.exit(2);
 }
 
 // 没接住的错误（多半是在项目外运行、配置写错）只打消息，不打压缩后的源码行和堆栈；SANDPIPE_DEBUG=1 时打完整堆栈。

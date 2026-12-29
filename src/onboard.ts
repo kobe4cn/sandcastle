@@ -33,6 +33,7 @@ import { homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { flagValue } from "./cli-args.ts";
 import { askChoice, type ClaudeResolution, type Decide, resolveClaudeFile } from "./claude-conflict.ts";
 import { detectProject, type ProjectFacts, type ServiceEnvKey } from "./detect.ts";
 import type { Language } from "./i18n.ts";
@@ -1418,9 +1419,8 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
   const verbose = argv.includes("--verbose");
   if (questionsOnly && noAgent)
     throw new Error(t("--questions-only 要靠 agent 生成清单，不能和 --no-agent 一起用", "--questions-only needs the agent to write the list; it can't be combined with --no-agent"));
-  const modelIdx = argv.indexOf("--model");
-  const model = modelIdx >= 0 ? argv[modelIdx + 1] : "opus";
-  const langArg = argv.includes("--lang") ? argv[argv.indexOf("--lang") + 1] : undefined;
+  const model = flagValue(argv, "--model") ?? "opus";
+  const langArg = flagValue(argv, "--lang");
   if (langArg !== undefined && langArg !== "zh" && langArg !== "en") throw new Error(t(`--lang 只能是 zh 或 en，收到「${langArg}」`, `--lang must be zh or en, got "${langArg}"`));
 
   assertRepoRoot(root);

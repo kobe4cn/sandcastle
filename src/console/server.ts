@@ -61,6 +61,7 @@ import { rawScope, resolveScope, type Scope } from "../scope.ts";
 import { newToken } from "../sandbox/preview.ts";
 import { gatherTodoInput, type StuckMark } from "../todo.ts";
 import { setTermLanguage, t } from "../term.ts";
+import { flagValue } from "../cli-args.ts";
 
 /** SSE 推送间隔。 / The SSE push interval. */
 const SSE_INTERVAL_MS = 2_000;
@@ -950,9 +951,17 @@ export function stuckLookupFor(
  * minutes after that, up until Ctrl-C.
  */
 export async function ui(argv: string[], root: string = process.cwd()): Promise<void> {
-  const portAt = argv.indexOf("--port");
-  const port = portAt >= 0 ? Number(argv[portAt + 1]) : undefined;
   const usage = t("用法：sandpipe ui [--port <端口>]", "Usage: sandpipe ui [--port <port>]");
+  // --port 与 --port=<值> 都认（#1259 评审：等号写法原来被静默丢掉按默认端口跑）；缺值按不合法打用法。
+  // Both --port <value> and --port=<value> are read (#1259 review: the = form used to be dropped silently, running
+  // the default port); a missing value counts as invalid and prints the usage.
+  let port: number | undefined;
+  try {
+    const raw = flagValue(argv, "--port");
+    port = raw === undefined ? undefined : Number(raw);
+  } catch {
+    port = Number.NaN;
+  }
   if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
     console.error(usage);
     process.exitCode = 1;
