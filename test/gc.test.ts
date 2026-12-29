@@ -18,7 +18,7 @@ import { applyPlan, gc, gcPlan } from "../src/gc.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath, type Run } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
-import { repoLabel } from "../src/sandbox/daytona.ts";
+import { daytonaSandbox, repoLabel } from "../src/sandbox/daytona.ts";
 import { repoHash6 } from "../src/sandbox/services.ts";
 import type { TryResult } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -50,13 +50,25 @@ beforeEach(() => {
 afterEach(() => {
   setTermLanguage("zh", {});
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-/** 注入的租约探测（照 test/ops.test.ts）：host 是 here、pid 活着、procStart 对得上；loadProject 默认自定义沙箱（跳过容器），容器用例自己换。 / Injected lease probes (as in test/ops.test.ts): host "here", a live pid, a matching procStart; loadProject defaults to a custom sandbox (containers skipped) — the container cases swap their own. */
+/** 注入的租约探测（照 test/ops.test.ts）：host 是 here、pid 活着、procStart 对得上；loadProject 默认自定义沙箱（跳过容器），容器用例自己换；run 默认回「一个容器都没有」，容器用例传自己的 run 覆盖。 / Injected lease probes (as in test/ops.test.ts): host "here", a live pid, a matching procStart; loadProject defaults to a custom sandbox (containers skipped) — the container cases swap their own; run defaults to "no containers at all", and the container cases pass their own run over it. */
 const deps = (over: { alive?: (pid: number) => boolean } = {}) => ({
   hostname: "here",
   lease: { alive: over.alive ?? (() => true), procStart: () => "111" },
   loadProject: async () => ({ customSandbox: true }),
+  // run 默认回「一个容器都没有」（ps 空输出、--format json 空数组）。远端候选那条 describe 的 load() 照生产形状是
+  // customSandbox: false，gc 会扫容器；不带假 run 就落到 deps.run ?? trySh 的真 podman 上，CI 里 podman 连接慢——
+  // 「只收三个条件」用例在 main 的 CI 已要 2794ms，本分支一次 CI 撞到 5240ms、超 5 秒用例超时；本地没装 podman
+  // （trySh 秒失败）才一直显得快。根因是测试漏注入 run，不是 gc 变慢，也不调大超时。
+  // run defaults to "no containers at all" (empty ps output, an empty --format json array). The remote-candidates
+  // describe's load() mirrors production with customSandbox: false, so gc scans containers; without a fake run it
+  // falls through to deps.run ?? trySh — real podman, slow to connect in CI: the three-conditions case already took
+  // 2794ms on main's CI, and one run on this branch hit 5240ms, past the 5s test timeout. It only ever looked fast
+  // locally because podman isn't installed there (trySh fails instantly). The root cause is the tests missing a run
+  // injection, not gc getting slower — and the timeout stays where it is.
+  run: (_cmd: string, args: string[]): TryResult => ({ ok: true, out: args.includes("json") ? "[]" : "" }),
 });
 
 /** 一份能过校验的 #258 状态，按用例覆盖。 / A validating #258 state, overridable per case. */
@@ -402,6 +414,74 @@ describe("remote 候选（#1256：远端沙箱 gc，验收标准 2 / 3）", () =
     const warned = warn.mock.calls.map((c) => c.join(" ")).join("\n");
     expect(warned).toContain("arn:b");
     expect(warned).toContain("arn:c");
+  });
+
+  // 端到端（#1257，按 decided 评论收窄成两组各跑一轮：一个项目只配一个沙箱工厂，gc 每次只读一个）：ECS 组用假
+  // reclaimer、Daytona 组用真 daytonaSandbox 工厂（注入假 SDK、密钥 stubEnv 假值），数据相同、id 前缀不同——
+  // 交付已 ended 的、仍在 running 的、读不到交付状态的，混进别的仓库和没有 issue 标签的候选。每组 dry-run 只列出
+  // ended 那一项且不调 reclaim / delete，真实运行只对它调一次、其余候选一个不碰，打印「已清理 1/1 项。」。
+  // End-to-end (#1257, narrowed per the decided comment into two groups of one round each: a project configures one
+  // sandbox factory and gc reads one at a time): the ECS group uses the fake reclaimer, the Daytona group the real
+  // daytonaSandbox factory (fake SDK injected, the key stubbed to a fake value), same data with different id prefixes —
+  // an ended delivery, a running one, an unreadable delivery state, mixed with another repo's and a no-issue-label
+  // candidate. Each group's dry-run lists only the ended one without calling reclaim / delete; a real run calls it for
+  // that one only, touches none of the rest, and prints 「已清理 1/1 项。」.
+  it("端到端（#1257）：ECS 与 Daytona 各走 dry-run 和真实运行，都只回收本组交付已 ended 的那一项，其余候选不碰", async () => {
+    const root = tempDir();
+    const repo = repoLabel(root);
+    saveDeliveryState(root, state({ issue: "270", delivery: "270-20261120000000", phase: "ended", phaseResult: "ok" }));
+    saveDeliveryState(root, state({ issue: "271", delivery: "271-20261120000000", phase: "gate", phaseResult: "running" }));
+    // 候选五种：ended（该回收）、running、读不到交付状态、别的仓库、没有 issue 标签。 / Five candidates: ended (reclaim), running, an unreadable delivery state, another repo's, no issue label.
+    const items = (prefix: string): unknown[] => [
+      owned(`${prefix}:ended`, repo, { "sandpipe.issue": "270" }),
+      owned(`${prefix}:running`, repo, { "sandpipe.issue": "271" }),
+      owned(`${prefix}:nostate`, repo, { "sandpipe.issue": "999" }),
+      owned(`${prefix}:other`, "zzzzzz", { "sandpipe.issue": "270" }),
+      owned(`${prefix}:noissue`, repo),
+    ];
+    const log = spyOnLog();
+    // 每次 gc 只看这一次调用新增的输出（log 是累计的，不切片的话后一组的断言会被前一组的输出蒙混过去）。
+    // Look only at the output each gc call adds (log accumulates; without slicing, a later group's assertion could pass on an earlier group's output).
+    const gcOutput = async (args: string[], sandbox: unknown): Promise<string> => {
+      const before = log.mock.calls.length;
+      await gc(args, root, { ...deps(), loadProject: async () => load(sandbox) });
+      return log.mock.calls.slice(before).map((c) => c.join(" ")).join("\n");
+    };
+    const onlyEnded = (text: string, prefix: string): void => {
+      expect(text).toContain(`远端沙箱  ${prefix}:ended  交付已结束`);
+      for (const rest of ["running", "nostate", "other", "noissue"]) expect(text).not.toContain(`${prefix}:${rest}`);
+    };
+    // ECS 组：假 reclaimer。 / The ECS group: the fake reclaimer.
+    const ecsDry = reclaimer(items("ecs"));
+    onlyEnded(await gcOutput(["--dry-run"], ecsDry.sandbox), "ecs");
+    expect(ecsDry.reclaimed).toEqual([]);
+    const ecsReal = reclaimer(items("ecs"));
+    expect(await gcOutput([], ecsReal.sandbox)).toContain("已清理 1/1 项。");
+    expect(ecsReal.reclaimed).toEqual(["ecs:ended"]);
+    // Daytona 组：真 daytonaSandbox 工厂，list 走注入的假 SDK（异步生成器），delete 记 id。 / The Daytona group: the real daytonaSandbox factory, list through the injected fake SDK (async generator), delete recording ids.
+    const fakeListSdk = (entries: { id: string; labels?: Record<string, string> }[], deleted: string[]) => ({
+      Image: { fromDockerfile: (p: string) => ({ dockerfile: p }) },
+      Daytona: class {
+        list() {
+          return (async function* () {
+            yield* entries;
+          })();
+        }
+        async delete(s: { id: string }) {
+          deleted.push(s.id);
+        }
+      },
+    });
+    vi.stubEnv("DAYTONA_API_KEY", "fake");
+    const dtItems = items("dt") as { id: string; labels?: Record<string, string> }[];
+    const dtDeleted: string[] = [];
+    const dtFactory = await daytonaSandbox({}, { sdk: fakeListSdk(dtItems, dtDeleted), root });
+    onlyEnded(await gcOutput(["--dry-run"], dtFactory), "dt");
+    expect(dtDeleted).toEqual([]);
+    const dtRealDeleted: string[] = [];
+    const dtReal = await daytonaSandbox({}, { sdk: fakeListSdk(dtItems, dtRealDeleted), root });
+    expect(await gcOutput([], dtReal)).toContain("已清理 1/1 项。");
+    expect(dtRealDeleted).toEqual(["dt:ended"]);
   });
 
   it("英文文案：reason 与跳过行都是英文（setTermLanguage en）（验收标准 3）", async () => {
