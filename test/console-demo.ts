@@ -814,13 +814,15 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   seedConsoleDemo(root, { stale: args.includes("--stale") });
   const { todo, manage } = demoDeps(root);
   // 「沙箱与服务」（#1121）的假 podman：两个沙箱容器（一个挂议题 953 的 worktree、一个只挂仓库内目录，
-  // 议题列写「非议题沙箱」）加一个 postgres 共享服务（没配健康检查，正好演示「未配置健康检查」）；输出照
-  // podman ps -a / inspect 的真实格式拼，全部挂在本仓库 root 之下，别的项目的容器不会出现。
+  // 议题列写「非议题沙箱」）加三个共享服务——postgres 没配健康检查（演示「未配置健康检查」）、redis 健康
+  // （healthy）、minio 启动中（starting），健康列的三种文案各有一行可看（#1230）；输出照 podman ps -a /
+  // inspect 的真实格式拼，全部挂在本仓库 root 之下，别的项目的容器不会出现。
   // The fake podman for sandboxes-and-services (#1121): two sandbox containers (one mounting issue 953's
   // worktree, one mounting just a directory inside the repo so the issue column prints "not an issue sandbox")
-  // plus one postgres shared service (no health check, demonstrating exactly that cell); the output mimics real
-  // podman ps -a / inspect formats, everything mounts under this repo's root, and other projects' containers
-  // never appear.
+  // plus three shared services — postgres with no health check (demonstrating exactly that cell), redis
+  // healthy and minio starting, so each of the health column's wordings has a row to look at (#1230); the
+  // output mimics real podman ps -a / inspect formats, everything mounts under this repo's root, and other
+  // projects' containers never appear.
   const startedIso = (minutesAgo: number): string => {
     // podman 的 Go 模板把 StartedAt 打成「YYYY-MM-DD HH:MM:SS +0000 UTC」。 / podman's Go template prints
     // StartedAt as "YYYY-MM-DD HH:MM:SS +0000 UTC".
@@ -837,7 +839,9 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
       return Promise.resolve("sandcastle-issue-953-sbx\nsandcastle-helper-sbx\n");
     }
     return Promise.resolve(JSON.stringify([
-      { Names: ["sandpipe-demo-postgres"], State: "running", Status: "Up 41 minutes", Labels: { "sandpipe.repo": repoHash6(root) } }
+      { Names: ["sandpipe-demo-postgres"], State: "running", Status: "Up 41 minutes", Labels: { "sandpipe.repo": repoHash6(root) } },
+      { Names: ["sandpipe-demo-redis"], State: "running", Status: "Up 3 days", Health: { Status: "healthy", Log: { Status: "healthy" } }, Labels: { "sandpipe.repo": repoHash6(root) } },
+      { Names: ["sandpipe-demo-minio"], State: "running", Status: "Up 2 minutes (starting)", Health: { Status: "starting" }, Labels: { "sandpipe.repo": repoHash6(root) } }
     ]));
   };
   // deps 面板（#1035）：依赖图页在演示里有父子、跨层角标与环可看。 / The deps panel (#1035): the deps page gets

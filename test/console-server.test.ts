@@ -16,7 +16,16 @@ import { startConsole } from "../src/console/server.ts";
 import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
+import { PHASES } from "../src/models.ts";
 import { setTermLanguage } from "../src/term.ts";
+
+// lblOf 桩（#1230）：页面函数改走 lblOf 查标签表，抠出来真跑时桩要连 LBL_UNKNOWN 一起给——用例里的查表全部
+// 命中，兜底值不会真出现；英文用例单独覆写 LBL_UNKNOWN。
+// An lblOf stub (#1230): page functions now read label maps through lblOf, so lifting one out to run it for real
+// needs the stub handed LBL_UNKNOWN too — every lookup in these cases hits, so the fallback value never shows;
+// English cases override LBL_UNKNOWN themselves.
+const LBL_STUB =
+  "function lblOf(map, key) { return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : LBL_UNKNOWN; }\n";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -794,11 +803,11 @@ describe("startConsole", () => {
   });
 
   // 运行环境页沙箱状态翻译、加载中提示与两处时长口径（#1158）：sbxStatus 抠出来配 INFRA 桩真跑——认识的
-  // 原值翻文案、没见过的原样显示、空值写 —；加载中提示与两处时长口径用源码锁；中英文案都锁隐藏 span。
+  // 原值翻文案、没见过的写「未知」（#1230）、空值写 —；加载中提示与两处时长口径用源码锁；中英文案都锁隐藏 span。
   // / The infra page's sandbox status translation, loading hints and two duration wordings (#1158): sbxStatus
-  // lifted with an INFRA stub and really run — known values translate, unrecognized ones pass through, empty
-  // ones read —; the loading hints and the two wordings are source-locked; both languages' copy is locked on
-  // the hidden spans.
+  // lifted with an INFRA stub and really run — known values translate, unrecognized ones read "unknown"
+  // (#1230), empty ones read —; the loading hints and the two wordings are source-locked; both languages' copy
+  // is locked on the hidden spans.
   it("运行环境页沙箱状态翻译、加载中提示与两处时长口径（#1158）", () => {
     const page = consolePage();
     // 中英文案齐：加载中、两处口径、podman State.Status 取值。 / Both languages: loading, the two wordings,
@@ -835,12 +844,12 @@ describe("startConsole", () => {
     expect(sbxStatus("running")).toBe("运行中");
     expect(sbxStatus("created")).toBe("已创建");
     expect(sbxStatus("dead")).toBe("僵死");
-    // 没见过的原始值原样显示（podman 以后加新状态也不画错信息）；原型链键不撞（无原型表）。
-    // / An unrecognized raw value shows as-is (a future podman state draws no wrong information either);
+    // 没见过的原始值写「未知」（#1230，原始键名不出现在页面上）；原型链键不撞（无原型表）。
+    // / An unrecognized raw value reads "unknown" (#1230, a raw key name never shows on the page);
     // prototype-chain keys never hit (the map is prototype-less).
-    expect(sbxStatus("somestate")).toBe("somestate");
-    expect(sbxStatus("constructor")).toBe("constructor");
-    expect(sbxStatus("__proto__")).toBe("__proto__");
+    expect(sbxStatus("somestate")).toBe("未知");
+    expect(sbxStatus("constructor")).toBe("未知");
+    expect(sbxStatus("__proto__")).toBe("未知");
     // 空值与非字符串写 —（照旧 fail-visible，不装成正常）。 / Empty and non-string values read — (fail-visible
     // as before, never dressed up as healthy).
     expect(sbxStatus("")).toBe("—");
@@ -861,6 +870,64 @@ describe("startConsole", () => {
     // 两处状态格都走 sbxStatus（沙箱与服务共用同一张翻译表）。 / Both status cells go through sbxStatus
     // (sandboxes and services share one translation table).
     expect(page).toContain("{ text: sbxStatus(r.status), tag:");
+  });
+
+  // 运行环境页服务健康翻译（#1230）：svcHealth 抠出来配 INFRA 桩真跑，做法照 sbxStatus 用例——podman 的
+  // healthy / starting / unhealthy 中英各翻一套、没配健康检查（空值 / 非字符串）写「未配置健康检查」、没见过
+  // 与原型键写「未知」，原始键名不上页面；服务健康列源码锁走 svcHealth，隐藏 span 中英都锁。
+  // / The infra page's service health translation (#1230): svcHealth lifted with an INFRA stub and really run,
+  // the sbxStatus case's pattern — podman's healthy / starting / unhealthy translate in both languages, no
+  // health check (empty or non-string) reads "no health check configured", unrecognized values and prototype
+  // keys read "unknown", and a raw key name never lands on the page; the service health column is source-locked
+  // onto svcHealth, with both languages' hidden spans locked.
+  it("运行环境页服务健康翻译：三种状态中英、未配置健康检查、未知兜底，服务健康列走 svcHealth（#1230）", () => {
+    const page = consolePage();
+    expect(page).toContain('<span id="if-health-healthy" hidden>健康</span>');
+    expect(page).toContain('<span id="if-health-starting" hidden>启动中</span>');
+    expect(page).toContain('<span id="if-health-unhealthy" hidden>不健康</span>');
+    expect(page).toContain('healthHealthy: label("if-health-healthy")');
+    expect(page).toContain('healthStarting: label("if-health-starting")');
+    expect(page).toContain('healthUnhealthy: label("if-health-unhealthy")');
+    // svcHealth 抠出来真跑（INFRA 桩只给健康相关的键）。 / svcHealth lifted and really run (the INFRA stub
+    // carries only the health keys).
+    const at = page.indexOf("function svcHealth(");
+    expect(at).toBeGreaterThan(0);
+    const INFRA = { envNoHealth: "未配置健康检查", healthHealthy: "健康", healthStarting: "启动中", healthUnhealthy: "不健康", sbxUnknown: "未知" };
+    const svcHealth = new Function("INFRA", page.slice(at, page.indexOf("\n}\n", at) + 3) + "\nreturn svcHealth;")(INFRA) as (s: unknown) => string;
+    expect(svcHealth("healthy")).toBe("健康");
+    expect(svcHealth("starting")).toBe("启动中");
+    expect(svcHealth("unhealthy")).toBe("不健康");
+    // podman 的对象形状在服务端 healthOf 已取成 .Status 字符串，页面只收字符串：非字符串一律「未配置健康
+    // 检查」（fail-visible，不装成正常）。 / podman's object shape became the .Status string server-side in
+    // healthOf; the page only takes strings: any non-string reads "no health check configured" (fail-visible,
+    // never dressed up as healthy).
+    expect(svcHealth("")).toBe("未配置健康检查");
+    expect(svcHealth(null)).toBe("未配置健康检查");
+    expect(svcHealth(undefined)).toBe("未配置健康检查");
+    expect(svcHealth({ Status: "healthy" })).toBe("未配置健康检查");
+    // 没见过的原始值与原型链键写「未知」（无原型表，constructor 撞不上），原始键名不上页面。
+    // / Unrecognized raw values and prototype-chain keys read "unknown" (a prototype-less map, constructor never
+    // hits), the raw key name never lands on the page.
+    for (const weird of ["somestate", "constructor", "__proto__"]) {
+      const out = svcHealth(weird);
+      expect(out).toBe("未知");
+      expect(out).not.toContain(weird);
+    }
+    // 服务健康列走 svcHealth，旧的「空值兜底、其余原样」三元不再出现。 / The service health column goes through
+    // svcHealth; the old ternary (empty-value fallback, everything else verbatim) is gone.
+    expect(page).toContain("{ text: svcHealth(r.health) }");
+    expect(page).not.toContain("? INFRA.envNoHealth : r.health");
+    // 英文页面的同款文案。 / The en page's matching copy.
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const en = consolePage();
+      expect(en).toContain('<span id="if-health-healthy" hidden>Healthy</span>');
+      expect(en).toContain('<span id="if-health-starting" hidden>Starting</span>');
+      expect(en).toContain('<span id="if-health-unhealthy" hidden>Unhealthy</span>');
+      expect(en).toContain('<span id="if-env-nohealth" hidden>No health check configured</span>');
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
   });
 
   // 重进运行环境页时「加载中」不残留上一次画的内容（#1174）：loadInfra 把遗留 worktree 组（组标题、原因行、
@@ -1126,21 +1193,194 @@ describe("startConsole", () => {
     expect(page).not.toContain("{ text: r.until }");
     expect(page).not.toContain("{ text: r.at || \"-\" }");
     expect(page).not.toContain('fmtShort(r.at, Date.now()) : "-"');
-    // 待办：拉取时刻走 fmtShort，完整 ISO 进 title，没拉过清掉 title（照 renderStrip 的写法）。 / The to-do:
-    // the fetch moment rides fmtShort with the full ISO on the title, cleared when never fetched (renderStrip's
-    // pattern).
+    // 待办：拉取时刻走 fmtShort，完整 ISO 进 title，没拉过清掉 title（照 renderStrip 的写法）；gh 报错原文
+    // 不上正文、与完整 ISO 合并成 title 的两行（#1230）。 / The to-do: the fetch moment rides fmtShort with
+    // the full ISO on the title, cleared when never fetched (renderStrip's pattern); the raw gh error stays
+    // off the body and joins the full ISO as the title's two lines (#1230).
     const todo = page.slice(page.indexOf("function renderTodo"), page.indexOf("function loadReads"));
     expect(todo).toContain("fmtShort(todo.fetchedAt, Date.now())");
     expect(todo).toContain('meta.setAttribute("title", todo.fetchedAt)');
     expect(todo).toContain('meta.removeAttribute("title")');
     expect(todo).not.toContain('" " + todo.fetchedAt');
-    // 收件箱的错误行同样不再原样拼 todo.fetchedAt。 / The inbox's failure line stops splicing todo.fetchedAt in
-    // raw the same way.
+    expect(todo).toContain('meta.setAttribute("title", todo.fetchedAt + "\\n" + todo.error)');
+    expect(todo).not.toContain('+ " " + todo.error');
+    // 收件箱的错误行同样不再原样拼 todo.fetchedAt，报错原文也只在 title（#1230）：错误行只在 failed（带
+    // todo.error）分支出现，title 两分支必设——有 ISO 是两行、没 ISO 只放报错原文，removeAttribute 不再需要。
+    // / The inbox's failure line stops splicing todo.fetchedAt in raw the same way, and the raw error rides the
+    // title only (#1230): the failure line only renders in the failed branch (which implies todo.error), so both
+    // branches set the title — two lines with the ISO, the error alone without it; removeAttribute is no longer
+    // needed.
     const inbox = page.slice(page.indexOf("function renderInbox"), page.indexOf("function toast"));
     expect(inbox).toContain("fmtShort(todo.fetchedAt, Date.now())");
-    expect(inbox).toContain('err.setAttribute("title", todo.fetchedAt)');
-    expect(inbox).toContain('err.removeAttribute("title")');
+    expect(inbox).toContain('err.setAttribute("title", todo.fetchedAt + "\\n" + todo.error)');
+    expect(inbox).toContain('else err.setAttribute("title", todo.error)');
     expect(inbox).not.toContain('" " + todo.fetchedAt');
+    expect(inbox).not.toContain('+ " " + todo.error');
+  });
+
+  // gh 报错与查表兜底真跑（#1230）：renderTodo / renderInbox / renderDeps 配 FakeEl 真跑报错分支——正文只写
+  // 「拉取失败，数据来自 <短时刻>」（renderDeps 复用 TODO_META.failed 的文案），gh 原文只在 title（有拉取时刻
+  // 是「ISO\n原文」两行、没有只放原文），renderDeps 依赖面板多锁 fetched 行改写「上次成功」；lblOf 对
+  // constructor / 怪键出「未知」。等待时长补两处源码锁：收件箱等待格与 aria-live 播报都走 waitedDur。
+  // / The gh error and the lookup fallback really run (#1230): renderTodo / renderInbox / renderDeps lifted with
+  // FakeEl through their failure branches — the body carries only the localized note ("fetch failed; data from
+  // <short moment>"; renderDeps reuses TODO_META.failed's copy), the raw gh text rides the title alone (two
+  // lines "ISO\nerror" with a fetch moment, the error alone without); renderDeps additionally locks the fetched
+  // line rewritten to "last succeeded"; lblOf reads "unknown" for constructor / odd keys. Two more waited source
+  // locks: the inbox wait cell and the aria-live announcement both go through waitedDur.
+  it("gh 报错真跑：三个面板的报错行正文只有「拉取失败…」、原文只在 title（ISO+原文两行），lblOf 对 constructor / 怪键出「未知」，等待格与播报走 waitedDur（#1230）", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const spans = (pg: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const m of pg.matchAll(/<span id="([^"]+)" hidden>([\s\S]*?)<\/span>/g)) out[m[1]!] = m[2]!;
+      return out;
+    };
+    const copy = spans(page);
+    const labelStub = (id: string): string => {
+      const v = copy[id];
+      if (v === undefined) throw new Error("no hidden span: " + id);
+      return v;
+    };
+    class FakeEl {
+      id = "";
+      kids: FakeEl[] = [];
+      #text = "";
+      hidden = false;
+      attrs: Record<string, string> = {};
+      title = "";
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.#text = String(v);
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+      }
+      setAttribute(k: string, v: string): void {
+        this.attrs[k] = String(v);
+      }
+      getAttribute(k: string): string {
+        return this.attrs[k] ?? "";
+      }
+      removeAttribute(k: string): void {
+        delete this.attrs[k];
+      }
+    }
+    const els: Record<string, FakeEl> = {};
+    const doc = {
+      getElementById: (id: string): FakeEl => {
+        if (!els[id]) {
+          els[id] = new FakeEl();
+          els[id].id = id;
+        }
+        return els[id];
+      },
+      createElement: (): FakeEl => new FakeEl(),
+      createTextNode: (t: string): FakeEl => {
+        const e = new FakeEl();
+        e.textContent = t;
+        return e;
+      },
+    };
+    // TODO_META 照页面写法从隐藏 span 读出来。 / TODO_META read from the hidden spans exactly as the page does.
+    const TODO_META = { fetched: labelStub("t-fetched"), failed: labelStub("t-failed"), pending: labelStub("t-pending") };
+    const ghError = 'gh: issue view 953 failed (exit 1): 拉取出错的那句原文';
+    const iso = "2026-12-28T10:00:00.000Z";
+
+    // fmtShort 抠出来真用（正文里的短时刻和它对得上）。 / fmtShort lifted and really used (the body's short
+    // moment matches it).
+    const fmtShort = new Function(grab("pad2") + "\n" + grab("fmtT") + "\n" + grab("fmtShort") + "\nreturn fmtShort;")() as (t: string, now: number) => string;
+    // renderTodo：报错分支正文 = 「拉取失败，数据来自 」+ fmtShort，原文不上正文；title 两行。 / renderTodo:
+    // the failure branch's body = the failed note + fmtShort, the raw text off the body; a two-line title.
+    const renderTodo = new Function(
+      "document", "TODO_META", "fmtShort", "todoItem",
+      grab("renderTodo") + "\nreturn renderTodo;",
+    )(doc, TODO_META, fmtShort, (): FakeEl => new FakeEl()) as (snap: Record<string, unknown>) => void;
+    renderTodo({ todo: { error: ghError, fetchedAt: iso } });
+    const meta = doc.getElementById("todo-meta");
+    expect(meta.textContent).toBe(TODO_META.failed + " " + fmtShort(iso, Date.now()));
+    expect(meta.textContent).not.toContain(ghError);
+    expect(meta.getAttribute("title")).toBe(iso + "\n" + ghError);
+    // 没拉过（无 fetchedAt）：正文写 —，title 只放原文。 / Never fetched (no fetchedAt): the body reads —, the
+    // title carries the error alone.
+    renderTodo({ todo: { error: ghError } });
+    expect(meta.textContent).toBe(TODO_META.failed + " —");
+    expect(meta.getAttribute("title")).toBe(ghError);
+    // 成功拉取不受影响：title 只有 ISO。 / A successful pull is untouched: the title keeps the ISO only.
+    renderTodo({ todo: { items: [], fetchedAt: iso } });
+    expect(meta.textContent).toBe(TODO_META.fetched + " " + fmtShort(iso, Date.now()));
+    expect(meta.getAttribute("title")).toBe(iso);
+
+    // renderInbox：错误行与待办同口径；正文不含原文、title 两行。DOM 桩只够跑到错误分支（清单空、无播报）。
+    // / renderInbox: the failure line matches the to-do panel; the body never carries the raw text, the title is
+    // two lines. The DOM stub only needs to reach the failure branch (empty list, no announcements).
+    const waitedDur = new Function("return " + grab("waitedDur"))() as (v: unknown, d: (ms: number) => string) => string;
+    const renderInbox = new Function(
+      "document", "LEVEL", "IB", "TODO_META", "fmtShort", "waitedDur", "dur", "inboxPending", "inboxSeen", "inboxNewAt",
+      "inboxTimers", "readKeyOf", "inboxSentence", "inboxRow", "inboxFocusNow", "inboxFocusBack", "isReadKey", "toast", "fadeNewInbox", "setTimeout",
+      grab("renderInbox") + "\nreturn renderInbox;",
+    )(
+      doc,
+      { stuck: "act" },
+      { livePre: "", liveWait: "", wait: "已等", emptyNoData: "", emptyNone: "", emptyPending: "" },
+      TODO_META, fmtShort, waitedDur, (ms: number) => Math.floor(ms / 1000) + "秒",
+      {}, null, {}, {},
+      (it: Record<string, unknown>) => String(it.kind) + ":" + String(it.issue),
+      (it: Record<string, unknown>) => String(it.title), (): FakeEl => new FakeEl(),
+      (): null => null, (): void => {}, (): boolean => false, (): void => {}, (): void => {}, (): number => 0,
+    ) as (snap: Record<string, unknown>) => void;
+    renderInbox({ todo: { error: ghError, fetchedAt: iso } });
+    const err = doc.getElementById("inbox-error");
+    expect(err.hidden).toBe(false);
+    expect(err.textContent).toBe(TODO_META.failed + " " + fmtShort(iso, Date.now()));
+    expect(err.textContent).not.toContain(ghError);
+    expect(err.getAttribute("title")).toBe(iso + "\n" + ghError);
+    expect(doc.getElementById("inbox-empty").hidden).toBe(true);
+
+    // renderDeps：正文 = 「拉取失败，数据来自 」+ fmtT（deps 面板本来就用 fmtT），原文进 title；fetched 行
+    // 改写「上次成功」（depsFetched 收 failed=true）。 / renderDeps: the body = the failed note + fmtT (the deps
+    // panel always used fmtT), the raw text on the title; the fetched line rewritten to "last succeeded"
+    // (depsFetched takes failed=true).
+    const DL = { fetched: labelStub("dp-fetched"), fetchedFail: labelStub("dp-fetched-fail"), why: { pending: "", open: "" } };
+    const fmtT = new Function(grab("pad2") + "\n" + grab("fmtT") + "\nreturn fmtT;")() as (t: string, alwaysSec?: boolean) => string;
+    const depsFetched = new Function("fmtT", grab("depsFetched") + "\nreturn depsFetched;")(fmtT) as (el: FakeEl, at: unknown, failed: boolean, L: Record<string, string>) => void;
+    const renderDeps = new Function(
+      "document", "depsLabels", "TODO_META", "fmtT", "depsFetched", "depsSel", "depsViewOk",
+      grab("renderDeps") + "\nreturn renderDeps;",
+    )(doc, (): Record<string, unknown> => DL, TODO_META, fmtT, depsFetched, "", (): boolean => false) as (snap: Record<string, unknown>) => void;
+    const depTime = "2026-12-28T09:30:00.000Z";
+    renderDeps({ deps: { error: ghError, fetchedAt: depTime, views: [], issues: [] } });
+    const derr = doc.getElementById("deps-error");
+    expect(derr.textContent).toBe(TODO_META.failed + " " + fmtT(depTime));
+    expect(derr.textContent).not.toContain(ghError);
+    expect(derr.getAttribute("title")).toBe(ghError);
+    expect(doc.getElementById("deps-failed").hidden).toBe(false);
+    expect(doc.getElementById("deps-fetched").hidden).toBe(false);
+    expect(doc.getElementById("deps-fetched").textContent).toBe(DL.fetchedFail.replace("{t}", fmtT(depTime)));
+
+    // lblOf 真跑（#1230 的通用兜底）：命中回表值，constructor / __proto__ / 怪键回「未知」。 / lblOf really run
+    // (the generic #1230 fallback): a hit reads the map value, constructor / __proto__ / odd keys read "unknown".
+    const lblOf = new Function("LBL_UNKNOWN", "return " + grab("lblOf"))("未知") as (map: Record<string, string>, key: unknown) => string;
+    expect(lblOf({ stuck: "卡住等人" }, "stuck")).toBe("卡住等人");
+    expect(lblOf({ stuck: "卡住等人" }, "constructor")).toBe("未知");
+    expect(lblOf({ stuck: "卡住等人" }, "__proto__")).toBe("未知");
+    expect(lblOf({ stuck: "卡住等人" }, "weird-x")).toBe("未知");
+    expect(lblOf({ stuck: "卡住等人" }, undefined)).toBe("未知");
+
+    // 等待时长两处源码锁：收件箱等待格与 aria-live 播报都走 waitedDur（非有限数写「—」）。
+    // / Two waited source locks: the inbox wait cell and the aria-live announcement both go through waitedDur
+    // (a non-finite value reads the em dash).
+    expect(page).toContain('waited.textContent = IB.wait + " " + waitedDur(it.waitedMs, dur);');
+    expect(page).toContain('IB.liveWait + " " + waitedDur(it.waitedMs, dur)');
+    // 排序照旧按 0（「宁可显示刚出现不显 NaN」），非有限数不影响排序口径。 / Sorting still counts 0 ("just
+    // appeared" beats NaN), a non-finite value never disturbs the sort order.
+    expect(page).toContain("(Number(b.waitedMs) || 0) - (Number(a.waitedMs) || 0)");
   });
 
   it("议题页运行状态表头 5 列与数据行一一对应（#1208）：h-riss「议题号」在首列、真跑 head 与 runRow 数 th / td 一致、tailRow 的 colSpan 同数、总览 #running 表头也是 5 列", () => {
@@ -1248,14 +1488,16 @@ describe("startConsole", () => {
   });
 
   // #1228：运行状态表（总览 #running 与议题页共用 runRow）的阶段列与决定弹窗共用时间线泳道名映射：中英各出
-  // 映射名，认不出的键（含不在白名单的真实阶段 verify、Object.prototype 上的键）一律「其他阶段」，原始键名
-  // 不出现在单元格文本里。真跑 runRow（#1126 的 lift + FakeEl 写法），每种语言各建一次作用域（TL 缓存随建）。
+  // 映射名（#1230 起 models.ts 的全部真实阶段都在白名单里，verify 出「验证」/ Verify），认不出的键
+  // （Object.prototype 上的键、随意串、缺相位）一律「其他阶段」，原始键名不出现在单元格文本里。真跑 runRow
+  // （#1126 的 lift + FakeEl 写法），每种语言各建一次作用域（TL 缓存随建）。
   // / #1228: the run-status table's phase column (the overview #running and the issue page share runRow) maps
-  // through the same timeline lane names as the decide dialog: mapped names in either language, while every
-  // unmapped key (including the real but unwhitelisted phase verify and Object.prototype's own) reads "another
-  // stage" and a raw key name never appears in a cell's text. runRow runs for real (the #1126 lift + FakeEl
-  // pattern), a fresh scope per language (the TL cache builds with it).
-  it("运行状态表阶段列走泳道名映射（#1228）：中文 gate/implement/land 出「门槛/实现/落地」、未知出「其他阶段」，英文出 Gate/Implement/Land / another stage，原始键名不出现在单元格里", () => {
+  // through the same timeline lane names as the decide dialog: mapped names in either language (from #1230
+  // every real phase in models.ts is whitelisted, verify reads 验证 / Verify), while every unmapped key
+  // (Object.prototype's own, arbitrary strings, a missing phase) reads "another stage" and a raw key name never
+  // appears in a cell's text. runRow runs for real (the #1126 lift + FakeEl pattern), a fresh scope per
+  // language (the TL cache builds with it).
+  it("运行状态表阶段列走泳道名映射（#1228）：中文 gate/implement/land/verify 出「门槛/实现/落地/验证」、未知出「其他阶段」，英文出 Gate/Implement/Land / Verify / another stage，原始键名不出现在单元格里", () => {
     const page = consolePage();
     const spans = (pg: string): Record<string, string> => {
       const out: Record<string, string> = {};
@@ -1318,11 +1560,11 @@ describe("startConsole", () => {
     expect(phaseCell(zh(row("gate"), snap))).toBe("门槛");
     expect(phaseCell(zh(row("implement"), snap))).toBe("实现");
     expect(phaseCell(zh(row("land"), snap))).toBe("落地");
-    // 未知键（含不在白名单的真实阶段 verify、Object.prototype 的键、随意串、缺相位）都归「其他阶段」，原始
-    // 键名不出现在单元格里。 / Unknown keys (including the real but unwhitelisted phase verify, Object
-    // prototype's own, arbitrary strings, a missing phase) all read "another stage"; the raw key never lands in
-    // the cell.
-    for (const unknown of ["verify", "constructor", "weird-x", undefined]) {
+    expect(phaseCell(zh(row("verify"), snap))).toBe("验证");
+    // 未知键（Object.prototype 的键、随意串、缺相位）都归「其他阶段」，原始键名不出现在单元格里。 / Unknown
+    // keys (Object prototype's own, arbitrary strings, a missing phase) all read "another stage"; the raw key
+    // never lands in the cell.
+    for (const unknown of ["constructor", "weird-x", undefined]) {
       const cell = phaseCell(zh(row(unknown), snap));
       expect(cell).toBe("其他阶段");
       if (typeof unknown === "string") expect(cell).not.toContain(unknown);
@@ -1333,12 +1575,80 @@ describe("startConsole", () => {
       expect(phaseCell(en(row("gate"), snap))).toBe("Gate");
       expect(phaseCell(en(row("implement"), snap))).toBe("Implement");
       expect(phaseCell(en(row("land"), snap))).toBe("Land");
-      const cell = phaseCell(en(row("verify"), snap));
+      expect(phaseCell(en(row("verify"), snap))).toBe("Verify");
+      const cell = phaseCell(en(row("weird-x"), snap));
       expect(cell).toBe("another stage");
-      expect(cell).not.toContain("verify");
+      expect(cell).not.toContain("weird-x");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
+  });
+
+  // 阶段名映射全量锁（#1230 验收标准 1）：以 models.ts 的 PHASES 为准，每个阶段都有一条 tl-lane 隐藏 span
+  // 和 tlLabels 的 lanes 键，中英映射名非空且不等于原始键（prep 泳道照议题明定保留「prep」，列为例外）；
+  // 用量表 / 槽位卡 / 等 CI 卡源码锁不再拼原始键。
+  // / The stage-name mapping's whole-list lock (#1230 acceptance 1): per models.ts's PHASES, every phase has a
+  // tl-lane hidden span and a lanes key in tlLabels, with both languages' names non-empty and different from the
+  // raw key (the prep lane keeps "prep" per the issue's explicit exception); the usage table and the infra
+  // page's slot / CI-wait cards are source-locked off the raw keys.
+  it("阶段名映射全量锁：models.ts 每个阶段都有 tl-lane span 与 lanes 键、中英映射名非空且不等于原始键（prep 例外），三处渲染不再拼原始键（#1230）", () => {
+    const page = consolePage();
+    const spans = (pg: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const m of pg.matchAll(/<span id="([^"]+)" hidden>([\s\S]*?)<\/span>/g)) out[m[1]!] = m[2]!;
+      return out;
+    };
+    // tlLabels 抠出来配 label 桩真跑：lanes 是普通对象，用 hasOwnProperty 判键（不撞原型链）。
+    // / tlLabels lifted with a label stub and really run: lanes is a plain object, keys judged by hasOwnProperty
+    // (no prototype-chain hits).
+    const liftTl = (pg: string) => {
+      const copy = spans(pg);
+      const at = pg.indexOf("function tlLabels(");
+      expect(at).toBeGreaterThan(0);
+      // var TL = null 桩：tlLabels 引用页面顶层的缓存变量，抠出来时补上（每次真跑都重建映射）。
+      // / The var TL = null stub: tlLabels reads the page-top cache variable; supply it when lifted (every real
+      // run rebuilds the map).
+      const tlLabels = new Function("label", "var TL = null;\n" + pg.slice(at, pg.indexOf("\n}", at) + 3) + "\nreturn tlLabels;")(
+        (id: string) => {
+          const v = copy[id];
+          if (v === undefined) throw new Error("no hidden span: " + id);
+          return v;
+        },
+      ) as () => { lanes: Record<string, string>; other: string };
+      return { copy, lanes: tlLabels().lanes };
+    };
+    const zh = liftTl(page);
+    for (const p of PHASES) {
+      expect(page).toContain(`id="tl-lane-${p}"`);
+      expect(Object.prototype.hasOwnProperty.call(zh.lanes, p), p).toBe(true);
+      // 中英映射名非空；除 prep（议题明定的例外）外不等于原始键。 / Both languages' names non-empty; different
+      // from the raw key except prep (the issue's explicit exception).
+      expect(zh.copy[`tl-lane-${p}`].length).toBeGreaterThan(0);
+      if (p !== "prep") expect(zh.copy[`tl-lane-${p}`]).not.toBe(p);
+    }
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const en = liftTl(consolePage());
+      for (const p of PHASES) {
+        expect(Object.prototype.hasOwnProperty.call(en.lanes, p), p).toBe(true);
+        expect(en.copy[`tl-lane-${p}`].length).toBeGreaterThan(0);
+        expect(en.copy[`tl-lane-${p}`]).not.toBe(p);
+      }
+      // 抽查几条（#1228 已逐条锁过 gate / implement / land / verify，这里补真实阶段的新键）。
+      // / A spot check (#1228 already locks gate / implement / land / verify one by one; the newly added real
+      // phases are covered here).
+      expect(en.copy["tl-lane-re-review"]).toBe("Re-review");
+      expect(en.copy["tl-lane-rebase"]).toBe("Rebase");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+    // 用量表阶段格、槽位卡 / 等 CI 卡的「阶段 X」都不再拼原始键，统一走 tlLaneName（映射表）。
+    // / The usage table's phase cell and the slot / CI-wait cards' "phase X" lines never splice the raw key;
+    // tlLaneName (the mapping table) everywhere.
+    expect(page).toContain("{ text: tlLaneName(tlLabels(), r.phase) }");
+    expect(page).toContain('INFRA.phase + " " + tlLaneName(tlLabels(), r.phase)');
+    expect(page).not.toContain("text: r.phase");
+    expect(page).not.toContain('INFRA.phase + " " + r.phase');
   });
 
   it("英文计数单复数（#1208）：tl-times / if-env-running / if-r-waiting / log-more-n 与依赖图 aria 各带 -one 单数片段、中文两份同文，pickCount 真跑 n=1 出单数", () => {
@@ -2709,6 +3019,7 @@ describe("startConsole", () => {
     it("收件箱句子（中文）：出错停下带括注归类，没归类用「出错停下」；待决定的行照旧", () => {
       const page = consolePage();
       const sentence = new Function(
+        "var LBL_UNKNOWN = '未知';\n" + LBL_STUB +
         "var TODO_LABEL = { stuck: '卡住等人' };\nvar IB = { stCatPre: '（', stCatPost: '）', stError: '出错停下' };\n" +
           grabOf(page, "stuckMode") + "\n" + grabOf(page, "inboxSentence") + "\nreturn inboxSentence;",
       )() as (it: Record<string, unknown>) => string;
@@ -2727,6 +3038,7 @@ describe("startConsole", () => {
     it("收件箱句子（英文）：括注各带空格", () => {
       const page = consolePage();
       const sentence = new Function(
+        "var LBL_UNKNOWN = 'Unknown';\n" + LBL_STUB +
         "var TODO_LABEL = { stuck: 'Stuck' };\nvar IB = { stCatPre: ' (', stCatPost: ')', stError: 'stopped on error' };\n" +
           grabOf(page, "stuckMode") + "\n" + grabOf(page, "inboxSentence") + "\nreturn inboxSentence;",
       )() as (it: Record<string, unknown>) => string;
@@ -2756,10 +3068,10 @@ describe("startConsole", () => {
       expect(reason({ reason: 42, excerpt: null, url: 7 }, dc)).toEqual({ text: dc.reasonFallback, link: null });
     });
 
-    it("decideStage：有阶段走「卡在」模板，缺阶段只写「已等」，waitedMs 非有限数按 0，占位整串换", () => {
+    it("decideStage：有阶段走「卡在」模板，缺阶段只写「已等」，waitedMs 非有限数写「—」不出「已等 0 秒」（#1230），占位整串换", () => {
       const page = consolePage();
       const stage = new Function(
-        grabOf(page, "decideStage") + "\nreturn decideStage;",
+        grabOf(page, "waitedDur") + "\n" + grabOf(page, "decideStage") + "\nreturn decideStage;",
       )() as (it: unknown, dc: Record<string, string>, laneName: (s: string) => string, d: (ms: number) => string) => string;
       const dc = { stageFmt: "卡在：{s}，已等 {d}", waitedFmt: "已等 {d}" };
       const laneName = (s: string) => ({ gate: "门槛", implement: "实现" } as Record<string, string>)[s] || s;
@@ -2768,11 +3080,15 @@ describe("startConsole", () => {
       // "stuck at", only "waited" (#1224, no more "stuck at unknown").
       expect(stage({ waitedMs: 1000 }, dc, laneName, (ms) => String(ms))).toBe("已等 1000");
       expect(stage({ stuck: { stage: "" }, waitedMs: 1000 }, dc, laneName, (ms) => String(ms))).toBe("已等 1000");
-      // waitedMs 缺 / 非数按 0；行整个畸形也只写已等 + 0。 / A missing or non-numeric waitedMs reads as 0; a
-      // wholly malformed row reads waited plus 0.
-      expect(stage({ stuck: { stage: "gate" } }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 0");
-      expect(stage({ stuck: { stage: "gate" }, waitedMs: "x" }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 0");
-      expect(stage(null, dc, laneName, (ms) => String(ms))).toBe("已等 0");
+      // waitedMs 缺 / null / 非数 / NaN 都写「—」（#1230），不拼「已等 0」；行整个畸形也是已等 + 「—」。 / A
+      // missing, null, non-numeric or NaN waitedMs reads the dash (#1230), never a spliced "waited 0"; a wholly
+      // malformed row reads waited plus the dash.
+      expect(stage({ stuck: { stage: "gate" } }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 —");
+      expect(stage({ stuck: { stage: "gate" }, waitedMs: null }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 —");
+      expect(stage({ stuck: { stage: "gate" }, waitedMs: "x" }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 —");
+      expect(stage({ stuck: { stage: "gate" }, waitedMs: NaN }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 —");
+      expect(stage({ stuck: { stage: "gate" }, waitedMs: Infinity }, dc, laneName, (ms) => String(ms))).toBe("卡在：门槛，已等 —");
+      expect(stage(null, dc, laneName, (ms) => String(ms))).toBe("已等 —");
       // 占位整串换：值里的 $ 序列不进替换模式（split().join()）。 / Placeholders swap whole: $ sequences in the
       // values never read as replacement patterns (split().join()).
       expect(stage({ stuck: { stage: "$&x" }, waitedMs: 3 }, dc, laneName, (ms) => String(ms))).toBe("卡在：$&x，已等 3");
@@ -2855,7 +3171,7 @@ describe("startConsole", () => {
       expect(s, name).toBeGreaterThan(0);
       return page.slice(s, page.indexOf("\n}", s) + 3);
     };
-    const consts = ["var TODO_LABEL = { stuck: '卡住等人', prOpen: '等审 PR' };", "var IB = { prIssue: '（议题 #{n}）', prNoId: '议题 #{n} 等审 PR' };"].join("\n");
+    const consts = ["var LBL_UNKNOWN = '未知';", LBL_STUB, "var TODO_LABEL = { stuck: '卡住等人', prOpen: '等审 PR' };", "var IB = { prIssue: '（议题 #{n}）', prNoId: '议题 #{n} 等审 PR' };"].join("\n");
     const sentence = new Function(`${consts}\n${grab("stuckMode")}\n${grab("hasPrId")}\n${grab("inboxSentence")}\nreturn inboxSentence;`)() as (it: Record<string, unknown>) => string;
     // prOpen 带 PR（labors #3044 / PR #3142 的形状，PR 号 ≠ 议题号）：总览写 PR 号，议题号在括号里另注（中文
     // 全角括号后不空格）。 / A prOpen item carrying its PR (the labors #3044 / PR #3142 shape, PR number ≠ issue
@@ -2911,7 +3227,7 @@ describe("startConsole", () => {
         expect(s, name).toBeGreaterThan(0);
         return page.slice(s, page.indexOf("\n}", s) + 3);
       };
-      const sentence = new Function("var TODO_LABEL = { prOpen: 'PR awaiting review' };\nvar IB = { prIssue: ' (issue #{n}) ', prNoId: 'Issue #{n} awaiting PR review' };\n" + grab("hasPrId") + "\n" + grab("inboxSentence") + "\nreturn inboxSentence;")() as (it: Record<string, unknown>) => string;
+      const sentence = new Function("var LBL_UNKNOWN = 'Unknown';\n" + LBL_STUB + "var TODO_LABEL = { prOpen: 'PR awaiting review' };\nvar IB = { prIssue: ' (issue #{n}) ', prNoId: 'Issue #{n} awaiting PR review' };\n" + grab("hasPrId") + "\n" + grab("inboxSentence") + "\nreturn inboxSentence;")() as (it: Record<string, unknown>) => string;
       expect(sentence({ kind: "prOpen", issue: "3044", title: "Demo", pr: { id: "3142" } })).toBe("PR awaiting review #3142 (issue #3044) Demo");
       // 无 PR 号（#1174）：议题号不再跟在「PR」后面。 / Without a PR number (#1174): the issue number no longer
       // follows "PR".
@@ -2969,9 +3285,9 @@ describe("startConsole", () => {
     const mk = (labels: string, ib: string) =>
       new Function(
         "document", "isIssueNum", "focusRow", "window",
-        labels + "\n" + ib + "\n" + grab("safeUrl") + "\n" + grab("hasPrId") + "\n" + grab("inboxSentence") + "\n" + grab("todoItem") + "\nreturn todoItem;"
+        labels + "\n" + ib + "\n" + LBL_STUB + grab("safeUrl") + "\n" + grab("hasPrId") + "\n" + grab("inboxSentence") + "\n" + grab("todoItem") + "\nreturn todoItem;"
       )(doc, (n: unknown) => typeof n === "string" && /^\d+$/.test(n), (_li: unknown, _fn: unknown, key: string) => { rowKeys.push(key); }, { open: () => {} }) as (it: Record<string, unknown>) => El;
-    const todoItem = mk("var TODO_LABEL = { prOpen: '等审 PR', stuck: '卡住等人' };", "var IB = { prIssue: '（议题 #{n}）', prNoId: '议题 #{n} 等审 PR' };");
+    const todoItem = mk("var LBL_UNKNOWN = '未知';\nvar TODO_LABEL = { prOpen: '等审 PR', stuck: '卡住等人' };", "var IB = { prIssue: '（议题 #{n}）', prNoId: '议题 #{n} 等审 PR' };");
     const issueUrl = "https://github.com/kobe4cn/sandcastle/issues/3044";
     const prUrl = "https://github.com/kobe4cn/sandcastle/pull/3142";
     // 有 PR 号：类别不再单独一格，整句 = 收件箱句，链接是 safeUrl 过的 PR。 / With a PR: no separate kind cell,
@@ -3020,7 +3336,7 @@ describe("startConsole", () => {
     expect(evil.kids[0].textContent).toBe("议题 #3044 等审 PR " + nasty);
     // 英文一组（#1174 验收标准 2）：同一 todoItem 配英文桩。 / An English group (acceptance 2 on #1174): the same
     // todoItem against English stubs.
-    const enItem = mk("var TODO_LABEL = { prOpen: 'PR awaiting review' };", "var IB = { prIssue: ' (issue #{n}) ', prNoId: 'Issue #{n} awaiting PR review' };");
+    const enItem = mk("var LBL_UNKNOWN = 'Unknown';\nvar TODO_LABEL = { prOpen: 'PR awaiting review' };", "var IB = { prIssue: ' (issue #{n}) ', prNoId: 'Issue #{n} awaiting PR review' };");
     expect(enItem({ kind: "prOpen", issue: "3044", title: "Demo", url: issueUrl, pr: { id: "3142", url: prUrl } }).kids[0].textContent).toBe("PR awaiting review #3142 (issue #3044) Demo");
     expect(enItem({ kind: "prOpen", issue: "3044", title: "Demo", url: issueUrl }).kids[0].textContent).toBe("Issue #3044 awaiting PR review Demo");
   });
@@ -3035,6 +3351,8 @@ describe("startConsole", () => {
   it("议题页标题三级回退与跳过原因（#1109）：待办 → 队列行 → 依赖图 →「—」，原因只在状态取自队列的跳过行记", () => {
     const page = consolePage();
     const consts = [
+      "var LBL_UNKNOWN = '未知';",
+      LBL_STUB,
       "var TODO_STATE = { stuck: { icon: 'i-action', cls: 't-action' } };",
       "var TODO_LABEL = { stuck: '卡住等人' };",
       "var QUEUE_STATE = { running: { icon: 'i-running', cls: 't-running' }, scheduled: { icon: 'i-clock', cls: '' }, skipped: { icon: 'i-idle', cls: 't-idle' } };",
@@ -3116,6 +3434,8 @@ describe("startConsole", () => {
   it("议题页标题从待办 → 队列行 / 依赖图依次取，都取不到只写议题号（#1158）", () => {
     const page = consolePage();
     const consts = [
+      "var LBL_UNKNOWN = '未知';",
+      LBL_STUB,
       "var TODO_STATE = { stuck: { icon: 'i-action', cls: 't-action' } };",
       "var TODO_LABEL = { stuck: '卡住等人' };",
       "var QUEUE_STATE = { running: { icon: 'i-running', cls: 't-running' }, scheduled: { icon: 'i-clock', cls: '' }, skipped: { icon: 'i-idle', cls: 't-idle' } };",
@@ -3220,7 +3540,8 @@ describe("startConsole", () => {
     // 动态文案走服务端隐藏 span（§6）：泳道名、段状态、重试、合计与表头。 / Dynamic copy goes through the
     // server's hidden spans (§6): lane names, segment states, retries, totals, and the table headers.
     for (const id of ["tl-aria", "tl-none", "tl-resumed", "tl-times", "tl-approx", "tl-at",
-      "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge", "tl-lane-land", "tl-lane-other",
+      "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
+      "tl-lane-verify", "tl-lane-revise", "tl-lane-fix", "tl-lane-rebase", "tl-lane-re-review", "tl-lane-land", "tl-lane-other",
       "tl-seg-done", "tl-seg-running", "tl-seg-failed", "tl-seg-interrupted", "tl-seg-unknown", "tl-seg-awaiting",
       "tl-kind-implement", "tl-kind-verify", "tl-kind-revise", "tl-kind-fix",
       "h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]) {
@@ -3317,10 +3638,11 @@ describe("startConsole", () => {
     // tlSegs 透传 interrupted（响应按不可信校验，只有 === true 才算数）。 / tlSegs passes interrupted through
     // (the response is validated as untrusted; only === true counts).
     expect(page).toContain("interrupted: s.interrupted === true");
-    // drawSeg 的 title / aria 行在中断段用「已中断」；斜纹 / ✕ 走 failed 的 status，样式类不改。 / drawSeg's
-    // title / aria line reads "Interrupted" on an interrupted segment; the hatch / ✕ follow failed's status,
-    // no style-class change.
-    expect(page).toContain("s.interrupted === true ? L.status.interrupted : L.status[s.status] || s.status");
+    // drawSeg 的 title / aria 行在中断段用「已中断」；status 查表走 lblOf（#1230：认不出的原始键不再原样出现在
+    // 页面），斜纹 / ✕ 走 failed 的 status，样式类不改。 / drawSeg's title / aria line reads "Interrupted" on an
+    // interrupted segment; the status lookup goes through lblOf (#1230: an unrecognized raw key no longer lands
+    // on the page verbatim), the hatch / ✕ follow failed's status, no style-class change.
+    expect(page).toContain('s.interrupted === true ? L.status.interrupted : lblOf(L.status, s.status)');
     expect(page).toContain('"tl-seg-interrupted"');
     expect(page).toContain(".seg.fail { fill:url(#tl-hatch)");
   });
@@ -4142,13 +4464,14 @@ describe("startConsole", () => {
     const helps = [...page.matchAll(/class="kpi-help"[^>]*?title="([^"]*)"/g)].map((m) => m[1]);
     expect(helps).toHaveLength(5);
     for (const t of helps) expect(t.length).toBeGreaterThan(0);
-    // 人工介入的口径用议题「决定」里给的那句（#1156：按议题去重；#1210：等人合并、policy 阻断都不算）。
-    // / Interventions carries the sentence the issue decided on (#1156: deduplicated by issue; #1210: neither a
-    // merge wait nor a policy block counts).
-    expect(page).toContain("窗口里需要人介入过的议题数（卡住、rebase / 合并失败留给人、在控制台做过决定；等人合并、policy 阻断不算，同一议题只算一次）");
+    // 人工介入的口径用议题「决定」里给的那句（#1156：按议题去重；#1210：等人合并、策略阻断都不算；#1230：
+    // 中文不再夹杂英文「policy」，统一写「策略阻断」）。 / Interventions carries the sentence the issue decided on
+    // (#1156: deduplicated by issue; #1210: neither a merge wait nor a policy block counts; #1230: Chinese copy
+    // no longer mixes in the English "policy" — it reads 策略阻断 throughout).
+    expect(page).toContain("窗口里需要人介入过的议题数（卡住、rebase / 合并失败留给人、在控制台做过决定；等人合并、策略阻断不算，同一议题只算一次）");
     // 异常事件图例写明等人的事件不计（#1156）；「无前期数据」的隐藏 span 在。 / The anomalies legend says
     // awaiting-a-human events don't count (#1156); the "no prior data" hidden span is in.
-    expect(page).toContain("落地留给人审、policy 阻断、等人合并的不算（rebase / 合并失败留给人的照算）");
+    expect(page).toContain("落地留给人审、策略阻断、等人合并的不算（rebase / 合并失败留给人的照算）");
     expect(page).toContain('<span id="tr-noprev" hidden>无前期数据</span>');
     // 图例与数据表表头都改名「异常事件」，整图 aria 同步；旧名不再出现在趋势页这几处。
     // / The legend and the table header rename to "anomalies" and the whole-figure aria follows; the old name
