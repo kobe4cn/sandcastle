@@ -341,7 +341,7 @@ an aria-label and their own data table. -->
 <div class="card-body" id="tr-daily-body">
 <div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("异常事件（虚线）", "Anomalies (dashed)")}<span class="kpi-help" tabindex="0" title="${label("每次门槛不过、审查打回、断连重试、限额都记一条；落地留给人审、策略阻断、等人合并的不算（rebase / 合并失败留给人的照算），同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately")}" aria-label="${label("每次门槛不过、审查打回、断连重试、限额都记一条；落地留给人审、策略阻断、等人合并的不算（rebase / 合并失败留给人的照算），同一张票重试多次算多条", "One record per gate rejection, review send-back, transient retry, or limit hit; a PR left for review at landing, a policy block, or awaiting merge does not count (a failed rebase or merge left for a human does), and retries of the same issue count separately")}">?</span></span></div>
 <div id="tr-daily-chart"></div>
-<details id="tr-daily-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-daily-tbody"></tbody></table></details>
+<details id="tr-daily-table"><summary>${label("展开数据表", "Expand data table")}</summary><div class="table-scroll"><table><tbody id="tr-daily-tbody"></tbody></table></div></details>
 </div>
 </section>
 <section class="card" id="tr-fail-card">
@@ -350,7 +350,7 @@ an aria-label and their own data table. -->
 <div class="tr-legend tr-legend-end"><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-1" aria-hidden="true"></span>${label("门槛", "Gate")}</span><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-2" aria-hidden="true"></span>${label("审查", "Review")}</span><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-3" aria-hidden="true"></span>${label("限额", "Limit")}</span><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-4" aria-hidden="true"></span>${label("断连", "Transient")}</span><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-5" aria-hidden="true"></span>${label("其他", "Other")}</span></div>
 <div id="tr-fail-chart"></div>
 <p class="lease" id="tr-fail-note" hidden></p>
-<details id="tr-fail-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-fail-tbody"></tbody></table></details>
+<details id="tr-fail-table"><summary>${label("展开数据表", "Expand data table")}</summary><div class="table-scroll"><table><tbody id="tr-fail-tbody"></tbody></table></div></details>
 </div>
 </section>
 <div class="empty" id="tr-empty" hidden>

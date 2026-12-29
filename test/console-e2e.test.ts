@@ -292,19 +292,21 @@ describe("控制台场景走通 e2e（#1009）", () => {
   });
 
   // #1284：390px 窄屏所有页面不横向溢出的条件锁在结构与样式上（真实的 scrollWidth 由 verify 的浏览器验收逐页
-  // 实测，见议题 Browser check；decided 评论选了方案 A，不加 Playwright 依赖）。三张宽表（总览运行表、议题页
-  // 运行表、设置页推送目标表）各包一层 .table-scroll 在容器里横向滚动；#notify-denied 窄屏放开换行（宽屏的
+  // 实测，见议题 Browser check；decided 评论选了方案 A，不加 Playwright 依赖）。五张宽表（总览运行表、议题页
+  // 运行表、设置页推送目标表、趋势页两张展开数据表 #tr-daily-table / #tr-fail-table，后者 #1289 补上）各包一
+  // 层 .table-scroll 在容器里横向滚动；#notify-denied 窄屏放开换行（宽屏的
   // 单行保留，#1049 不变）；趋势页两张 SVG 图（trDailyChart 的 .trend-chart、trFailChart 的 .stack-bar）设
   // max-width:100% 随容器缩放；运行表的阶段 / 已用时长格加 cell-nowrap 窄屏不折行；表头本来就全局 nowrap。
   // / #1284: the conditions for "no horizontal overflow at 390px on any page" are locked as structure and style
   // (the real scrollWidth is measured page by page by verify's browser acceptance, see the issue's Browser
-  // check; the decided comment picked option A, no Playwright dependency). The three wide tables (the overview
-  // runs table, the issue page's runs table, the settings page's push-targets table) each sit in a .table-scroll
-  // wrapper and scroll inside it; #notify-denied wraps again on narrow screens (the wide-screen single line
-  // stays, #1049 unchanged); the trends page's two SVG figures (trDailyChart's .trend-chart, trFailChart's
-  // .stack-bar) set max-width:100% and scale with their container; the runs table's phase / elapsed cells carry
-  // cell-nowrap so they never fold on narrow screens; headers were already nowrap globally.
-  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table 各在 .table-scroll 里，#notify-denied 窄屏能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap；英文夹具再断言一遍", async () => {
+  // check; the decided comment picked option A, no Playwright dependency). The five wide tables (the overview
+  // runs table, the issue page's runs table, the settings page's push-targets table, and the trends page's two
+  // expandable data tables #tr-daily-table / #tr-fail-table, the latter added by #1289) each sit in a
+  // .table-scroll wrapper and scroll inside it; #notify-denied wraps again on narrow screens (the wide-screen
+  // single line stays, #1049 unchanged); the trends page's two SVG figures (trDailyChart's .trend-chart,
+  // trFailChart's .stack-bar) set max-width:100% and scale with their container; the runs table's phase /
+  // elapsed cells carry cell-nowrap so they never fold on narrow screens; headers were already nowrap globally.
+  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 窄屏能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap；英文夹具再断言一遍", async () => {
     // 页面结构断言随服务端语言跑一遍（标签随语言变，结构不变）；样式断言语言无关，一并放进每组。
     // / The page-structure assertions run once per server language (labels follow the language, the structure
     // doesn't change); the style assertions are language-independent and ride along in each group.
@@ -313,6 +315,11 @@ describe("控制台场景走通 e2e（#1009）", () => {
       expect(page).toContain('<div class="table-scroll">\n<table id="running">');
       expect(page).toContain('<div class="table-scroll"><table id="issue-runs"></table></div>');
       expect(page).toContain('<div class="table-scroll"><table id="notify-table"></table></div>');
+      // 趋势页两张展开数据表也在滚动容器里（#1289：Failure causes 展开后英文 390px 溢出到 400px）。
+      // / The trends page's two expandable data tables sit in the scroll container too (#1289: Failure causes
+      // overflowed to 400px at 390px wide in English once expanded).
+      expect(page).toContain('<div class="table-scroll"><table><tbody id="tr-daily-tbody"></tbody></table></div>');
+      expect(page).toContain('<div class="table-scroll"><table><tbody id="tr-fail-tbody"></tbody></table></div>');
       // 表头窄屏不折行：th 全局 nowrap（#1284 验收标准 3）。 / Headers never fold on narrow screens: th is
       // nowrap globally (#1284's acceptance 3).
       expect(consoleStyle()).toMatch(/th \{[^}]*white-space:nowrap/);
