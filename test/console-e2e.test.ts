@@ -324,6 +324,13 @@ describe("控制台场景走通 e2e（#1009）", () => {
       // container; the phase / elapsed cells' nowrap class is there.
       expect(consoleStyle()).toContain(".trend-chart, .stack-bar { max-width:100%; height:auto; }");
       expect(consoleStyle()).toContain("td.cell-nowrap { white-space:nowrap; }");
+      // class 真的落到运行表上：runRow 的 cells 第 3、4 格是阶段、已用时长，循环里只有下标 ≥2 的格拿到
+      // cell-nowrap（光有样式表规则锁不住页面不用它）。 / The class really lands on the runs table: runRow's
+      // cells 3 and 4 are phase and elapsed, and only indexes ≥2 get cell-nowrap in the loop (a stylesheet rule
+      // alone doesn't lock the page into using it).
+      expect(page).toMatch(
+        /function runRow\(r, snap\) \{[\s\S]*?var cells = \[r\.issue, r\.delivery, tlLaneName\([^\n]*\), elapsed\(r\.startedAt, snap\.at\)\];\n\s*for \(var i = 0; i < cells\.length; i\+\+\) \{[\s\S]*?if \(i >= 2\) td\.className = "cell-nowrap";[\s\S]*?var ops = /,
+      );
       // 窄屏单列的轨道最小宽度是 0：1fr 的最小值是内容宽，运行表会把轨道连同整页撑宽，.table-scroll 自己反而
       // 不滚（#1284 验收发现：总览 407 / 443px）。 / The narrow single-column track's minimum is 0: a bare 1fr's
       // minimum is its content width, so the runs table widened the track and the page while .table-scroll itself
