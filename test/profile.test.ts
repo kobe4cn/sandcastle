@@ -10,7 +10,7 @@ import { serviceNetwork } from "../src/sandbox/services.ts";
 
 // 只换 limitedPodman（defaultSandbox 换 provider 的选择靠它观察），其余导出留真的。
 // Only limitedPodman is replaced (defaultSandbox's provider choice is observed through it); the other exports stay real.
-const limitedPodmanMock = vi.hoisted(() => vi.fn((_options: { cpus?: number; networkMode?: string; serviceNetwork?: string }) => ({ tag: "bind-mount", name: "limited", env: {} })));
+const limitedPodmanMock = vi.hoisted(() => vi.fn((_options: { cpus?: number; memoryMb?: number; pids?: number; commandS?: number; mountsMode?: string; networkMode?: string; serviceNetwork?: string }) => ({ tag: "bind-mount", name: "limited", env: {} })));
 vi.mock("../src/sandbox/podman.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/sandbox/podman.ts")>();
   return { ...actual, limitedPodman: limitedPodmanMock as unknown as typeof actual.limitedPodman };
@@ -474,7 +474,7 @@ describe("resolveProject", () => {
     });
   });
 
-  it("isolation.services 声明后 sandbox 走 limitedPodman 并接服务网络；internal 不给 serviceNetwork；没声明照旧用上游", () => {
+  it("isolation.services 声明后 sandbox 走 limitedPodman 并接服务网络；internal 不给 serviceNetwork；没声明也走 limitedPodman、不给 serviceNetwork（#1278）", () => {
     limitedPodmanMock.mockClear();
     const withServices = resolveProject({ ...minimal, isolation: { env: (id) => ({ RUN: id }), services: { postgres: {} } } });
     withServices.sandbox({});
@@ -494,13 +494,28 @@ describe("resolveProject", () => {
 
     limitedPodmanMock.mockClear();
     resolveProject(minimal).sandbox({});
-    expect(limitedPodmanMock).not.toHaveBeenCalled();
+    expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
+    expect(limitedPodmanMock.mock.calls[0]![0].serviceNetwork).toBeUndefined();
 
-    // services: {} 解析后一个服务都没有：main 不建服务网络，这里也不能改接它，照旧走上游。
-    // services: {} resolves to no services at all: main creates no services network, so the sandbox must not join one — upstream as before.
+    // services: {} 解析后一个服务都没有：main 不建服务网络，这里也不能改接它。
+    // services: {} resolves to no services at all: main creates no services network, so the sandbox must not join one.
     limitedPodmanMock.mockClear();
     resolveProject({ ...minimal, isolation: { env: (id) => ({ RUN: id }), services: {} } }).sandbox({});
-    expect(limitedPodmanMock).not.toHaveBeenCalled();
+    expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
+    expect(limitedPodmanMock.mock.calls[0]![0].serviceNetwork).toBeUndefined();
+  });
+
+  it("无限额 profile 的主沙箱也走 limitedPodman（#1278）：不传没配的限额、挂载与网络都是 default", () => {
+    limitedPodmanMock.mockClear();
+    resolveProject(minimal).sandbox({});
+    expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
+    const opts = limitedPodmanMock.mock.calls[0]![0];
+    expect(opts.memoryMb).toBeUndefined();
+    expect(opts.pids).toBeUndefined();
+    expect(opts.commandS).toBeUndefined();
+    expect(opts.mountsMode).toBe("default");
+    expect(opts.networkMode).toBe("default");
+    expect(opts.serviceNetwork).toBeUndefined();
   });
 
   // #761：补救会话的挂载规划一定是 minimal——remedyMountPolicy 只改 mode、remedySandbox 以 minimal 调 limitedPodman，
@@ -522,17 +537,18 @@ describe("resolveProject", () => {
     expect(remedied.mode).toBe(full.mode);
   });
 
-  it("默认项目的补救沙箱以 minimal 走 limitedPodman、主沙箱照旧走上游；自定义沙箱项目没有补救沙箱（#761）", () => {
+  it("默认项目的补救沙箱以 minimal 走 limitedPodman、主沙箱也走 limitedPodman（#1278）；自定义沙箱项目没有补救沙箱（#761）", () => {
     limitedPodmanMock.mockClear();
     const p = resolveProject(minimal);
     p.remedySandbox!({});
     expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
     expect(limitedPodmanMock.mock.calls[0]![0]).toMatchObject({ mountsMode: "minimal" });
-    // 主沙箱不受补救沙箱影响：没配 minimal 照旧走上游 podman。
-    // The main sandbox is untouched: without minimal configured it still goes through upstream podman.
+    // 主沙箱不受补救沙箱影响：默认沙箱也走 limitedPodman（#1278），挂载保持 default、不被补救规划收窄。
+    // The main sandbox is untouched: the default sandbox also goes through limitedPodman (#1278), with mounts left at default instead of the remedy plan.
     limitedPodmanMock.mockClear();
     p.sandbox({});
-    expect(limitedPodmanMock).not.toHaveBeenCalled();
+    expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
+    expect(limitedPodmanMock.mock.calls[0]![0]).toMatchObject({ mountsMode: "default" });
 
     // 非默认挂载 / 限额、网络、服务的配置原样带进补救沙箱，只有挂载被强制成 minimal。
     // Non-default mounts and limits, network and services carry into the remedy sandbox as written; only the mounts mode is forced.

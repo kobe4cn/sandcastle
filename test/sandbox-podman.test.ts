@@ -220,6 +220,19 @@ describe("limitedPodman 的 env 文件（#1236）", () => {
     await box.close();
   });
 
+  it("不给任何限额时 run 参数不带 -e、不带限额 flag，env 值只进 --env-file（#1278 默认路径）", async () => {
+    podmanCalls.length = 0;
+    const box = await create({ SECRET_X: "v4lue-abc" });
+    const args = podmanCalls.find((c) => c[0] === "run")!;
+    expect(args).not.toContain("-e");
+    expect(args.join(" ")).not.toContain("v4lue-abc");
+    expect(args).not.toContain("--memory");
+    expect(args).not.toContain("--cpus");
+    expect(args).not.toContain("--pids-limit");
+    expect(args).toContain("--env-file");
+    await box.close();
+  });
+
   it("值含换行的变量进不了 env 文件：create 拒绝，报错只写键名、不含值，容器没起", async () => {
     podmanCalls.length = 0;
     const err = await create({ SECRET: "line1\nline2" }).then(() => undefined, (e: Error) => e);
