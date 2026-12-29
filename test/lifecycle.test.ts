@@ -13,6 +13,7 @@ import {
   fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   sandboxGoneLine,
   spotReclaimedLine, SPOT_RERUN_LIMIT,
+  worktreeRaceLine,
   serviceDownContainer,
   implementOutcome,
   hasTicketChanges,
@@ -608,6 +609,90 @@ describe("临时错误重跑（#176）", () => {
     expect(calls).toBe(4); // 第一次 + 3 次重跑（等 podman 都没等来）。 / The first call plus 3 reruns (podman never came back).
     expect(prepKeepsUntried(e, down)).toBe(true);
   });
+
+  // #1221：起沙箱时其他 worktree 被删掉（竞态），podman run 报 statfs …/.git/worktrees/…: no such file or directory——
+  // 上游 protectGitMounts 把兄弟 worktree 逐个挂进容器，挂载源在 podman run 前被删掉就失败；重跑会重新列 worktree，
+  // 算临时错误整步重跑，不进 PODMAN_TRANSIENT（不是 podman 断连，#863 的约束同款）。
+  // #1221: another worktree was deleted while the sandbox was created (the race) and podman run reports
+  // "statfs …/.git/worktrees/…: no such file or directory". The upstream protectGitMounts mounts sibling worktrees one by
+  // one and fails when a mount source vanishes before podman run; a rerun lists worktrees again, so this is transient and
+  // reruns the whole step, never PODMAN_TRANSIENT (not a podman disconnect, the same constraint as #863).
+  it("起沙箱时其他 worktree 被删掉，podman run 报 statfs …/.git/worktrees/…: no such file or directory：等 60 秒整步重跑，不等 podman（#1221）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const sleeps: number[] = [];
+    const out = await retryTransient(
+      "#1221",
+      async () => {
+        if (++calls === 1)
+          throw new Error("podman run failed: Command failed: podman run --rm --name sandcastle-1221 -v /repo:/repo:z alpine git status\nError: statfs /repo/.git/worktrees/sandcastle-issue-3055/config.worktree: no such file or directory");
+        return "done";
+      },
+      { sleep: async (ms) => void sleeps.push(ms) },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([60_000]);
+    expect(warn.mock.calls.flat().join("\n")).toContain("撞上临时错误");
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("等 podman 连上");
+    warn.mockRestore();
+  });
+
+  it("同款报错的 commondir 变体（包了 (FiberFailure) 前缀）也算临时错误（#1221）", async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const out = await retryTransient(
+      "#1221",
+      async () => {
+        if (++calls === 1)
+          throw new Error("(FiberFailure) podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/worktrees/agent-ab12ef34/commondir: no such file or directory");
+        return "done";
+      },
+      { sleep: async (ms) => void sleeps.push(ms) },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([60_000]);
+  });
+
+  it("其他 podman run 挂载错误（statfs 权限被拒、statfs 路径不在 .git/worktrees/ 下、只有命令行带 .git/worktrees/ 路径、镜像拉取被拒）不算临时错误：原样抛出（#1221）", async () => {
+    const texts = [
+      "podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/worktrees/sandcastle-issue-3055/config.worktree: permission denied",
+      "podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/config: no such file or directory",
+      "podman run failed: Command failed: podman run --rm -v /repo/.git/worktrees/agent-ab12ef34/commondir:/x:ro alpine git status\nError: container create failed",
+      "podman run failed: Command failed: podman run --rm myimage:latest\nError: requested access to the resource is denied",
+    ];
+    for (const text of texts) {
+      let calls = 0;
+      const sleeps: number[] = [];
+      const e = new Error(text);
+      await expect(
+        retryTransient(
+          "#1221",
+          async () => {
+            calls++;
+            throw e;
+          },
+          { sleep: async (ms) => void sleeps.push(ms) },
+        ),
+      ).rejects.toBe(e);
+      expect(calls).toBe(1);
+      expect(sleeps).toEqual([]);
+    }
+  });
+
+  it("retryTransient 对 worktree 竞态错误按退避重跑，3 次用完抛出（#1221）", async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const e = new Error("podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/worktrees/agent-ab12ef34/commondir: no such file or directory");
+    const err = await retryTransient("#1221", async () => {
+      calls++;
+      throw e;
+    }, { sleep: async (ms) => void sleeps.push(ms) }).catch((x: unknown) => x);
+    expect(calls).toBe(4);
+    expect(sleeps).toEqual([60_000, 300_000, 900_000]);
+    expect(err).toBe(e);
+  });
 });
 
 describe("prepKeepsUntried（#471）", () => {
@@ -787,6 +872,36 @@ describe("重试记录回调（S09b，#274）", () => {
     );
     expect(out).toBe("done");
     expect(sleeps).toEqual([60_000]);
+  });
+});
+
+describe("worktreeRaceLine（#1221）", () => {
+  const statfs = "Error: statfs /repo/.git/worktrees/sandcastle-issue-3055/config.worktree: no such file or directory";
+  const command = "podman run failed: Command failed: podman run --rm -v /repo/.git/worktrees/agent-ab12ef34/commondir:/x:ro alpine git status";
+
+  afterEach(resetSecretsForTest);
+
+  it("取报错里 statfs 那一行：message、stderr、String(e) 三处任一都能取到；stderr 不是字符串时当空串", () => {
+    expect(worktreeRaceLine(new Error(`${command}\n${statfs}`))).toBe(statfs);
+    expect(worktreeRaceLine(Object.assign(new Error("podman run failed: …"), { stderr: `${command}\n${statfs}` }))).toBe(statfs);
+    expect(worktreeRaceLine(`${command}\n${statfs}`)).toBe(statfs);
+    expect(worktreeRaceLine({ message: `${command}\n${statfs}`, stderr: 42 })).toBe(statfs);
+  });
+
+  it("返回值先过脱敏再截到 500 字", () => {
+    registerSecret("sk-test-FAKE-0123456789");
+    expect(worktreeRaceLine(new Error(`podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/worktrees/sk-test-FAKE-0123456789/config.worktree: no such file or directory`))).toBe("Error: statfs /repo/.git/worktrees/***/config.worktree: no such file or directory");
+    const long = worktreeRaceLine(new Error(`podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/worktrees/${"x".repeat(600)}/config.worktree: no such file or directory`));
+    expect(long?.length).toBe(500);
+    expect(long?.startsWith("Error: statfs")).toBe(true);
+  });
+
+  it("没有 podman run failed 加 statfs 的形状就返回 null：裸 statfs 行、其他 statfs 错误、只有命令行带路径、畸形输入（undefined、message 里没有形状）", () => {
+    expect(worktreeRaceLine(new Error("Error: statfs /repo/.git/worktrees/x/config.worktree: no such file or directory"))).toBe(null);
+    expect(worktreeRaceLine(new Error("podman run failed: Command failed: podman run --rm --name sandcastle-1221 alpine git status\nError: statfs /repo/.git/config: no such file or directory"))).toBe(null);
+    expect(worktreeRaceLine(new Error("podman run failed: Command failed: podman run --rm -v /repo/.git/worktrees/agent-ab12ef34/commondir:/x:ro alpine git status\nError: container create failed"))).toBe(null);
+    expect(worktreeRaceLine(undefined)).toBe(null);
+    expect(worktreeRaceLine({ message: "podman run failed: …", stderr: 42 })).toBe(null);
   });
 });
 
@@ -1238,6 +1353,19 @@ describe("调度轮临时失败的跳过与退出（#293 之二）", () => {
     expect(TRANSIENT.test("(FiberFailure) Error: exec disconnected: dispatch failed: no exec session with ID xyz found")).toBe(true);
     expect(TRANSIENT.test("claude-code exited with code 137: just a number")).toBe(false);
     expect(TRANSIENT.test("podman reported: no exec session with ID xyz found")).toBe(false);
+  });
+
+  // #1221：TRANSIENT 认 worktree 竞态的 statfs 报错（podman run failed 加 statfs 行）；裸的 statfs 行、命令行里的
+  // .git/worktrees/ 路径不认。PODMAN_TRANSIENT 也不认——不是 podman 断连，别把 stuck 文案写成 podman 断连。
+  // #1221: TRANSIENT matches the worktree race's statfs error ("podman run failed" plus the statfs line); a bare statfs
+  // line or a .git/worktrees/ path in the command line doesn't match. Nor does PODMAN_TRANSIENT — not a podman
+  // disconnect, so the stuck message mustn't be worded as one.
+  it("TRANSIENT 认 worktree 竞态的 statfs 报错（#1221）：锚 podman run failed 加 statfs 行，不认裸行或命令行路径", () => {
+    const text = "podman run failed: Command failed: podman run --rm -v /repo/.git/worktrees/agent-ab12ef34/commondir:/x:ro alpine git status\nError: statfs /repo/.git/worktrees/sandcastle-issue-3055/config.worktree: no such file or directory";
+    expect(TRANSIENT.test(text)).toBe(true);
+    expect(TRANSIENT.test("Error: statfs /repo/.git/worktrees/x/config.worktree: no such file or directory")).toBe(false);
+    expect(TRANSIENT.test("podman run failed: Command failed: podman run --rm -v /repo/.git/worktrees/x/commondir:/x:ro alpine git status\nError: container create failed")).toBe(false);
+    expect(PODMAN_TRANSIENT.test(text)).toBe(false);
   });
 });
 

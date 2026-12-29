@@ -421,6 +421,8 @@ const zh = {
     `测试服务容器 \`${container}\` 没在运行（被外部停掉或删掉），这个议题用不了它的服务，不是代码问题。Sandcastle 已尝试重新启动它并重跑，仍不成功：停掉这次 run 再重新启动会重建服务，然后去掉 ${stuckLabel}。`,
   sandboxGone: (line: string, stuckLabel: string) =>
     `${line}。沙箱容器在运行中被外部停掉或删掉（podman kill / rm、Podman 虚拟机重启或资源回收），不是代码问题。Sandcastle 已新建沙箱自动重跑 3 次，仍然被停：确认没有别的东西在停容器后，去掉 ${stuckLabel} 再运行。`,
+  worktreeRace: (line: string, stuckLabel: string) =>
+    `沙箱创建时其他 worktree 被删除（竞态），已重试 3 次：${line}。不是代码问题：起沙箱时上游会把仓库里其他 worktree 的文件逐个挂进容器，某个 worktree 在 podman run 之前被删掉、挂载源不存在就失败；重跑会重新列 worktree。确认没有别的东西在删 worktree 后，去掉 ${stuckLabel} 再运行。`,
   runTimeout: (reason: string, stuckLabel: string) =>
     `${reason}，按卡住处理（RunTimeout）。时长限制在 \`.sandcastle/sandcastle.config.ts\` 的 \`runPolicy.timeouts\` 里；确实需要更久就调大对应一项，然后去掉 ${stuckLabel} 再运行。`,
   resourceLimit: (line: string, stuckLabel: string) =>
@@ -904,6 +906,8 @@ const en: Messages = {
     `The test service container \`${container}\` isn't running (stopped or removed outside the run), so this ticket can't use its service; this isn't a code problem. Sandcastle tried restarting it and rerunning, without success: stop this run and start a new one to recreate them, then remove ${stuckLabel}.`,
   sandboxGone: (line, stuckLabel) =>
     `${line}. The sandbox container was stopped or removed outside the run (podman kill / rm, a Podman VM restart, or resource reclaiming); this isn't a code problem. Sandcastle reran it 3 times in a fresh sandbox and it was stopped each time: once nothing else is stopping containers, remove ${stuckLabel} and run again.`,
+  worktreeRace: (line, stuckLabel) =>
+    `sandbox creation raced with another worktree being removed; retried 3 times: ${line}. This isn't a code problem: sandbox setup mounts the repository's other worktrees' files into the container one by one, and when one is deleted before podman run the mount source is gone and the run fails; a rerun lists the worktrees again. Once nothing else is deleting worktrees, remove ${stuckLabel} and run again.`,
   runTimeout: (reason, stuckLabel) =>
     `${reason}; treated as stuck (RunTimeout). Time limits live in \`runPolicy.timeouts\` in \`.sandcastle/sandcastle.config.ts\`; if it really needs longer, raise that field, then remove ${stuckLabel} and run again.`,
   resourceLimit: (line, stuckLabel) =>

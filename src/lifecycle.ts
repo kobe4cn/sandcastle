@@ -647,7 +647,43 @@ export const EXEC_SESSION_LOST = /\S+ exited with code 125:\s*\n?Error: no exec 
 // can't get swept into the transient rerun (#863's constraint; EXEC_SESSION_LOST only matching 125 plus podman's exact
 // sentence is the same reasoning).
 export const EXEC_DISCONNECT = /exited with code (?:125|137)\b|no exec session/i;
-export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files|${EXEC_SESSION_LOST.source}|${EXEC_DISCONNECT_PREFIX}`, "i");
+// 起沙箱时其他 worktree 被删掉（竞态，#1221）的报错形状：上游 @ai-hero/sandcastle 的 protectGitMounts 起沙箱时把
+// .git/worktrees/ 下每个兄弟 worktree 的 config.worktree / commondir / gitdir 逐个只读挂进容器，某个 worktree 在
+// 「列目录」和 podman run 之间被删掉，podman run 就报 Error: statfs <路径>/.git/worktrees/<…>: no such file or directory。
+// 锚定 podman run failed 加 statfs 那一行，不能只匹配 .git/worktrees/ 路径——podman run 的命令行参数本身就带这些
+// 挂载路径（路径可能含空格，用 [^\n]* 不用 \S+）；裸的 statfs 行不认。整段文本匹配（FiberFailure 包装后首行多前缀，
+// #863 同款），只进 TRANSIENT 不进 PODMAN_TRANSIENT——不是 podman 断连，别把 stuck 文案误写成 podman 断连；
+// 重跑时沙箱会重新列 worktree，通常就能过。
+// The error shape of another worktree being deleted while the sandbox is created (the race, #1221): the upstream
+// @ai-hero/sandcastle's protectGitMounts mounts every sibling worktree's config.worktree / commondir / gitdir under
+// .git/worktrees/ read-only into the container, and when a worktree vanishes between listing them and podman run,
+// podman run reports "Error: statfs <path>/.git/worktrees/<…>: no such file or directory". Anchor on "podman run failed"
+// plus the statfs line — the bare .git/worktrees/ path isn't enough, since podman run's own command line already carries
+// those mount paths (paths may contain spaces, so [^\n]* not \S+); a bare statfs line doesn't match. Whole-text matching
+// (a FiberFailure wrapper adds a prefix to the first line, the same as #863), and TRANSIENT only, never PODMAN_TRANSIENT —
+// this isn't a podman disconnect, so the stuck message mustn't be worded as one; a rerun lists worktrees again and
+// usually succeeds.
+export const WORKTREE_RACE = /podman run failed[\s\S]*?statfs [^\n]*\/\.git\/worktrees\/[^\n]*: no such file or directory/i;
+
+/**
+ * 报错里 statfs 那一行（worktree 竞态，#1221），没有返回 null。照 sandboxGoneLine 同时读 String(e)、message、stderr
+ * （errorLine 只取首行，statfs 行在后面会丢）；先用 WORKTREE_RACE 锚定整段，分类和文案用同一个形状。匹配段从
+ * podman run failed 吃到 statfs 行末，最后一行就是 statfs 那一行。先脱敏再截到 500 字（#236 的口径）。
+ * The statfs line of a worktree-race error (#1221), or null. Reads String(e), message and stderr like sandboxGoneLine
+ * (errorLine only takes the first line and would drop the statfs line); anchors the whole text with WORKTREE_RACE so
+ * classification and the message share one shape. The match runs from "podman run failed" through the end of the statfs
+ * line, so its last line is that line. Redacted before the 500-char cut (the #236 rule).
+ */
+export function worktreeRaceLine(e: unknown): string | null {
+  const raw = e as { message?: unknown; stderr?: unknown } | undefined;
+  const text = [String(e ?? ""), typeof raw?.message === "string" ? raw.message : "", typeof raw?.stderr === "string" ? raw.stderr : ""].join("\n");
+  const m = WORKTREE_RACE.exec(text);
+  if (m === null) return null;
+  const line = m[0].split("\n").pop()?.trim() ?? "";
+  return redactKnown(line).slice(0, 500);
+}
+
+export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files|${EXEC_SESSION_LOST.source}|${EXEC_DISCONNECT_PREFIX}|${WORKTREE_RACE.source}`, "i");
 export const TRANSIENT_RETRY_WAITS_MS = [60_000, 300_000, 900_000];
 
 // 不重试的错误文本（S09c-1，#289 的防御）：人工取消传播途中的信号 / abort 痕迹（events.ts 的 INTERRUPT 同款）和
