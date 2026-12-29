@@ -19,7 +19,7 @@
 
 import { spawnSync } from "node:child_process";
 import type { Run } from "./lifecycle.ts";
-import { SH_TIMEOUT_MS, trySh } from "./shell.ts";
+import { SH_TIMEOUT_MS, shellQuote, trySh } from "./shell.ts";
 
 /**
  * 旧议题分支重置的结果：`reset` 已重置 / 重建到 base；`kept` 有自己的提交（或判断不了），不动；`absent`
@@ -99,6 +99,18 @@ export function ensureTargetBranch(
   const pushed = run("git", ["push", remote, `${remote}/${base}:refs/heads/${target}`]);
   return pushed.ok ? { created: true } : { created: false, warn: pushed.out };
 }
+
+/**
+ * 沙箱里跑的 `git diff --name-only <range>` 命令字符串（#1235）：range 按空格拆词，每个词恰好加一次单引号再拼回。
+ * 整段加引号会把 `<sha> HEAD` 并成一个词、git 收到错参数；调用方必须传原始 ref（不要预先 shellQuote），
+ * 叠两层引号 git 会认不出 ref（`ambiguous argument`）。ref 里的元字符（目标分支来自 `branch:` 标签）进不了 shell 语法。
+ * The `git diff --name-only <range>` command string run in the sandbox (#1235): the range is split on spaces and
+ * each word quoted exactly once, then rejoined. Quoting the whole range would fuse `<sha> HEAD` into one word and
+ * hand git the wrong argument; callers must pass raw refs (not pre-shellQuote'd) — two layers of quotes leave git
+ * unable to resolve the ref (`ambiguous argument`). Metacharacters in a ref (the target branch comes from the
+ * `branch:` label) stay out of shell syntax.
+ */
+export const diffNamesCommand = (range: string): string => `git diff --name-only ${range.split(" ").filter(Boolean).map(shellQuote).join(" ")}`;
 
 /**
  * merge-tree 探测的结果（#1235）：`clean` 无冲突、带合并后的树 id（commit-tree 用）；`conflict` 带冲突文件

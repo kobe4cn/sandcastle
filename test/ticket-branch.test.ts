@@ -11,13 +11,13 @@
 // the target (integration) branch from the baseBranch and pushes it when it's missing remotely; `syncTargetBranch`
 // (#604, ADR 0016) syncs an integration branch behind the baseBranch over with a merge commit. Uses real git and
 // a local bare repo, no network; `work` plays the host repository (the current directory), `other` moves main ahead.
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { adoptCheckpoint, ensureTargetBranch, mergeTreeProbe, resetStaleBranch, syncTargetBranch } from "../src/ticket-branch.ts";
+import { adoptCheckpoint, diffNamesCommand, ensureTargetBranch, mergeTreeProbe, resetStaleBranch, syncTargetBranch } from "../src/ticket-branch.ts";
 import { trySh } from "../src/shell.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -436,6 +436,43 @@ describe("mergeTreeProbe", () => {
   });
 });
 
+// ---- diffNamesCommand（#1235 review）：git diff --name-only 的命令字符串，range 逐词恰好加一次引号。 ----
+// ---- diffNamesCommand (#1235 review): the git diff --name-only command string, each range word quoted exactly once. ----
+
+describe("diffNamesCommand", () => {
+  /** 在 work 里经 sh -c 跑命令，返回退出码与 stdout。 / Run a command in work via sh -c; return the exit code and stdout. */
+  const sh = (cmd: string) => {
+    const r = spawnSync("sh", ["-c", cmd], { cwd: work, encoding: "utf8" });
+    return { status: r.status, out: r.stdout.split("\n").filter(Boolean), err: r.stderr };
+  };
+
+  it("真 git 经 sh -c：`origin/<目标分支>...HEAD` 与 `<sha> HEAD` 两种 range 都退出码 0、返回期望文件", () => {
+    git(work, "checkout", "-qb", T, "origin/main");
+    git(work, "push", "-q", "origin", T);
+    const base = git(work, "rev-parse", "HEAD").trim();
+    commit(work, "t1");
+    commit(work, "t2");
+    const three = sh(diffNamesCommand(`origin/${T}...HEAD`));
+    expect(three).toMatchObject({ status: 0, out: ["t1", "t2"] });
+    commit(work, "t3");
+    const two = sh(diffNamesCommand(`${base} HEAD`));
+    expect(two).toMatchObject({ status: 0, out: ["t1", "t2", "t3"] });
+  });
+
+  it("每个 ref 只加一层单引号：不叠引号，空格分开的两个词各自一层", () => {
+    expect(diffNamesCommand("origin/main...HEAD")).toBe("git diff --name-only 'origin/main...HEAD'");
+    expect(diffNamesCommand("abc123 HEAD")).toBe("git diff --name-only 'abc123' 'HEAD'");
+    expect(diffNamesCommand("abc123")).toBe("git diff --name-only 'abc123'");
+    for (const cmd of [diffNamesCommand("origin/main...HEAD"), diffNamesCommand("abc123 HEAD")]) expect(cmd).not.toMatch(/''|\\'/);
+  });
+
+  it("元字符进不了 shell 语法：带 $(...) 的 ref 原样交给 git（git 报坏 ref、不执行命令）", () => {
+    const r = sh(diffNamesCommand("origin/$(touch pwned)...HEAD"));
+    expect(r.status).not.toBe(0);
+    expect(existsSync(join(work, "pwned"))).toBe(false);
+  });
+});
+
 // ---- 源码锁（#1235 决定 3）：外部值（分支名来自 branch: 标签，任何人可打）不拼进 shell 命令字符串。 ----
 // ---- Source lock (#1235 decision 3): external values (branch names come from the branch: label anyone can set) never get concatenated into shell command strings. ----
 
@@ -472,5 +509,13 @@ describe("源码锁：外部值不拼进 sh -c（#1235）", () => {
       return hits;
     });
     expect(bad).toEqual([]);
+  });
+
+  it("main.ts 的 ticketDiffFiles 传原始 range、不预先 shellQuote（引号只由 diffNamesCommand 加一次，叠两层 git 认不出 ref）", () => {
+    const main = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
+    const line = main.split("\n").find((l) => l.startsWith("const ticketDiffFiles ="));
+    expect(line).toBeDefined();
+    expect(line).not.toContain("shellQuote");
+    expect(line).toContain("`${targetRef(issue)}...HEAD`");
   });
 });

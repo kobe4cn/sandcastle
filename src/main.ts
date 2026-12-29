@@ -151,7 +151,7 @@ import { deliveryStartMs, readTimelineInput } from "./console/timeline.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { carrySince, judgeQueue, markLimit, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
-import { adoptCheckpoint, ensureTargetBranch, mergeTreeProbe, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
+import { adoptCheckpoint, diffNamesCommand, ensureTargetBranch, mergeTreeProbe, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
@@ -3105,23 +3105,21 @@ const sandboxHead = async (sandbox: Sandbox) =>
 
 /**
  * 议题相对目标分支（#592，targetRef）改了哪些文件（git diff --name-only，相对仓库根）；取不到时返回 undefined。
- * range 里拼的目标分支来自 `branch:` 标签（任何人可打），逐词 shellQuote 防元字符（#1235）。
+ * range 传原始 ref，引号只由 diffNamesCommand 逐词加一次（#1235）：这里再 shellQuote 会叠两层、git 认不出 ref。
  * Files the ticket changed against its target branch (#592, targetRef) (git diff --name-only, relative to the repo root); undefined when it can't be read.
- * The target branch in the range comes from the `branch:` label (anyone can set it), so each word is shellQuote'd against metacharacters (#1235).
+ * The range carries the raw ref; only diffNamesCommand quotes each word, once (#1235): quoting here too would stack two layers and git couldn't resolve the ref.
  */
-const ticketDiffFiles = (sandbox: Sandbox, issue: Issue): Promise<string[] | undefined> => diffNames(sandbox, `${shellQuote(targetRef(issue))}...HEAD`);
+const ticketDiffFiles = (sandbox: Sandbox, issue: Issue): Promise<string[] | undefined> => diffNames(sandbox, `${targetRef(issue)}...HEAD`);
 
 /**
- * 沙箱里 `git diff --name-only <range>` 的文件列表；取不到时返回 undefined。
- * range 按空格逐词加引号再拼回（#1235）：词整体加引号会把 `<sha> HEAD` 并成一个词、git 收到的参数就错了；
- * 逐词加引号让调用方拼进去的 ref（目标分支来自 `branch:` 标签）进不了 shell 语法。不含元字符时逐字不变。
- * The file list of `git diff --name-only <range>` in the sandbox; undefined when it can't be read.
- * The range is split on spaces, each word quoted, then rejoined (#1235): quoting the whole range would fuse `<sha> HEAD`
- * into one word and hand git the wrong argument; per-word quoting keeps the refs callers splice in (the target branch
- * from the `branch:` label) out of shell syntax. Without metacharacters the command is byte-for-byte unchanged.
+ * 沙箱里 `git diff --name-only <range>` 的文件列表；取不到时返回 undefined。命令由 diffNamesCommand 拼：range 按空格
+ * 逐词、每个词恰好加一次引号（#1235），调用方拼进去的 ref（目标分支来自 `branch:` 标签）进不了 shell 语法。
+ * The file list of `git diff --name-only <range>` in the sandbox; undefined when it can't be read. diffNamesCommand builds
+ * the command: the range is split on spaces and each word quoted exactly once (#1235), keeping the refs callers splice in
+ * (the target branch from the `branch:` label) out of shell syntax.
  */
 const diffNames = async (sandbox: Sandbox, range: string): Promise<string[] | undefined> => {
-  const diff = await sandbox.exec(`git diff --name-only ${range.split(" ").filter(Boolean).map(shellQuote).join(" ")}`).catch(() => undefined);
+  const diff = await sandbox.exec(diffNamesCommand(range)).catch(() => undefined);
   return diff?.exitCode === 0 ? diff.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : undefined;
 };
 
