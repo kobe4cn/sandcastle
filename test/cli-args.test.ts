@@ -19,6 +19,12 @@ describe("COMMANDS", () => {
   });
 });
 
+describe("validateArgs：不在规格表里的子命令", () => {
+  it.each(["constructor", "__proto__", "toString", "nope"])("%s 放行给 cli.ts 的「不认识的命令」分支，不抛错", (cmd) => {
+    expect(validateArgs(cmd, ["--x"])).toEqual({ ok: true });
+  });
+});
+
 describe("validateArgs：合法参数全部放行（#1259 验收标准 2）", () => {
   it.each([
     ["run", []],

@@ -76,8 +76,10 @@ export const COMMANDS: Record<string, CommandSpec> = {
  * missing from the table returns ok:true — cli.ts's trailing branch prints its usual message and exits 1.
  */
 export function validateArgs(cmd: string, rest: readonly string[]): { ok: true } | { ok: false; message: string } {
-  const spec = COMMANDS[cmd];
-  if (!spec) return { ok: true };
+  // 只认自有属性：`constructor` / `__proto__` 这类原型上的名字要走 cli.ts 的「不认识的命令」，不能当规格读。
+  // Own properties only: prototype names like `constructor` / `__proto__` must reach cli.ts's "unknown command", not be read as a spec.
+  if (!Object.hasOwn(COMMANDS, cmd)) return { ok: true };
+  const spec = COMMANDS[cmd]!;
   const usage = t(`（用法：${spec.usage.zh}）`, ` (usage: ${spec.usage.en})`);
   let positionals = 0;
   for (let i = 0; i < rest.length; i++) {
