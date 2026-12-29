@@ -1362,8 +1362,10 @@ describe("N1d 别家档案的环境变量", () => {
   });
 
   it("${VAR} 不在 .sandcastle/.env 里、或值为空且宿主机也没有：报错", () => {
-    project({ profiles: { glm: glm() }, phases: phasesAll(["glm"]) }, "GH_TOKEN=x\n");
-    expect(() => m.inspectModels()).toThrow(`profiles.glm.env.ANTHROPIC_AUTH_TOKEN 引用的 ${VAR} 不在 .sandcastle/.env 里`);
+    const root = project({ profiles: { glm: glm() }, phases: phasesAll(["glm"]) }, "GH_TOKEN=x\n");
+    // 路径改跟 configDir 走（#1258）：报错里写解析出的完整路径
+    // The path follows configDir now (#1258): the error names the resolved full path
+    expect(() => m.inspectModels()).toThrow(`profiles.glm.env.ANTHROPIC_AUTH_TOKEN 引用的 ${VAR} 不在 ${join(root, ".sandcastle/.env")} 里`);
     writeFileSync(".sandcastle/.env", `${VAR}=\n`);
     expect(() => m.inspectModels()).toThrow(`引用的 ${VAR} 不在`);
     // 值为空但宿主机有：sandcastle 会从宿主机取
@@ -1818,7 +1820,7 @@ describe("N1e 热重载 reloadModels", () => {
     writeModels("{ not json");
     m.reloadModels();
     const text = warn.mock.calls.flat().join("\n");
-    expect(text).toMatch(/⚠ \.sandcastle\/models\.json: invalid JSON: .*; keeping the previously loaded config/);
+    expect(text).toMatch(/⚠ .*\/\.sandcastle\/models\.json: invalid JSON: .*; keeping the previously loaded config/);
     expect(text).not.toContain("Error: ");
     expect(text).not.toContain("：");
   });
@@ -2388,5 +2390,78 @@ describe("bashWrites（#831）", () => {
     expect(m.bashWrites("perl -i.bak 's/a/b/' f")).toBe(true);
     expect(m.bashWrites("perl -pie 1 f")).toBe(true);
     expect(m.bashWrites("sed -i 's/a/b/' f")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #1258：models.json / .env 跟 SANDCASTLE_PROJECT_DIR（configDir）走，缺失时中英文提示。
+// #1258: models.json / .env follow SANDCASTLE_PROJECT_DIR (configDir); a bilingual message when missing.
+// ---------------------------------------------------------------------------
+describe("#1258 models.json / .env 跟 configDir 走", () => {
+  const VAR = "SC_MODELS_TEST_EXT_KEY";
+  const glm = () => ({ model: "glm-4.6", env: { ANTHROPIC_AUTH_TOKEN: `\${${VAR}}` }, limitPattern: "quota" });
+  const extRoot = () => {
+    const dir = mkdtempSync(join(tmpdir(), "sc-ext-"));
+    mkdirSync(join(dir, ".sandcastle"), { recursive: true });
+    return dir;
+  };
+  const migrationWarns = () => warn.mock.calls.flat().filter((l: unknown) => String(l).includes("请挪到")).length;
+
+  afterEach(() => {
+    delete process.env.SANDCASTLE_PROJECT_DIR;
+  });
+
+  it("设了 SANDCASTLE_PROJECT_DIR：models.json 和 .env 从那个目录读（PROJECT_DIR 本身就是配置目录，不带 .sandcastle 一层）", () => {
+    const ext = extRoot();
+    // SANDCASTLE_PROJECT_DIR 指的就是配置目录：models.json / .env 直接放它下面
+    // SANDCASTLE_PROJECT_DIR is the config directory itself: models.json / .env sit right under it
+    writeFileSync(join(ext, "models.json"), JSON.stringify({ profiles: { ext: glm() }, phases: phasesAll(["ext"]) }));
+    writeFileSync(join(ext, ".env"), `${VAR}=from-ext\n`);
+    // 目标项目里也放一份不同的配置：不读它，才说明跟 PROJECT_DIR 走
+    // The target project holds a different config on purpose: not reading it proves PROJECT_DIR wins
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) });
+    process.env.SANDCASTLE_PROJECT_DIR = ext;
+    m.reloadModels();
+    expect(m.inspectModels().used.map((p) => p.name)).toEqual(["ext"]);
+    expect(m.sandcastleEnv()).toEqual({ [VAR]: "from-ext" });
+    expect(migrationWarns()).toBe(0);
+  });
+
+  it("PROJECT_DIR 下没有、旧路径 <cwd>/.sandcastle 下有：沿用旧路径并 warn 一次", () => {
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, "SC_EXT_PLAIN=1\n");
+    const ext = extRoot();
+    process.env.SANDCASTLE_PROJECT_DIR = ext;
+    m.reloadModels();
+    expect(m.inspectModels().used.map((p) => p.name)).toEqual(["opus"]);
+    expect(m.sandcastleEnv()).toEqual({ SC_EXT_PLAIN: "1" });
+    const text = warn.mock.calls.flat().join("\n");
+    expect(text).toContain(`请挪到 ${join(ext, "models.json")}`);
+    expect(text).toContain(`请挪到 ${join(ext, ".env")}`);
+    expect(migrationWarns()).toBe(2);
+    // 再读不重复 warn（按新路径去重）
+    // Reading again doesn't warn again (deduped per new path)
+    m.inspectModels();
+    m.reloadModels();
+    expect(migrationWarns()).toBe(2);
+  });
+
+  it("models.json 缺失：中文提示含期望路径和 sandpipe onboard，不出现 ENOENT", () => {
+    process.chdir(mkdtempSync(join(tmpdir(), "sc-models-empty-")));
+    const path = join(process.cwd(), ".sandcastle/models.json");
+    expect(() => m.reloadModels()).toThrow(`找不到 ${path}：运行 sandpipe onboard 生成`);
+    expect(() => m.inspectModels()).toThrow(`找不到 ${path}：运行 sandpipe onboard 生成`);
+    try {
+      m.inspectModels();
+    } catch (e) {
+      expect((e as Error).message).not.toContain("ENOENT");
+    }
+  });
+
+  it("英文下 models.json 缺失：英文提示", async () => {
+    (await import("../src/term.ts")).setTermLanguage("en", {});
+    process.chdir(mkdtempSync(join(tmpdir(), "sc-models-empty-")));
+    const path = join(process.cwd(), ".sandcastle/models.json");
+    expect(() => m.reloadModels()).toThrow(`${path} not found: run sandpipe onboard to generate it`);
+    expect(() => m.inspectModels()).toThrow(`${path} not found: run sandpipe onboard to generate it`);
   });
 });

@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { isExecSessionLost } from "./git-setup-retry.ts";
@@ -15,6 +15,9 @@ import { AgentAuthError, EXEC_DISCONNECT, EXEC_SESSION_LOST, ExecDisconnectError
 import { redactKnown } from "./redact.ts";
 import { stdinEnv } from "./shell.ts";
 import { t } from "./term.ts";
+// configDir 在 profile.ts（那边不导入本模块，sandbox/ecs.ts 只是类型导入，没有循环）。
+// configDir lives in profile.ts (which doesn't import this module; sandbox/ecs.ts only type-imports, so no cycle).
+import { configDir } from "./profile.ts";
 
 export const PHASES = ["prep", "implement", "verify", "review", "revise", "fix", "rebase", "re-review", "accept"] as const;
 export type Phase = (typeof PHASES)[number];
@@ -88,11 +91,40 @@ interface ModelsConfig {
   readonly fallbacks: readonly { phase: Phase; from: Phase }[];
 }
 
-const CONFIG_PATH = ".sandcastle/models.json";
-const SANDCASTLE_ENV_PATH = ".sandcastle/.env";
 const USAGE_LOG = ".sandcastle/logs/usage.jsonl";
 /** 档案名 → { until, at }（恢复时间含余量、撞限额那一刻）；旧版本写的是纯数字，读取也认（ADR 0013）。 / Profile name → { until, at } (reset time with slack, and the moment the limit was hit); older versions wrote plain numbers, which reads still accept (ADR 0013). */
 const LIMITS_FILE = ".sandcastle/logs/limits.json";
+
+/** 只认这两份配置文件的路径。 / Only these two config files' paths are recognized. */
+export type SandcastleFileName = "models.json" | ".env";
+
+/** 已 warn 过的旧路径回退（按新路径去重），warn 只打一次。 / Old-path fallbacks already warned about (deduped per new path), so the warning prints once. */
+const migrationWarned = new Set<string>();
+
+/**
+ * models.json / .env 的路径：跟 configDir 走（默认 `<cwd>/.sandcastle/`，设了 SANDCASTLE_PROJECT_DIR 就是那个目录）。
+ * 新路径不存在、而旧路径 `<cwd>/.sandcastle/<name>` 存在且两者不同时，沿用旧路径（ADR 0013：onboard 仍写在旧路径）并 warn 一次请人挪过去。
+ * Path of models.json / .env: follows configDir (default `<cwd>/.sandcastle/`; with SANDCASTLE_PROJECT_DIR set, that directory).
+ * When the new path is missing but the old `<cwd>/.sandcastle/<name>` exists and the two differ, the old path is kept (ADR 0013: onboard still writes the old path) and a warning asking to move it prints once.
+ */
+export function sandcastleFile(name: SandcastleFileName, cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env): string {
+  const newPath = join(configDir(cwd, env), name);
+  const oldPath = join(cwd, ".sandcastle", name);
+  if (resolve(newPath) !== resolve(oldPath) && !existsSync(newPath) && existsSync(oldPath)) {
+    if (!migrationWarned.has(newPath)) {
+      migrationWarned.add(newPath);
+      console.warn(
+        t(
+          `还在用旧路径 ${oldPath}：models.json / .env 已改跟 SANDCASTLE_PROJECT_DIR 走，请挪到 ${newPath}`,
+          `still using the old path ${oldPath}: models.json / .env now follow SANDCASTLE_PROJECT_DIR; move it to ${newPath}`,
+        ),
+      );
+    }
+    return oldPath;
+  }
+  return newPath;
+}
+
 const SECRET_REF = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /**
@@ -215,19 +247,20 @@ const RESET_SLACK_MS = 2 * 60_000;
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 const fail = (message: string): never => {
-  throw new Error(`${CONFIG_PATH}${t("：", ": ")}${message}`);
+  throw new Error(`${sandcastleFile("models.json")}${t("：", ": ")}${message}`);
 };
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
- * sandcastle 只把 .sandcastle/.env 里列出的键带进容器（值取文件里的，空的取宿主机环境变量），两边都没值的不带。
+ * sandcastle 只把 .env（sandcastleFile 解析的那份）里列出的键带进容器（值取文件里的，空的取宿主机环境变量），两边都没值的不带。
  * 导出给 main.ts：把有值的各项登记成脱敏的敏感值（#236）。
- * sandcastle passes only the keys listed in .sandcastle/.env into the container (values from the file; empty ones from the host environment); keys with no value either way are dropped.
+ * sandcastle passes only the keys listed in .env (the one sandcastleFile resolves) into the container (values from the file; empty ones from the host environment); keys with no value either way are dropped.
  * Exported for main.ts, which registers the valued entries as redaction secrets (#236).
  */
 export function sandcastleEnv(): Record<string, string> {
-  if (!existsSync(SANDCASTLE_ENV_PATH)) return {};
-  const vars = parseEnv(readFileSync(SANDCASTLE_ENV_PATH, "utf8"));
+  const path = sandcastleFile(".env");
+  if (!existsSync(path)) return {};
+  const vars = parseEnv(readFileSync(path, "utf8"));
   const resolved: Record<string, string> = {};
   for (const k of Object.keys(vars)) {
     const value = vars[k] || process.env[k];
@@ -389,8 +422,8 @@ function parseConfig(text: string, envKeys: Set<string>, warn: (m: string) => vo
     for (const { where, variable } of profiles.get(name)!.refs) {
       if (!envKeys.has(variable)) fail(
           t(
-            `${where} 引用的 ${variable} 不在 ${SANDCASTLE_ENV_PATH} 里（或值为空）：sandcastle 只把那里列出的变量带进容器`,
-            `${variable} referenced by ${where} isn't in ${SANDCASTLE_ENV_PATH} (or is empty): sandcastle only passes the variables listed there into the container`,
+            `${where} 引用的 ${variable} 不在 ${sandcastleFile(".env")} 里（或值为空）：sandcastle 只把那里列出的变量带进容器`,
+            `${variable} referenced by ${where} isn't in ${sandcastleFile(".env")} (or is empty): sandcastle only passes the variables listed there into the container`,
           ),
         );
     }
@@ -407,12 +440,23 @@ let lastConfigJson: string | undefined;
 let lastWarningText: string | undefined;
 
 /**
+ * 读 models.json 的原文；文件不在时报中英文提示（含期望路径和 sandpipe onboard），不把 ENOENT 原样抛出去。
+ * Reads models.json's raw text; when the file is missing it throws a bilingual message (with the expected path and
+ * sandpipe onboard) instead of the bare ENOENT.
+ */
+const readConfigOrThrow = (): string => {
+  const path = sandcastleFile("models.json");
+  if (!existsSync(path)) throw new Error(t(`找不到 ${path}：运行 sandpipe onboard 生成`, `${path} not found: run sandpipe onboard to generate it`));
+  return readFileSync(path, "utf8");
+};
+
+/**
  * doctor 用：读一遍 models.json，返回各阶段用到的档案、警告，以及靠回退得到档案的阶段；读不成直接抛。
  * For doctor: read models.json once and return the profiles each phase uses, warnings, and the phases running on a borrowed fallback; throws if it can't be read.
  */
 export function inspectModels(): { phases: Record<Phase, readonly string[]>; used: Profile[]; warnings: string[]; fallbacks: readonly { phase: Phase; from: Phase }[] } {
   const warnings: string[] = [];
-  const c = parseConfig(readFileSync(CONFIG_PATH, "utf8"), sandcastleEnvKeys(), (m) => warnings.push(m));
+  const c = parseConfig(readConfigOrThrow(), sandcastleEnvKeys(), (m) => warnings.push(m));
   const used = [...new Set(Object.values(c.phases).flat())].map((name) => c.profiles.get(name)!);
   return { phases: c.phases, used, warnings, fallbacks: c.fallbacks };
 }
@@ -441,11 +485,11 @@ export function missingCredentials(): string[] {
 export function reloadModels() {
   const warnings: string[] = [];
   try {
-    const text = readFileSync(CONFIG_PATH, "utf8");
+    const text = readConfigOrThrow();
     const next = parseConfig(text, sandcastleEnvKeys(), (m) => warnings.push(m));
     const key = JSON.stringify(JSON.parse(text));
     const warningKey = warnings.join("\n");
-    if (warningKey !== lastWarningText) for (const w of warnings) console.warn(`  ⚠ ${CONFIG_PATH}${t("：", ": ")}${w}`);
+    if (warningKey !== lastWarningText) for (const w of warnings) console.warn(`  ⚠ ${sandcastleFile("models.json")}${t("：", ": ")}${w}`);
     config = next;
     const list = PHASES.map((p) => `${p}=${next.phases[p].join("→")}`).join("  ");
     if (lastConfigJson === undefined) console.log(`${t("模型：", "Models: ")}${list}`);

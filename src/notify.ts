@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { setTimeout as sleepFor } from "node:timers/promises";
 import { parseEnv } from "node:util";
 import { messages, type Language } from "./i18n.ts";
+import { sandcastleFile } from "./models.ts";
 import { nextStep } from "./notify-next.ts";
 import { feishuPayload, feishuSign, slackPayload } from "./notify-targets.ts";
 import { redactKnown } from "./redact.ts";
@@ -67,12 +68,14 @@ export interface Notification {
 export type Notifier = (e: Notification) => Promise<void>;
 
 /**
- * 通知 webhook 的 URL：.sandcastle/.env 里 envKey 的值，文件里为空时取宿主机同名环境变量；文件不存在返回 undefined。
- * The notification webhook URL: envKey's value in .sandcastle/.env, falling back to the same-named host environment variable
- * when empty there; undefined when the file doesn't exist.
+ * 通知 webhook 的 URL：.env（sandcastleFile 按 configDir 解析，设了 SANDCASTLE_PROJECT_DIR 就是那个目录）里 envKey 的值，
+ * 文件里为空时取宿主机同名环境变量；文件不存在返回 undefined。
+ * The notification webhook URL: envKey's value in .env (resolved by sandcastleFile through configDir; with
+ * SANDCASTLE_PROJECT_DIR set, that directory), falling back to the same-named host environment variable when empty
+ * there; undefined when the file doesn't exist.
  */
 export function readNotifyUrl(envKey: string, cwd = process.cwd()): string | undefined {
-  const path = join(cwd, ".sandcastle", ".env");
+  const path = sandcastleFile(".env", cwd);
   if (!existsSync(path)) return undefined;
   const vars = parseEnv(readFileSync(path, "utf8"));
   return vars[envKey] || process.env[envKey] || undefined;

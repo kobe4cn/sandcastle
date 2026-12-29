@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createNotifier, readNotifyUrl } from "../src/notify.ts";
 import { NOTIFY_EVENTS, nextStep } from "../src/notify-next.ts";
 import { messages } from "../src/i18n.ts";
@@ -49,6 +49,34 @@ describe("readNotifyUrl", () => {
     }
 
     expect(readNotifyUrl("SANDPIPE_NOTIFY_WEBHOOK", withSandcastle())).toBeUndefined();
+  });
+
+  // #1258：.env 跟 SANDCASTLE_PROJECT_DIR（configDir）走，新路径缺时回退旧的 <cwd>/.sandcastle/.env 并告警一次。
+  // #1258: .env follows SANDCASTLE_PROJECT_DIR (configDir), falling back to the old <cwd>/.sandcastle/.env with a
+  // one-time warning when the new path is missing.
+  it("设了 SANDCASTLE_PROJECT_DIR：.env 从那个目录读；旧路径还在时回退并 warn 一次", () => {
+    const ext = mkdtempSync(join(tmpdir(), "notify-ext-"));
+    writeFileSync(join(ext, ".env"), "SANDPIPE_NOTIFY_WEBHOOK=https://hooks.example/from-project-dir\n");
+    const root = withSandcastle();
+    const warns: unknown[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      process.env.SANDCASTLE_PROJECT_DIR = ext;
+      expect(readNotifyUrl("SANDPIPE_NOTIFY_WEBHOOK", root)).toBe("https://hooks.example/from-project-dir");
+
+      delete process.env.SANDCASTLE_PROJECT_DIR;
+      writeFileSync(join(root, ".sandcastle/.env"), "SANDPIPE_NOTIFY_WEBHOOK=https://hooks.example/from-old\n");
+      // 新路径（PROJECT_DIR 下）得真的不存在才回退：换一个空目录
+      // The new path (under PROJECT_DIR) must genuinely be missing for the fallback: use an empty directory
+      const empty = mkdtempSync(join(tmpdir(), "notify-ext-"));
+      process.env.SANDCASTLE_PROJECT_DIR = empty;
+      expect(readNotifyUrl("SANDPIPE_NOTIFY_WEBHOOK", root)).toBe("https://hooks.example/from-old");
+      expect(warn.mock.calls.flat().join("\n")).toContain(`请挪到 ${join(empty, ".env")}`);
+      expect(warn.mock.calls.filter((c) => String(c.flat()).includes("请挪到"))).toHaveLength(1);
+    } finally {
+      delete process.env.SANDCASTLE_PROJECT_DIR;
+      warn.mockRestore();
+    }
   });
 });
 
