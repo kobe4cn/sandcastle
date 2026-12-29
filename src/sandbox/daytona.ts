@@ -40,10 +40,14 @@ export type DaytonaSandboxOptions = {
   autoStopMinutes?: number;
 };
 
-/** 带孤儿回收的 provider 工厂。 / A provider factory that can reclaim orphans. */
-export type ReapingSandboxFactory = ((env: Record<string, string>) => SandboxProvider) & {
+/** 带孤儿回收与远端回收口的 provider 工厂。 / A provider factory carrying orphan reclaim and the remote-reclaim port. */
+export type ReapingSandboxFactory = ((env: Record<string, string>, extra?: { issue?: string }) => SandboxProvider) & {
   /** 删掉本仓库其他运行留下的沙箱，返回删掉的数量。只能在持有运行锁时调。 / Deletes this repo's sandboxes left by other runs; returns how many. Call only while holding the run lock. */
   reapOrphans(): Promise<number>;
+  /** 列出本仓库的远端沙箱（gc 的回收口，#1256）。 / Lists this repo's remote sandboxes (gc's reclaim port, #1256). */
+  listOwned(): Promise<{ id: string; labels: Record<string, string> }[]>;
+  /** 回收一个远端沙箱（gc 的回收口，#1257）：按 id 删掉，返回值表示删没删成。 / Reclaims one remote sandbox (gc's reclaim port, #1257): deletes it by id, returning whether the delete succeeded. */
+  reclaim(id: string): Promise<boolean>;
 };
 
 /** 本进程的运行 ID（标签用）。 / This process's run id (for labels). */
@@ -112,25 +116,66 @@ export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?
   const apiKey = readApiKey(process.env, o.apiKeyFile);
   const image = o.image ?? sdk.Image.fromDockerfile(resolve(root, o.containerfile ?? ".sandcastle/Containerfile"));
   const repo = repoLabel(root);
-  const factory = ((env: Record<string, string>) =>
+  const factory = ((env: Record<string, string>, extra?: { issue?: string }) =>
     (deps.provider ?? daytona)({
       apiKey,
       target: o.target,
       env,
       create: {
         image,
-        labels: { "sandpipe.repo": repo, "sandpipe.run": RUN_ID },
+        // 议题号（#1257）：implement 会话传议题号，accept / PR 复审传 pr-<n>，都进 sandpipe.issue 标签（gc 判回收用）。
+        // pr-<n> 在本地没有对应的交付状态，gc 读不到就不回收，是安全的（fail-closed）。
+        // The issue number (#1257): implement sessions pass the issue number and accept / PR re-review pass pr-<n>;
+        // both land in the sandpipe.issue tag (gc judges reclaiming by it). A pr-<n> has no local delivery state, so gc
+        // leaves it alone when that state is unreadable — safe (fail-closed).
+        labels:
+          extra?.issue === undefined
+            ? { "sandpipe.repo": repo, "sandpipe.run": RUN_ID }
+            : { "sandpipe.repo": repo, "sandpipe.run": RUN_ID, "sandpipe.issue": extra.issue },
         autoStopInterval: o.autoStopMinutes ?? 30,
       } as never,
     })) as ReapingSandboxFactory;
+  const client = () => new sdk.Daytona({ apiKey, ...(o.target ? { target: o.target } : {}) });
+  const listRepo = (c: DaytonaClient): Promise<{ id?: string; labels?: Record<string, string> }[]> =>
+    listAll(c.list({ labels: { "sandpipe.repo": repo } }));
   factory.reapOrphans = async () => {
-    const client = new sdk.Daytona({ apiKey, ...(o.target ? { target: o.target } : {}) });
-    const items = await listAll<{ id: string; labels?: Record<string, string> }>(client.list({ labels: { "sandpipe.repo": repo } }));
+    const c = client();
+    const items = await listRepo(c);
     let n = 0;
     for (const s of orphansOf(items, repo, RUN_ID)) {
-      await client.delete(s).then(() => n++, () => undefined);
+      await c.delete(s).then(() => n++, () => undefined);
     }
     return n;
+  };
+  // gc 的远端回收口（#1256 / #1257）：listOwned 只回本仓库的（查询已按仓库标签过滤，这里再核一遍——和 ECS 的 listOwned
+  // 一样多做一层防御）；id 形状不全的条目不列，reclaim 也没法按 id 删。reclaim 先重新 list、按 id 找到那个对象再删
+  // （delete 的参数是 list 返回的对象本身，传 { id } 在真 SDK 上大概率失败），找不到、list 抛错、delete 抛错都返回
+  // false，成功返回 true。
+  // gc's remote-reclaim port (#1256 / #1257): listOwned returns only this repo's sandboxes (the query filters by the
+  // repo label already; re-checked here — one extra defensive layer like ECS's listOwned). Entries without a
+  // well-shaped id stay out, since reclaim couldn't delete them by id anyway. reclaim re-lists first, finds the object
+  // by id, then deletes it (delete takes the very object list returned; a bare { id } would most likely fail on the
+  // real SDK) — false when it's missing, the list throws, or the delete throws, true on success.
+  factory.listOwned = async () => {
+    const c = client();
+    return (await listRepo(c)).flatMap((s) => (typeof s?.id === "string" && s.labels?.["sandpipe.repo"] === repo ? [{ id: s.id, labels: s.labels ?? {} }] : []));
+  };
+  factory.reclaim = async (id: string) => {
+    const c = client();
+    let items: { id?: string; labels?: Record<string, string> }[];
+    try {
+      items = await listRepo(c);
+    } catch {
+      return false;
+    }
+    const s = items.find((x) => x?.id === id);
+    if (s === undefined) return false;
+    try {
+      await c.delete(s);
+      return true;
+    } catch {
+      return false;
+    }
   };
   return factory;
 }

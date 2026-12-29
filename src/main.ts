@@ -179,6 +179,7 @@ import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
+import { passesIssue } from "./sandbox-issue.ts";
 import { blankedTokenEnv, gateCredentialKeys, phaseCredentials } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
@@ -1181,23 +1182,27 @@ function gateCredentialHead(plain: Record<string, string>, blankToken = false): 
 // syncIn bundle, and without it gh can't locate this repository (ghRepoEnv is non-empty only for ECS + github, so Podman
 // is unchanged; it touches no credential keys, hence placed after the clearing).
 // 工厂（factory）默认是项目自己的沙箱；冲突补救（#761）传 project.remedySandbox 覆盖成按会话强制 minimal 挂载的
-// 那个。ECS 分支仍按 project.sandbox 判断：补救只在非自定义沙箱项目发生（customSandbox 被 shouldRemedy 挡下），
-// 这条路径上 project.sandbox 永不带 ECS 标记，两处判断等价。
+// 那个。ECS 一侧仍按 project.sandbox 判断（标记打在它的包装层上），远端一侧看实际被调用的 factory（passesIssue，
+// sandbox-issue.ts）：补救只在非自定义沙箱项目发生（customSandbox 被 shouldRemedy 挡下），补救工厂是默认 Podman
+// 工厂、不带回收口，这条路径上照旧不传。
 // The factory defaults to the project's own sandbox; the conflict remedy (#761) passes project.remedySandbox to
-// override with the one forcing minimal mounts per session. The ECS branch still judges by project.sandbox: the
-// remedy only happens on non-custom-sandbox projects (customSandbox is gated by shouldRemedy), so project.sandbox
-// never carries the ECS marker on this path and the two checks are equivalent.
+// override with the one forcing minimal mounts per session. The ECS side still judges by project.sandbox (the marker
+// sits on its wrapper) while the remote side reads the factory actually called (passesIssue in sandbox-issue.ts): the
+// remedy only happens on non-custom-sandbox projects (customSandbox is gated by shouldRemedy), whose remedy factory is
+// the default Podman one with no reclaim port — nothing is passed there as before.
 const sandboxFor = (env: Record<string, string>, issue?: string, factory: typeof project.sandbox = project.sandbox) => {
   const merged = sandboxProviderEnv({
     base: claudeEnv, env, agentApp: project.agentApp !== undefined, clear: credentialsToClear(),
     after: ghRepoEnv(ecsInfoOf(project.sandbox) !== undefined, project.forge.name, ghRepo), notifyKeys: notifyEnvKeyList,
   });
-  // 议题号（#545）只在沙箱带 ECS 标记时作为第二参数传下去（进 RunTask 的 sandpipe.issue 标签，供 `sandpipe preview` 反查）：
-  // 用户自定义的非 ECS 工厂不认识第二参数，别的沙箱塞了也没人读。
-  // The issue number (#545) goes down as the second argument only when the sandbox carries the ECS marker (it feeds
-  // RunTask's sandpipe.issue tag, for `sandpipe preview` to look the task up): a user's custom non-ECS factory doesn't
-  // know the second argument, and nothing else reads it.
-  return ecsInfoOf(project.sandbox) && issue !== undefined ? factory(merged, { issue }) : factory(merged);
+  // 议题号（#545）在沙箱带 ECS 标记（进 RunTask 的 sandpipe.issue 标签，供 `sandpipe preview` 反查）或者工厂带远端回收口
+  // （#1257，进 Daytona 这类远端沙箱的 sandpipe.issue 标签，供 `sandpipe gc` 判回收）时作为第二参数传下去：
+  // 用户自定义的普通工厂不认识第二参数，别的沙箱塞了也没人读。
+  // The issue number (#545) goes down as the second argument when the sandbox carries the ECS marker (it feeds
+  // RunTask's sandpipe.issue tag, for `sandpipe preview` to look the task up) or the factory the remote-reclaim port
+  // (#1257; it stamps Daytona-style remote sandboxes' sandpipe.issue tag for `sandpipe gc` to judge reclaiming): a
+  // user's plain custom factory doesn't know the second argument, and nothing else reads it.
+  return passesIssue(project.sandbox, factory, issue) ? factory(merged, { issue }) : factory(merged);
 };
 
 // ---------------------------------------------------------------------------

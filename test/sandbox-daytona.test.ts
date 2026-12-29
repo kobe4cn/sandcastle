@@ -82,6 +82,86 @@ describe("daytonaSandbox", () => {
   });
 });
 
+// 记录创建参数的假 provider：labels 断言只需要截下传进来的参数，不用实现 create。
+// A fake provider recording its create params: the label assertions only need to capture what comes in, no create implementation.
+const recordingProvider = (created: unknown[]) => (options?: unknown) => {
+  created.push(options);
+  return { tag: "isolated", name: "daytona", env: {} };
+};
+
+describe("Daytona 工厂的 issue 标签与回收口（#1257）", () => {
+  // 用例都要给 deps.sdk，密钥照已有用例设假值、结束还原。 / Every case passes deps.sdk; the key is a fake value per the existing cases and restored after.
+  const withApiKey = async (run: () => Promise<void>) => {
+    process.env.DAYTONA_API_KEY = "k";
+    try {
+      await run();
+    } finally {
+      delete process.env.DAYTONA_API_KEY;
+    }
+  };
+
+  it("工厂第二参数给了 issue 时 create 的 labels 带 sandpipe.issue，没给时不带（验收标准 1）", async () => {
+    await withApiKey(async () => {
+      const repo = repoLabel("/r/repo");
+      const created: unknown[] = [];
+      const factory = await daytonaSandbox({}, { sdk: fakeSdk([], [], []), provider: recordingProvider(created), root: "/r/repo" });
+      factory({ A: "1" });
+      factory({ A: "1" }, { issue: "7" });
+      const labels = (i: number) => (created[i] as { create: { labels: Record<string, string> } }).create.labels;
+      expect(labels(0)).toEqual({ "sandpipe.repo": repo, "sandpipe.run": runIdForTest() });
+      expect(labels(1)).toEqual({ "sandpipe.repo": repo, "sandpipe.run": runIdForTest(), "sandpipe.issue": "7" });
+    });
+  });
+
+  it("listOwned 只回本仓库的沙箱（id 形状不全的不列），查询按仓库标签过滤；reclaim 按 id 删：正常返回 true、找不到或删失败返回 false（验收标准 2）", async () => {
+    await withApiKey(async () => {
+      const repo = repoLabel("/r/repo");
+      const deleted: string[] = [];
+      const queries: unknown[] = [];
+      // 故意混进形状不对的条目（裸字符串），真实 SDK 的 list 什么都可能回，listOwned 要防住。
+      // Deliberately ill-shaped entries mixed in (a bare string): the real SDK's list can return anything, listOwned must defend.
+      const items = [
+        { id: "mine", labels: { "sandpipe.repo": repo, "sandpipe.run": "previous" } },
+        { id: "boom", labels: { "sandpipe.repo": repo, "sandpipe.run": "previous" } },
+        { id: "other", labels: { "sandpipe.repo": "zzzzzz", "sandpipe.run": "previous" } },
+        { id: "nolabels" },
+        "garbage",
+      ] as unknown as { id: string; labels?: Record<string, string> }[];
+      const factory = await daytonaSandbox({}, { sdk: fakeSdk(items, deleted, queries), root: "/r/repo" });
+      expect(await factory.listOwned()).toEqual([
+        { id: "mine", labels: { "sandpipe.repo": repo, "sandpipe.run": "previous" } },
+        { id: "boom", labels: { "sandpipe.repo": repo, "sandpipe.run": "previous" } },
+      ]);
+      expect(queries).toEqual([{ labels: { "sandpipe.repo": repo } }]);
+      expect(await factory.reclaim("mine")).toBe(true);
+      expect(deleted).toEqual(["mine"]);
+      expect(await factory.reclaim("missing")).toBe(false);
+      expect(await factory.reclaim("boom")).toBe(false);
+      expect(deleted).toEqual(["mine"]);
+    });
+  });
+
+  it("reclaim：list 抛错返回 false，不删任何沙箱（验收标准 2）", async () => {
+    await withApiKey(async () => {
+      const deleted: string[] = [];
+      const sdk = {
+        Image: { fromDockerfile: (p: string) => ({ dockerfile: p }) },
+        Daytona: class {
+          list() {
+            return Promise.reject(new Error("api down"));
+          }
+          async delete(s: { id: string }) {
+            deleted.push(s.id);
+          }
+        },
+      };
+      const factory = await daytonaSandbox({ image: "ready:1" }, { sdk, root: "/r/repo" });
+      expect(await factory.reclaim("x")).toBe(false);
+      expect(deleted).toEqual([]);
+    });
+  });
+});
+
 describe("daytonaSandbox 失败路径（#1255）", () => {
   // 假 provider 底层 client 的形状照上游 @daytona/sdk 用到的部分：create 返回带 process 的沙箱，delete 删沙箱。
   // The fake provider's underlying client shape mirrors the parts the upstream @daytona/sdk uses: create returns a sandbox with process, delete removes one.
