@@ -206,8 +206,8 @@ export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?
         } catch (de) {
           console.warn(
             t(
-              `Daytona create 失败后的回收删不掉沙箱 ${s?.id ?? "?"}（${redactKnown(String(de).split("\n")[0])}）：留给下一次 run 的 reapOrphans 和 autoStopInterval`,
-              `the reclaim after a failed Daytona create couldn't delete sandbox ${s?.id ?? "?"} (${redactKnown(String(de).split("\n")[0])}): left to the next run's reapOrphans and autoStopInterval`,
+              `Daytona create 失败后的回收删不掉沙箱 ${s?.id ?? "?"}（${redactKnown(String(de)).split("\n")[0]}）：留给下一次 run 的 reapOrphans 和 autoStopInterval`,
+              `the reclaim after a failed Daytona create couldn't delete sandbox ${s?.id ?? "?"} (${redactKnown(String(de)).split("\n")[0]}): left to the next run's reapOrphans and autoStopInterval`,
             ),
           );
         }
@@ -215,8 +215,8 @@ export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?
     } catch (le) {
       console.warn(
         t(
-          `Daytona create 失败后的回收没跑成（${redactKnown(String(le).split("\n")[0])}）：泄漏的沙箱留给下一次 run 的 reapOrphans 和 autoStopInterval`,
-          `the reclaim after a failed Daytona create didn't run (${redactKnown(String(le).split("\n")[0])}): the leaked sandbox is left to the next run's reapOrphans and autoStopInterval`,
+          `Daytona create 失败后的回收没跑成（${redactKnown(String(le)).split("\n")[0]}）：泄漏的沙箱留给下一次 run 的 reapOrphans 和 autoStopInterval`,
+          `the reclaim after a failed Daytona create didn't run (${redactKnown(String(le)).split("\n")[0]}): the leaked sandbox is left to the next run's reapOrphans and autoStopInterval`,
         ),
       );
     }
