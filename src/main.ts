@@ -109,6 +109,7 @@ import { agentLoginVariants, bodiesBy, type ForgeComment, type ForgeIssue, type 
 import { humanMergeGateAsHost, mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady, type RebasePushDeps, pushAfterRebaseMark, sendBacksAsHost } from "./merge-flow.ts";
 import { prAutoMergeBlock, prHumanMergeHold } from "./merge-checks.ts";
 import { configDir, loadProject } from "./profile.ts";
+import { mainDeps } from "./main-deps.ts";
 import { inOnlyScope, nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
 import { inheritSplitMilestones } from "./split-milestones.ts";
 import {
@@ -198,7 +199,7 @@ import { isForgeQuota, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, sched
 // Configuration
 // ---------------------------------------------------------------------------
 
-const project = await loadProject();
+const project = await mainDeps.loadProject();
 /** 写到平台上的文字（PR、评论、自动开的议题）按项目语言。 / Text written to the forge (PRs, comments, auto-opened tickets) follows the project's language. */
 const M = messages(project.language);
 // 终端输出也跟项目语言（设了 SANDPIPE_LANG 时以它为准） / Terminal output follows the project's language too (SANDPIPE_LANG wins when set)
@@ -2899,7 +2900,7 @@ async function build(issue: Issue) {
   // 建沙箱失败或超时也删本次的租户（下面的 finally 还没生效），retryTransient 重跑时不会越积越多。
   // A failed or timed-out sandbox creation drops this run's tenants too (the finally below isn't in effect yet), so retryTransient reruns don't pile them up.
   const sandbox = await createdOrDropTenants(issue.id, tenants, async () => {
-    const creating = sandcastle.createSandbox({
+    const creating = mainDeps.createSandbox({
       branch: issue.branch,
       baseBranch: targetRef(issue),
       // 建沙箱时带上议题号（#545）：ECS 任务打 sandpipe.issue 标签。 / The issue number rides the creation (#545): the ECS task gets the sandpipe.issue tag.
@@ -3664,7 +3665,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // The conflict-resolving rebase session is bound by the stage limit too (S03, #206). The creation carries the issue number (#545), same as the build path.
     // git 准备命令的读配置竞争原地重试（#852）；议题已取消就不再原地重试（#863 补上 stop，同 build）。超时统一 30 秒（#863）。
     // The git-setup config-read race retries in place (#852); a cancelled ticket stops the in-place retries too (#863 adds stop, same as build). The timeout is a uniform 30s (#863).
-    const sandbox = withGitSetupRetry(guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree, timeouts: GIT_SETUP_TIMEOUTS }), { stageS: TIMEOUTS.stageS }), { stop: () => cancels.get(issue.id)?.signal.aborted === true });
+    const sandbox = withGitSetupRetry(guardSandbox(await mainDeps.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree, timeouts: GIT_SETUP_TIMEOUTS }), { stageS: TIMEOUTS.stageS }), { stop: () => cancels.get(issue.id)?.signal.aborted === true });
     opened = sandbox;
     await prepareSandbox(sandbox, issue.id, "rebase", ts);
     const behind = await sandbox.exec(`git merge-base --is-ancestor ${shellQuote(targetRef(issue))} HEAD`);
@@ -5214,7 +5215,7 @@ async function fullGateAt(
   const { env, tenants } = await testEnv(runId);
   // 建沙箱失败时也删本次的租户再抛（下面的 finally 还没生效）。 / A failed sandbox creation drops this run's tenants too before rethrowing (the finally below isn't in effect yet).
   const created = await createdOrDropTenants(runId, tenants, () =>
-    sandcastle.createSandbox({
+    mainDeps.createSandbox({
       branch,
       baseBranch: baseRef,
       sandbox: sandboxFor(acceptSandboxEnv(env, project.forge.tokenEnv, !!opts.blankToken)),
@@ -5395,7 +5396,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     // baseBranch points at the temp branch too: the local branch already exists, it's only the fallback base for building the worktree.
     const sandbox = withGitSetupRetry(
       await createdOrDropTenants(browserId, tenants, () =>
-        sandcastle.createSandbox({
+        mainDeps.createSandbox({
           branch: clean.branch,
           baseBranch: clean.branch,
           // 容器级 env：跑浏览器验收时租户连接串 + 项目 isolation.env 并进 env，已知平台 token 键全部清空（tokenEnv
@@ -5577,7 +5578,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // the host's later push (fail-closed). shouldRemedy already gates custom sandboxes; this is the second layer.
         if (project.remedySandbox === undefined) throw new Error(t("补救沙箱缺失：自定义沙箱项目不补救（见 #761）", "the remedy sandbox is missing: custom-sandbox projects don't remedy (see #761)"));
         const s = withGitSetupRetry(
-          await sandcastle.createSandbox({
+          await mainDeps.createSandbox({
             branch: c.branch,
             baseBranch: `${REMOTE}/${c.base}`,
             // 容器级 env 照验收会话的口径清空平台 token 键（blankedTokenEnv）：.env 和宿主机带进去的
@@ -6767,7 +6768,7 @@ async function schedule(): Promise<ScheduleResult> {
       // The git-setup config-read race retries in place too (#857): prep goes through the top-level sandcastle.run and
       // bypasses the sandbox proxy, so retryGitSetup wraps the whole call; withStage sits inside so every retry gets its
       // own stage timeout, prep has no cancel signal so stop stays defaulted, and spent attempts fall to the outer retryTransient.
-      await retryTransient(`prep #${issue.number}`, () => runAgent("prep", String(issue.number), `prep-${issue.number}`, [], (agent) => retryGitSetup(() => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
+      await retryTransient(`prep #${issue.number}`, () => runAgent("prep", String(issue.number), `prep-${issue.number}`, [], (agent) => retryGitSetup(() => withStage(`prep-${issue.number}`, (signal) => mainDeps.run({
         signal,
         // 沙箱 env 同 sandboxFor({})（#573）：凭据清空（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）、ECS 下的 GH_REPO 都一样——prep 的 agent 同样要 gh 定位仓库（不传 issue，行为与原来一字不差）。 / The sandbox env is sandboxFor({}) (#573): credential clearing (the notification webhook URL, GH_TOKEN with agentApp configured, keys excluded by any phase when the list is set, S05d2) and the ECS GH_REPO all match — prep's agent needs gh to locate the repository too (no issue passed, behavior verbatim as before).
         sandbox: sandboxFor({}),
