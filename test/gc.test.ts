@@ -53,11 +53,22 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-/** 注入的租约探测（照 test/ops.test.ts）：host 是 here、pid 活着、procStart 对得上；loadProject 默认自定义沙箱（跳过容器），容器用例自己换。 / Injected lease probes (as in test/ops.test.ts): host "here", a live pid, a matching procStart; loadProject defaults to a custom sandbox (containers skipped) — the container cases swap their own. */
+/** 注入的租约探测（照 test/ops.test.ts）：host 是 here、pid 活着、procStart 对得上；loadProject 默认自定义沙箱（跳过容器），容器用例自己换；run 默认回「一个容器都没有」，容器用例传自己的 run 覆盖。 / Injected lease probes (as in test/ops.test.ts): host "here", a live pid, a matching procStart; loadProject defaults to a custom sandbox (containers skipped) — the container cases swap their own; run defaults to "no containers at all", and the container cases pass their own run over it. */
 const deps = (over: { alive?: (pid: number) => boolean } = {}) => ({
   hostname: "here",
   lease: { alive: over.alive ?? (() => true), procStart: () => "111" },
   loadProject: async () => ({ customSandbox: true }),
+  // run 默认回「一个容器都没有」（ps 空输出、--format json 空数组）。远端候选那条 describe 的 load() 照生产形状是
+  // customSandbox: false，gc 会扫容器；不带假 run 就落到 deps.run ?? trySh 的真 podman 上，CI 里 podman 连接慢——
+  // 「只收三个条件」用例在 main 的 CI 已要 2794ms，本分支一次 CI 撞到 5240ms、超 5 秒用例超时；本地没装 podman
+  // （trySh 秒失败）才一直显得快。根因是测试漏注入 run，不是 gc 变慢，也不调大超时。
+  // run defaults to "no containers at all" (empty ps output, an empty --format json array). The remote-candidates
+  // describe's load() mirrors production with customSandbox: false, so gc scans containers; without a fake run it
+  // falls through to deps.run ?? trySh — real podman, slow to connect in CI: the three-conditions case already took
+  // 2794ms on main's CI, and one run on this branch hit 5240ms, past the 5s test timeout. It only ever looked fast
+  // locally because podman isn't installed there (trySh fails instantly). The root cause is the tests missing a run
+  // injection, not gc getting slower — and the timeout stays where it is.
+  run: (_cmd: string, args: string[]): TryResult => ({ ok: true, out: args.includes("json") ? "[]" : "" }),
 });
 
 /** 一份能过校验的 #258 状态，按用例覆盖。 / A validating #258 state, overridable per case. */
