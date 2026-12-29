@@ -135,7 +135,15 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean; sandbox
   // (review note 7 on #1059): the awaiting-review issue declares Protected paths, the rest have empty bodies.
   const bodies = new Map<number, string>([[Number(PR_OPEN_ISSUE), PR_OPEN_BODY]]);
   const calls = { comments: [] as string[], removed: [] as string[], removedIds: [] as string[], added: [] as string[], addIds: [] as string[], ensured: [] as { name: string; color: string; desc: string }[], prComments: [] as { id: string; body: string }[] };
-  const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? STUCK_TITLE, body: bodies.get(number) ?? "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
+  // 卡住行的「已等」要非零（#1224）：updatedAt 在构造时一次算好「当前时刻减 25 分钟」，各议题共用——原来每次
+  // issue() 调用取当下，演示 gatherFor 传空事件流、等待起点退回 updatedAt，「已等」恒为 0 秒。演示夹具只动这里，
+  // 不改 gatherFor 去读真实事件。
+  // / The stuck rows' waited times must be non-zero (#1224): updatedAt is computed once at construction, "now
+  // minus 25 minutes", shared by every issue — the old per-call new Date() kept the waiting start at the current
+  // moment, and since the demo's gatherFor passes an empty event stream the start falls back to updatedAt, so
+  // "waited" was always 0 seconds. This is the only fixture change; gatherFor stays off the real events.
+  const staleAt = new Date(Date.now() - 25 * 60_000).toISOString();
+  const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? STUCK_TITLE, body: bodies.get(number) ?? "", labels: labelsByIssue.get(number) ?? [], updatedAt: staleAt, author: { login: AGENT_LOGIN, bot: true } });
   const forge = {
     listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
     // 沙箱出错议题的停评论单独给（#1220）——默认列表只服务等审议题。 / The sandbox-error issue gets its own stop

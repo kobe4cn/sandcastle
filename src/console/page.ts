@@ -549,7 +549,7 @@ the excerpt tier's GitHub link text and the fixed fallback for when no comment c
 <span id="dc-submitted" hidden>${label("⟳ 已提交，等待控制器处理", "⟳ Submitted; waiting for the controller")}</span>
 <span id="dc-toast" hidden>${label("#{n} 已回到队列（快照已确认）", "#{n} is back in the queue (snapshot confirmed)")}</span>
 <span id="dc-stage-fmt" hidden>${label("卡在：{s}，已等 {d}", "Stuck at {s}, waited {d}")}</span>
-<span id="dc-stage-unknown" hidden>${label("未知", "unknown")}</span>
+<span id="dc-waited-fmt" hidden>${label("已等 {d}", "Waited {d}")}</span>
 <span id="dc-reason-link" hidden>${label("在 GitHub 查看完整评论", "View the full comment on GitHub")}</span>
 <span id="dc-reason-fallback" hidden>${label("没取到卡住评论，请到议题上查看。", "No stuck comment could be read; check the issue on GitHub.")}</span>
 <span id="dc-decfmt" hidden>${escapeHtml(messages().decideOption("{c}"))}</span>
@@ -732,6 +732,8 @@ gate / review / limit / transient / other (§5). -->
 <span id="tl-lane-pr" hidden>${label("开 PR", "Open PR")}</span>
 <span id="tl-lane-accept" hidden>${label("PR 验收", "PR acceptance")}</span>
 <span id="tl-lane-merge" hidden>${label("合并", "Merge")}</span>
+<span id="tl-lane-land" hidden>${label("落地", "Land")}</span>
+<span id="tl-lane-other" hidden>${label("其他阶段", "another stage")}</span>
 <span id="tl-seg-done" hidden>${label("完成", "Done")}</span>
 <span id="tl-seg-running" hidden>${label("进行中", "Running")}</span>
 <span id="tl-seg-failed" hidden>${label("失败", "Failed")}</span>
@@ -1527,13 +1529,15 @@ var IB = {
 };
 // 人工决定弹窗（#1008）的动态文案：open 是待决定 stuck 行的主按钮（#1220：出错停下的行换「打开议题」）、
 // submitted 是待确认态按钮、decFmt / textFmt 是决定评论的两条模板（藏进 dc-decfmt / dc-textfmt 的 span，
-// 永远评论语言），cons 是后果预览句（{n}/{c} 占位）；stageFmt / stageUnknown / reasonLink / reasonFallback
-// 是 #1220 的卡在行与原因兜底。都整串换、只用 split().join()（见后果预览处的注释）。 / The decide dialog's
-// (#1008) dynamic copy: open is a decide-mode stuck row's primary button (#1220: an error-stopped row swaps to
-// "Open issue"), submitted the pending-state button, decFmt / textFmt the two decision-comment templates (hidden
-// in the dc-decfmt / dc-textfmt spans, always the comment language), cons the consequence sentence ({n}/{c}
-// placeholders); stageFmt / stageUnknown / reasonLink / reasonFallback are #1220's stuck-at line and reason
-// fallbacks. All swapped whole, split().join() only (see the consequence preview's note).
+// 永远评论语言），cons 是后果预览句（{n}/{c} 占位）；stageFmt / waitedFmt / reasonLink / reasonFallback 是
+// #1220 的卡在行（#1224：没有阶段时整行退成只写已等的 waitedFmt）与原因兜底。都整串换、只用 split().join()
+// （见后果预览处的注释）。 / The decide dialog's (#1008) dynamic copy: open is a decide-mode stuck row's primary
+// button (#1220: an error-stopped row swaps to "Open issue"), submitted the pending-state button, decFmt /
+// textFmt the two decision-comment templates (hidden in the dc-decfmt / dc-textfmt spans, always the comment
+// language), cons the consequence sentence ({n}/{c} placeholders); stageFmt / waitedFmt / reasonLink /
+// reasonFallback are #1220's stuck-at line (#1224: with no stage the whole line degrades to waitedFmt, the
+// waited-only sentence) and reason fallbacks. All swapped whole, split().join() only (see the consequence
+// preview's note).
 var DC = {
   title: label("dc-title"),
   open: label("dc-open"),
@@ -1543,11 +1547,12 @@ var DC = {
   toast: label("dc-toast"),
   decFmt: label("dc-decfmt"),
   textFmt: label("dc-textfmt"),
-  // #1220：「卡在」行模板（{s} / {d} 占位）与阶段未知兜底、原因摘录档的链接文字和取不到评论的固定句。
-  // / #1220: the "stuck at" line's template ({s} / {d} placeholders) with the unknown-stage fallback, the
-  // excerpt tier's link text and the fixed sentence for when no comment could be read.
+  // #1220：「卡在」行模板（{s} / {d} 占位）与没有阶段时只写已等的兜底模板（#1224）、原因摘录档的链接文字和
+  // 取不到评论的固定句。 / #1220: the "stuck at" line's template ({s} / {d} placeholders) and the waited-only
+  // fallback template for when there is no stage (#1224), the excerpt tier's link text and the fixed sentence
+  // for when no comment could be read.
   stageFmt: label("dc-stage-fmt"),
-  stageUnknown: label("dc-stage-unknown"),
+  waitedFmt: label("dc-waited-fmt"),
   reasonLink: label("dc-reason-link"),
   reasonFallback: label("dc-reason-fallback")
 };
@@ -1810,16 +1815,21 @@ function decideReason(s, dc) {
   if (excerpt !== "") return { text: excerpt, link: url };
   return { text: dc.reasonFallback, link: null };
 }
-// 「卡在：<阶段>，已等 <时长>」（#1220）：阶段先查时间线泳道名（laneName 注入，查不到原文）、缺了用「未知」；
-// 时长由注入的 dur 出（页面的 dur），waitedMs 非有限数按 0；行整个畸形也是未知 + 0。占位整串换、只用
-// split().join()（值里的 $ 序列不进替换模式）。
+// 「卡在：<阶段>，已等 <时长>」（#1220）：阶段先查时间线泳道名（laneName 注入；页面注入的 tlLaneName 对认不
+// 出的键回「其他阶段」，不出原始键名，#1224）；没有阶段（服务端取不到，#1224）不再写「卡在：未知」，整行退
+// 成只写已等的 waitedFmt；时长由注入的 dur 出（页面的 dur），waitedMs 非有限数按 0；行整个畸形也是已等 + 0。
+// 占位整串换、只用 split().join()（值里的 $ 序列不进替换模式）。
 // "Stuck at <stage>, waited <duration>" (#1220): the stage resolves through the timeline lane names first
-// (laneName injected, verbatim when unmapped), missing reads "unknown"; the duration comes from the injected dur
-// (the page's dur), a non-finite waitedMs reads as 0; a wholly malformed row reads unknown plus 0. Placeholders
-// swap whole, split().join() only ($ sequences in the values never read as replacement patterns).
+// (laneName injected; the page-injected tlLaneName answers "another stage" for unmapped keys, never a raw key
+// name, #1224); with no stage (the server couldn't pick one, #1224) the line no longer reads "stuck at unknown"
+// and degrades to the waited-only waitedFmt; the duration comes from the injected dur (the page's dur), a
+// non-finite waitedMs reads as 0; a wholly malformed row reads waited plus 0. Placeholders swap whole,
+// split().join() only ($ sequences in the values never read as replacement patterns).
 function decideStage(it, dc, laneName, d) {
-  var stage = it && it.stuck && typeof it.stuck.stage === "string" && it.stuck.stage !== "" ? laneName(it.stuck.stage) : dc.stageUnknown;
-  return dc.stageFmt.split("{s}").join(stage).split("{d}").join(d(Number(it && it.waitedMs) || 0));
+  var waited = d(Number(it && it.waitedMs) || 0);
+  var stage = it && it.stuck && typeof it.stuck.stage === "string" && it.stuck.stage !== "" ? laneName(it.stuck.stage) : null;
+  if (stage === null) return dc.waitedFmt.split("{d}").join(waited);
+  return dc.stageFmt.split("{s}").join(stage).split("{d}").join(waited);
 }
 // 收件箱行与 aria-live 播报共用的一句话（纯函数，#1157）：prOpen 且带 PR 时写「等审 PR #PR号（议题 #议题号）
 // 标题」——总览写 PR 号、议题号另注，不把议题号冒充 PR 号；prOpen 拿不到 PR 号时（#1174）写「议题 #议题号
@@ -3788,7 +3798,13 @@ function tlLabels() {
       aria: label("tl-aria"), none: label("tl-none"), resumed: label("tl-resumed"), times: label("tl-times"), timesOne: label("tl-times-one"),
       approx: label("tl-approx"), at: label("tl-at"),
       logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logMoreOne: label("log-more-n-one"), logPruned: label("log-pruned"),
-      lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
+      // lanes 的 7 条是时间线泳道（timeline.ts 固定 7 条）；land 与 other 给决定弹窗「卡在」的阶段名用
+      // （#1224：事件 phase 有 land，其他认不出的键都归 other），时间线画不到它们。
+      // / The lanes' seven are the timeline's lanes (timeline.ts has a fixed seven); land and other serve the
+      // decide dialog's "stuck at" stage names (#1224: an event's phase can be land, and every unmapped key
+      // falls to other), which the timeline never draws.
+      lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge"), land: label("tl-lane-land") },
+      other: label("tl-lane-other"),
       kind: { implement: label("tl-kind-implement"), verify: label("tl-kind-verify"), revise: label("tl-kind-revise"), fix: label("tl-kind-fix") },
       status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed"), interrupted: label("tl-seg-interrupted"), unknown: label("tl-seg-unknown"), awaiting: label("tl-seg-awaiting") },
     };
@@ -3800,8 +3816,13 @@ function tlLabels() {
 function tlNum(v) {
   return typeof v === "number" && isFinite(v) ? v : null;
 }
+// 泳道 / 阶段名只认白名单表（#1224）：认不出的键（含 Object.prototype 上的 constructor 这类，原来写 L.lanes[lane]
+// 会把函数源码拼进页面）一律回 L.other 的「其他阶段」，原始键名不出现在输出里。
+// Lane / stage names honour only the whitelist map (#1224): every unmapped key (including Object.prototype's own
+// like constructor, which the old L.lanes[lane] lookup would splice a function's source into the page for) falls
+// back to L.other's "another stage"; a raw key name never shows up in the output.
 function tlLaneName(L, lane) {
-  return L.lanes[lane] || lane;
+  return Object.prototype.hasOwnProperty.call(L.lanes, lane) ? L.lanes[lane] : L.other;
 }
 // 段名（#1178）：短段名不带（恢复）——色块最小宽度 48px 放不下「实现 #1（恢复）」，块外标签与悬停点共用；
 // 完整段名在短名后拼（恢复）后缀，给数据表、title / aria 与日志标题。实现 / 验收 / 修改三种 run 用各自的

@@ -16,15 +16,17 @@
 import { describe, expect, it } from "vitest";
 import {
   isDecisionBody,
-  lastEventPhase,
   latestStuck,
   STUCK_EXCERPT_MAX,
   stopCategory,
   stripCommentMarkers,
   stuckLogins,
+  stuckPhase,
   STUCK_REASON_MAX,
 } from "../src/console/stuck.ts";
+import { failureEventFor } from "../src/events.ts";
 import type { ForgeComment } from "../src/forge.ts";
+import { messages } from "../src/i18n.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 /** 一条假评论。 / One fake comment. */
@@ -259,20 +261,93 @@ describe("stopCategory 与卡住分类（#1220）", () => {
   });
 });
 
-describe("lastEventPhase（#1220：卡在哪个阶段）", () => {
-  /** 一条失败事件。 / One failure event. */
-  const ev = (issue: string, phase: string, time: string) => ({ time, kind: "fail", issue, phase, reason: "" });
+describe("stuckPhase（#1224：卡在哪个阶段，按 needs-human 事件 → 本次交付 stuck → 非 land 失败的优先级）", () => {
+  /**
+   * 一条失败事件（真实形状：reason 是分类器给的短原因，停评文本在 evidence——markStuck 不传 ctx.reason，见
+   * failureEventFor）。 / One failure event (real shape: reason is the classifier's short reason and the stop text
+   * sits in evidence — markStuck passes no ctx.reason; see failureEventFor).
+   */
+  const fev = (issue: string, phase: string, o: { delivery?: string; notify?: "stuck"; reason?: string; evidence?: string } = {}): Record<string, unknown> => ({
+    at: "2026-12-29T03:00:00.000Z",
+    issue,
+    phase,
+    class: "code",
+    reason: o.reason ?? "no signal",
+    evidence: o.evidence,
+    delivery: o.delivery,
+    notify: o.notify,
+  });
+  // needsDecision 停评文本（markStuck 经 failureEventFor 写进事件 evidence 字段，isDecisionStop 认中英两种）。 / The
+  // needsDecision stop text (markStuck writes it into the event's evidence via failureEventFor; isDecisionStop honours both languages).
+  const M = messages("zh");
+  // 事件里存的是原始 needsDecision 文本，不带「Sandcastle 停下了：」前缀（前缀只进评论）。 / The event stores the raw
+  // needsDecision text without the "Sandcastle stopped:" prefix (that prefix only goes into the comment).
+  const decisionReason = M.needsDecision("峰值 120k/200k，4 次会话。", "已推到分支 sandcastle/issue-7。", "sandcastle:stuck");
 
-  it("取该议题最后一条事件的 phase；别的议题的事件跳过", () => {
-    const events = [ev("1", "prep", "2026-12-29T01:00:00.000Z"), ev("2", "gate", "2026-12-29T02:00:00.000Z"), ev("1", "implement", "2026-12-29T03:00:00.000Z")];
-    expect(lastEventPhase(events, "1")).toBe("implement");
-    expect(lastEventPhase(events, "2")).toBe("gate");
+  it("最新事件是 land 的 needsDecision 停下、实际卡在 implement：读作 implement（验收 1）", () => {
+    const events = [fev("7", "implement"), fev("7", "land", { notify: "stuck", evidence: decisionReason })];
+    expect(stuckPhase(events, "7")).toBe("implement");
   });
 
-  it("没有匹配事件或 phase 缺失时返回 undefined，不抛错", () => {
-    expect(lastEventPhase([], "1")).toBeUndefined();
-    expect(lastEventPhase([ev("2", "gate", "2026-12-29T02:00:00.000Z")], "1")).toBeUndefined();
-    expect(lastEventPhase([{ time: "", kind: "fail", issue: "1" }], "1")).toBeUndefined();
+  it("真实 failureEventFor 写出的 needsDecision 事件（reason 是分类器短原因、停评在 evidence）读作 implement，中英都认（验收 1）", () => {
+    for (const lang of ["zh", "en"] as const) {
+      const L = messages(lang);
+      const real = failureEventFor(L.needsDecision("峰值 120k/200k，4 次会话。", "已推到分支 sandcastle/issue-7。", "sandcastle:stuck"), {
+        issue: "7",
+        phase: "land",
+        notify: "stuck",
+        delivery: "d1",
+      });
+      // 锁住真实形状：reason 不是停评文本，停评在 evidence。 / Lock the real shape: reason isn't the stop text; evidence is.
+      expect(typeof real.reason).toBe("string");
+      expect(real.evidence).toBeTruthy();
+      const events = [fev("7", "implement", { delivery: "d1" }), fev("7", "gate", { delivery: "d1" }), real as unknown as Record<string, unknown>];
+      expect(stuckPhase(events, "7")).toBe("implement");
+    }
+  });
+
+  it("needsDecision 的停评中英都认，事件按写入序取最新一条", () => {
+    const MEN = messages("en");
+    expect(stuckPhase([fev("7", "land", { notify: "stuck", evidence: MEN.needsDecision("a", "b", "sandcastle:stuck") })], "7")).toBe("implement");
+    // 事件在前、之后的 implement 失败不算——优先级 ① 不看后面还有没有别的失败。 / The decision event comes
+    // first and a later implement failure doesn't win — priority ① ignores later failures.
+    const events = [fev("7", "land", { notify: "stuck", evidence: decisionReason }), fev("7", "implement")];
+    expect(stuckPhase(events, "7")).toBe("implement");
+  });
+
+  it("优先级 ① 高于 ②：needsDecision 事件在前、普通 stuck 事件在后，仍取 implement", () => {
+    const events = [fev("7", "land", { notify: "stuck", evidence: decisionReason }), fev("7", "gate", { notify: "stuck", delivery: "d1" })];
+    expect(stuckPhase(events, "7")).toBe("implement");
+  });
+
+  it("优先级 ②：本次交付里 stuck 事件的 phase 赢过更晚的非 stuck 失败", () => {
+    const events = [fev("7", "implement", { delivery: "d1" }), fev("7", "implement", { delivery: "d1", notify: "stuck" }), fev("7", "gate", { delivery: "d1" })];
+    expect(stuckPhase(events, "7")).toBe("implement");
+  });
+
+  it("别的 delivery 的 stuck 事件不算，落到非 land 失败兜底", () => {
+    const events = [fev("7", "implement", { delivery: "old", notify: "stuck" }), fev("7", "gate", { delivery: "new" })];
+    expect(stuckPhase(events, "7")).toBe("gate");
+  });
+
+  it("不带 delivery 的 stuck 事件算在本次交付里（953 演示形状：交付状态读不到时事件没有 delivery）", () => {
+    const events = [fev("7", "implement", { notify: "stuck" }), fev("7", "gate", { delivery: "d1" })];
+    expect(stuckPhase(events, "7")).toBe("implement");
+  });
+
+  it("优先级 ③：只有 land 的非 stuck 事件时不取（没有非 land 失败就 undefined）", () => {
+    expect(stuckPhase([fev("7", "land")], "7")).toBeUndefined();
+    expect(stuckPhase([fev("7", "land"), fev("7", "gate")], "7")).toBe("gate");
+  });
+
+  it("别的议题的事件跳过", () => {
+    expect(stuckPhase([fev("8", "gate", { notify: "stuck" })], "7")).toBeUndefined();
+    expect(stuckPhase([fev("8", "land"), fev("7", "prep")], "7")).toBe("prep");
+  });
+
+  it("phase 缺失 / 非字符串 / 空串的事件跳过，空事件流返回 undefined，不抛错", () => {
+    expect(stuckPhase([], "7")).toBeUndefined();
+    expect(stuckPhase([{ at: "", issue: "7", phase: 42, class: "code", reason: "" }, { at: "", issue: "7", class: "code", reason: "" }, { at: "", issue: "7", phase: "", class: "code", reason: "" }], "7")).toBeUndefined();
   });
 });
 
