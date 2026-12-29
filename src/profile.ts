@@ -760,17 +760,34 @@ function resolveBranches(raw: ProjectProfile["branches"], baseBranch: string): B
 }
 
 /**
- * 校验并带出 install（S06d，#243）：cache 没配等于关闭——不剔除 copyToWorktree、不恢复、不保存；配了时 `paths` 必须是
+ * 校验并带出 install（S06d，#243）：install 本身必填（#1283）——缺失或不是对象、`onSandboxReady` 不是字符串
+ * （空串合法：表示不装依赖）、`copyToWorktree` 写了又不是字符串数组，都在加载阶段报配置错误，不再冒解构
+ * undefined 的原始 TypeError。cache 没配等于关闭——不剔除 copyToWorktree、不恢复、不保存；配了时 `paths` 必须是
  * 非空数组，每项是非空字符串、不是绝对路径、不含 `..` 段（缓存只往 worktree 里恢复，这几种写法只会指到 worktree 外面去）。
- * Validates and carries install (S06d, #243): an unset cache means off — nothing is removed from copyToWorktree, restored, or saved; when set,
- * `paths` must be a non-empty array whose entries are non-empty strings, not absolute, and free of `..` segments (the cache only restores into the worktree; those forms could only point outside it).
+ * Validates and carries install (S06d, #243): install itself is required (#1283) — missing or not an object, a non-string
+ * `onSandboxReady` (an empty string is legal: it skips the install), or a `copyToWorktree` that is set but not a string array
+ * is a config error at load time, not the raw TypeError from destructuring undefined. An unset cache means off — nothing is removed
+ * from copyToWorktree, restored, or saved; when set, `paths` must be a non-empty array whose entries are non-empty strings, not
+ * absolute, and free of `..` segments (the cache only restores into the worktree; those forms could only point outside it).
  */
-function resolveInstall(raw: ProjectProfile["install"]): Project["install"] {
-  const { cache } = raw;
-  if (cache === undefined) return { copyToWorktree: [], ...raw };
+function resolveInstall(raw: unknown): Project["install"] {
   const bad = (message: string): never => {
     throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
   };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    bad(t(`install 要是对象（缺了这个字段），比如 install: { onSandboxReady: "pnpm install" }`, `install must be an object (the field is missing), e.g. install: { onSandboxReady: "pnpm install" }`));
+  }
+  // 上面排除了 null / 数组 / 原始值，断言成声明的类型是校验过的。
+  // null / arrays / primitives are excluded above, so the assertion to the declared type is guarded.
+  const install = raw as ProjectProfile["install"];
+  if (typeof install.onSandboxReady !== "string") {
+    bad(t(`install.onSandboxReady 要是字符串（沙箱建好后装依赖的命令；空串表示不装），比如 install: { onSandboxReady: "pnpm install" }`, `install.onSandboxReady must be a string (the dependency install command run once the sandbox is ready; an empty string skips it), e.g. install: { onSandboxReady: "pnpm install" }`));
+  }
+  if (install.copyToWorktree !== undefined && (!Array.isArray(install.copyToWorktree) || install.copyToWorktree.some((p) => typeof p !== "string"))) {
+    bad(t(`install.copyToWorktree 要是字符串数组（从宿主机拷进 worktree 的路径）`, `install.copyToWorktree must be an array of strings (paths copied from the host into the worktree)`));
+  }
+  const { cache } = install;
+  if (cache === undefined) return { copyToWorktree: [], ...install };
   const at = "install.cache";
   if (typeof cache !== "object" || cache === null || Array.isArray(cache)) bad(t(`${at} 要是对象`, `${at} must be an object`));
   if (!Array.isArray(cache.paths) || cache.paths.length === 0) {
@@ -787,7 +804,7 @@ function resolveInstall(raw: ProjectProfile["install"]): Project["install"] {
       bad(t(`${at}.paths[${i}]（${p}）不能指向整个 worktree 或含 . 段`, `${at}.paths[${i}] (${p}) must not point at the whole worktree or contain a . segment`));
     }
   });
-  return { copyToWorktree: [], ...raw };
+  return { copyToWorktree: [], ...install };
 }
 
 /**

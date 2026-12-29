@@ -46,6 +46,8 @@ export default defineProject({
 | `gate.typecheck` | The only command run after rebasing a PR that is waiting for review |
 | `gate.services` | Optional. Services the gate depends on, `[{ name, host, port }]` (e.g. `[{ name: "postgres", host: "localhost", port: 5432 }]`). `sandpipe run` connects to each over TCP once at startup and exits with an error naming the service and `host:port` if any is unreachable; `sandpipe doctor` prints one ok / fail line per service. `host` is an address the host machine reaches directly |
 
+Loading the config fails with an error naming the field when `install` is missing, is not an object, or `install.onSandboxReady` is not a string — both `sandpipe run` and `sandpipe doctor` point it out.
+
 Gate script output conventions (optional; used to select tests by dependency and detect flaky failures):
 
 - Print a line `GATE_TIER: selected …` to say only dependency-selected tests ran; without it the run counts as the full suite.
