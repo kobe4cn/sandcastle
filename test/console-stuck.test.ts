@@ -280,7 +280,9 @@ describe("stuckPhase（#1224：卡在哪个阶段，按 needs-human 事件 → �
   // needsDecision 停评文本（markStuck 经 failureEventFor 写进事件 evidence 字段，isDecisionStop 认中英两种）。 / The
   // needsDecision stop text (markStuck writes it into the event's evidence via failureEventFor; isDecisionStop honours both languages).
   const M = messages("zh");
-  const decisionReason = M.stuck(M.needsDecision("峰值 120k/200k，4 次会话。", "已推到分支 sandcastle/issue-7。", "stuck"));
+  // 事件里存的是原始 needsDecision 文本，不带「Sandcastle 停下了：」前缀（前缀只进评论）。 / The event stores the raw
+  // needsDecision text without the "Sandcastle stopped:" prefix (that prefix only goes into the comment).
+  const decisionReason = M.needsDecision("峰值 120k/200k，4 次会话。", "已推到分支 sandcastle/issue-7。", "sandcastle:stuck");
 
   it("最新事件是 land 的 needsDecision 停下、实际卡在 implement：读作 implement（验收 1）", () => {
     const events = [fev("7", "implement"), fev("7", "land", { notify: "stuck", evidence: decisionReason })];
@@ -306,7 +308,7 @@ describe("stuckPhase（#1224：卡在哪个阶段，按 needs-human 事件 → �
 
   it("needsDecision 的停评中英都认，事件按写入序取最新一条", () => {
     const MEN = messages("en");
-    expect(stuckPhase([fev("7", "land", { notify: "stuck", evidence: MEN.stuck(MEN.needsDecision("a", "b", "stuck")) })], "7")).toBe("implement");
+    expect(stuckPhase([fev("7", "land", { notify: "stuck", evidence: MEN.needsDecision("a", "b", "sandcastle:stuck") })], "7")).toBe("implement");
     // 事件在前、之后的 implement 失败不算——优先级 ① 不看后面还有没有别的失败。 / The decision event comes
     // first and a later implement failure doesn't win — priority ① ignores later failures.
     const events = [fev("7", "land", { notify: "stuck", evidence: decisionReason }), fev("7", "implement")];
