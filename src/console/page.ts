@@ -727,6 +727,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="h-rph" hidden>${label("阶段", "Phase")}</span>
 <span id="h-rel" hidden>${label("已用时长", "Elapsed")}</span>
 <span id="h-rac" hidden>${label("操作", "Actions")}</span>
+<span id="run-nolog" hidden>${label("暂无日志", "No log yet")}</span>
 <span id="tl-aria" hidden>${label("议题时间线：七条泳道，横轴从最早到最近", "Issue timeline: seven lanes, earliest to latest across")}</span>
 <span id="tl-none" hidden>${label("无记录", "No record")}</span>
 <span id="tl-lane-prep" hidden>${label("prep", "Prep")}</span>
@@ -1354,7 +1355,15 @@ function tailRow(r) {
   td.colSpan = 5;
   var pre = document.createElement("pre");
   pre.id = "tail-" + r.issue;
-  pre.textContent = (r.gateTail || []).join("\\n");
+  // 没有日志尾巴时显示「暂无日志」（muted），不是一片空白（#1285）。 / With no log tail, show "No log yet"
+  // (muted) instead of a blank block (#1285).
+  var tail = r.gateTail || [];
+  if (tail.length > 0) {
+    pre.textContent = tail.join("\\n");
+  } else {
+    pre.className = "tail-nolog";
+    pre.textContent = label("run-nolog");
+  }
   td.appendChild(pre);
   tr.appendChild(td);
   return tr;

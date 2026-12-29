@@ -651,17 +651,16 @@ const handleScope = (root: string, call: ActionCall, manage: ManageDeps, finish:
  * `http://127.0.0.1:<port>` 或 `http://localhost:<port>`（照 hostOk 的写法），缺失也算不等；nonce 过 deps.nonces
  * 的 take（一次性、5 分钟）；参数先 decodeURIComponent 再过 safeDelivery 同款正则，格式不对回 400。三道门全过才调
  * CLI 同款的结果函数写文件（cancel / retry / resume 带 source: "console"）。返回 {ok, message}，message 过脱敏、
- * 截 200 字，同一份进响应和操作日志（被拒的也记一行）。limits-clear 对没有生效中记录的档案不算错误——readLimits
- * 会丢掉过期条目，面板上点过期行的清除就落到这里，改写成提示（CLI 的文案与退出码不动）。
+ * 截 200 字，同一份进响应和操作日志（被拒的也记一行）。limits-clear 的判定与文案全在 clearLimitsResult（#1285 起
+ * 已到期的记录也清得掉、面板上点过期行得到与表格一致的「已清掉…」，ok 照实返回、不再改写）。
  * One write action (#685 acceptance 1, 2): the check order is Origin → nonce → parameter format → result function.
  * The Origin must equal `http://127.0.0.1:<port>` or `http://localhost:<port>` (following hostOk), a missing one
  * counts as unequal; the nonce goes through deps.nonces' take (one-time, 5 minutes); parameters are decodeURIComponent'd
  * then checked against safeDelivery's regex, 400 on bad format. Only past all three gates does the CLI's own result
  * function run and write (cancel / retry / resume with source: "console"). Returns {ok, message}, the message
  * redacted and capped at 200 chars, the same text going into the response and the action log (rejections logged
- * too). A limits-clear of a profile with no active record is not an error — readLimits drops expired entries, so
- * clicking clear on an expired row lands here and the message is rewritten as a note (the CLI's copy and exit code
- * stay untouched).
+ * too). A limits-clear's decision and copy live entirely in clearLimitsResult (since #1285 expired records clear
+ * too, so clicking clear on an expired row answers the table-consistent "cleared…", ok returned as-is, no rewrite).
  */
 export async function handleAction(root: string, call: ActionCall, deps: ActionDeps): Promise<ActionResult> {
   const redact = consoleRedactor(root);
@@ -728,14 +727,13 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
     case "resume":
       out = requestRetryResume("resume", root, target, { source: "console" });
       break;
-    case "limits-clear": {
-      const r = clearLimitsResult(root, call.rawTarget === undefined ? undefined : target);
-      // ok:false 只会落在「清单个、没生效中的记录」：对控制台不算错误，改写成可能已过期的提示。 / ok:false only
-      // happens on "cleared one profile with no active record": not an error for the console, rewritten as the
-      // possibly-expired note.
-      out = r.ok ? r : { ok: true, message: t(`档案 ${target} 没有生效中的限额记录（可能已过期）。`, `Profile ${target} has no active limit record (it may have expired).`) };
+    case "limits-clear":
+      // #1285 起 clearLimits 连已到期的记录一起清：ok:true 的「已清掉…」和限额表一致；ok:false 只剩「档案确实
+      // 没有记录」一种（过期不再是），不再改写、ok 照实返回。 / Since #1285 clearLimits takes expired records too:
+      // ok:true's "cleared…" matches the limits table, and ok:false only remains for "the profile has no record at
+      // all" (expiry is no longer a case) — no rewrite, ok returned as-is.
+      out = clearLimitsResult(root, call.rawTarget === undefined ? undefined : target);
       break;
-    }
   }
   return finish(200, target, out.ok, out.message);
 }

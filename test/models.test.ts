@@ -1008,6 +1008,14 @@ describe("N1b 撞限额换档案", () => {
     // 清不存在的档案：什么都不动
     expect(m.clearLimits("ghost")).toEqual([]);
     expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({});
+    // 已到期的条目也清得掉（#1285：clearLimits 走不过滤的读法，readLimits 的过滤语义不动）——限额面板把到期
+    // 条目标「已到期」，清除后文件里不再有它。
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({ opus: NOW - 1_000, glm: NOW + 60_000 }));
+    expect(m.clearLimits("opus")).toEqual(["opus"]);
+    // 写回把旧数字格式归一成 { until }（ADR 0013）。 / The write-back normalizes the old numeric format to { until } (ADR 0013).
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({ glm: { until: NOW + 60_000 } });
+    expect(m.clearLimits()).toEqual(["glm"]);
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({});
   });
 
   it("控制进程写别的档案时不会把已清掉的条目写回（#634）", async () => {
