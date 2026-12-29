@@ -2,7 +2,7 @@
 // 不起容器、不调真实 claude：runWithProfile 传假的 fn，agentFor 只看拼出的命令行。
 // models.ts 的配置和「跳过到何时」是模块级状态，每个用例重新 import 一份；路径是相对当前目录的，用例在临时目录里 chdir。
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1365,7 +1365,9 @@ describe("N1d 别家档案的环境变量", () => {
     const root = project({ profiles: { glm: glm() }, phases: phasesAll(["glm"]) }, "GH_TOKEN=x\n");
     // 路径改跟 configDir 走（#1258）：报错里写解析出的完整路径
     // The path follows configDir now (#1258): the error names the resolved full path
-    expect(() => m.inspectModels()).toThrow(`profiles.glm.env.ANTHROPIC_AUTH_TOKEN 引用的 ${VAR} 不在 ${join(root, ".sandcastle/.env")} 里`);
+    // macOS 的 /var 是指向 /private/var 的软链接，报错里是解析后的真实路径，所以先 realpath。
+    // On macOS /var symlinks to /private/var and the error names the resolved real path, so realpath first.
+    expect(() => m.inspectModels()).toThrow(`profiles.glm.env.ANTHROPIC_AUTH_TOKEN 引用的 ${VAR} 不在 ${join(realpathSync(root), ".sandcastle/.env")} 里`);
     writeFileSync(".sandcastle/.env", `${VAR}=\n`);
     expect(() => m.inspectModels()).toThrow(`引用的 ${VAR} 不在`);
     // 值为空但宿主机有：sandcastle 会从宿主机取
