@@ -1337,7 +1337,12 @@ function action(path, ask) {
 }
 function runRow(r, snap) {
   var tr = document.createElement("tr");
-  var cells = [r.issue, r.delivery, r.phase, elapsed(r.startedAt, snap.at)];
+  // 阶段列与决定弹窗「卡在」共用时间线泳道名映射（#1228）：中文出「门槛」等映射名，认不出的键（含不在
+  // 白名单的真实阶段 verify）一律回「其他阶段」，原始键名不出现在表里。
+  // / The phase column shares the timeline lane-name map with the decide dialog's "stuck at" (#1228): Chinese
+  // reads mapped names like "门槛", every unmapped key (including the real phase verify, not whitelisted) falls
+  // back to "another stage", and a raw key name never shows in the table.
+  var cells = [r.issue, r.delivery, tlLaneName(tlLabels(), r.phase), elapsed(r.startedAt, snap.at)];
   for (var i = 0; i < cells.length; i++) {
     var td = document.createElement("td");
     td.textContent = cells[i];
