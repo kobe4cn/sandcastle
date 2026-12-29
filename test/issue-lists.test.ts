@@ -13,6 +13,7 @@
 import { describe, expect, it } from "vitest";
 import { freshSendBacks, reopenCandidates, splitPicked } from "../src/issue-lists.ts";
 import type { ForgeIssue, ForgePr } from "../src/forge.ts";
+import { judgeQueue, type QueueCtx, type QueueDeps } from "../src/queue-snapshot.ts";
 
 const L = { picked: "Sandcastle", prepped: "sandcastle:prepped", prOpen: "sandcastle:pr-open", stuck: "sandcastle:stuck", needsTriage: "needs-triage" };
 
@@ -191,5 +192,49 @@ describe("freshSendBacks", () => {
       ],
     });
     expect(freshSendBacks(marked, "/sandcastle")).toEqual([]);
+  });
+});
+
+// —— 卡住恢复链（#1231）：沙箱出错卡住的议题，去掉 stuck 标签后下一轮重新调度 ——
+// —— The stuck-recovery chain (#1231): a ticket stuck on a sandbox error reschedules once the stuck label comes off ——
+
+/** judgeQueue 的全放行假依赖：按编号排序、议题开着、无冲突——只看 candidates 进来能不能判成 scheduled。 / An all-pass fake deps for judgeQueue: sorted by number, ticket open, no conflicts — only whether a candidate reads as scheduled. */
+const queueDeps: QueueDeps<ForgeIssue> = {
+  sort: (a, b) => a.number - b.number,
+  isCancelled: () => false,
+  untrusted: () => false,
+  missingBlockers: () => [],
+  openBlockers: () => [],
+  files: () => [],
+  issueState: () => "open",
+  resolveTarget: () => "main",
+  dependencyCheck: () => undefined,
+};
+
+/** judgeQueue 的判定环境：没人占文件、没人等审、没人在跑。 / judgeQueue's context: no file claims, nothing awaiting review, nothing running. */
+const queueCtx: QueueCtx = { taken: new Map(), awaitingReview: new Set(), running: new Set(), quiet: false };
+
+describe("卡住恢复链（#1231）", () => {
+  it("沙箱出错卡住的议题连续两轮都被排除：没去 stuck 标签，下一轮一直跳过（验收标准 3）", () => {
+    // 要人决定与沙箱出错在调度侧是同一条链：控制器只看 stuck 标签，带 prepped + stuck 就进不了 candidates。
+    // / The needs-a-decision and sandbox-error paths share one scheduling link: the controller only reads the stuck
+    // label, and prepped + stuck never reaches candidates.
+    const stuckIssue = issue(1231, [L.picked, L.prepped, L.stuck]);
+    for (const round of [1, 2]) {
+      const { candidates, waiting } = splitPicked([stuckIssue], L);
+      expect(candidates, `第 ${round} 轮`).toEqual([]);
+      expect(waiting, `第 ${round} 轮`).toEqual([]);
+    }
+  });
+
+  it("第三轮去掉 stuck 后进 candidates，judgeQueue 判为 scheduled——下一轮重新调度（验收标准 3）", () => {
+    const { candidates, waiting } = splitPicked([issue(1231, [L.picked, L.prepped])], L);
+    expect(candidates.map((i) => i.number)).toEqual([1231]);
+    expect(waiting).toEqual([]);
+    // 进 candidates 只是回到队列：再过一遍调度判定（空位有一个、议题开着）才真的判为 scheduled。
+    // / Reaching candidates only re-enters the queue: another scheduling pass (one slot free, ticket open) is what
+    // actually reads scheduled.
+    const verdicts = judgeQueue(candidates, 1, queueDeps, queueCtx);
+    expect(verdicts).toEqual([{ issue: candidates[0], state: "scheduled" }]);
   });
 });
