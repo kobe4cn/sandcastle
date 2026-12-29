@@ -719,18 +719,10 @@ export interface LimitEntry {
  * both as old numbers (ADR 0013, at absent) and as { until, at } objects; expired or unrecognized entries are dropped.
  */
 export function readLimits(root = process.cwd()): Map<string, LimitEntry> {
-  const out = new Map<string, LimitEntry>();
-  let data: unknown;
-  try {
-    data = JSON.parse(readFileSync(join(root, LIMITS_FILE), "utf8"));
-  } catch {
-    return out;
-  }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return out;
   const now = Date.now();
-  for (const [name, value] of Object.entries(data)) {
-    const entry = parseLimitEntry(value);
-    if (entry !== null && entry.until > now) out.set(name, entry);
+  const out = new Map<string, LimitEntry>();
+  for (const [name, entry] of readLimitsRaw(root)) {
+    if (entry.until > now) out.set(name, entry);
   }
   return out;
 }
