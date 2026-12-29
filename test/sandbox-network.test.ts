@@ -2,7 +2,7 @@
 // Sandbox network policy (S04b, #219): allow-list composition, proxy container args, the proxy script's allow / deny, the egress setup flow. Evidence for the four bypasses and a real small ticket is in the PR.
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,15 +46,18 @@ describe("extraHosts / allowList", () => {
 });
 
 describe("代理容器参数", () => {
-  it("proxyRunArgs：先普通网络后 internal，非 root、无 capability、只读根、有限额，脚本经 node -e 传入", () => {
-    const args = proxyRunArgs({ proxy: "sandpipe-egress-x", network: "sandpipe-int-x", image: "sandcastle:repo", allow: ["a.com", ".b.com"] });
+  it("proxyRunArgs：先普通网络后 internal，非 root、无 capability、只读根、有限额，ALLOW/PORT 走 --env-file，脚本经 node -e 传入", () => {
+    const args = proxyRunArgs({ proxy: "sandpipe-egress-x", network: "sandpipe-int-x", image: "sandcastle:repo", allow: ["a.com", ".b.com"], envFile: "/tmp/e/env" });
     expect(args.join(" ")).toContain(`--network ${EGRESS_NETWORK} --network sandpipe-int-x`);
     expect(args.join(" ")).toContain("--user 1000:1000 --cap-drop all --security-opt no-new-privileges --read-only");
-    expect(args).toContain("ALLOW=a.com,.b.com");
+    // 白名单和端口不再以 -e K=V 出现在命令行上（#1247）；结尾的 -e 是 node 的脚本参数，不动。 / The allow-list and port no longer
+    // appear as -e K=V on the command line (#1247); the trailing -e is node's script flag and stays.
+    expect(args.slice(-7)).toEqual(["--env-file", "/tmp/e/env", "--entrypoint", "node", "sandcastle:repo", "-e", PROXY_SOURCE]);
+    expect(args).not.toContain("ALLOW=a.com,.b.com");
+    expect(args).not.toContain(`PORT=${PROXY_PORT}`);
     // 容器版代理不传 HOST（仍监听容器里的全部网卡，#560 只收窄宿主机版）。 / The container proxy passes no HOST
     // (it still listens on every interface inside its container; #560 narrows only the host version).
     expect(args.some((a) => a.startsWith("HOST="))).toBe(false);
-    expect(args.slice(-4)).toEqual(["node", "sandcastle:repo", "-e", PROXY_SOURCE]);
   });
 
   it("proxyEnv：大小写两套，本机地址不走代理", () => {
@@ -128,10 +131,17 @@ describe("ensureEgress", () => {
     return root;
   };
 
-  it("缺网络就建，先删后建代理，等到 listening；同一进程只做一次", async () => {
+  it("缺网络就建，先删后建代理，等到 listening；同一进程只做一次；ALLOW/PORT 在 0600 的 env 文件里（#1247）", async () => {
     const calls: string[] = [];
+    // run 现场读 env 文件：文件只在 run 调用期间存在。 / The env file is read at the run call: it exists only during the call.
+    let envFile: { file: string; mode: number; body: string } | undefined;
     const podman = async (args: string[]) => {
       calls.push(args.slice(0, 3).join(" "));
+      if (args[0] === "run") {
+        const f = args[args.indexOf("--env-file") + 1]!;
+        envFile = { file: f, mode: statSync(f).mode & 0o777, body: readFileSync(f, "utf8") };
+        return "";
+      }
       if (args[0] === "network" && args[1] === "exists") throw new Error("no");
       return args[0] === "logs" ? "listening\n" : "";
     };
@@ -150,14 +160,21 @@ describe("ensureEgress", () => {
       `rm -f ${proxy}`, `run -d --name`, `logs ${proxy}`,
     ]);
     expect(created).toEqual([proxy]);
+    // 白名单和端口落在 run 现场的 0600 env 文件里，run 返回后已删（#1247）。 / The allow-list and port land in the 0600 env file read at the run call, removed once it returns (#1247).
+    expect(envFile!.mode).toBe(0o600);
+    expect(envFile!.body).toContain(`ALLOW=${a.allow.join(",")}`);
+    expect(envFile!.body).toContain(`PORT=${PROXY_PORT}`);
+    expect(existsSync(envFile!.file)).toBe(false);
   });
 
-  it("代理起不来时报错并清掉缓存，下次重试", async () => {
+  it("代理起不来时报错并清掉缓存，下次重试；失败路径的 env 文件也删掉（#1247）", async () => {
     setTermLanguage("zh");
     let runs = 0;
+    let envFile = "";
     const podman = async (args: string[]) => {
       if (args[0] === "run") {
         runs++;
+        envFile = args[args.indexOf("--env-file") + 1]!;
         throw new Error("podman run failed");
       }
       return "";
@@ -166,6 +183,7 @@ describe("ensureEgress", () => {
     await expect(ensureEgress(podman, { hostRepoPath: root, image: "img" })).rejects.toThrow("podman run failed");
     await expect(ensureEgress(podman, { hostRepoPath: root, image: "img" })).rejects.toThrow("podman run failed");
     expect(runs).toBe(2);
+    expect(existsSync(envFile)).toBe(false);
   });
 });
 

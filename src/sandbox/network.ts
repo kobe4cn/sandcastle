@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { t } from "../term.ts";
+import { withEnvFile } from "./env-file.ts";
 
 /** runPolicy.network.mode。 / runPolicy.network.mode. */
 export type NetworkMode = "default" | "internal";
@@ -167,18 +168,20 @@ export function proxyEnv(proxy: string): Record<string, string> {
 
 /**
  * podman run 起代理容器的参数（纯函数，测试直接断言）：先接普通网络再接 internal 网络（resolv.conf 两个 aardvark 都在，
- * 普通网络那个转发外部域名）；非 root、去掉所有 capability、根文件系统只读、内存和进程数设上限。
+ * 普通网络那个转发外部域名）；非 root、去掉所有 capability、根文件系统只读、内存和进程数设上限。白名单和端口由调用方
+ * 经 withEnvFile 写进 0600 的 env 文件从 --env-file 传（#1247），结尾的 -e 是 node 的脚本参数、不是环境变量。
  * The podman run arguments for the proxy container (pure, asserted in tests): the ordinary network first, then the internal one (both
  * aardvark servers land in resolv.conf and the ordinary network's forwards outside names); non-root, all capabilities dropped, a read-only
- * root filesystem, capped memory and process count.
+ * root filesystem, capped memory and process count. The allow-list and port travel via --env-file, written by the caller into a 0600 file
+ * through withEnvFile (#1247); the trailing -e is node's script flag, not an env var.
  */
-export function proxyRunArgs(o: { proxy: string; network: string; image: string; allow: readonly string[] }): string[] {
+export function proxyRunArgs(o: { proxy: string; network: string; image: string; allow: readonly string[]; /** 0600 的临时 env 文件（withEnvFile 生成）：ALLOW / PORT 不再以 -e K=V 出现在命令行里（#1247）。 / The 0600 temp env file (from withEnvFile): ALLOW / PORT no longer appear as -e K=V on the command line (#1247). */ envFile: string }): string[] {
   return [
     "run", "-d", "--name", o.proxy,
     "--network", EGRESS_NETWORK, "--network", o.network,
     "--user", "1000:1000", "--cap-drop", "all", "--security-opt", "no-new-privileges", "--read-only",
     "--memory", "256m", "--pids-limit", "256",
-    "-e", `ALLOW=${o.allow.join(",")}`, "-e", `PORT=${PROXY_PORT}`,
+    "--env-file", o.envFile,
     "--entrypoint", "node", o.image, "-e", PROXY_SOURCE,
   ];
 }
@@ -201,7 +204,10 @@ export function ensureEgress(podman: Podman, o: { hostRepoPath: string; image: s
     await podman(["network", "exists", EGRESS_NETWORK]).catch(() => podman(["network", "create", EGRESS_NETWORK]));
     await podman(["network", "exists", network]).catch(() => podman(["network", "create", "--internal", network]));
     await podman(["rm", "-f", proxy]).catch(() => "");
-    await podman(proxyRunArgs({ proxy, network, image: o.image, allow }));
+    // 白名单和端口经 0600 的 env 文件传（#1247，withEnvFile 用完即删）：--env-file 只在 run 时由客户端读一次。
+    // The allow-list and port travel in a 0600 env file (#1247, withEnvFile removes it right after): --env-file is read by the client once at run time.
+    await withEnvFile({ ALLOW: allow.join(","), PORT: String(PROXY_PORT) }, (envFile) =>
+      podman(proxyRunArgs({ proxy, network, image: o.image, allow, envFile })));
     o.onCreated?.(proxy);
     for (let i = 0; i < 50; i++) {
       const logs = await podman(["logs", proxy]).catch(() => "");
