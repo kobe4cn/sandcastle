@@ -1194,8 +1194,12 @@ describe("startConsole", () => {
       },
     };
     const fns = new Function(
-      "document", "label", "ACT", "expanded", "last", "show", "focusRow", "action", "UNITS", "LANG",
+      "document", "label", "ACT", "expanded", "last", "show", "focusRow", "action", "UNITS", "LANG", "TL",
       grab("dur") + grab("elapsed") + grab("opButton") + grab("head") + grab("runRow") + grab("tailRow") +
+        // 阶段列走 tlLaneName（#1228），抽函数一起截进来；TL 是页面脚本的外层缓存，参数传入置空。
+        // / The phase column goes through tlLaneName (#1228), lifted along; TL is the page script's outer
+        // cache, passed in as a parameter set to null.
+        grab("tlLabels") + grab("tlLaneName") +
         "return { head: head, runRow: runRow, tailRow: tailRow };",
     )(
       doc,
@@ -1206,7 +1210,7 @@ describe("startConsole", () => {
       },
       { cancel: "取消", retry: "重试", resume: "恢复", confirmCancel: "", confirmClear: "" },
       {} as Record<string, boolean>, null, () => {}, () => {}, () => {},
-      { h: "小时", m: "分", s: "秒" }, "zh",
+      { h: "小时", m: "分", s: "秒" }, "zh", null,
     ) as {
       head(table: FakeEl, ids: string[]): void;
       runRow(r: { issue: number; delivery: string; phase: string; startedAt: string }, snap: { at: string }): FakeEl;
@@ -1223,7 +1227,7 @@ describe("startConsole", () => {
     expect(tr.kids.length).toBe(ths.length);
     expect(tr.kids[0].textContent).toBe("258");
     expect(tr.kids[1].textContent).toBe("258-20261228-a1b2");
-    expect(tr.kids[2].textContent).toBe("implement");
+    expect(tr.kids[2].textContent).toBe("实现");
     const tail = fns.tailRow({ issue: 258 });
     expect(tail.kids[0].colSpan).toBe(ths.length);
     // 总览的 #running 表头写死在 HTML 里，同为 5 列（复用同一 runRow）。 / The overview #running header is baked
@@ -1238,6 +1242,100 @@ describe("startConsole", () => {
       const enSpans = new Map<string, string>();
       for (const sm of en.matchAll(/<span id="([^"]+)" hidden>([^<]*)<\/span>/g)) enSpans.set(sm[1], sm[2]);
       expect(enSpans.get("h-riss")).toBe("Issue");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  // #1228：运行状态表（总览 #running 与议题页共用 runRow）的阶段列与决定弹窗共用时间线泳道名映射：中英各出
+  // 映射名，认不出的键（含不在白名单的真实阶段 verify、Object.prototype 上的键）一律「其他阶段」，原始键名
+  // 不出现在单元格文本里。真跑 runRow（#1126 的 lift + FakeEl 写法），每种语言各建一次作用域（TL 缓存随建）。
+  // / #1228: the run-status table's phase column (the overview #running and the issue page share runRow) maps
+  // through the same timeline lane names as the decide dialog: mapped names in either language, while every
+  // unmapped key (including the real but unwhitelisted phase verify and Object.prototype's own) reads "another
+  // stage" and a raw key name never appears in a cell's text. runRow runs for real (the #1126 lift + FakeEl
+  // pattern), a fresh scope per language (the TL cache builds with it).
+  it("运行状态表阶段列走泳道名映射（#1228）：中文 gate/implement/land 出「门槛/实现/落地」、未知出「其他阶段」，英文出 Gate/Implement/Land / another stage，原始键名不出现在单元格里", () => {
+    const page = consolePage();
+    const spans = (pg: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const m of pg.matchAll(/<span id="([^"]+)" hidden>([\s\S]*?)<\/span>/g)) out[m[1]!] = m[2]!;
+      return out;
+    };
+    class FakeEl {
+      kids: FakeEl[] = [];
+      #text = "";
+      className = "";
+      hidden = true;
+      lastChild: FakeEl | null = null;
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.#text = String(v);
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+        this.lastChild = c;
+      }
+    }
+    const runRowOf = (pg: string): (r: { phase?: unknown }, snap: { at: string }) => FakeEl => {
+      const grab = (name: string) => {
+        const s = pg.indexOf("function " + name + "(");
+        expect(s, name).toBeGreaterThan(0);
+        return pg.slice(s, pg.indexOf("\n}", s) + 3);
+      };
+      const doc = {
+        getElementById: (): FakeEl => new FakeEl(),
+        createElement: (): FakeEl => new FakeEl(),
+        createTextNode: (t: string): FakeEl => {
+          const e = new FakeEl();
+          e.textContent = t;
+          return e;
+        },
+      };
+      const copy = spans(pg);
+      return new Function(
+        "document", "label", "ACT", "expanded", "last", "show", "focusRow", "action", "UNITS", "LANG", "TL",
+        grab("dur") + grab("elapsed") + grab("opButton") + grab("tlLabels") + grab("tlLaneName") + grab("runRow") +
+          "return runRow;",
+      )(
+        doc,
+        (id: string) => {
+          const v = copy[id];
+          if (v === undefined) throw new Error("no hidden span: " + id);
+          return v;
+        },
+        { cancel: "取消", retry: "重试", resume: "恢复", confirmCancel: "", confirmClear: "" },
+        {} as Record<string, boolean>, null, () => {}, () => {}, () => {},
+        { h: "小时", m: "分", s: "秒" }, "zh", null,
+      ) as (r: { phase?: unknown }, snap: { at: string }) => FakeEl;
+    };
+    const row = (phase: unknown) => ({ issue: 258, delivery: "258-20261228-a1b2", phase, startedAt: "2026-12-28T10:00:00.000Z" });
+    const snap = { at: "2026-12-28T10:01:00.000Z" };
+    const phaseCell = (tr: FakeEl): string => tr.kids[2]!.textContent;
+    const zh = runRowOf(page);
+    expect(phaseCell(zh(row("gate"), snap))).toBe("门槛");
+    expect(phaseCell(zh(row("implement"), snap))).toBe("实现");
+    expect(phaseCell(zh(row("land"), snap))).toBe("落地");
+    // 未知键（含不在白名单的真实阶段 verify、Object.prototype 的键、随意串、缺相位）都归「其他阶段」，原始
+    // 键名不出现在单元格里。 / Unknown keys (including the real but unwhitelisted phase verify, Object
+    // prototype's own, arbitrary strings, a missing phase) all read "another stage"; the raw key never lands in
+    // the cell.
+    for (const unknown of ["verify", "constructor", "weird-x", undefined]) {
+      const cell = phaseCell(zh(row(unknown), snap));
+      expect(cell).toBe("其他阶段");
+      if (typeof unknown === "string") expect(cell).not.toContain(unknown);
+    }
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const en = runRowOf(consolePage());
+      expect(phaseCell(en(row("gate"), snap))).toBe("Gate");
+      expect(phaseCell(en(row("implement"), snap))).toBe("Implement");
+      expect(phaseCell(en(row("land"), snap))).toBe("Land");
+      const cell = phaseCell(en(row("verify"), snap));
+      expect(cell).toBe("another stage");
+      expect(cell).not.toContain("verify");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }

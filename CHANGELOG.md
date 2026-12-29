@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 控制台「运行状态」表的阶段列走时间线泳道名映射（#1228）：中文界面原来直接显示原始键名 `gate`，现在与决定弹窗「卡在」的阶段名同口径——`src/console/page.ts` 的 `runRow` 阶段格改用 `tlLaneName(tlLabels(), r.phase)`，中文出「门槛 / 实现 / 落地」等映射名、英文出 Gate / Implement / Land，认不出的键（含不在白名单的真实阶段 verify）一律归「其他阶段」/"another stage"，原始键名不出现在表里；总览与议题页共用 `runRow`，一处改两处生效。docs/design/console.md §6 同步。（closes #1228）
+
 - 控制台决定弹窗「卡在」的第一档 needsDecision 事件也按本次交付过滤（#1226）：`src/console/stuck.ts` 的 `stuckPhase` 第一档原来只判同议题，同一议题先前的交付曾因要人决定停下、重新交付后又卡住时，弹窗可能取到旧交付那条事件的阶段；现在第一档与第二、三档同口径——「本次交付」= 该议题最后一条带 delivery 的事件的 delivery 值，不带 delivery 的事件认不出别的交付、也算在内，旧交付的 needsDecision 事件跳过、继续往下一档找。docs/design/console.md §6 同步。（closes #1226，#1224 的审查发现）
 
 - 控制台决定弹窗「卡在」的阶段取错且不翻译、演示「已等」恒为 0 秒（#1224）：`src/console/stuck.ts` 的 `lastEventPhase` 换成 `stuckPhase`——不再取议题最新一条事件（交付收尾失败的 land 事件会盖住真正卡住的阶段），按优先级取：needs-human 对应的 needsDecision 停下事件（reason 或 evidence 任一认出即算——真实事件的停评文本在 evidence；markStuck 默认写 phase=land、读作 implement）→ 本次交付最近一条 `notify === "stuck"` 的事件 → 最近一条非 land 的失败事件，都取不到返回 undefined（`src/console/server.ts` 的 `stuckLookupFor` 同步改接）；「本次交付」按该议题最后一条带 delivery 的事件的 delivery 值圈定，没写 delivery 的事件认不出属于别的交付、也算在内。页面（`src/console/page.ts`）：泳道名映射补 land（「落地」/"Land"）与兜底「其他阶段」/"another stage"——`tlLaneName` 只认白名单键，认不出的键（含 `constructor` 这类原型键）不再原样输出；没有阶段时弹窗不再写「卡在：未知」，整行只写「已等 <时长>」（新增 `dc-waited-fmt` span）。演示夹具的议题 `updatedAt` 改成构造时算好的 25 分钟前（`test/console-demo.ts` 的 `makeForge`），演示决定弹窗的「已等」不再恒为 0 秒。docs/design/console.md §6 同步。（closes #1224）
