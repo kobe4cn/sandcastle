@@ -5453,10 +5453,34 @@ describe("startConsole", () => {
     process.exitCode = 0;
   });
 
+  it("--port=<端口> 等号写法读到该端口，不被静默丢掉按默认端口跑（#1259 评审）", async () => {
+    setTermLanguage("en", {});
+    const prevDir = process.env.SANDCASTLE_PROJECT_DIR;
+    process.env.SANDCASTLE_PROJECT_DIR = tempDir();
+    // 端口先被占住：读到了才会报 already in use；值被丢掉会去绑默认端口。
+    // The port is taken first: only reading it yields "already in use"; dropping the value would bind the default port.
+    const c = await started();
+    const { ui } = await import("../src/console/server.ts");
+    const r = { out: "" };
+    const err = console.error.bind(console);
+    console.error = (m: string) => (r.out += m);
+    try {
+      await ui([`--port=${c.port}`], tempDir());
+    } finally {
+      console.error = err;
+      if (prevDir === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
+      else process.env.SANDCASTLE_PROJECT_DIR = prevDir;
+    }
+    expect(r.out).toContain("already in use");
+    expect(r.out).toContain(String(c.port));
+    expect(typeof process.exitCode === "number" ? process.exitCode : 0).toBe(1);
+    process.exitCode = 0;
+  });
+
   it("--port 非法时打用法、退出码 1，不起服务", async () => {
     setTermLanguage("en", {});
     const { ui } = await import("../src/console/server.ts");
-    for (const args of [["ui", "--port"], ["ui", "--port", "0"], ["ui", "--port", "70000"], ["ui", "--port", "abc"]]) {
+    for (const args of [["ui", "--port"], ["ui", "--port="], ["ui", "--port", "0"], ["ui", "--port", "70000"], ["ui", "--port", "abc"]]) {
       const r = { out: "" };
       const log = console.log.bind(console);
       const err = console.error.bind(console);

@@ -156,6 +156,34 @@ describe("openPreview / closePreview", () => {
     expect(f.calls.filter((c) => c[0] === "rm")).toEqual([["rm", "-f", "sandpipe-preview-a1"]]);
   });
 
+  it("CLI：--ttl=45 等号写法读到 45 分钟，不被静默丢掉按默认 TTL 跑（#1259 评审）", async () => {
+    const f = fakePodman({ infos: [box("sandcastle-a1", "7")] });
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await preview(["7", "--ttl=45"], { root: ROOT, loadConfig: async () => ({ preview: config }), podman: f.podman, sleep, now: () => 1_000 });
+    } finally {
+      console.log = log;
+    }
+    const run = f.calls.find((c) => c[0] === "run")!;
+    expect(run).toContain(`EXPIRES_AT=${1_000 + 45 * 60_000}`);
+  });
+
+  it("CLI：--ttl 缺值（末尾或 --ttl=）打用法、退出码 1，不抛错", async () => {
+    const errs: string[] = [];
+    const orig = console.error;
+    console.error = (m: string) => void errs.push(m);
+    try {
+      await preview(["7", "--ttl"]);
+      await preview(["7", "--ttl="]);
+      expect(errs.filter((e) => e.includes("用法"))).toHaveLength(2);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      console.error = orig;
+      process.exitCode = 0;
+    }
+  });
+
   it("CLI：缺议题号或 --ttl 不合法时打用法、退出码 1；没配 preview 时提示", async () => {
     const errs: string[] = [];
     const orig = console.error;

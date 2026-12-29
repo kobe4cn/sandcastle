@@ -51,6 +51,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { connect as netConnect } from "node:net";
 import { join } from "node:path";
+import { flagValue } from "../cli-args.ts";
 import { t } from "../term.ts";
 import { shellQuote } from "../shell.ts";
 import { EGRESS_NETWORK } from "./network.ts";
@@ -498,9 +499,17 @@ export async function preview(
 ): Promise<void> {
   const issue = argv.find((a) => /^\d+$/.test(a));
   const close = argv.includes("--close");
-  const ttlAt = argv.indexOf("--ttl");
-  const ttl = ttlAt >= 0 ? Number(argv[ttlAt + 1]) : undefined;
   const usage = t("用法：sandpipe preview <议题号> [--ttl <分钟>] [--close]", "Usage: sandpipe preview <issue> [--ttl <minutes>] [--close]");
+  // --ttl 与 --ttl=<值> 都认（#1259 评审：等号写法原来被静默丢掉按默认 TTL 跑）；缺值按不合法打用法。
+  // Both --ttl <value> and --ttl=<value> are read (#1259 review: the = form used to be dropped silently, running the
+  // default TTL); a missing value counts as invalid and prints the usage.
+  let ttl: number | undefined;
+  try {
+    const raw = flagValue(argv, "--ttl");
+    ttl = raw === undefined ? undefined : Number(raw);
+  } catch {
+    ttl = Number.NaN;
+  }
   if (!issue || (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 1 || ttl > MAX_TTL_MIN))) {
     console.error(usage);
     process.exitCode = 1;

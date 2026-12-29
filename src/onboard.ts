@@ -33,6 +33,7 @@ import { homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { flagValue } from "./cli-args.ts";
 import { askChoice, type ClaudeResolution, type Decide, resolveClaudeFile } from "./claude-conflict.ts";
 import { detectProject, type ProjectFacts, type ServiceEnvKey } from "./detect.ts";
 import type { Language } from "./i18n.ts";
@@ -1410,29 +1411,6 @@ export function validationSummary(projectOk: boolean, q: QuestionsCheck): string
   else if (q.state === "missing") questions = t("缺口清单（没生成）", "open questions (not written)");
   else questions = t("缺口清单 ✗", "open questions ✗");
   return `${t("校验  ", "Checks  ")}PROJECT.md ${projectOk ? "✓" : "✗"} · ${questions}`;
-}
-
-/**
- * 读一个带值 flag（`--flag <值>` 或 `--flag=<值>`）：flag 没写返回 undefined；写了但值缺失（下一项不存在、
- * 以 `-` 开头，或 `--flag=` 空值）抛错（#1259）——不能拿到 undefined 当默认值用（`--model` 缺值原来得到
- * undefined，agent 的 `--model undefined` 或文件里的字面量都要等跑起来才炸）。
- * Reads a value flag (`--flag <value>` or `--flag=<value>`): undefined when the flag is absent; throws when present
- * but the value is missing (nothing follows, the next item starts with `-`, or an empty `--flag=`) (#1259) — it
- * must not yield undefined to be swapped for a default (a missing `--model` used to yield undefined, only blowing
- * up later as the agent's `--model undefined` or a literal in a file).
- */
-function flagValue(argv: readonly string[], flag: string): string | undefined {
-  const eq = argv.find((a) => a.startsWith(`${flag}=`));
-  if (eq !== undefined) {
-    const v = eq.slice(flag.length + 1);
-    if (v === "") throw new Error(t(`${flag} 需要一个值`, `${flag} needs a value`));
-    return v;
-  }
-  const i = argv.indexOf(flag);
-  if (i < 0) return undefined;
-  const v = argv[i + 1];
-  if (v === undefined || v.startsWith("-")) throw new Error(t(`${flag} 需要一个值`, `${flag} needs a value`));
-  return v;
 }
 
 export async function onboard(argv: string[], root = process.cwd(), decide: Decide = askChoice) {

@@ -28,13 +28,13 @@ export type CommandSpec = {
 /**
  * 全部子命令的规格：名字集合与 cli.ts 的分派链一致（test/cli-args.test.ts 锁住；#1239 的 README 一致性测试也用）。
  * 规格「以各模块解析代码为准」核对过：run / todo 的 `--scope` 值由 scope.ts 的 scopeArg 读（`--scope=v` 认），
- * onboard 的 `--model` / `--lang` 由 onboard.ts 的 flagValue 读，limits 的 `clear [<档案>]` 语义在 limits-cmd.ts、
+ * onboard 的 `--model` / `--lang`、preview 的 `--ttl`、ui 的 `--port` 由本文件的 flagValue 读，limits 的 `clear [<档案>]` 语义在 limits-cmd.ts、
  * runner 的二级子命令 `setup` 在 runner-setup.ts、preview 的 `--ttl` 值在校验层被当 flag 值消费（不进位置参数，
  * 已有的「30 被误当议题号」问题本议题不修）。
  * The spec for every subcommand: the name set matches cli.ts's dispatch chain (locked in test/cli-args.test.ts;
  * #1239's README consistency test uses the table too). Each row was checked against its module's parsing code:
- * run / todo read `--scope` via scope.ts's scopeArg (`--scope=v` recognized), onboard reads `--model` / `--lang` via
- * onboard.ts's flagValue, limits's `clear [<profile>]` semantics live in limits-cmd.ts, runner's second-level
+ * run / todo read `--scope` via scope.ts's scopeArg (`--scope=v` recognized), onboard's `--model` / `--lang`, preview's
+ * `--ttl` and ui's `--port` are read via this file's flagValue, limits's `clear [<profile>]` semantics live in limits-cmd.ts, runner's second-level
  * `setup` in runner-setup.ts, and preview's `--ttl` value is consumed here as a flag value (never a positional; the
  * pre-existing "30 mistaken for the issue number" problem is out of scope for this ticket).
  */
@@ -106,4 +106,30 @@ export function validateArgs(cmd: string, rest: readonly string[]): { ok: true }
   if (positionals < min)
     return { ok: false, message: `${t("缺少值：", "Missing value: ")}${cmd} ${t(`还需要 ${min - positionals} 个位置参数`, `still needs ${min - positionals} positional argument(s)`)}${usage}` };
   return { ok: true };
+}
+
+/**
+ * 读一个带值 flag（`--flag <值>` 或 `--flag=<值>`）：flag 没写返回 undefined；写了但值缺失（下一项不存在、
+ * 以 `-` 开头，或 `--flag=` 空值）抛错（#1259）——不能拿到 undefined 当默认值用（`--model` 缺值原来得到
+ * undefined，agent 的 `--model undefined` 或文件里的字面量都要等跑起来才炸）。onboard（`--model` / `--lang`）、
+ * preview（`--ttl`）、ui（`--port`）共用这一份，校验层放行的等号写法各命令都真的读得到（#1259 评审）。
+ * Reads a value flag (`--flag <value>` or `--flag=<value>`): undefined when the flag is absent; throws when present
+ * but the value is missing (nothing follows, the next item starts with `-`, or an empty `--flag=`) (#1259) — it
+ * must not yield undefined to be swapped for a default (a missing `--model` used to yield undefined, only blowing
+ * up later as the agent's `--model undefined` or a literal in a file). onboard (`--model` / `--lang`), preview
+ * (`--ttl`) and ui (`--port`) share this one copy, so the `=` form the validator lets through is actually read by
+ * every command (#1259 review).
+ */
+export function flagValue(argv: readonly string[], flag: string): string | undefined {
+  const eq = argv.find((a) => a.startsWith(`${flag}=`));
+  if (eq !== undefined) {
+    const v = eq.slice(flag.length + 1);
+    if (v === "") throw new Error(t(`${flag} 需要一个值`, `${flag} needs a value`));
+    return v;
+  }
+  const i = argv.indexOf(flag);
+  if (i < 0) return undefined;
+  const v = argv[i + 1];
+  if (v === undefined || v.startsWith("-")) throw new Error(t(`${flag} 需要一个值`, `${flag} needs a value`));
+  return v;
 }
