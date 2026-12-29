@@ -235,6 +235,21 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     return redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null, o.pollIntervalMs ?? null, deps), ...(o.todo ? { todo: o.todo.state() } : {}), ...(o.deps ? { deps } : {}) }));
   };
   const clients = new Set<Client>();
+  // 写操作成功后立刻给每个 SSE 连接补一帧（#1241）：页面随这一帧立即重画对应面板，不用等下一个 2 秒间隔。
+  // 整帧快照只算一次、逐连接写；写不进按断开算，close 事件马上会清定时器。 / After a successful write (#1241)
+  // every SSE connection gets a frame at once: the page redraws the panel on that frame instead of waiting out
+  // the next 2s interval. The whole-frame snapshot is computed once and written per connection; a failed write
+  // counts as gone, and the close event clears the timer right away.
+  const pushAll = (): void => {
+    const frame = `data: ${line()}\n\n`;
+    for (const client of clients) {
+      try {
+        client.res.write(frame);
+      } catch {
+        // 写不进就是连接已断，close 事件马上会清定时器。 / A failed write means the connection is gone; the close event clears the timer right away.
+      }
+    }
+  };
   const deny = (res: ServerResponse, status: number, message: string): void => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
     res.end(`${message}\n`);
@@ -288,6 +303,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       { action, rawTarget, origin: headerOne(req.headers.origin), nonce: headerOne(req.headers["x-sandpipe-nonce"]), form: formAction ? form : undefined },
       { nonces, port, manage: o.manage },
     );
+    // 写成功就先补帧再回响应（#1241）：页面收到帧立即重画对应面板；失败的写不推，页面留在原状态。
+    // / A successful write pushes the frame ahead of the response (#1241): the page redraws the panel on
+    // receipt; a failed write pushes nothing and the page keeps its state.
+    if (out.body.ok) pushAll();
     res.writeHead(out.status, { "content-type": "application/json; charset=utf-8" });
     res.end(`${JSON.stringify(out.body)}\n`);
   };

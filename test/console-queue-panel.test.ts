@@ -889,3 +889,120 @@ describe("consolePage", () => {
     expect(noteAt).toBeLessThan(atLine);
   });
 });
+
+// #1241：队列快照的两个显示问题——「没开工的原因」在「在跑」「已调度」这类没有原因也没有链接的行上是空白、
+// 状态格「已结束（快照未更新）」折成两行。renderQueue 真跑：原因格空行写「—」，状态格固定带 st 类
+//（td.st 的 nowrap 已在样式表里，#1216）；带原因 / 链接的行照旧画，不受影响。
+// / #1241, two display problems in the queue snapshot — "why not started" sat blank on running / scheduled
+// rows with neither a reason nor links, and the state cell "ended (snapshot not updated)" folded onto two
+// lines. renderQueue really runs: reason-less rows read "—" and the state cell always takes the st class
+// (td.st's nowrap is already in the stylesheet, #1216); rows with a reason / links draw as before, untouched.
+describe("renderQueue 的原因格与状态格（#1241）", () => {
+  const page = consolePage();
+  const lift = (name: string) => {
+    const at = page.indexOf(`function ${name}(`);
+    expect(at, name).toBeGreaterThan(0);
+    return page.slice(at, page.indexOf("\n}\n", at) + 3);
+  };
+  class FakeEl {
+    kids: FakeEl[] = [];
+    #text = "";
+    className = "";
+    hidden = false;
+    href = "";
+    target = "";
+    rel = "";
+    // classList 只记 toggle 用的布尔（renderQueue 切 q-dim），断言不碰它。 / classList only tracks the toggle
+    // boolean (renderQueue switches q-dim); the assertions never touch it.
+    classList = { add(): void {}, remove(): void {}, toggle(): void {} };
+    get textContent(): string {
+      return this.#text;
+    }
+    set textContent(v: string) {
+      this.kids = [];
+      this.#text = v;
+    }
+    appendChild(c: FakeEl): void {
+      this.kids.push(c);
+    }
+    setAttribute(): void {}
+    addEventListener(): void {}
+  }
+  const els = new Map<string, FakeEl>();
+  const doc = {
+    getElementById: (id: string): FakeEl => {
+      let e = els.get(id);
+      if (!e) {
+        e = new FakeEl();
+        els.set(id, e);
+      }
+      return e;
+    },
+    createElement: (): FakeEl => new FakeEl(),
+    createTextNode: (t: string): FakeEl => {
+      const n = new FakeEl();
+      n.textContent = t;
+      return n;
+    },
+  };
+  const QUEUE_LABEL = { scheduled: "已调度", running: "在跑", ended: "已结束（快照未更新）", gone: "可能已关闭", skipped: "跳过" };
+  const api = new Function(
+    "document", "label", "QUEUE_LABEL", "LBL_UNKNOWN", "fmtShort",
+    lift("lblOf") + "\n" + lift("isIssueNum") + "\n" + lift("focusRow") + "\n" + lift("safeUrl") + "\n" +
+      lift("pad2") + "\n" + lift("fmtT") + "\n" + lift("fmtShort") + "\n" + lift("renderQueue") +
+      "\nreturn renderQueue;",
+  )(
+    doc,
+    (id: string) => ({ "q-run-count": "在跑 {n}", "q-at": "快照" })[id] ?? "",
+    QUEUE_LABEL,
+    "未知",
+    (t: string, now: number): string => String(t),
+  ) as (snap: { queue: Record<string, unknown> }) => void;
+  const body = (): FakeEl => doc.getElementById("queue-body");
+
+  it("状态格固定带 st 类（不折行），没有原因也没有链接的行原因格写「—」", () => {
+    api({ queue: { status: "fresh", at: "2026-12-23T08:00:00.000Z", running: 1, note: null, rows: [
+      { issue: 12, href: null, state: "running", reason: "", links: [], title: null, kind: null },
+      { issue: 30, href: null, state: "ended", reason: "", links: [], title: null, kind: null },
+      { issue: 40, href: null, state: "scheduled", reason: "", links: [], title: null, kind: null },
+    ] } });
+    const rows = body().kids;
+    expect(rows).toHaveLength(3);
+    // 状态格：固定 st（样式表 td.st 的 nowrap 生效，「已结束（快照未更新）」不再折行）、文字照 QUEUE_LABEL。
+    // / The state cell: fixed st (the stylesheet's td.st nowrap applies, "ended (snapshot not updated)" stops
+    // folding) with the text straight from QUEUE_LABEL.
+    expect(rows[0].kids[1].className).toBe("st");
+    expect(rows[0].kids[1].textContent).toBe("在跑");
+    expect(rows[1].kids[1].className).toBe("st");
+    expect(rows[1].kids[1].textContent).toBe("已结束（快照未更新）");
+    expect(rows[2].kids[1].className).toBe("st");
+    expect(rows[2].kids[1].textContent).toBe("已调度");
+    // 原因格：在跑 / 已结束 / 已调度没有原因也没有链接，写「—」不空白。 / The reason cell: running / ended /
+    // scheduled carry neither a reason nor links, reading "—" instead of blank.
+    expect(rows[0].kids[2].textContent).toBe("—");
+    expect(rows[1].kids[2].textContent).toBe("—");
+    expect(rows[2].kids[2].textContent).toBe("—");
+  });
+
+  it("带原因或链接的行照旧画，不写「—」", () => {
+    api({ queue: { status: "fresh", at: "2026-12-23T08:00:00.000Z", running: 0, note: null, rows: [
+      { issue: 20, href: "https://example.com/20", state: "skipped", reason: "waiting on #12 to close", links: [{ text: "#12", href: "https://example.com/12" }], title: null, kind: null },
+    ] } });
+    const row = body().kids[0];
+    const why = row.kids[2];
+    expect(why.textContent).not.toBe("—");
+    expect(why.kids.length).toBeGreaterThan(0);
+    // 原因文本 + 议题号链接都在。 / Both the reason text and the issue-number link are there.
+    expect(why.kids.map((k) => k.textContent).join("")).toContain("waiting on #12 to close");
+    expect(why.kids.some((k) => k.href === "https://example.com/12")).toBe(true);
+  });
+
+  it("认不出的状态照旧走「未知」兜底，原因格空行仍写「—」", () => {
+    api({ queue: { status: "fresh", at: "2026-12-23T08:00:00.000Z", running: 0, note: null, rows: [
+      { issue: 50, href: null, state: "wat", reason: "", links: [], title: null, kind: null },
+    ] } });
+    const row = body().kids[0];
+    expect(row.kids[1].textContent).toBe("未知");
+    expect(row.kids[2].textContent).toBe("—");
+  });
+});

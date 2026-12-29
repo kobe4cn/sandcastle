@@ -229,6 +229,66 @@ describe("控制台写操作", () => {
     expect((JSON.parse(expired.body) as { message: string }).message).toContain("可能已过期");
   });
 
+  it("写成功立即推 SSE 帧、写失败不推（#1241 验收标准 1）：1 秒内到达的下一帧已不含被清档案，失败后 1.2 秒静默", async () => {
+    const root = tempDir();
+    writeLimitsFile(root, { opus: { until: Date.now() + 3_600_000, at: Date.now() } });
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    // SSE 帧读取器：race 一个超时，超时即取消读流（读挂在流上时取消会把 pending read 收掉）。
+    // The SSE frame reader: race a timeout, cancelling the stream on timeout (cancelling settles a pending read).
+    const dec = new TextDecoder();
+    const openStream = async (): Promise<{ next(ms: number): Promise<string | null>; stop(): void }> => {
+      const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie } });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      return {
+        next: async (ms: number): Promise<string | null> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const got = await Promise.race([
+            reader.read(),
+            new Promise<null>((r) => {
+              timer = setTimeout(() => r(null), ms);
+            }),
+          ]);
+          clearTimeout(timer!);
+          if (got === null || got.done) return null;
+          return dec.decode(got.value);
+        },
+        stop: (): void => {
+          void reader.cancel().catch(() => {});
+        },
+      };
+    };
+    const snapOf = (chunk: string): { limits: { profile: string }[] } => JSON.parse(chunk.replace(/^data: /, "")) as { limits: { profile: string }[] };
+
+    // 连接一（验证成功推帧）：首帧限额还在，清除后 1 秒内到达的帧（2 秒定时帧来不及）已不含 opus。
+    // Connection 1 (the successful push): the first frame still has the limit; the frame arriving within 1s of
+    // the clear (the 2s interval frame cannot make it) no longer has opus.
+    const s1 = await openStream();
+    const first = await s1.next(2_000);
+    expect(first).not.toBeNull();
+    expect(snapOf(first!).limits.map((r) => r.profile)).toEqual(["opus"]);
+    const cleared = await post(c, cookie, "/api/limits/clear/opus", await nonceOf(c, cookie));
+    expect(cleared.status).toBe(200);
+    expect((JSON.parse(cleared.body) as { ok: boolean }).ok).toBe(true);
+    const pushed = await s1.next(1_000);
+    expect(pushed).not.toBeNull();
+    expect(snapOf(pushed!).limits).toEqual([]);
+    s1.stop();
+
+    // 连接二（验证失败不推）：取消一条不存在的交付回 ok:false，1.2 秒内没有下一帧（远小于 2 秒定时帧）。
+    // Connection 2 (the failed write pushes nothing): cancelling a nonexistent delivery answers ok:false, and
+    // no next frame lands within 1.2s (well inside the 2s interval frame).
+    const s2 = await openStream();
+    const base = await s2.next(2_000);
+    expect(base).not.toBeNull();
+    const miss = await post(c, cookie, "/api/cancel/404-20260101000000", await nonceOf(c, cookie));
+    expect(miss.status).toBe(200);
+    expect((JSON.parse(miss.body) as { ok: boolean }).ok).toBe(false);
+    expect(await s2.next(1_200)).toBeNull();
+    s2.stop();
+  });
+
   it("路径穿越 / 畸形编码的交付 id 回 400 不写文件（不可信输入自查）", async () => {
     const root = tempDir();
     const c = await started({ root });

@@ -498,6 +498,7 @@ from /api/settings's notify. -->
 <span id="a-confirm-clear" hidden>${label("清除这条限额记录？", "Clear this limit record?")}</span>
 <span id="a-confirm-clearall" hidden>${label("清除全部限额记录？", "Clear all limit records?")}</span>
 <span id="a-failed" hidden>${label("操作失败，稍后再试。", "The action failed; try again later.")}</span>
+<span id="a-busy" hidden>${label("处理中…", "Working…")}</span>
 <span id="n-btn" hidden>${label("开启通知", "Enable notifications")}</span>
 <span id="n-title" hidden>${label("sandpipe：需要你处理", "sandpipe: needs you")}</span>
 <span id="n-denied" hidden>${label("浏览器已拒绝通知，可在浏览器设置里开启","Notifications are blocked by the browser; enable them in the browser settings")}</span>
@@ -1043,8 +1044,16 @@ var ACT = {
   confirmCancel: label("a-confirm-cancel"),
   confirmClear: label("a-confirm-clear"),
   confirmClearAll: label("a-confirm-clearall"),
-  failed: label("a-failed")
+  failed: label("a-failed"),
+  busy: label("a-busy")
 };
+// 一次写操作进行中的记账（#1241）：path → true。表格每 2 秒随 SSE 帧整体重建，建按钮时查这张表把进行中的
+// 建成禁用 + 处理中，忙碌态才不会被重建冲掉；结果回来（成功 / 失败 / 网络错）删掉这一项再重画。用无原型
+// 对象避免 __proto__ 这类键。 / One write in flight, booked (#1241): path → true. Tables rebuild wholesale
+// with every 2s SSE frame, and button builders consult this map to build in-flight ones disabled at
+// "working" — without it a rebuild would wipe the busy state; on the result (success, failure or network
+// error) the entry is dropped before the redraw. A prototype-less object keeps __proto__-like keys out.
+var actBusy = Object.create(null);
 // 状态条和主题的动态文案也走隐藏 span（服务端 t() 定好）。 / The strip's and the theme's dynamic copy rides the
 // hidden spans too (decided server-side by t()).
 var STRIP = {
@@ -1348,31 +1357,95 @@ function tailRow(r) {
   tr.appendChild(td);
   return tr;
 }
-// 建一个操作按钮：点击不当成所在行的展开（stopPropagation）。 / Builds an action button: its click must not count
-// as the containing row's expand toggle (stopPropagation).
-function opButton(text, fn) {
+// 建一个操作按钮：点击不当成所在行的展开（stopPropagation）；给 path 且 actBusy 命中就建成禁用 + 处理中
+// （#1241：表格每 2 秒随 SSE 帧重建，不查表忙碌态会被冲掉）；点击回调收到按钮本身，好把结果写进它所在的卡。 /
+// Builds an action button: its click must not count as the containing row's expand toggle (stopPropagation);
+// with a path and an actBusy hit it builds disabled at "working" (#1241: tables rebuild with every 2s SSE
+// frame, and without the map the busy state would be wiped); the click callback gets the button so the result
+// can land in the card around it.
+function opButton(text, fn, path) {
   var b = document.createElement("button");
-  b.textContent = text;
+  var busy = !!path && !!actBusy[path];
+  b.textContent = busy ? ACT.busy : text;
+  b.disabled = busy;
   b.onclick = function (e) {
     e.stopPropagation();
-    fn();
+    fn(b);
   };
   return b;
 }
+// 卡片内的就近结果（#1241）：在被点按钮所在卡片里（表格之外）找或建一条 p.act-note，textContent 写结果
+//（ADR 0018：不可信文本不走 innerHTML），成功 t-ok、失败 t-action；淡出定时器照 toast 的写法，重复点击
+// 重置，到点先淡出（opacity 过渡）、过渡走完再整行藏起不留空占位。card 拿不到（点击时按钮不在卡里）就只
+// 留顶部 action-msg 一行。
+// / The card-local result (#1241): finds or makes a p.act-note inside the clicked button's card (outside the
+// table) and writes the result through textContent (ADR 0018: untrusted text never touches innerHTML), t-ok on
+// success and t-action on failure; the fade timer follows toast's shape, reset by a repeat click, fading on
+// expiry (the opacity transition) and hiding the line once that transition is done so no placeholder space
+// stays behind. Without a card (the button sat outside one at click time) only the top action-msg line stays.
+function actNote(card, text, ok) {
+  if (!card) return;
+  var note = card.querySelector("p.act-note");
+  if (!note) {
+    note = document.createElement("p");
+    card.appendChild(note);
+  }
+  note.hidden = false;
+  note.textContent = text;
+  note.className = "act-note " + (ok ? "t-ok" : "t-action") + " act-show";
+  if (note.fadeTimer) clearTimeout(note.fadeTimer);
+  note.fadeTimer = setTimeout(function () {
+    note.fadeTimer = null;
+    note.classList.remove("act-show");
+    setTimeout(function () {
+      if (!note.fadeTimer) {
+        note.hidden = true;
+        note.textContent = "";
+      }
+    }, 250);
+  }, 5000);
+}
 // 一次控制台操作（#685）：取消 / 清除先弹窗确认（重试 / 恢复不弹，ask 不传就不问），确认后先 GET /api/nonce
-// 取新的一次性 nonce，再 POST（nonce 放 x-sandpipe-nonce 头），结果 message 显示在 action-msg。 / One console
-// action (#685): cancel / clear confirm first (retry / resume don't — no ask, no dialog), then a fresh one-time
-// nonce comes from GET /api/nonce before the POST (in the x-sandpipe-nonce header), and the result message shows in
-// action-msg.
-function action(path, ask) {
+// 取新的一次性 nonce，再 POST（nonce 放 x-sandpipe-nonce 头）。结果就近写在被点按钮所在卡片里（#1241：只写
+// 页面顶部时离按钮 700 多像素，用户在卡片附近看不到任何反应，以为点了没生效），几秒后淡出；顶部 action-msg
+// 照旧保留（role=status 给读屏）。进 busy 先记 actBusy、按钮禁用 + 处理中，返回后（成功 / 失败 / 网络错都要，
+// 网络错不解忙按钮会一直禁用）删账重画；card 在点击时先取好——busy 期间 SSE 重建表格会把按钮换掉，
+// closest 就找不到了，卡片本身不会重建。
+// / One console action (#685): cancel / clear confirm first (retry / resume don't — no ask, no dialog), then a
+// fresh one-time nonce comes from GET /api/nonce before the POST (in the x-sandpipe-nonce header). The result
+// lands in the clicked button's card (#1241: top-of-page only sat 700px away from the button, so nothing seemed
+// to happen where the user clicked), fading out after a few seconds; the top action-msg stays as is (role=status
+// for screen readers). Busy books actBusy and disables the button at "working"; on return (success, failure or
+// network error — a network error left unhandled would keep the button disabled forever) the booking drops and
+// the view redraws; the card is captured at click time — a mid-busy SSE rebuild swaps the button out and
+// closest would miss, while the card itself never rebuilds. The button's own label is also captured: the
+// clear-all button never rebuilds (outside show's redraw), so its "working" text must be put back by hand —
+// a rebuilt table button gets its label back from the rebuild either way.
+function action(path, ask, btn) {
   if (ask && !confirm(ask)) return;
   var msg = document.getElementById("action-msg");
+  var card = btn && btn.closest ? btn.closest("section.card") : null;
+  var orig = btn ? btn.textContent : null;
+  actBusy[path] = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = ACT.busy;
+  }
   fetch("/api/nonce").then(function (r) { return r.json(); }).then(function (n) {
     return fetch(path, { method: "POST", headers: { "x-sandpipe-nonce": n.nonce } });
   }).then(function (r) { return r.json(); }).then(function (out) {
     msg.textContent = out.message;
+    actNote(card, out.message, out.ok);
   }).catch(function () {
     msg.textContent = ACT.failed;
+    actNote(card, ACT.failed, false);
+  }).then(function () {
+    delete actBusy[path];
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+    if (last) show(last);
   });
 }
 function runRow(r, snap) {
@@ -1389,11 +1462,17 @@ function runRow(r, snap) {
     tr.appendChild(td);
   }
   var ops = document.createElement("td");
-  ops.appendChild(opButton(ACT.cancel, function () { action("/api/cancel/" + encodeURIComponent(r.delivery), ACT.confirmCancel); }));
+  // 路径算一次给两处用：opButton 查 actBusy 建忙碌态，点击回调查 actBusy 记账（#1241）。 / The path is computed
+  // once for both uses: opButton consults actBusy to build the busy state, the click callback books actBusy
+  // (#1241).
+  var cancelPath = "/api/cancel/" + encodeURIComponent(r.delivery);
+  var retryPath = "/api/retry/" + encodeURIComponent(r.delivery);
+  var resumePath = "/api/resume/" + encodeURIComponent(r.delivery);
+  ops.appendChild(opButton(ACT.cancel, function (b) { action(cancelPath, ACT.confirmCancel, b); }, cancelPath));
   ops.appendChild(document.createTextNode(" "));
-  ops.appendChild(opButton(ACT.retry, function () { action("/api/retry/" + encodeURIComponent(r.delivery)); }));
+  ops.appendChild(opButton(ACT.retry, function (b) { action(retryPath, null, b); }, retryPath));
   ops.appendChild(document.createTextNode(" "));
-  ops.appendChild(opButton(ACT.resume, function () { action("/api/resume/" + encodeURIComponent(r.delivery)); }));
+  ops.appendChild(opButton(ACT.resume, function (b) { action(resumePath, null, b); }, resumePath));
   tr.appendChild(ops);
   tr.className = "run-row";
   // 点一行展开 / 收起这个议题的门槛日志尾部；Enter 的主动作同——不是取消，取消是危险操作不绑 Enter（§6）。
@@ -1442,7 +1521,7 @@ function row(table, cs) {
   var tr = document.createElement("tr");
   cs.forEach(function (c) {
     var td = document.createElement("td");
-    if (c.btn) td.appendChild(opButton(c.btn.text, c.btn.fn));
+    if (c.btn) td.appendChild(opButton(c.btn.text, c.btn.fn, c.btn.path));
     else if (c.tag) {
       // tag：状态格后面追加的小标（如「⚠ 遗留」，图标加文字，不只靠颜色）。 / tag: a small mark appended
       // after the cell's text (say "⚠ leftover" — icon plus text, never color alone).
@@ -3451,22 +3530,32 @@ function renderQueue(snap) {
     num.appendChild(issue);
     tr.appendChild(num);
     var state = document.createElement("td");
+    // 状态格不折行（#1241，照 #1216 的 td.st）：「已结束（快照未更新）」折成两行把行撑高。 / The state cell
+    // doesn't wrap (#1241, #1216's td.st): "ended (snapshot stale)" folded onto two lines and grew the row.
+    state.className = "st";
     state.textContent = lblOf(QUEUE_LABEL, r.state);
     tr.appendChild(state);
     var why = document.createElement("td");
-    if (r.reason) why.appendChild(document.createTextNode(r.reason + " "));
-    (r.links || []).forEach(function (l, i) {
-      if (i > 0) why.appendChild(document.createTextNode(" "));
-      var url2 = safeUrl(l.href);
-      var link = document.createElement(url2 ? "a" : "span");
-      link.textContent = l.text;
-      if (url2) {
-        link.href = url2;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-      }
-      why.appendChild(link);
-    });
+    // 没开工的原因（#1241）：在跑 / 已调度这类没有原因也没有链接的行写「—」，不再留空白格。 / Why not started
+    // (#1241): rows with neither a reason nor links (running / scheduled and the like) read "—", never a blank
+    // cell.
+    if (!r.reason && (r.links || []).length === 0) {
+      why.textContent = "—";
+    } else {
+      if (r.reason) why.appendChild(document.createTextNode(r.reason + " "));
+      (r.links || []).forEach(function (l, i) {
+        if (i > 0) why.appendChild(document.createTextNode(" "));
+        var url2 = safeUrl(l.href);
+        var link = document.createElement(url2 ? "a" : "span");
+        link.textContent = l.text;
+        if (url2) {
+          link.href = url2;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
+        why.appendChild(link);
+      });
+    }
     tr.appendChild(why);
     // 有链接的队列行可聚焦，Enter / 点击都打开（§6：Enter 执行该行主按钮或打开）。行内 <a> / <button> 冒上来的
     // 点击交给它们自己，不再由行多开一个标签页。 / A queue row with a link is focusable; both Enter and a click
@@ -4675,8 +4764,10 @@ function showTables(snap) {
       { text: fmtShort(r.until, Date.now()), title: r.until },
       { text: r.at ? fmtShort(r.at, Date.now()) : "—", title: r.at || "" },
       { text: r.expired ? label("l-expired") : label("l-waiting"), cls: r.expired ? "expired" : "" },
-      // 每行一个清除按钮（弹窗确认，#685）。 / One clear button per row (with a confirm dialog, #685).
-      { text: "", btn: { text: ACT.clear, fn: function () { action("/api/limits/clear/" + encodeURIComponent(r.profile), ACT.confirmClear); } } }
+      // 每行一个清除按钮（弹窗确认，#685）：路径同样给两处（#1241），点击后结果就近写进限额卡片。 / One clear
+      // button per row (with a confirm dialog, #685): the path feeds both places too (#1241), and the result
+      // lands inside the limits card.
+      { text: "", btn: { text: ACT.clear, path: "/api/limits/clear/" + encodeURIComponent(r.profile), fn: function (b) { action("/api/limits/clear/" + encodeURIComponent(r.profile), ACT.confirmClear, b); } } }
     ]);
   });
 }
@@ -6888,10 +6979,13 @@ function show(snap) {
   restoreRowFocus(focusKey);
   notifyAlerts(snap);
 }
-// 清除全部限额的按钮（弹窗确认，#685）：文案也是服务端下发的隐藏 span。 / The clear-all-limits button (with a
-// confirm dialog, #685): its copy comes from a server-supplied hidden span too.
+// 清除全部限额的按钮（弹窗确认，#685）：文案也是服务端下发的隐藏 span；按钮传进 action，结果就近写进限额
+// 卡片（#1241）。这颗按钮不在 show 的重画范围里（只重画表格），忙碌禁用与解禁都由 action 直接设。 / The
+// clear-all-limits button (with a confirm dialog, #685): its copy comes from a server-supplied hidden span too;
+// the button rides into action so the result lands inside the limits card (#1241). This one sits outside show's
+// redraw (tables only), so action sets and clears its busy disable itself.
 document.getElementById("clear-all").textContent = ACT.clearAll;
-document.getElementById("clear-all").onclick = function () { action("/api/limits/clear", ACT.confirmClearAll); };
+document.getElementById("clear-all").onclick = function () { action("/api/limits/clear", ACT.confirmClearAll, document.getElementById("clear-all")); };
 // j / k 在当前可见路由的行间移动焦点（§6）：没有焦点时 j 到第一行、k 到最后一行，到头停住。选择器排除
 // [role=radio]（#1095）：趋势页分段控件 roving 之后选中档也带 tabindex=0，j / k 只在行间走、分段控件靠
 // Tab 与方向键。 / j / k move the focus across the visible route's rows (§6): with nothing focused j lands on
