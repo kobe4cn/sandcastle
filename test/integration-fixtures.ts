@@ -11,6 +11,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import { DEFAULT_LABELS, resolveProject, type Project } from "../src/profile.ts";
 import type { Forge, ForgeComment, ForgeIssue, ForgePr, ForgeReviewComment, IssueState, MergeMethod, PrCheck } from "../src/forge.ts";
 import type { Author } from "../src/trust.ts";
+import { shellQuote } from "../src/shell.ts";
 import { setMainDeps } from "../src/main-deps.ts";
 
 /** 假身份：议题作者、评论者、沙箱里的 git 提交人全是它，全部是假值。 / The fake identity: ticket author, commenter and the sandbox git committer are all it, all fake. */
@@ -138,7 +139,7 @@ const NOTES_MD = `### 做了什么
 夹具实现：新增 fake-change.md，一个假功能文件（集成测试）。
 
 ### 怎么验证
-1. 门槛脚本固定为 \`true\`，任何分支都通过（验收标准 1）。
+1. 本地门槛脚本由集成用例注入（默认 \`true\`），不依赖真实工具链（验收标准 1）。
 
 ### 最终效果
 无用户可见变化：这是集成测试夹具。
@@ -435,16 +436,23 @@ export function createMemoryForge(seed: { number: number; title: string; body: s
 const FAKE_PROVIDER: sandcastle.SandboxProvider = { name: "fake", env: {}, sandboxHomedir: undefined };
 
 /**
- * implement / review 的假会话（假沙箱的 run）：implement 在 worktree 里真提交一个假文件、
- * 写验收说明（不提交），返回 COMPLETE；review 直接给 `<verdict>merge</verdict>`；
- * 其他阶段夹具不支持，直接抛错（正常路径只会走到前两个）。
- * The fake implement / review sessions (the fake sandbox's run): implement really commits one fake file in the
- * worktree and writes the acceptance notes (uncommitted), returning COMPLETE; review answers `<verdict>merge</verdict>`;
- * any other phase throws — the happy path only hits the first two.
+ * implement / review / fix / re-review 的假会话（假沙箱的 run）：implement 在 worktree 里真提交一个假文件、
+ * 写验收说明（不提交），返回 COMPLETE；review 与 re-review 都给 `<verdict>merge</verdict>`、commits 为空——
+ * 复审绝不提交（main.ts 取会话前后的 HEAD 对比，提交会被按不通过处理、PR 留着，#72）；fix 会话是内联 prompt
+ * （main.ts 的 project.texts.fixPrompt），写 fix-applied.md 并真提交，门槛重跑靠这个文件转绿；每次会话把阶段名
+ * 记进 sessions（按序），断言 fix 恰好一次用。其他阶段夹具不支持，直接抛错。
+ * The fake implement / review / fix / re-review sessions (the fake sandbox's run): implement really commits one fake
+ * file in the worktree and writes the acceptance notes (uncommitted), returning COMPLETE; review and re-review both
+ * answer `<verdict>merge</verdict>` with no commits — a re-review must never commit (main.ts diffs HEAD across the
+ * session, and a commit counts as not passing and leaves the PR open, #72); the fix session takes an inline prompt
+ * (main.ts's project.texts.fixPrompt), writes fix-applied.md and really commits — that file is what turns the gate
+ * rerun green; every session records its phase name into sessions (in order), for asserting fix ran exactly once.
+ * Any other phase throws.
  */
-async function fakeSandboxRun(worktreePath: string, options: sandcastle.SandboxRunOptions): Promise<sandcastle.SandboxRunResult> {
+async function fakeSandboxRun(worktreePath: string, sessions: string[], options: sandcastle.SandboxRunOptions): Promise<sandcastle.SandboxRunResult> {
   const file = options.promptFile !== undefined ? basename(options.promptFile) : "";
   if (file === "implement.md") {
+    sessions.push("implement");
     const args = options.promptArgs ?? {};
     const title = String(args.ISSUE_TITLE ?? "夹具议题");
     writeFileSync(join(worktreePath, "fake-change.md"), `# ${title}\n\n夹具改动文件（集成测试，全部假数据）。\n`);
@@ -457,7 +465,20 @@ async function fakeSandboxRun(worktreePath: string, options: sandcastle.SandboxR
     return { iterations: [], completionSignal: COMPLETE, stdout: `${COMPLETE}\n`, commits: [{ sha }] };
   }
   if (file === "review.md") {
+    sessions.push("review");
     return { iterations: [], stdout: "<review-summary>夹具评审通过（假会话）</review-summary>\n<verdict>merge</verdict>\n", commits: [] };
+  }
+  if (file === "re-review.md") {
+    sessions.push("re-review");
+    return { iterations: [], stdout: "<review-summary>夹具复审通过（假会话）</review-summary>\n<verdict>merge</verdict>\n", commits: [] };
+  }
+  if (options.promptFile === undefined && (options.name ?? "").startsWith("fix-")) {
+    sessions.push("fix");
+    writeFileSync(join(worktreePath, "fix-applied.md"), "# 门槛修复（集成测试，全部假数据）\n\nfix 会话补的假改动。\n");
+    git(worktreePath, ["add", "fix-applied.md"]);
+    git(worktreePath, ["commit", "-m", "fix: 修复门槛失败"]);
+    const sha = git(worktreePath, ["rev-parse", "HEAD"]).trim();
+    return { iterations: [], completionSignal: COMPLETE, stdout: `${COMPLETE}\n`, commits: [{ sha }] };
   }
   throw new Error(`夹具没有实现这个阶段的会话：${file === "" ? "(内联 prompt)" : file} / the fixture has no session for this phase: ${file === "" ? "(inline prompt)" : file}`);
 }
@@ -469,7 +490,7 @@ async function fakeSandboxRun(worktreePath: string, options: sandcastle.SandboxR
  * running via runShell inside the worktree; close removes the worktree and keeps the branch. The returned Sandbox
  * matches the library's interface, and main.ts can't tell it's fake.
  */
-async function fakeCreateSandbox(repo: TempRepo, options: sandcastle.CreateSandboxOptions): Promise<sandcastle.Sandbox> {
+async function fakeCreateSandbox(repo: TempRepo, sessions: string[], options: sandcastle.CreateSandboxOptions): Promise<sandcastle.Sandbox> {
   const wt = join(repo.root, `wt-${options.branch.replaceAll("/", "-")}`);
   rmSync(wt, { recursive: true, force: true });
   try {
@@ -501,7 +522,7 @@ async function fakeCreateSandbox(repo: TempRepo, options: sandcastle.CreateSandb
   return {
     branch: options.branch,
     worktreePath: wt,
-    run: (runOptions) => fakeSandboxRun(wt, runOptions),
+    run: (runOptions) => fakeSandboxRun(wt, sessions, runOptions),
     interactive: async () => {
       throw new Error("夹具不支持交互会话 / the fixture has no interactive sessions");
     },
@@ -522,11 +543,12 @@ async function fakeCreateSandbox(repo: TempRepo, options: sandcastle.CreateSandb
  * sandcastle:prepped and appends an `## Implementation guide` section to the body (the `## ` heading count must not
  * drop — prepBrokeBody checks), and returns a result carrying the branch.
  */
-async function fakePrepRun(forge: MemoryForge, options: sandcastle.RunOptions): Promise<sandcastle.RunResult> {
+async function fakePrepRun(forge: MemoryForge, sessions: string[], options: sandcastle.RunOptions): Promise<sandcastle.RunResult> {
   const file = options.promptFile !== undefined ? basename(options.promptFile) : "";
   if (file !== "prep.md") {
     throw new Error(`假 prep 只认 prep.md，收到：${file === "" ? "(内联 prompt)" : file} / the fake prep only knows prep.md, got: ${file === "" ? "(inline prompt)" : file}`);
   }
+  sessions.push("prep");
   const id = String((options.promptArgs ?? {}).TASK_ID ?? "");
   if (id === "") throw new Error("prep 的 promptArgs 里没有 TASK_ID / prep's promptArgs carry no TASK_ID");
   forge.addLabel(id, DEFAULT_LABELS.prepped);
@@ -538,9 +560,13 @@ async function fakePrepRun(forge: MemoryForge, options: sandcastle.RunOptions): 
 }
 
 export type TicketPipeline = {
+  /** 临时目录的根（origin 与 work 的父目录；gate-runs 这类测试观测文件放这里，不进 diff）。 / The temp directory's root (parent of origin and work; test observables like gate-runs live here, out of the diff). */
+  readonly root: string;
   /** work clone 的绝对路径（main.ts 的 cwd）。 / Absolute path of the work clone (main.ts's cwd). */
   readonly work: string;
   readonly forge: MemoryForge;
+  /** 假会话按序记下的阶段名（prep / implement / review / fix / re-review），断言 fix 恰好一次用。 / The phase names the fake sessions recorded in order (prep / implement / review / fix / re-review), for asserting fix ran exactly once. */
+  readonly sessions: string[];
   /** 把三样假依赖装进 mainDeps（必须在动态 import main.ts 之前调）。 / Install the three fake dependencies into mainDeps (must run before dynamically importing main.ts). */
   install(): void;
   /** 在 work 仓库里跑一条 git 命令（测试断言用）。 / Run one git command in the work repo (for test assertions). */
@@ -551,11 +577,19 @@ export type TicketPipeline = {
 
 /**
  * 组装一条议题流水线的全部夹具：临时仓库 + 内存 forge + 三样假依赖，一次调用全部就绪。
+ * gateScript 是门槛脚本（可带 `{ROOT}` 占位符，替换成 shellQuote 过的流水线根目录——gate-runs 这类
+ * 观测文件写在 worktree 之外就不进 diff），默认 `true` 恒通过（正常路径用例不用配）。
  * Assemble every fixture for one ticket pipeline: the temp repo, the in-memory forge and the three fake
- * dependencies, all ready from this one call.
+ * dependencies, all ready from this one call. gateScript is the gate script and may carry a `{ROOT}` placeholder,
+ * replaced with the shell-quoted pipeline root — observables like gate-runs stay outside the worktree and out of
+ * the diff. The default `true` always passes (the happy-path case doesn't set it).
  */
-export function createTicketPipeline(seed: { issue: { number: number; title: string; body: string } }): TicketPipeline {
+export function createTicketPipeline(seed: {
+  issue: { number: number; title: string; body: string };
+  gateScript?: string;
+}): TicketPipeline {
   const repo = createTempRepo();
+  const sessions: string[] = [];
   const forge = createMemoryForge(seed.issue);
   // loadProject 替身：直接给 resolveProject 喂全显式配置（自定义沙箱 → 不查 podman；门槛/安装/typecheck 全是 `true`）。
   // The loadProject stand-in: feed resolveProject a fully explicit config (a custom sandbox → no podman checks; gate /
@@ -576,11 +610,11 @@ export function createTicketPipeline(seed: { issue: { number: number; title: str
       mainCheckEvery: 3_600_000,
       install: { onSandboxReady: "true" },
       isolation: { env: () => ({}) },
-      gate: { script: () => "true", testFile: /\.test\.ts$/, typecheck: "true" },
+      gate: { script: () => (seed.gateScript ?? "true").replaceAll("{ROOT}", shellQuote(repo.root)), testFile: /\.test\.ts$/, typecheck: "true" },
       sandbox: () => FAKE_PROVIDER,
     });
-  const fakeCreateSandboxForRepo = (options: sandcastle.CreateSandboxOptions) => fakeCreateSandbox(repo, options);
-  const fakeRun = (options: sandcastle.RunOptions) => fakePrepRun(forge, options);
+  const fakeCreateSandboxForRepo = (options: sandcastle.CreateSandboxOptions) => fakeCreateSandbox(repo, sessions, options);
+  const fakeRun = (options: sandcastle.RunOptions) => fakePrepRun(forge, sessions, options);
   const install = (): void => {
     // sandcastle.run 是重载函数，假件只走普通档，收窄成 unknown 再断言（测试夹具的例外，注释写明）。
     // sandcastle.run is an overloaded function and the fake only exercises the plain one — narrowed via unknown first
@@ -592,8 +626,10 @@ export function createTicketPipeline(seed: { issue: { number: number; title: str
     });
   };
   return {
+    root: repo.root,
     work: repo.work,
     forge,
+    sessions,
     install,
     git: (...args: string[]) => {
       const stdout = git(repo.work, args);
