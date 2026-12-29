@@ -330,6 +330,19 @@ describe("remote 候选（#1256：远端沙箱 gc，验收标准 2 / 3）", () =
     expect(remote[0]?.reason).toBe("交付已结束");
   });
 
+  it("ended / interrupted（#1159 启动收尾标的可恢复中断，resumeMerging / resumeLand 会接着在沙箱里跑）不进计划；同组 ended / ok 照常进（fail-closed）", async () => {
+    const root = tempDir();
+    const repo = repoLabel(root);
+    saveDeliveryState(root, state({ issue: "270", delivery: "270-20261120000000", phase: "ended", phaseResult: "interrupted" }));
+    saveDeliveryState(root, state({ issue: "271", delivery: "271-20261120000000", phase: "ended", phaseResult: "ok" }));
+    const { sandbox } = reclaimer([
+      owned("arn:interrupted", repo, { "sandpipe.issue": "270" }),
+      owned("arn:ok", repo, { "sandpipe.issue": "271" }),
+    ]);
+    const plan = await gcPlan(root, { ...deps(), loadProject: async () => load(sandbox) });
+    expect(plan.filter((c) => c.kind === "remote").map((c) => c.target)).toEqual(["arn:ok"]);
+  });
+
   it("listOwned 抛错：打一行跳过远端沙箱（原因经 redactKnown 脱敏）、不进计划，其余候选照常（验收标准 3）", async () => {
     registerSecret("aws_secret_LIST");
     const log = spyOnLog();

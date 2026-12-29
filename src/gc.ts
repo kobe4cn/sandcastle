@@ -21,7 +21,7 @@ import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { ARTIFACTS_DIR } from "./artifacts.ts";
-import { DELIVERIES_DIR, listCurrentDeliveries, listDeliveryHistory, readDeliveryState } from "./delivery-state.ts";
+import { DELIVERIES_DIR, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, type DeliveryState } from "./delivery-state.ts";
 import { listOrphanContainers, type Run } from "./lifecycle.ts";
 import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
 import { CANCEL_REQUESTS_DIR, summarize } from "./ops.ts";
@@ -174,15 +174,31 @@ async function serviceCandidates(root: string, valid: boolean, now: number, proj
 }
 
 /**
+ * 交付是否真的结束、远端沙箱可以回收：phase 是 ended 且 phaseResult 不是 interrupted。interrupted 是 #1159 启动收尾
+ * 标的可恢复中断、不是交付结束——带 merging 标签的议题重启后由 resumeMerging / resumeLand 接着做，rebase / gate 还会
+ * 在沙箱里跑，直到 endDeliveryMark 经 endedLocal 补写最终结果；这期间按结束回收会停掉在用的任务。读不到（null）按没结束（fail-closed）。
+ * Whether a delivery has really finished so its remote sandbox may be reclaimed: phase is ended and phaseResult isn't
+ * interrupted. interrupted is #1159's recoverable startup mark, not the end of a delivery — a ticket with the merging
+ * label is picked up again by resumeMerging / resumeLand after a restart, and rebase / gate still run in the sandbox
+ * until endDeliveryMark patches in the final result through endedLocal; reclaiming in that window would stop a task in
+ * use. Unreadable (null) counts as not finished (fail-closed).
+ */
+function deliveryFinished(state: DeliveryState | null): boolean {
+  return state?.phase === "ended" && state.phaseResult !== "interrupted";
+}
+
+/**
  * 远端沙箱候选（#1256）：沙箱工厂带 listOwned / reclaim（remoteReclaimerOf 鸭子判断；用户自定义沙箱没有这两个方法，
  * 静默不出候选）时列本仓库的远端任务，只收三条件都满足的——sandpipe.repo 是本仓库（repoLabel，listOwned 也按它
- * 筛，这里再核一遍）、带 sandpipe.issue 标签、本地交付状态已 ended（ADR 0009：读不出按「没有」，不删）。
+ * 筛，这里再核一遍）、带 sandpipe.issue 标签、本地交付状态已 ended 且 phaseResult 不是 interrupted（deliveryFinished：
+ * interrupted 是可恢复的中断，恢复合并还会用沙箱；ADR 0009：读不出按「没有」，不删）。
  * 配置读不到（project 是 undefined）或 listOwned 抛错只打一行跳过（原因经 redactKnown 脱敏），gc 不因此失败。
  * Remote-sandbox candidates (#1256): when the sandbox factory carries listOwned / reclaim (duck-tested by
  * remoteReclaimerOf; a user-supplied sandbox has neither and stays silent with no candidates), this repo's remote tasks
  * are listed and only the ones meeting all three conditions become candidates — sandpipe.repo is this repo (repoLabel,
  * which listOwned also filters by and which is re-checked here), the sandpipe.issue label is present, and the local
- * delivery state has ended (ADR 0009: unreadable counts as "none", never removed). An unreadable config (project
+ * delivery state has ended with a phaseResult other than interrupted (deliveryFinished: interrupted is a recoverable
+ * stop and the resumed merge still uses the sandbox; ADR 0009: unreadable counts as "none", never removed). An unreadable config (project
  * undefined) or a throwing listOwned prints one skip line (the reason through redactKnown); gc never fails for this.
  */
 async function remoteCandidates(root: string, project: LoadedProject | undefined): Promise<GcCandidate[]> {
@@ -207,7 +223,7 @@ async function remoteCandidates(root: string, project: LoadedProject | undefined
     const issue = labels?.["sandpipe.issue"];
     if (typeof item?.id !== "string" || typeof issue !== "string") continue;
     if (labels["sandpipe.repo"] !== repo) continue;
-    if (readDeliveryState(root, issue)?.phase !== "ended") continue;
+    if (!deliveryFinished(readDeliveryState(root, issue))) continue;
     out.push({ kind: "remote", target: item.id, reason: t("交付已结束", "delivery ended") });
   }
   return out;
