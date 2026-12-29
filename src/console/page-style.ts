@@ -605,7 +605,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .nav a { white-space:nowrap; }
   .nav a[aria-current="page"] { box-shadow:inset 0 -2px 0 var(--fg); }
   main { padding:12px; }
-  .grid-2 { grid-template-columns:1fr; }
+  /* minmax(0,1fr) 而不是 1fr：裸 1fr 的最小值是内容宽，总览运行表会把这一列连同整页撑宽，.table-scroll
+     反而不滚（#1284 验收发现）。 / minmax(0,1fr) rather than 1fr: a bare 1fr's minimum is its content width, so
+     the overview's runs table widened the column and the page while .table-scroll never scrolled (found in
+     #1284's check). */
+  .grid-2 { grid-template-columns:minmax(0,1fr); }
   /* 趋势页四张指标卡窄屏退单列（§6）。 / The trends page's four metric cards fall back to a single column on
      narrow screens (§6). */
   .kpis { grid-template-columns:1fr; }

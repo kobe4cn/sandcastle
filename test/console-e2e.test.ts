@@ -324,6 +324,12 @@ describe("控制台场景走通 e2e（#1009）", () => {
       // container; the phase / elapsed cells' nowrap class is there.
       expect(consoleStyle()).toContain(".trend-chart, .stack-bar { max-width:100%; height:auto; }");
       expect(consoleStyle()).toContain("td.cell-nowrap { white-space:nowrap; }");
+      // 窄屏单列的轨道最小宽度是 0：1fr 的最小值是内容宽，运行表会把轨道连同整页撑宽，.table-scroll 自己反而
+      // 不滚（#1284 验收发现：总览 407 / 443px）。 / The narrow single-column track's minimum is 0: a bare 1fr's
+      // minimum is its content width, so the runs table widened the track and the page while .table-scroll itself
+      // never scrolled (found in #1284's check: overview at 407 / 443px).
+      expect(consoleStyle()).toContain(".grid-2 { grid-template-columns:minmax(0,1fr); }");
+      expect(consoleStyle()).not.toContain(".grid-2 { grid-template-columns:1fr; }");
     };
     const root = tempDir();
     writeFreshLease(root);
