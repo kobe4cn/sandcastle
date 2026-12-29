@@ -2457,6 +2457,21 @@ describe("#1258 models.json / .env 跟 configDir 走", () => {
     }
   });
 
+  it("外置 .env 的键由 sandboxProviderEnv 显式进容器（上游只读 <repo>/.sandcastle/.env），凭据与通知键照样清空", () => {
+    // 项目自己的 .sandcastle/ 下没有 .env：上游 resolveEnv 读不到任何键，只能靠 provider env 带进去
+    // The project's own .sandcastle/ has no .env: upstream resolveEnv reads nothing, so only the provider env carries it in
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) });
+    const ext = extRoot();
+    writeFileSync(join(ext, ".env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=secret\nSANDPIPE_NOTIFY_WEBHOOK=https://hook\n");
+    process.env.SANDCASTLE_PROJECT_DIR = ext;
+    const merged = m.sandboxProviderEnv({ base: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1" }, env: { EXTRA: "1" }, agentApp: false, notifyKeys: ["SANDPIPE_NOTIFY_WEBHOOK"] });
+    expect(merged).toMatchObject({ GH_TOKEN: "x", CLAUDE_CODE_OAUTH_TOKEN: "", SANDPIPE_NOTIFY_WEBHOOK: "", EXTRA: "1", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1" });
+    // 配了 agentApp：GH_TOKEN 也清空；调用方 env 盖过 .env；clear 里的键清空；after（GH_REPO）排在清空之后
+    // With agentApp: GH_TOKEN is blanked too; the caller env overrides .env; keys in clear are blanked; after (GH_REPO) lands after clearing
+    const app = m.sandboxProviderEnv({ base: {}, env: { CLAUDE_CODE_OAUTH_TOKEN: "x" }, agentApp: true, clear: ["EXTRA"], after: { GH_REPO: "o/r" }, notifyKeys: [] });
+    expect(app).toMatchObject({ GH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "", EXTRA: "", GH_REPO: "o/r" });
+  });
+
   it("英文下 models.json 缺失：英文提示", async () => {
     (await import("../src/term.ts")).setTermLanguage("en", {});
     process.chdir(mkdtempSync(join(tmpdir(), "sc-models-empty-")));
