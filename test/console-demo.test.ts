@@ -557,6 +557,38 @@ describe("控制台演示启动器（#1062）", () => {
     });
   });
 
+  it("CI 演示桩翻页档（#1252 浏览器验收）：--ci gitlab-many 两次查询都翻两页读全 120 台、第二页那台在线且带 sandpipe；gitlab-page2-fail 第二页失败、gitlab-overpage 超 50 页都整半块 unknown，不回半份", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const get = async (ci: CiConfig): Promise<InfraCi> => {
+      const c = await started({ root, ci });
+      const r = await rawApi(c.port, "/api/infra/ci", { cookie: await cookieFor(c) });
+      expect(r.status).toBe(200);
+      return JSON.parse(r.body) as InfraCi;
+    };
+    const many = await get(demoCi("gitlab-many"));
+    if (many.kind !== "gitlab" || !many.runners.ok) throw new Error(`expected gitlab runners ok, got ${JSON.stringify(many)}`);
+    expect(many.runners.runners).toHaveLength(120);
+    expect(many.runners.runners.filter((r) => r.online)).toMatchObject([{ id: 1120, type: "project", online: true, paused: false, sandpipe: true }]);
+    expect(many.runners.runners.filter((r) => r.sandpipe)).toHaveLength(101);
+    expect(logs).toContain("fake-ci glab api projects/:id/runners?per_page=100&page=2");
+    expect(logs).toContain("fake-ci glab api projects/:id/runners?tag_list=sandpipe&per_page=100&page=2");
+    expect(await get(demoCi("gitlab-page2-fail"))).toMatchObject({
+      kind: "gitlab",
+      runners: { ok: false, reason: expect.stringMatching(/page 2 .*failed: HTTP 502/) },
+      pending: { ok: true, jobs: 3 },
+    });
+    expect(await get(demoCi("gitlab-overpage"))).toMatchObject({
+      kind: "gitlab",
+      runners: { ok: false, reason: expect.stringMatching(/exceeds 50 pages/) },
+      pending: { ok: true, jobs: 3 },
+    });
+  });
+
   it("CI 演示桩 --ci github-flaky（#1125 浏览器验收）：前两次 PR 列表查询失败回整块 unknown 且不进缓存（每次请求都重查），第三次恢复后回 github 并缓存 60 秒", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
