@@ -698,17 +698,65 @@ export const failDemoPulls = <T extends { state(): TodoState; refresh(): void; c
  * github-badjson（PR 列表不是 JSON）、github-badshape（PR 列表元素 number 是字符串）、github-flaky（前两次 PR
  * 列表查询 HTTP 503 回整块 unknown、不进缓存，第三次起恢复成 github 档的数据并缓存）、github-exit8（不用注入桩，
  * 走真 execRun，PATH 临时指向一个假 gh 可执行文件：退出码 8 带 JSON、退出码 1 带 JSON、退出码 0 非 JSON、退出码
- * 0 不是数组各一条 PR）、gitlab-bad（Runner 返回不是 JSON、排队 job 返回不是数组）。
+ * 0 不是数组各一条 PR）、gitlab-bad（Runner 返回不是 JSON、排队 job 返回不是数组）。翻页档（#1252 浏览器验收）：
+ * gitlab-many（120 台分两页 100 + 20，前 100 台离线、只有第二页的 #1120 在线；tag_list=sandpipe 查询也是两页
+ * 100 + 1，第二页那条是 #1120——页面上读全 120 台、在线那台带 sandpipe 标签），gitlab-page2-fail（第一页满 100、
+ * 第二页 HTTP 502，Runner 半块 unknown、不回半份），gitlab-overpage（每页都满 100，翻到 50 页上限仍没读完，
+ * Runner 半块 unknown）；三档的排队 job 照 gitlab 档。
  * The demo CI block's modes (browser check on #1125): --ci github (default) / gitlab / off carry normal data; the
  * rest are fail-closed modes — github-badjson (the PR list isn't JSON), github-badshape (a PR-list element's number
  * is a string), github-flaky (the first two PR-list queries fail with HTTP 503, so the whole block is unknown and
  * uncached; from the third on it recovers to the github mode's data and caches), github-exit8 (no injected stub:
  * the real execRun with PATH pointed for the call at a fake gh executable — one PR each for exit 8 with JSON, exit
  * 1 with JSON, exit 0 non-JSON and exit 0 not an array) and gitlab-bad (the runners output isn't JSON, the
- * pending-jobs output isn't an array).
+ * pending-jobs output isn't an array). Paging modes (browser check on #1252): gitlab-many (120 runners over two
+ * pages of 100 + 20, the first 100 offline and only #1120 on page 2 online; the tag_list=sandpipe query is two
+ * pages too, 100 + 1, the page-2 row being #1120 — the page reads all 120 and the online one carries the sandpipe
+ * tag), gitlab-page2-fail (page 1 a full 100, page 2 HTTP 502: the runners half is unknown, no partial list) and
+ * gitlab-overpage (every page a full 100, still unread at the 50-page cap: the runners half is unknown); all three
+ * keep the gitlab mode's pending jobs.
  */
-export type DemoCiKind = "github" | "gitlab" | "off" | "github-badjson" | "github-badshape" | "github-flaky" | "github-exit8" | "gitlab-bad";
-export const DEMO_CI_KINDS: readonly DemoCiKind[] = ["github", "gitlab", "off", "github-badjson", "github-badshape", "github-flaky", "github-exit8", "gitlab-bad"];
+export type DemoCiKind =
+  | "github"
+  | "gitlab"
+  | "off"
+  | "github-badjson"
+  | "github-badshape"
+  | "github-flaky"
+  | "github-exit8"
+  | "gitlab-bad"
+  | "gitlab-many"
+  | "gitlab-page2-fail"
+  | "gitlab-overpage";
+export const DEMO_CI_KINDS: readonly DemoCiKind[] = [
+  "github",
+  "gitlab",
+  "off",
+  "github-badjson",
+  "github-badshape",
+  "github-flaky",
+  "github-exit8",
+  "gitlab-bad",
+  "gitlab-many",
+  "gitlab-page2-fail",
+  "gitlab-overpage",
+];
+
+/**
+ * 翻页档的一页 Runner：从 first 起 count 台连续 id 的项目级 Runner，online 里的 id 在线、其余离线。
+ * One page of runners for the paging modes: count project runners with consecutive ids from first; ids in online are online, the rest offline.
+ */
+const demoRunnerPage = (first: number, count: number, online: readonly number[] = []): unknown[] =>
+  Array.from({ length: count }, (_, i) => ({
+    id: first + i,
+    description: `demo runner ${first + i}`,
+    runner_type: "project_type",
+    status: online.includes(first + i) ? "online" : "offline",
+    paused: false,
+  }));
+
+/** 从 glab api 的查询里读 page=N（没有记 1）。 / Reads page=N from a glab api query (1 when absent). */
+const demoPageOf = (query: string): number => Number(/[?&]page=(\d+)/.exec(query)?.[1] ?? "1");
 
 /** fake-ci 日志行：命令加前两个参数，pr checks 再带 PR 号。 / The fake-ci log line: the command plus its first two arguments, and the PR number for pr checks. */
 const logFakeCi = (cmd: string, args: string[]): void => {
@@ -828,6 +876,12 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
     // #1252 起查询带 per_page=100&page=1：按前缀匹配（3 台是短页，翻页一次即停）
     // Since #1252 the query carries per_page=100&page=1: matched by prefix (3 runners make a short page, so paging stops after one).
     if (cmd === "glab" && args[1]?.startsWith("projects/:id/runners?per_page=")) {
+      const page = demoPageOf(args[1]);
+      if (kind === "gitlab-many") return ok(page === 1 ? demoRunnerPage(1001, 100) : page === 2 ? demoRunnerPage(1101, 20, [1120]) : []);
+      if (kind === "gitlab-page2-fail")
+        return page === 1 ? ok(demoRunnerPage(1001, 100)) : { ok: false, out: "HTTP 502: Bad Gateway (https://gitlab.example.com/api/v4/projects/1/runners)" };
+      // 每页都满 100：翻到 50 页上限还没读完。 / Every page a full 100: still unread at the 50-page cap.
+      if (kind === "gitlab-overpage") return ok(demoRunnerPage(1001 + (page - 1) * 100, 100));
       if (kind === "gitlab-bad") return { ok: true, out: "<!DOCTYPE html><title>GitLab is not responding</title>" };
       return ok([
         { id: 11, description: "demo project runner", token: "glrt-demo-not-a-secret", runner_type: "project_type", status: "online", paused: false },
@@ -835,7 +889,11 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
         { id: 13, description: "demo shared runner", runner_type: "instance_type", status: "offline", paused: false },
       ]);
     }
-    if (cmd === "glab" && args[1]?.startsWith("projects/:id/runners?tag_list=")) return ok([{ id: 11, description: "demo project runner" }]);
+    if (cmd === "glab" && args[1]?.startsWith("projects/:id/runners?tag_list=")) {
+      // gitlab-many 的 tag 查询也翻两页：100 + 1，第二页那条是在线的 #1120。 / gitlab-many's tag query pages too: 100 + 1, the page-2 row being the online #1120.
+      if (kind === "gitlab-many") return ok(demoPageOf(args[1]) === 1 ? demoRunnerPage(1001, 100) : [{ id: 1120, description: "demo runner 1120" }]);
+      return ok([{ id: 11, description: "demo project runner" }]);
+    }
     if (cmd === "glab" && args[1]?.startsWith("projects/:id/jobs?")) {
       if (kind === "gitlab-bad") return ok({ message: "403 Forbidden" });
       return ok([{ id: 901 }, { id: 902 }, { id: 903 }]);
