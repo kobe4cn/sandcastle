@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { daytonaSandbox, orphansOf, readApiKey, repoLabel, runIdForTest } from "../src/sandbox/daytona.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -108,8 +108,11 @@ describe("Daytona 工厂的 issue 标签与回收口（#1257）", () => {
       factory({ A: "1" });
       factory({ A: "1" }, { issue: "7" });
       const labels = (i: number) => (created[i] as { create: { labels: Record<string, string> } }).create.labels;
-      expect(labels(0)).toEqual({ "sandpipe.repo": repo, "sandpipe.run": runIdForTest() });
-      expect(labels(1)).toEqual({ "sandpipe.repo": repo, "sandpipe.run": runIdForTest(), "sandpipe.issue": "7" });
+      // sandpipe.create 是每次实例化的随机 ID（#1267），这里只断言稳定标签；create 标签本身在下面的 #1267 用例里验。
+      // sandpipe.create is a per-instance random id (#1267); only the stable labels are asserted here — the create label
+      // itself is covered by the #1267 cases below.
+      expect(labels(0)).toMatchObject({ "sandpipe.repo": repo, "sandpipe.run": runIdForTest() });
+      expect(labels(1)).toMatchObject({ "sandpipe.repo": repo, "sandpipe.run": runIdForTest(), "sandpipe.issue": "7" });
     });
   });
 
@@ -206,13 +209,15 @@ describe("daytonaSandbox 失败路径（#1255）", () => {
     }
   };
 
-  // 已知缺口（#1255，上游问题，不在此修）：上游 provider 的 create 在 client.create 成功之后还要建 workspace 文件夹，
-  // 那一步失败时已建好的沙箱没人删（泄漏）。兜底在标签上：沙箱带着 sandpipe.repo，下一次 run 的 reapOrphans 会删掉它，
-  // autoStopInterval 也会停掉闲置的；根治要上游在 create 里对建文件夹失败补删一次。
-  // Known gap (#1255, upstream, not fixed here): the upstream provider's create builds the workspace folder after client.create succeeds;
-  // when that step fails the already-created sandbox is never deleted (a leak). The backstop is in the labels: the sandbox carries
-  // sandpipe.repo, so the next run's reapOrphans deletes it and autoStopInterval stops an idle one; a real fix needs upstream to delete the
-  // sandbox when folder creation fails inside create.
+  // 已知缺口（#1255）的兜底在 #1267 落地：上游 provider 的 create 在 client.create 成功之后还要建 workspace 文件夹，
+  // 那一步失败时上游不删沙箱（泄漏）。daytonaSandbox 现在给 create 包了一层：失败时按本次全部标签（含一次性的
+  // sandpipe.create）当场删掉这次建出的沙箱再抛原错误，见本节后面的 #1267 用例；根治仍要上游在 create 里失败即删，
+  // 升级 @ai-hero/sandcastle 时复查（src/sandbox/daytona.ts 的 reclaimCreated）。
+  // The known gap (#1255) got its backstop in #1267: the upstream provider's create builds the workspace folder after client.create
+  // succeeds, and when that step fails upstream never deletes the sandbox (a leak). daytonaSandbox now wraps create: on failure it
+  // deletes the sandboxes this create made, matched by this create's full labels (including the one-off sandpipe.create), before
+  // rethrowing the original error — see the #1267 cases later in this describe. A real fix still belongs upstream (delete on failure
+  // inside create); re-check when upgrading @ai-hero/sandcastle (reclaimCreated in src/sandbox/daytona.ts).
   it("创建失败：底层 client.create 抛出的原错误原样冒出，不被吞掉", async () => {
     await withApiKey(async () => {
       const root = "/r/repo";
@@ -228,9 +233,11 @@ describe("daytonaSandbox 失败路径（#1255）", () => {
       const factory = await daytonaSandbox({}, { sdk: fakeSdk([], [], []), provider: fakeProvider(client), root });
       const p = factory({ A: "1" }) as unknown as { create: () => Promise<unknown> };
       await expect(p.create()).rejects.toThrow("quota exceeded");
-      // 注入点照常把我们组的创建参数传给 provider：归属标签（仓库哈希 + 本次运行 ID）在 create 参数里。
-      // The injection point still hands the provider the create params we assemble: the ownership labels (repo hash + this run's id) are in them.
-      expect((created[0] as { create: { labels: Record<string, string> } }).create.labels).toEqual({
+      // 注入点照常把我们组的创建参数传给 provider：归属标签（仓库哈希 + 本次运行 ID）在 create 参数里；sandpipe.create
+      // 是随机 ID，在 #1267 的用例里验。
+      // The injection point still hands the provider the create params we assemble: the ownership labels (repo hash + this run's id)
+      // are in them; sandpipe.create is a random id, covered by the #1267 cases.
+      expect((created[0] as { create: { labels: Record<string, string> } }).create.labels).toMatchObject({
         "sandpipe.repo": repo,
         "sandpipe.run": runIdForTest(),
       });
@@ -319,6 +326,151 @@ describe("daytonaSandbox 失败路径（#1255）", () => {
       const factory = await daytonaSandbox({ image: "ready:1" }, { sdk, root: "/r/repo" });
       await expect(factory.reapOrphans()).rejects.toThrow("api down");
       expect(deleted).toEqual([]);
+    });
+  });
+
+  // ===== #1267：create 半路失败的当场回收 =====
+  // ===== #1267: reclaiming on the spot when create fails halfway =====
+
+  // 模拟上游缺口的假 provider（#1267）：client.create 成功——带本次标签的沙箱进远端列表（items），接着
+  // createWorkspaceFolder 抛错（err）——上游不删，由被测的包装层去回收。
+  // A fake provider mimicking the upstream gap (#1267): client.create succeeds — the sandbox with this create's labels
+  // enters the remote list (items) — then createWorkspaceFolder throws (err). Upstream never deletes; the wrapper under
+  // test does the reclaiming.
+  const leakyProvider = (items: { id: string; labels?: Record<string, string> }[], id: string, err: Error) =>
+    (options?: unknown) => ({
+      tag: "isolated",
+      name: "daytona",
+      env: {},
+      create: async () => {
+        items.push({ id, labels: (options as { create: { labels: Record<string, string> } }).create.labels });
+        throw err;
+      },
+    });
+
+  // create 真的成功了的假 provider：把创建参数截下来给 labels 断言用。
+  // A fake provider whose create really succeeds: captures the create params for the label assertions.
+  const okProvider = (created: unknown[]) =>
+    (options?: unknown) => ({
+      tag: "isolated",
+      name: "daytona",
+      env: {},
+      create: async () => {
+        created.push(options);
+        return { worktreePath: "/workspace", sandboxId: "s1" };
+      },
+    });
+
+  it("create 失败（带 issue）：当场按本次全部标签删掉已建好的沙箱，同 run 其他 create / 其他 run / 无标签的都不动，原错误对象原样抛出（验收标准 1）", async () => {
+    await withApiKey(async () => {
+      const root = "/r/repo";
+      const repo = repoLabel(root);
+      const err = new Error("folder failed");
+      const items: { id: string; labels?: Record<string, string> }[] = [
+        { id: "prep", labels: { "sandpipe.repo": repo, "sandpipe.run": runIdForTest(), "sandpipe.create": "prep-create" } },
+        { id: "gate", labels: { "sandpipe.repo": repo, "sandpipe.run": runIdForTest(), "sandpipe.create": "gate-create", "sandpipe.issue": "9" } },
+        { id: "old", labels: { "sandpipe.repo": repo, "sandpipe.run": "previous", "sandpipe.create": "old-create" } },
+        { id: "nolabels" },
+      ];
+      const deleted: string[] = [];
+      const queries: unknown[] = [];
+      const factory = await daytonaSandbox({}, { sdk: fakeSdk(items, deleted, queries), provider: leakyProvider(items, "leak", err), root });
+      const p = factory({ A: "1" }, { issue: "9" }) as unknown as { create: () => Promise<unknown> };
+      await expect(p.create()).rejects.toBe(err);
+      expect(deleted).toEqual(["leak"]);
+      // 清理查询用的就是本次 create 的全部标签（沙箱进列表时带的那份）。
+      // The cleanup query uses exactly this create's full labels (the set the sandbox entered the list with).
+      expect(queries).toEqual([{ labels: items.find((s) => s.id === "leak")?.labels }]);
+    });
+  });
+
+  it("create 失败（无 issue，prep / 门槛沙箱同 run 并存）：只删本次的，同 run 的 prep 与门槛沙箱不误删（验收标准 1）", async () => {
+    await withApiKey(async () => {
+      const root = "/r/repo";
+      const repo = repoLabel(root);
+      const err = new Error("folder failed");
+      const items: { id: string; labels?: Record<string, string> }[] = [
+        { id: "prep", labels: { "sandpipe.repo": repo, "sandpipe.run": runIdForTest(), "sandpipe.create": "prep-create" } },
+        { id: "gate", labels: { "sandpipe.repo": repo, "sandpipe.run": runIdForTest(), "sandpipe.create": "gate-create", "sandpipe.issue": "9" } },
+      ];
+      const deleted: string[] = [];
+      const queries: unknown[] = [];
+      const factory = await daytonaSandbox({}, { sdk: fakeSdk(items, deleted, queries), provider: leakyProvider(items, "leak", err), root });
+      const p = factory({ A: "1" }) as unknown as { create: () => Promise<unknown> };
+      await expect(p.create()).rejects.toBe(err);
+      expect(deleted).toEqual(["leak"]);
+      expect(queries).toEqual([{ labels: items.find((s) => s.id === "leak")?.labels }]);
+    });
+  });
+
+  it("create 失败且回收的 delete 抛错：只 warn 一行，调用方拿到的仍是 create 的原错误对象（验收标准 2）", async () => {
+    await withApiKey(async () => {
+      const err = new Error("folder failed");
+      const items: { id: string; labels?: Record<string, string> }[] = [];
+      const deleted: string[] = [];
+      const queries: unknown[] = [];
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const factory = await daytonaSandbox({}, { sdk: fakeSdk(items, deleted, queries), provider: leakyProvider(items, "boom", err), root: "/r/repo" });
+        const p = factory({ A: "1" }) as unknown as { create: () => Promise<unknown> };
+        await expect(p.create()).rejects.toBe(err);
+        expect(deleted).toEqual([]);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain("gone");
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
+  it("create 失败且回收的 list 抛错：只 warn 一行，不删任何沙箱，调用方拿到的仍是 create 的原错误对象（验收标准 2）", async () => {
+    await withApiKey(async () => {
+      const err = new Error("folder failed");
+      const items: { id: string; labels?: Record<string, string> }[] = [];
+      const deleted: string[] = [];
+      const sdk = {
+        Image: { fromDockerfile: (p: string) => ({ dockerfile: p }) },
+        Daytona: class {
+          list() {
+            return Promise.reject(new Error("api down"));
+          }
+          async delete(s: { id: string }) {
+            deleted.push(s.id);
+          }
+        },
+      };
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const factory = await daytonaSandbox({}, { sdk, provider: leakyProvider(items, "leak", err), root: "/r/repo" });
+        const p = factory({ A: "1" }) as unknown as { create: () => Promise<unknown> };
+        await expect(p.create()).rejects.toBe(err);
+        expect(deleted).toEqual([]);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain("api down");
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
+  it("create 成功：不触发 list / delete，labels 带一次性的 sandpipe.create 且两个 provider 实例互不相同（验收标准 1）", async () => {
+    await withApiKey(async () => {
+      const items: { id: string; labels?: Record<string, string> }[] = [];
+      const deleted: string[] = [];
+      const queries: unknown[] = [];
+      const created: unknown[] = [];
+      const factory = await daytonaSandbox({}, { sdk: fakeSdk(items, deleted, queries), provider: okProvider(created), root: "/r/repo" });
+      const p1 = factory({ A: "1" }) as unknown as { create: () => Promise<unknown> };
+      const p2 = factory({ A: "1" }, { issue: "9" }) as unknown as { create: () => Promise<unknown> };
+      await p1.create();
+      await p2.create();
+      expect(queries).toEqual([]);
+      expect(deleted).toEqual([]);
+      const labels = (i: number) => (created[i] as { create: { labels: Record<string, string> } }).create.labels;
+      expect(labels(0)["sandpipe.create"]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-/);
+      expect(labels(1)["sandpipe.create"]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-/);
+      expect(labels(0)["sandpipe.create"]).not.toBe(labels(1)["sandpipe.create"]);
+      expect(labels(1)["sandpipe.issue"]).toBe("9");
     });
   });
 });

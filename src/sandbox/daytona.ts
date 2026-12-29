@@ -4,6 +4,9 @@
 // - 归属与孤儿回收：每个沙箱打上 `sandpipe.repo`（仓库路径哈希）和 `sandpipe.run`（本次运行 ID）标签。宿主机进程崩溃或断网时远端
 //   沙箱可能还在跑 agent，下一次 run 拿到运行锁后（同一仓库此刻只有它一个）先删掉本仓库其他运行留下的沙箱，旧会话不会和新会话并行
 //   （#216 验收标准 3：远程断连不导致重复运行）。另设 autoStopInterval 兜底：宿主机再也不回来时，闲置的沙箱也会被 Daytona 停掉。
+//   每个沙箱另带一次性的 `sandpipe.create` 标签（每个 provider 实例一个随机 ID）：上游 daytona 工厂的 create 在 `client.create`
+//   之后调 `createWorkspaceFolder`，那一步失败时上游不删沙箱（#1255 发现的泄漏）；我们在 create 的失败路径按本次全部标签当场删掉
+//   这次建出的沙箱再抛原错误（#1267）。升级 `@ai-hero/sandcastle` 时复查上游是否已修（修了就撤掉这层回收）。
 // 配置里这样用：`sandbox: await daytonaSandbox()`。需要在项目里装 `@daytona/sdk`（可选 peer 依赖，不用 Daytona 的项目不用装）。
 //
 // Daytona hosted sandboxes (S13, #216): wraps upstream's isolated provider `@ai-hero/sandcastle/sandboxes/daytona` with the three things
@@ -16,7 +19,11 @@
 //   host process crashes or loses the network the remote sandbox may still be running the agent; the next run, once it holds the run lock
 //   (it's the only run of the repo then), first deletes this repo's sandboxes left by other runs, so an old session never runs alongside a
 //   new one (#216 acceptance 3: a remote disconnect causes no duplicate run). autoStopInterval is the backstop: when the host never comes
-//   back, an idle sandbox is stopped by Daytona.
+//   back, an idle sandbox is stopped by Daytona. Every sandbox also carries a one-off `sandpipe.create` label (a random id per provider
+//   instance): the upstream daytona factory's create calls `createWorkspaceFolder` after `client.create`, and when that step fails upstream
+//   never deletes the sandbox (the leak found in #1255); on create's failure path we delete the sandboxes this create made, matched by this
+//   create's full labels, before rethrowing the original error (#1267). Re-check whether upstream fixed it when upgrading
+//   `@ai-hero/sandcastle` (drop this reclaim once it has).
 // Use it in the config as `sandbox: await daytonaSandbox()`. The project needs `@daytona/sdk` installed (an optional peer dependency;
 // projects not using Daytona don't need it).
 import { createHash, randomUUID } from "node:crypto";
@@ -25,6 +32,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SandboxProvider } from "@ai-hero/sandcastle";
 import { daytona } from "@ai-hero/sandcastle/sandboxes/daytona";
+import { redactKnown } from "../redact.ts";
 import { t } from "../term.ts";
 
 export type DaytonaSandboxOptions = {
@@ -116,8 +124,32 @@ export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?
   const apiKey = readApiKey(process.env, o.apiKeyFile);
   const image = o.image ?? sdk.Image.fromDockerfile(resolve(root, o.containerfile ?? ".sandcastle/Containerfile"));
   const repo = repoLabel(root);
-  const factory = ((env: Record<string, string>, extra?: { issue?: string }) =>
-    (deps.provider ?? daytona)({
+  const factory = ((env: Record<string, string>, extra?: { issue?: string }) => {
+    // 一次性的 `sandpipe.create` 标签（#1267，prep 的 decided 评论选 A）：每个 provider 实例一个随机 ID。上游 daytona
+    // 工厂的 create 在 client.create 之后调 createWorkspaceFolder（读工作目录 + fs.createFolder），那一步抛错时上游
+    // 不删沙箱——已建好的沙箱泄漏（node_modules/@ai-hero/sandcastle/dist/sandboxes/daytona.js 的 daytona 工厂，
+    // #1255 发现），只能等下一次 run 的 reapOrphans 或 autoStopInterval。我们在下面把 create 包一层：失败时按本次
+    // 全部标签（含 create ID）当场删掉这次建出来的沙箱（reclaimCreated）再抛原错误；同一次 run 里并行的其他沙箱
+    // （prep 的 sandboxFor({})、fullGateAt 建的门槛沙箱）靠 create ID 区分，不会被误删。多出的标签不影响
+    // orphansOf / listOwned / gc（它们只看 repo / run / issue）。升级 @ai-hero/sandcastle 时复查：上游在 create
+    // 里失败即删的话，撤掉这层回收。
+    // A one-off `sandpipe.create` label (#1267; prep's decided comment picked A): a random id per provider instance. The
+    // upstream daytona factory's create calls createWorkspaceFolder (read the work dir + fs.createFolder) after
+    // client.create, and when that step throws upstream never deletes the sandbox — the already-created one leaks (the
+    // daytona factory in node_modules/@ai-hero/sandcastle/dist/sandboxes/daytona.js, found in #1255) until the next run's
+    // reapOrphans or autoStopInterval. We wrap create below: on failure the sandboxes this create made are deleted on the
+    // spot, matched by this create's full labels (including the create id) via reclaimCreated, then the original error is
+    // rethrown. Other sandboxes running alongside in the same run (prep's sandboxFor({}), the gate sandboxes fullGateAt
+    // builds) are told apart by the create id, so they are never deleted by mistake. The extra label leaves orphansOf /
+    // listOwned / gc untouched (they only look at repo / run / issue). When upgrading @ai-hero/sandcastle, re-check: if
+    // upstream deletes on failure inside create, drop this reclaim.
+    const labels: Record<string, string> = {
+      "sandpipe.repo": repo,
+      "sandpipe.run": RUN_ID,
+      "sandpipe.create": randomUUID(),
+      ...(extra?.issue === undefined ? {} : { "sandpipe.issue": extra.issue }),
+    };
+    const p = (deps.provider ?? daytona)({
       apiKey,
       target: o.target,
       env,
@@ -128,16 +160,67 @@ export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?
         // The issue number (#1257): implement sessions pass the issue number and accept / PR re-review pass pr-<n>;
         // both land in the sandpipe.issue tag (gc judges reclaiming by it). A pr-<n> has no local delivery state, so gc
         // leaves it alone when that state is unreadable — safe (fail-closed).
-        labels:
-          extra?.issue === undefined
-            ? { "sandpipe.repo": repo, "sandpipe.run": RUN_ID }
-            : { "sandpipe.repo": repo, "sandpipe.run": RUN_ID, "sandpipe.issue": extra.issue },
+        labels,
         autoStopInterval: o.autoStopMinutes ?? 30,
       } as never,
-    })) as ReapingSandboxFactory;
+    }) as SandboxProvider & { create?: (options: { env: Record<string, string> }) => Promise<unknown> };
+    // 上游类型没声明 create（它只在运行时存在，#1255 的注入点同样依赖它）：先 typeof 校验再包，没有就原样返回。
+    // The upstream type doesn't declare create (it only exists at runtime; the #1255 injection point relies on it too):
+    // typeof-check before wrapping, and pass the provider through untouched when it's absent.
+    if (typeof p.create !== "function") return p;
+    const upstreamCreate = p.create.bind(p);
+    p.create = async (...args: [{ env: Record<string, string> }]) => {
+      try {
+        return await upstreamCreate(...args);
+      } catch (e) {
+        // 先当场回收再抛原错误；await 保证删除完成后调用方才拿到错误（编排进程不至于先退出）。
+        // Reclaim on the spot before rethrowing the original error; awaiting makes the deletes finish before the caller
+        // sees the error (so the orchestrating process doesn't exit first).
+        await reclaimCreated(labels);
+        throw e;
+      }
+    };
+    return p;
+  }) as ReapingSandboxFactory;
   const client = () => new sdk.Daytona({ apiKey, ...(o.target ? { target: o.target } : {}) });
-  const listRepo = (c: DaytonaClient): Promise<{ id?: string; labels?: Record<string, string> }[]> =>
-    listAll(c.list({ labels: { "sandpipe.repo": repo } }));
+  const listByLabels = (c: DaytonaClient, labels: Record<string, string>): Promise<{ id?: string; labels?: Record<string, string> }[]> =>
+    listAll(c.list({ labels }));
+  const listRepo = (c: DaytonaClient) => listByLabels(c, { "sandpipe.repo": repo });
+  // create 失败后的当场回收（#1267）：按本次的全部标签列出并删掉这次建出来的沙箱。清理自身的任何失败都只 warn
+  // 一行（错误文本先过 redactKnown、再取第一行），不掩盖原错误——调用方拿到的仍是 create 的原错误。
+  // The on-the-spot reclaim after a failed create (#1267): lists and deletes the sandboxes this create made, matched by
+  // this create's full labels. Any failure of the cleanup itself only warns one line (the error text passes redactKnown
+  // first, then the first line is taken) and never masks the original error — the caller still gets create's own error.
+  const reclaimCreated = async (labels: Record<string, string>): Promise<void> => {
+    try {
+      const c = client();
+      const items = await listByLabels(c, labels);
+      // 查询已按标签过滤，客户端再核一遍：所有标签都相等才算这次 create 建的（fakeSdk 这类测试替身不按 query
+      // 过滤，防法同 listOwned 的再核一遍）。
+      // The query filters by label already; re-checked client-side: a hit requires every label to be equal (test doubles
+      // like fakeSdk don't filter by query — the same defensive re-check as listOwned).
+      const hits = items.filter((s) => Object.entries(labels).every(([k, v]) => s?.labels?.[k] === v));
+      for (const s of hits) {
+        try {
+          await c.delete(s);
+        } catch (de) {
+          console.warn(
+            t(
+              `Daytona create 失败后的回收删不掉沙箱 ${s?.id ?? "?"}（${redactKnown(String(de).split("\n")[0])}）：留给下一次 run 的 reapOrphans 和 autoStopInterval`,
+              `the reclaim after a failed Daytona create couldn't delete sandbox ${s?.id ?? "?"} (${redactKnown(String(de).split("\n")[0])}): left to the next run's reapOrphans and autoStopInterval`,
+            ),
+          );
+        }
+      }
+    } catch (le) {
+      console.warn(
+        t(
+          `Daytona create 失败后的回收没跑成（${redactKnown(String(le).split("\n")[0])}）：泄漏的沙箱留给下一次 run 的 reapOrphans 和 autoStopInterval`,
+          `the reclaim after a failed Daytona create didn't run (${redactKnown(String(le).split("\n")[0])}): the leaked sandbox is left to the next run's reapOrphans and autoStopInterval`,
+        ),
+      );
+    }
+  };
   factory.reapOrphans = async () => {
     const c = client();
     const items = await listRepo(c);
