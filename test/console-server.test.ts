@@ -2189,13 +2189,19 @@ describe("startConsole", () => {
     expect(page).toContain('<section class="card" id="inbox" hidden>');
     // 不写内联 style：间距只在 page-style.ts 一处。 / No inline style: the spacing lives only in page-style.ts.
     expect(page).not.toContain('id="inbox" hidden style=');
-    // 通知拒绝说明只用现成的 muted class（.lease），加一条 nowrap 让它单行放下；#1284 起单行只属于宽屏，
-    // 窄屏媒体查询里放开换行，390px 不再把顶栏撑宽。 / The notification-denied note rides the existing muted
-    // class (.lease), with one nowrap rule to keep it on a single line; since #1284 that single line belongs to
-    // wide screens only — the narrow-screen media query lets it wrap again instead of stretching the top bar at
-    // 390px.
-    expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; }");
-    expect(consoleStyle()).toContain("#notify-denied { white-space:normal; }");
+    // 通知拒绝说明只用现成的 muted class（.lease）；#1298 起宽屏整段放不下，说明作为 .top-actions 的 flex
+    // 子项收缩、单行省略号截断，状态条不再收缩（Live 和限额徽章不再被裁）；#1284 起单行只属于宽屏，窄屏
+    // 媒体查询里放开换行、抵消截断，390px 不再把顶栏撑宽。 / The notification-denied note rides the existing
+    // muted class (.lease); since #1298 the wide-screen line can't hold the whole sentence, so the note shrinks
+    // as a flex item of .top-actions and truncates to one line with an ellipsis while the status strip stops
+    // shrinking (the Live and limits badges are no longer clipped); since #1284 that single line belongs to
+    // wide screens only — the narrow-screen media query lets it wrap again and undoes the truncation instead of
+    // stretching the top bar at 390px.
+    expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; min-width:0; overflow:hidden; text-overflow:ellipsis; }");
+    expect(consoleStyle()).toContain(".top-actions { display:flex; gap:4px; align-items:center; min-width:0; }");
+    expect(consoleStyle()).toContain(".status-strip { display:flex; align-items:center; gap:4px; flex:1 0 auto; font-size:13px; }");
+    expect(consoleStyle()).not.toContain("flex:1; min-width:0; overflow:hidden");
+    expect(consoleStyle()).toContain("#notify-denied { white-space:normal; overflow:visible; text-overflow:clip; }");
     expect(consoleStyle()).not.toContain("#notify-denied { color:");
   });
 
@@ -3064,6 +3070,13 @@ describe("startConsole", () => {
     expect(fn).toContain('if (p === "granted") {');
     expect(fn).toContain('} else if (p === "denied") {');
     expect(fn).toContain("notifyDenied.textContent = NOTIFY.denied;");
+    // 被拒时全文同时放进 title（#1298：宽屏单行省略号截断后 hover 仍能看到全文），位置在 denied 分支里、
+    // default 分支之前；另两个分支各清一次 title。 / When denied the full text also goes into title (#1298:
+    // hover still shows it once the wide-screen ellipsis truncates), inside the denied branch before the
+    // default one; the other two branches each clear it.
+    expect(fn.indexOf('notifyDenied.setAttribute("title", NOTIFY.denied);')).toBeGreaterThan(fn.indexOf('} else if (p === "denied") {'));
+    expect(fn.indexOf('notifyDenied.setAttribute("title", NOTIFY.denied);')).toBeLessThan(fn.indexOf("notifyBtn.textContent = NOTIFY.btn;"));
+    expect(fn.split('notifyDenied.removeAttribute("title");').length).toBe(3);
     // granted：按钮和说明都藏（没有可开的了）；denied：按钮藏、说明显示；default：只显按钮。
     // granted: both the button and the note hide (nothing left to enable); denied: the button hides and the
     // note shows; default: the button alone.

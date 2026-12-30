@@ -74,17 +74,27 @@ svg.i { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stro
 .topbar { grid-column:1/-1; display:flex; align-items:center; gap:16px; padding:0 16px; background:var(--surface); border-bottom:1px solid var(--border); position:sticky; top:0; z-index:20; }
 .brand { display:flex; align-items:center; gap:8px; font-weight:600; width:152px; }
 .brand-mark { width:20px; height:20px; border-radius:5px; background:var(--fg); color:var(--bg); display:grid; place-items:center; font-size:12px; font-weight:700; }
-.status-strip { display:flex; align-items:center; gap:4px; flex:1; min-width:0; overflow:hidden; font-size:13px; }
+/* 状态条不收缩（#1298）：被拒的长提示改在 .top-actions 里省略号截断，这排徽章不再让位被裁（旧写法
+   flex:1 + min-width:0 + overflow:hidden 会把 Live 和限额徽章整块裁掉）。
+   The status strip stops shrinking (#1298): the long denied note now truncates with an ellipsis inside
+   .top-actions, so this row of badges no longer gives way and gets clipped (the old flex:1 + min-width:0 +
+   overflow:hidden clipped the Live and limits badges outright). */
+.status-strip { display:flex; align-items:center; gap:4px; flex:1 0 auto; font-size:13px; }
 .stat { display:flex; align-items:center; gap:6px; padding:4px 8px; white-space:nowrap; color:var(--muted); }
 .stat b { font-weight:600; color:var(--fg); }
 .stat + .stat { border-left:1px solid var(--border); }
-.top-actions { display:flex; gap:4px; align-items:center; }
-/* 通知拒绝说明（#1049）：颜色和字号来自 .lease 的 --muted，这里只让它单行放下；单行只属于宽屏，窄屏
-   （#1284）在下面的媒体查询里放开换行，不再把顶栏和整页撑宽。
-   The notification-denied note (#1049): color and size come from .lease's --muted; this only keeps it on one
-   line, and that single line is for wide screens only — narrow screens (#1284) get wrapping back in the media
-   query below instead of stretching the top bar and the page. */
-#notify-denied { white-space:nowrap; }
+.top-actions { display:flex; gap:4px; align-items:center; min-width:0; }
+/* 通知拒绝说明（#1049）：颜色和字号来自 .lease 的 --muted。宽屏单行放不下整段提示（#1298）：说明是
+   .top-actions 的 flex 子项，min-width:0 才收缩得动，nowrap + overflow:hidden + ellipsis 把它截成一行省略号，
+   全文进 renderNotify 写的 title；单行只属于宽屏，窄屏（#1284）在下面的媒体查询里放开换行、抵消截断，
+   不再把顶栏和整页撑宽。
+   The notification-denied note (#1049): color and size come from .lease's --muted. On wide screens the single
+   line can't hold the whole note (#1298): the note is a flex item of .top-actions, min-width:0 is what lets it
+   shrink, and nowrap + overflow:hidden + ellipsis cut it to one line with an ellipsis while the full text goes
+   into the title renderNotify writes; the single line is for wide screens only — narrow screens (#1284) get
+   wrapping back and the truncation undone in the media query below instead of stretching the top bar and the
+   page. */
+#notify-denied { white-space:nowrap; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .btn-ghost { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 8px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface); font-size:12px; color:var(--muted); white-space:nowrap; }
 .btn-ghost:hover { background:var(--surface-2); color:var(--fg); }
 
@@ -634,15 +644,16 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .ib-act { grid-area:act; }
   .ib-act .ib-primary { width:100%; justify-content:center; }
   .ib-more { grid-area:more; }
-  /* 窄屏不横向溢出（#1284）：#notify-denied 放开换行（上面的单行只给宽屏）；趋势页两张 SVG 图随容器宽度
-     缩放（width 属性保留，CSS max-width 盖过它、height:auto 按 viewBox 等比缩）；运行表的阶段 / 已用时长格
-     不折行；运行表、议题运行表、推送目标表由各自的 .table-scroll 容器横向滚动，整页不再撑宽。
-     / No horizontal overflow on narrow screens (#1284): #notify-denied wraps again (the single line above is
-     for wide screens); the trends page's two SVG figures scale with their container (the width attribute stays,
-     CSS max-width overrides it and height:auto keeps the viewBox's ratio); the runs table's phase / elapsed
-     cells never fold onto two lines; the running, issue-runs and notify tables scroll inside their own
-     .table-scroll wrappers instead of widening the page. */
-  #notify-denied { white-space:normal; }
+  /* 窄屏不横向溢出（#1284）：#notify-denied 放开换行、抵消宽屏的省略号截断（上面的单行只给宽屏）；趋势页
+     两张 SVG 图随容器宽度缩放（width 属性保留，CSS max-width 盖过它、height:auto 按 viewBox 等比缩）；运行表
+     的阶段 / 已用时长格不折行；运行表、议题运行表、推送目标表由各自的 .table-scroll 容器横向滚动，整页不再
+     撑宽。
+     / No horizontal overflow on narrow screens (#1284): #notify-denied wraps again and undoes the wide-screen
+     ellipsis truncation (the single line above is for wide screens); the trends page's two SVG figures scale
+     with their container (the width attribute stays, CSS max-width overrides it and height:auto keeps the
+     viewBox's ratio); the runs table's phase / elapsed cells never fold onto two lines; the running, issue-runs
+     and notify tables scroll inside their own .table-scroll wrappers instead of widening the page. */
+  #notify-denied { white-space:normal; overflow:visible; text-overflow:clip; }
   .trend-chart, .stack-bar { max-width:100%; height:auto; }
   td.cell-nowrap { white-space:nowrap; }
 }

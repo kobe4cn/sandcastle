@@ -4999,27 +4999,33 @@ var notifyOk = typeof Notification !== "undefined";
 var notifyBtn = document.getElementById("notify-btn");
 var notifyDenied = document.getElementById("notify-denied");
 // 按授权状态画按钮和说明（#1049）：granted 没有可开的了，按钮和说明都藏；denied 藏按钮、原位一行 .lease
-// muted 文字指向浏览器设置；default 只显按钮。不支持 Notification 时两者都保持 hidden——先判 notifyOk 再读
-// permission。别的标签页改授权这边收不到事件，接受：下次刷新 / 重连由本函数按当时的权限重画。
+// muted 文字指向浏览器设置，全文同时写进 title（#1298：宽屏说明被省略号截断，hover 靠它看全文）；default
+// 只显按钮。granted 与 default 各清一次 title，换状态不残留。不支持 Notification 时两者都保持 hidden——先判
+// notifyOk 再读 permission。别的标签页改授权这边收不到事件，接受：下次刷新 / 重连由本函数按当时的权限重画。
 // Draw the button and note by permission state (#1049): granted has nothing left to enable so both hide;
-// denied hides the button and shows a one-line .lease muted note pointing at the browser settings; default
-// shows the button alone. Without Notification support both stay hidden — notifyOk is checked before reading
-// permission. A permission change in another tab fires no event here, accepted: the next reload / reconnect
-// reruns this function against the then-current permission.
+// denied hides the button and shows a one-line .lease muted note pointing at the browser settings, with the
+// full text also in title (#1298: the wide-screen note is ellipsis-truncated, hover reads it there); default
+// shows the button alone. granted and default each clear title so a state switch leaves nothing behind.
+// Without Notification support both stay hidden — notifyOk is checked before reading permission. A permission
+// change in another tab fires no event here, accepted: the next reload / reconnect reruns this function
+// against the then-current permission.
 function renderNotify() {
   if (!notifyOk) return;
   var p = Notification.permission;
   if (p === "granted") {
     notifyBtn.hidden = true;
     notifyDenied.hidden = true;
+    notifyDenied.removeAttribute("title");
   } else if (p === "denied") {
     notifyBtn.hidden = true;
     notifyDenied.hidden = false;
     notifyDenied.textContent = NOTIFY.denied;
+    notifyDenied.setAttribute("title", NOTIFY.denied);
   } else {
     notifyBtn.hidden = false;
     notifyDenied.hidden = true;
     notifyBtn.textContent = NOTIFY.btn;
+    notifyDenied.removeAttribute("title");
   }
 }
 renderNotify();

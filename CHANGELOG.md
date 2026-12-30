@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 控制台通知被拒提示宽屏省略号截断，状态条的 Live 和限额徽章不再被裁（#1298，#1296 拆分 2/3）：1440 宽、英文界面下 `#notify-denied` 的提示很长且 `white-space:nowrap`，`.top-actions` 的最小宽被撑成整段文字宽，把 `.status-strip` 挤窄，`overflow:hidden` 直接裁掉「Live」和限额徽章。`src/console/page-style.ts` 让状态条不再收缩（`flex:1 0 auto`，去掉 `min-width:0` 与 `overflow:hidden`），改由说明自己收缩截断：宽屏 `#notify-denied` 加 `min-width:0; overflow:hidden; text-overflow:ellipsis`（它是 `.top-actions` 的 flex 子项，已块化，ellipsis 生效不需要再改 display），`.top-actions` 加 `min-width:0`；`src/console/page.ts` 的 `renderNotify` 在 denied 分支把全文同时写进 `title`（`setAttribute("title", NOTIFY.denied)`，截断后 hover 仍能看到全文），granted 与 default 分支各清一次 `title`、换状态不残留。窄屏（≤900px）媒体查询照旧放开换行，并补 `overflow:visible; text-overflow:clip` 抵消宽屏的截断（#1284 口径不变：单行只属于宽屏）。真实显示仍要靠发版前的浏览器复测（控制台测试没有真浏览器）。test/console-server.test.ts 与 test/console-e2e.test.ts 的样式锁同步更新（宽屏 ellipsis 一条、`.top-actions` 的 `min-width:0`、状态条 `flex:1 0 auto`、窄屏抵消截断，另断言旧的 `flex:1; min-width:0; overflow:hidden` 不再出现），#1049 三态用例加 `renderNotify` 源码锁（`title` 只写在 denied 分支、另两分支各清一次），`n-denied` 英文全文的断言已有、保持。docs/design/console.md「新事项提醒」「响应式」同步。（closes #1298）
 - 控制台议题时间轴刻度按可用宽度取间隔，窄屏不再重叠：刻度段提成顶层纯函数 `tlTicks`（`src/console/page.ts`，`tlTickLabel` 一并提到顶层）——先按时长取整值档，相邻标签按估宽 + 锚点换算的占宽区间相撞时沿 `TICK_STEPS` 升档（顶档后翻倍、仍是整值），候选只剩 3 个时从右往左丢掉相撞的、0 刻度强制保留；390 视口（SPAN_W≈76）2.5 天跨度不再同时出现「1 天」和「2 天」，1440 宽刻度序列不变（closes #1297）。
 
 ## 1.10.4
