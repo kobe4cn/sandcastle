@@ -294,20 +294,21 @@ describe("控制台场景走通 e2e（#1009）", () => {
   // #1284：390px 窄屏所有页面不横向溢出的条件锁在结构与样式上（真实的 scrollWidth 由 verify 的浏览器验收逐页
   // 实测，见议题 Browser check；decided 评论选了方案 A，不加 Playwright 依赖）。五张宽表（总览运行表、议题页
   // 运行表、设置页推送目标表、趋势页两张展开数据表 #tr-daily-table / #tr-fail-table，后者 #1289 补上）各包一
-  // 层 .table-scroll 在容器里横向滚动；#notify-denied 窄屏放开换行、抵消宽屏的省略号截断（宽屏单行截断
-  // 属于 #1298）；趋势页两张 SVG 图（trDailyChart 的 .trend-chart、trFailChart 的 .stack-bar）设
-  // max-width:100% 随容器缩放；运行表的阶段 / 已用时长格加 cell-nowrap 窄屏不折行；表头本来就全局 nowrap。
+  // 层 .table-scroll 在容器里横向滚动；#notify-denied 在 ≤1100px（窄屏加 #1298 评审打回的中间宽度
+  // 901～1100）放开换行、抵消宽屏的省略号截断（宽屏单行截断属于 #1298）；趋势页两张 SVG 图（trDailyChart
+  // 的 .trend-chart、trFailChart 的 .stack-bar）设 max-width:100% 随容器缩放；运行表的阶段 / 已用时长格加
+  // cell-nowrap 窄屏不折行；表头本来就全局 nowrap。
   // / #1284: the conditions for "no horizontal overflow at 390px on any page" are locked as structure and style
   // (the real scrollWidth is measured page by page by verify's browser acceptance, see the issue's Browser
   // check; the decided comment picked option A, no Playwright dependency). The five wide tables (the overview
   // runs table, the issue page's runs table, the settings page's push-targets table, and the trends page's two
   // expandable data tables #tr-daily-table / #tr-fail-table, the latter added by #1289) each sit in a
-  // .table-scroll wrapper and scroll inside it; #notify-denied wraps again on narrow screens and undoes the
-  // wide-screen ellipsis truncation (that single line belongs to #1298); the trends page's two SVG figures
-  // (trDailyChart's .trend-chart,
+  // .table-scroll wrapper and scroll inside it; #notify-denied wraps again at ≤1100px (the narrow range plus
+  // mid widths 901–1100 from #1298's review rejection) and undoes the wide-screen ellipsis truncation (that
+  // single line belongs to #1298); the trends page's two SVG figures (trDailyChart's .trend-chart,
   // trFailChart's .stack-bar) set max-width:100% and scale with their container; the runs table's phase /
   // elapsed cells carry cell-nowrap so they never fold on narrow screens; headers were already nowrap globally.
-  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 窄屏能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap；英文夹具再断言一遍", async () => {
+  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 中间宽度与窄屏（≤1100px）能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap；英文夹具再断言一遍", async () => {
     // 页面结构断言随服务端语言跑一遍（标签随语言变，结构不变）；样式断言语言无关，一并放进每组。
     // / The page-structure assertions run once per server language (labels follow the language, the structure
     // doesn't change); the style assertions are language-independent and ride along in each group.
@@ -325,20 +326,34 @@ describe("控制台场景走通 e2e（#1009）", () => {
       // nowrap globally (#1284's acceptance 3).
       expect(consoleStyle()).toMatch(/th \{[^}]*white-space:nowrap/);
       // #1298：宽屏整段提示放不下单行，说明在 .top-actions 里收缩、省略号截断，状态条不收缩（Live 和限额
-      // 徽章不再被裁）；#1049 的单行保留给宽屏，窄屏放开换行、抵消截断。 / #1298: the wide-screen line can't
-      // hold the whole note, so the note shrinks inside .top-actions and truncates with an ellipsis while the
-      // status strip stops shrinking (the Live and limits badges are no longer clipped); #1049's single line
-      // stays for wide screens, and narrow screens wrap again and undo the truncation.
+      // 徽章不再被裁）；#1049 的单行保留给宽屏，≤1100px 放开换行、抵消截断（评审打回后中间宽度 901～1100
+      // 也换行：状态条不收缩，这个区间单行放不下状态条加按钮组，会把整页撑宽）。 / #1298: the wide-screen
+      // line can't hold the whole note, so the note shrinks inside .top-actions and truncates with an ellipsis
+      // while the status strip stops shrinking (the Live and limits badges are no longer clipped); #1049's
+      // single line stays for wide screens, and screens at ≤1100px wrap again and undo the truncation (the
+      // review rejection folded mid widths 901–1100 in: with the strip not shrinking, this range can't fit the
+      // strip plus the action group on one line and would widen the page).
       expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; min-width:0; overflow:hidden; text-overflow:ellipsis; }");
       expect(consoleStyle()).toContain(".top-actions { display:flex; gap:4px; align-items:center; min-width:0; }");
       expect(consoleStyle()).toContain(".status-strip { display:flex; align-items:center; gap:4px; flex:1 0 auto; font-size:13px; }");
       expect(consoleStyle()).not.toContain("flex:1; min-width:0; overflow:hidden");
       expect(consoleStyle()).toContain("#notify-denied { white-space:normal; overflow:visible; text-overflow:clip; }");
-      // 顶栏右侧按钮组窄屏能换行：英文「Search Ctrl K」「Enable notifications」「Theme: system」三个按钮合起来
-      // 369.5px，加内边距把整页撑到 394px（#1289 验收发现）。 / The top bar's action group wraps on narrow
-      // screens: in English the three buttons add up to 369.5px and with padding pushed the page to 394px
-      // (found in #1289's check).
-      expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.top-actions \{ flex-wrap:wrap; min-width:0; \}/);
+      // 评审打回：顶栏换行策略从 ≤900px 延伸到 ≤1100px——顶栏多行、行高放开，状态条独立成行、内部仍可换行
+      // （徽章不被裁），按钮组放不下能换行（英文三个按钮合起来 369.5px，#1289 验收发现把整页撑到 394px），
+      // 页面主体仍到 ≤900px 才退化。 / Review rejection: the top-bar wrap strategy extends from ≤900px up to
+      // ≤1100px — the top bar goes multi-line with its height freed, the strip gets its own row and can still
+      // wrap inside it (badges unclipped), the action group wraps when out of room (the three English buttons
+      // add up to 369.5px and #1289's check found them pushing the page to 394px), and the page body still only
+      // degrades at ≤900px.
+      expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?\.topbar \{ flex-wrap:wrap; height:auto; padding:8px 12px; gap:8px; \}/);
+      expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?\.app \{ grid-template-rows:auto 1fr; \}/);
+      expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?\.status-strip \{ order:3; flex-basis:100%; flex-wrap:wrap; overflow:visible; \}/);
+      expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?\.top-actions \{ flex-wrap:wrap; min-width:0; \}/);
+      expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?#notify-denied \{ white-space:normal; overflow:visible; text-overflow:clip; \}/);
+      // 顺序锁：≤900px 时两条查询都生效，窄屏的 .app 列数行数必须盖住中间宽度的，1100 的查询排在 900 之前。
+      // / Order lock: at ≤900px both queries apply and the narrow one's .app column and row counts must
+      // override the mid-width one's, so the 1100 query comes before the 900 one.
+      expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*@media \(max-width: 900px\) \{[\s\S]*?\.app \{ grid-template-columns:1fr; grid-template-rows:auto auto 1fr; \}/);
       // 趋势两张图都随容器缩放；阶段 / 时长两格的 nowrap class 在。 / Both trends figures scale with their
       // container; the phase / elapsed cells' nowrap class is there.
       expect(consoleStyle()).toContain(".trend-chart, .stack-bar { max-width:100%; height:auto; }");

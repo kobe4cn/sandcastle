@@ -69,7 +69,8 @@ button { font:inherit; color:inherit; cursor:pointer; }
 :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 svg.i { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
 
-/* ---------- 布局：左导航 184px + 顶状态条 44px + 主区 / Layout: 184px left nav + 44px top strip + main ---------- */
+/* ---------- 布局：左导航 184px + 顶状态条 44px（≤1100px 顶栏换行、行高放开）+ 主区 / Layout: 184px left nav +
+   44px top strip (the top bar wraps and its height is freed at ≤1100px) + main ---------- */
 .app { display:grid; grid-template-columns:184px 1fr; grid-template-rows:44px 1fr; min-height:100vh; }
 .topbar { grid-column:1/-1; display:flex; align-items:center; gap:16px; padding:0 16px; background:var(--surface); border-bottom:1px solid var(--border); position:sticky; top:0; z-index:20; }
 .brand { display:flex; align-items:center; gap:8px; font-weight:600; width:152px; }
@@ -86,13 +87,14 @@ svg.i { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stro
 .top-actions { display:flex; gap:4px; align-items:center; min-width:0; }
 /* 通知拒绝说明（#1049）：颜色和字号来自 .lease 的 --muted。宽屏单行放不下整段提示（#1298）：说明是
    .top-actions 的 flex 子项，min-width:0 才收缩得动，nowrap + overflow:hidden + ellipsis 把它截成一行省略号，
-   全文进 renderNotify 写的 title；单行只属于宽屏，窄屏（#1284）在下面的媒体查询里放开换行、抵消截断，
-   不再把顶栏和整页撑宽。
+   全文进 renderNotify 写的 title；单行只属于 >1100px 的宽屏，≤1100px（#1284 窄屏，#1298 评审打回把中间宽度
+   901～1100 一并纳入）在下面的中间宽度媒体查询里放开换行、抵消截断，不再把顶栏和整页撑宽。
    The notification-denied note (#1049): color and size come from .lease's --muted. On wide screens the single
    line can't hold the whole note (#1298): the note is a flex item of .top-actions, min-width:0 is what lets it
    shrink, and nowrap + overflow:hidden + ellipsis cut it to one line with an ellipsis while the full text goes
-   into the title renderNotify writes; the single line is for wide screens only — narrow screens (#1284) get
-   wrapping back and the truncation undone in the media query below instead of stretching the top bar and the
+   into the title renderNotify writes; the single line is for screens wider than 1100px only — screens at
+   ≤1100px (#1284's narrow range, with mid widths 901–1100 folded in by #1298's review rejection) get wrapping
+   back and the truncation undone in the mid-width media query below instead of stretching the top bar and the
    page. */
 #notify-denied { white-space:nowrap; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .btn-ghost { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 8px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface); font-size:12px; color:var(--muted); white-space:nowrap; }
@@ -607,17 +609,45 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .sk-row::after { animation:none; }
 }
 
-/* ---------- 窄屏（§6：≤900px 退化为单列，导航变顶部横向滚动） / Narrow screens (§6: single column at ≤900px,
-   the nav becomes a horizontal scroller) ---------- */
-@media (max-width: 900px) {
-  .app { grid-template-columns:1fr; grid-template-rows:auto auto 1fr; }
+/* ---------- 中间宽度（≤1100px）：顶栏换行，页面主体照旧 / Mid widths (≤1100px): the top bar wraps, the page
+   body stays desktop ---------- */
+/* #1298 评审打回：状态条 flex:1 0 auto 不收缩后，901～1000px 一行放不下状态条加按钮组，说明文字压到 0 也
+   不够，按钮把整页撑宽（960px 溢出 4px、901px 溢出 63px）。把 ≤900px 那套顶栏换行策略往上延伸到 ≤1100px：
+   顶栏改成多行、行高放开（.app 的顶栏行从 44px 改 auto），状态条独立成行、内部仍可换行，徽章永远完整不被
+   裁；#notify-denied 放开换行、抵消宽屏的省略号截断（单行只属于 >1100px）。断点取 1100 而不是单行恰好放得
+   下的 ~964px：徽章文字随数据变长（限额徽章里的用户名、lifts 到点时间），余量要吃得下。页面主体（左导航、
+   双列网格）仍到 ≤900px 才退化（下面的窄屏查询）；两条查询 ≤900px 都生效，窄屏的 .app 列数行数盖住这里的。
+   / Rejected in #1298's review: once the strip stopped shrinking at flex:1 0 auto, 901–1000px couldn't fit the
+   strip plus the action group on one line — squeezing the note to 0 wasn't enough and the buttons widened the
+   whole page (4px of overflow at 960px, 63px at 901px). The ≤900px top-bar wrap strategy extends up to
+   ≤1100px: the top bar goes multi-line with its height freed (.app's top-bar row drops the 44px for auto), the
+   strip gets its own row and can still wrap inside it, so the badges always stay whole and unclipped;
+   #notify-denied wraps again and undoes the wide-screen ellipsis truncation (the single line belongs to screens
+   wider than 1100px). The breakpoint sits at 1100 rather than the ~964px where one line barely fits: badge
+   text grows with the data (usernames and lift times inside the limits badge) and the margin has to absorb
+   that. The page body (left nav, two-column grids) still only degrades at ≤900px (the narrow query below);
+   both queries apply at ≤900px, where the narrow one overrides .app's column and row counts. */
+@media (max-width: 1100px) {
+  .app { grid-template-rows:auto 1fr; }
   .topbar { flex-wrap:wrap; height:auto; padding:8px 12px; gap:8px; }
   .status-strip { order:3; flex-basis:100%; flex-wrap:wrap; overflow:visible; }
   .brand { width:auto; }
-  /* 顶栏按钮组窄屏能换行：英文三个按钮合起来比 390px 宽，不换行会把整页撑到 394px（#1289 验收发现）。
-     / The top bar's action group wraps on narrow screens: the three English buttons together are wider than
+  /* 顶栏按钮组放不下能换行：英文三个按钮合起来比 390px 宽，不换行会把整页撑到 394px（#1289 验收发现）。
+     / The top bar's action group wraps when out of room: the three English buttons together are wider than
      390px and would otherwise push the page to 394px (found in #1289's check). */
   .top-actions { flex-wrap:wrap; min-width:0; }
+  #notify-denied { white-space:normal; overflow:visible; text-overflow:clip; }
+}
+
+/* ---------- 窄屏（§6：≤900px 退化为单列，导航变顶部横向滚动） / Narrow screens (§6: single column at ≤900px,
+   the nav becomes a horizontal scroller) ---------- */
+/* 顶栏的换行规则在上面 ≤1100px 的查询里（≤900px 也生效）；这里只管页面主体：单列、行数三段（导航条插在
+   顶栏和主区之间），.app 的列数与行数盖住中间宽度查询的。
+   / The top bar's wrap rules live in the ≤1100px query above (they apply at ≤900px too); this block only covers
+   the page body: single column with three row bands (the nav bar between the top bar and the main area), .app's
+   column and row counts overriding the mid-width query's. */
+@media (max-width: 900px) {
+  .app { grid-template-columns:1fr; grid-template-rows:auto auto 1fr; }
   .nav { flex-direction:row; overflow-x:auto; padding:6px 8px; border-right:0; border-bottom:1px solid var(--border); }
   .nav a { white-space:nowrap; }
   .nav a[aria-current="page"] { box-shadow:inset 0 -2px 0 var(--fg); }
@@ -644,16 +674,14 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .ib-act { grid-area:act; }
   .ib-act .ib-primary { width:100%; justify-content:center; }
   .ib-more { grid-area:more; }
-  /* 窄屏不横向溢出（#1284）：#notify-denied 放开换行、抵消宽屏的省略号截断（上面的单行只给宽屏）；趋势页
-     两张 SVG 图随容器宽度缩放（width 属性保留，CSS max-width 盖过它、height:auto 按 viewBox 等比缩）；运行表
-     的阶段 / 已用时长格不折行；运行表、议题运行表、推送目标表由各自的 .table-scroll 容器横向滚动，整页不再
-     撑宽。
-     / No horizontal overflow on narrow screens (#1284): #notify-denied wraps again and undoes the wide-screen
-     ellipsis truncation (the single line above is for wide screens); the trends page's two SVG figures scale
-     with their container (the width attribute stays, CSS max-width overrides it and height:auto keeps the
-     viewBox's ratio); the runs table's phase / elapsed cells never fold onto two lines; the running, issue-runs
-     and notify tables scroll inside their own .table-scroll wrappers instead of widening the page. */
-  #notify-denied { white-space:normal; overflow:visible; text-overflow:clip; }
+  /* 窄屏不横向溢出（#1284）：趋势页两张 SVG 图随容器宽度缩放（width 属性保留，CSS max-width 盖过它、
+     height:auto 按 viewBox 等比缩）；运行表的阶段 / 已用时长格不折行；运行表、议题运行表、推送目标表由各自
+     的 .table-scroll 容器横向滚动，整页不再撑宽（#notify-denied 的放开换行在上面 ≤1100px 的查询里）。
+     / No horizontal overflow on narrow screens (#1284): the trends page's two SVG figures scale with their
+     container (the width attribute stays, CSS max-width overrides it and height:auto keeps the viewBox's
+     ratio); the runs table's phase / elapsed cells never fold onto two lines; the running, issue-runs and
+     notify tables scroll inside their own .table-scroll wrappers instead of widening the page (#notify-denied
+     returns to wrapping in the ≤1100px query above). */
   .trend-chart, .stack-bar { max-width:100%; height:auto; }
   td.cell-nowrap { white-space:nowrap; }
 }
