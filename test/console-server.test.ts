@@ -6062,8 +6062,8 @@ describe("startConsole", () => {
     expect([...kfBodyOf("board-glow").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["opacity", "opacity"]);
     expect([...kfBodyOf("board-shake").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["transform", "transform", "transform", "transform", "transform"]);
     const justRule = (name: string) => styleLines.find((l) => l.startsWith(name)) ?? "";
-    expect(justRule(".board-just-merged .board-card::after {")).toContain("box-shadow:0 0 0 3px color-mix(in srgb, var(--ok) 45%, transparent)");
-    expect(justRule(".board-just-stuck .board-card::after {")).toContain("box-shadow:0 0 0 3px color-mix(in srgb, var(--action) 45%, transparent)");
+    expect(justRule(".board-just-merged .board-card::after {")).toContain("box-shadow:0 0 0 2px var(--ok), 0 0 14px 4px color-mix(in srgb, var(--ok) 75%, transparent)");
+    expect(justRule(".board-just-stuck .board-card::after {")).toContain("box-shadow:0 0 0 2px var(--action), 0 0 14px 4px color-mix(in srgb, var(--action) 75%, transparent)");
     expect(justRule(".board-just-stuck .board-card {")).toContain("animation:board-shake .6s ease-in-out 1");
     // #1346：环的颜色全走语义色变量（进度弧 --running、底环 --border、空闲底环压到 --idle），reduced-motion
     // 块单独点名呼吸光晕（真元素动画，* 规则本就停得掉，点名是给锁一个明确锚点）。 / #1346: the ring's colors

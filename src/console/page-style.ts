@@ -762,11 +762,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    lock only admits transform / opacity), and the shake animates transform on the .board-card body (never the
    li's FLIP inline transform); both animations last .6s and end together, animationend bubbling to the li to
    finish (the page script hangs a 1200ms fallback timer too). */
-.board-just-merged .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 3px color-mix(in srgb, var(--ok) 45%, transparent); opacity:0; pointer-events:none; animation:board-glow .6s ease-out 1; }
-.board-just-stuck .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 3px color-mix(in srgb, var(--action) 45%, transparent); opacity:0; pointer-events:none; animation:board-glow .6s ease-out 1; }
+.board-just-merged .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--ok), 0 0 14px 4px color-mix(in srgb, var(--ok) 75%, transparent); opacity:0; pointer-events:none; animation:board-glow .6s ease-out 1; }
+.board-just-stuck .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--action), 0 0 14px 4px color-mix(in srgb, var(--action) 75%, transparent); opacity:0; pointer-events:none; animation:board-glow .6s ease-out 1; }
 .board-just-stuck .board-card { animation:board-shake .6s ease-in-out 1; }
 @keyframes board-glow {
-  0% { opacity:.9; }
+  0%, 40% { opacity:1; }
   100% { opacity:0; }
 }
 @keyframes board-shake {
