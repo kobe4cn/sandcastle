@@ -8156,6 +8156,10 @@ function boardTick(el, to, motion) {
     return;
   }
   stop();
+  // 开滚前就把这次的终值记成「上一个目标值」：滚到半路（或后台标签页 rAF 停着）来新帧，跳回的是它而不是
+  // 上上次落定的值。 / Record this target as the "previous target" before rolling starts: a new frame arriving
+  // mid-roll (or while a background tab has rAF paused) jumps back to it, not to the value settled before it.
+  boardTickFrom[id] = v;
   write(from);
   var start = null;
   var step = function (ts) {

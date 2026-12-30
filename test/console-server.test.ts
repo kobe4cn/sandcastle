@@ -8543,21 +8543,28 @@ describe("startConsole", () => {
     flushRaf();
     expect(mergedN()).toBe("9");
     expect(rafQ).toHaveLength(0);
-    // 中途打断：9 → 20 的新帧把数字先跳回旧目标值 9，再从头滚；9 → 0 的第二个新帧同样跳回 9。
-    // / Interrupting mid-roll: the 9 → 20 frame first jumps the number back to the old target 9 then rolls
-    // from scratch; the second 9 → 0 frame jumps back to 9 the same way.
+    // 中途打断：9 → 20 的新帧把数字先跳回旧目标值 9，再从头滚；滚到半路（9 与 20 之间）时来 → 0 的新帧，
+    // 数字先跳回「上一个目标值」20（不是上上次落定的 9），再从 20 滚到 0。 / Interrupting mid-roll: the 9 → 20
+    // frame first jumps back to the old target 9 then rolls from scratch; a → 0 frame arriving half-way (between
+    // 9 and 20) jumps the number back to the previous target 20 (not the 9 settled before it), then rolls 20 → 0.
     ck.api.renderBoard(statSnap({ mergedToday: 20, running: 0, review: 0, stuck: 0 }));
     expect(mergedN()).toBe("9");
     flushRaf();
     expect(mergedN()).toBe("9");
+    flushRaf();
+    const mid = Number(mergedN());
+    expect(mid).toBeGreaterThan(9);
+    expect(mid).toBeLessThan(20);
     expect(rafQ).toHaveLength(1);
     ck.api.renderBoard(statSnap({ mergedToday: 0, running: 0, review: 0, stuck: 0 }));
-    expect(mergedN()).toBe("9");
+    expect(mergedN()).toBe("20");
     flushRaf();
-    expect(mergedN()).toBe("9");
+    expect(mergedN()).toBe("20");
     expect(rafQ).toHaveLength(1);
     flushRaf();
-    expect(mergedN()).toBe("7");
+    const down = Number(mergedN());
+    expect(down).toBeGreaterThan(0);
+    expect(down).toBeLessThan(20);
     flushRaf();
     flushRaf();
     flushRaf();
