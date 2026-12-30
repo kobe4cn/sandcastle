@@ -3,7 +3,7 @@
 // 条目按议题里的固定顺序排：保护路径 → human-merge → 浏览器验收 → 并发 → 一票一 PR；「没配不显示」按
 // 生效值判断（父议题 #1307 的 decided 评论）：protectedPaths / browser.pagePaths 是空数组就不出对应条目，
 // 其余三条永远在（默认值也在生效）。字符串字段（保护路径的正则 source、human-merge 标签名）按看板的固定
-// 顺序逐字段清洗：sanitizeText → 控制台脱敏 → clipText——先剥控制字符脱敏才认得被转义序列劈开的秘密
+// 顺序逐字段清洗：sanitizeText → 控制台脱敏 → clipText（截断处补「…」）——先剥控制字符脱敏才认得被转义序列劈开的秘密
 // （#1089 评审），截断放最后；绝不整串脱敏序列化后的 JSON。正则 source 可能很长，逐条截（每条上限见
 // PATH_MAX）、条目绝不因整体超长被丢掉。
 // Board rules card's data layer (#1341): derives the currently effective merge rules as structured entries from
@@ -13,15 +13,21 @@
 // reads the effective values (the parent #1307's decided comment): an empty protectedPaths /
 // browser.pagePaths leaves the matching entry out, the other three always appear (defaults are effective too).
 // String fields (protected-path regex sources, the human-merge label) are cleaned per field in the board's
-// fixed order: sanitizeText → console redaction → clipText — control characters go first so redaction
+// fixed order: sanitizeText → console redaction → clipText (a cut ends in "…") — control characters go first so redaction
 // recognizes a secret split by escape sequences (#1089 review), truncation last; the serialized JSON is never
 // redacted as a whole. A regex source can be long, so each clips alone (per-entry cap in PATH_MAX) and no
 // entry is ever dropped for total length.
 import type { Project } from "../profile.ts";
 import { clipText, sanitizeText } from "./redact.ts";
 
-/** 单条保护路径的截断上限（码点）：本仓库 13 条保护路径都能整条放下，恶意长的 source 也不会把规则挤掉。 / Per-path code-point cap: all 13 of this repo's protected paths fit whole, and a maliciously long source never crowds the rule out. */
-const PATH_MAX = 120;
+/**
+ * 单条保护路径的截断上限（码点），对齐看板标题的 200：本仓库最长的保护路径 source 有 131 码点（浏览器验收时
+ * 120 把它截成了像另一条正则的样子），200 让真实配置整条放下，恶意长的 source 也不会把规则挤掉。
+ * Per-path code-point cap, aligned with the board title's 200: this repo's longest protected-path source is 131
+ * code points (browser acceptance caught 120 clipping it into what looked like a different regex); 200 keeps the
+ * real config whole while a maliciously long source still never crowds the rule out.
+ */
+const PATH_MAX = 200;
 
 /** human-merge 标签名的截断上限（码点），对齐看板 phase / PR 号的 60。 / Code-point cap for the human-merge label, aligned with the board's 60 for phase / PR numbers. */
 const LABEL_MAX = 60;
@@ -35,6 +41,17 @@ export type BoardRule =
   | { kind: "onePr" };
 
 /**
+ * clipText 加截断标记：超上限时取前 max - 1 个码点再补「…」，总长仍不超 max——截掉的正则 source 末尾没标记会被
+ * 看成另一条完整的正则（#1341 浏览器验收）。没超上限原样返回。
+ * clipText with a truncation marker: over the cap it keeps the first max - 1 code points plus "…", still within
+ * max — a clipped regex source with no marker reads as a different, complete regex (#1341 browser acceptance).
+ * Within the cap it returns as-is.
+ */
+function clipMarked(s: string, max: number): string {
+  return Array.from(s).length <= max ? s : clipText(s, max - 1) + "…";
+}
+
+/**
  * 从解析后的项目配置推出当前生效的放行规则条目：protectedPaths 非空才出 protected（paths 逐条取 .source），
  * browser.pagePaths 非空才出 browser；humanMerge 取 labels.humanMerge 实际值、parallel 取 maxParallel
  * （照解析后的值原样带，与调度器实际用的一致）、onePr 固定出一条。redact 是控制台脱敏函数（consoleRedactor
@@ -46,7 +63,7 @@ export type BoardRule =
  * (consoleRedactor's product, wired in server.ts's ui()); identity when omitted (direct test calls).
  */
 export function boardRules(p: Project, redact?: (s: string) => string): BoardRule[] {
-  const clean = (s: string, max: number): string => clipText((redact ?? ((x) => x))(sanitizeText(s)), max);
+  const clean = (s: string, max: number): string => clipMarked((redact ?? ((x) => x))(sanitizeText(s)), max);
   const rules: BoardRule[] = [];
   if (p.protectedPaths.length > 0) rules.push({ kind: "protected", paths: p.protectedPaths.map((re) => clean(re.source, PATH_MAX)) });
   rules.push({ kind: "humanMerge", label: clean(p.labels.humanMerge, LABEL_MAX) });

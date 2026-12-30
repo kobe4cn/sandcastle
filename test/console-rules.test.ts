@@ -78,11 +78,31 @@ describe("boardRules 的逐字段清洗（#1341 验收标准 3）", () => {
   });
 
   it("超长的 source 逐条截到上限，条目本身不丢、同一规则里的其他路径照带", () => {
-    const p = projectOf({ protectedPaths: [new RegExp("x".repeat(200)), /^docs\//] });
+    const p = projectOf({ protectedPaths: [new RegExp("x".repeat(300)), /^docs\//] });
     const out = boardRules(p)[0] as { paths: string[] };
     expect(out.paths).toHaveLength(2);
-    expect(Array.from(out.paths[0] ?? "")).toHaveLength(120);
+    // 截断处带省略号、总长仍不超上限 200：截掉的正则不会被看成另一条完整正则（#1341 浏览器验收）。 / A clipped
+    // source ends in an ellipsis within the 200 cap, so it never reads as a different, complete regex.
+    expect(Array.from(out.paths[0] ?? "")).toHaveLength(200);
+    expect(out.paths[0]).toBe("x".repeat(199) + "…");
     expect(out.paths[1]).toBe("^docs\\/");
+  });
+
+  it("恰好 200 码点的 source 整条保留、不加省略号；131 码点的（本仓库最长那条的长度）也整条放下", () => {
+    const p = projectOf({ protectedPaths: [new RegExp("y".repeat(200)), new RegExp("z".repeat(131))] });
+    expect((boardRules(p)[0] as { paths: string[] }).paths).toEqual(["y".repeat(200), "z".repeat(131)]);
+  });
+
+  it("本仓库真实配置的保护路径一条不截：每条 source 原样出现在条目里（#1341 浏览器验收发现 131 码点那条被截）", async () => {
+    const p = await loadProject(resolve(".sandcastle"));
+    const out = boardRules(p)[0] as { kind: string; paths: string[] };
+    expect(out.kind).toBe("protected");
+    expect(out.paths).toEqual(p.protectedPaths.map((re) => re.source));
+  });
+
+  it("超长的 humanMerge 标签名截到 60 码点、末尾带省略号", () => {
+    const out = boardRules(projectOf({ labels: { humanMerge: "L".repeat(80) } }));
+    expect(out).toContainEqual({ kind: "humanMerge", label: "L".repeat(59) + "…" });
   });
 
   it("humanMerge 标签名走同一套清洗：控制字符剥掉、redact 注入的替换生效", () => {
