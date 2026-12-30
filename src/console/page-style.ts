@@ -704,8 +704,10 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    transform: translateY 微微抬起（不动布局属性）；卡住卡左侧 3px 红边框（--action）。 / #1344: the card
    upgrade — a 12px radius and a light shadow (the shadow color mixes --fg down to 8% via color-mix, no
    hardcoded colors), hover lifts the card slightly via transform: translateY alone (no layout properties); a
-   stuck card gains a 3px red left border (--action). */
-.board-card { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:12px; box-shadow:0 1px 3px color-mix(in srgb, var(--fg) 8%, transparent); font-size:13px; min-width:0; }
+   stuck card gains a 3px red left border (--action). 卡片自带 --surface 底（卡住 / 已合并列的偏色底只染列的
+   空白处），深浅两套主题里卡内文字都落在 --surface 上。 / The card carries its own --surface fill (the stuck /
+   merged columns' tint only colors the column's gaps), so card text lands on --surface in both themes. */
+.board-card { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:12px; background:var(--surface); box-shadow:0 1px 3px color-mix(in srgb, var(--fg) 8%, transparent); font-size:13px; min-width:0; }
 .board-card-link { display:flex; flex-direction:column; gap:4px; min-width:0; color:inherit; text-decoration:none; }
 .board-card:hover { border-color:var(--muted); transform:translateY(-2px); box-shadow:0 2px 6px color-mix(in srgb, var(--fg) 12%, transparent); }
 .board-card-stuck { border-left:3px solid var(--action); }

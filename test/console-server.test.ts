@@ -5940,6 +5940,11 @@ describe("startConsole", () => {
     expect(cardRule).toContain("border-radius:12px");
     expect(cardRule).toContain("box-shadow:0 1px 3px color-mix(in srgb, var(--fg) 8%, transparent)");
     expect(cardRule).not.toContain("#");
+    // 卡片自带 --surface 底：卡住 / 已合并列的 color-mix 底只染列的空白处，卡内文字（含深色主题）仍落在
+    // --surface 上，对比度测试的口径才成立。 / The card carries its own --surface fill: the stuck / merged
+    // columns' color-mix tint only colors the column's gaps, so text inside cards (dark theme included) still lands
+    // on --surface, which is what the contrast tests assume.
+    expect(cardRule).toContain("background:var(--surface)");
     const hoverRule = consoleStyle().split("\n").find((l) => l.startsWith(".board-card:hover")) ?? "";
     expect(hoverRule).toContain("transform:translateY(-2px)");
     const sLine = consoleStyle().split("\n");
