@@ -291,8 +291,9 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
 
 // —— 趋势页的演示夹具（#1033 浏览器验收）：GET /api/trends 在演示里有非空数据可看。时间都相对 now（默认启动
 // 时刻），只写交付历史子目录（不写 deliveries/<n>.json，在跑面板不受影响）。days=7 下：当前窗合并 901 / 902 /
-// 903，前一窗合并 904 / 905——合并 3 比 2、中位周期 5h 比 11h、首次过门槛率 2/3 比 1/2（901 的交付重试两次、
-// 第一次挂过 gate，按交付去重只算一次）三张卡变好；人工介入按议题去重 2 比 1 变差（953 的 stuck 与 decide
+// 903 加 902 的跟进 PR 二次合并（#1302 看板「已合并」列的演示），前一窗合并 904 / 905——合并 4 比 2、中位周期
+// 5h 比 11h、首次过门槛率 2/3 比 1/2（901 的交付重试两次、第一次挂过 gate，按交付去重只算一次；902 的二次
+// 合并分母按议题去重不涨、交付开工早于上一次合并进不了周期样本）三张卡变好；人工介入按议题去重 2 比 1 变差（953 的 stuck 与 decide
 // 只算一次，加 959 的 leftForHuman——merge 阶段非 policy（合并失败留给人），land 阶段的留 PR 给人合并在
 // #1185 后不算介入了；环比两个方向都看得到）；当前窗的失败事件五类齐全：门槛 1、审查 1、
 // 限额 1（带 profile 又是 transient，按限额算）、断连 1、其他 2（953 的 stuck 与 959 的合并失败留给人）。窗口边界恰在 now − days×24h 依赖请求时刻，演示里摆不出来，由 test/console-trends.test.ts
@@ -300,8 +301,10 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
 // —— Demo fixtures for the trends route (#1033 browser check): GET /api/trends has non-empty data in the demo.
 // Every time is relative to now (startup by default); only the delivery history subdirectories are written (no
 // deliveries/<n>.json, so the running panel is untouched). With days=7: 901 / 902 / 903 merge in the current
-// window, 904 / 905 in the previous one — merged 3 vs 2, median cycle 5h vs 11h, first-pass 2/3 vs 1/2 (901's
-// delivery retried twice with a gate failure on the first, deduped by delivery to one) all improve; interventions
+// window plus 902's follow-up PR merging again (the board's merged-column demo, #1302), 904 / 905 in the previous
+// one — merged 4 vs 2, median cycle 5h vs 11h, first-pass 2/3 vs 1/2 (901's delivery retried twice with a gate
+// failure on the first, deduped by delivery to one; 902's second merge leaves the by-issue denominator alone and
+// its delivery starts before the previous merge, never entering the cycle samples) all improve; interventions
 // dedupe by issue to 2 vs 1, worsening (953's stuck and decide once, plus 959's leftForHuman — merge phase,
 // non-policy, a merge failure left to a human; the land-phase PR left for a human to merge stopped counting after
 // #1185; both directions visible); the current window's failures cover all five causes: gate 1, review 1, limit 1 (a profile on a
@@ -344,7 +347,15 @@ export const writeTrendFiles = (root: string, at = Date.now()): void => {
   const BROKEN = '{"issue":"999","at":"坏行 / broken line\n';
   const lines = (rows: unknown[], wrongTyped: unknown): string => `${rows.map((r) => `${JSON.stringify(r)}\n`).join("")}${BROKEN}${JSON.stringify(wrongTyped)}\n`;
   writeFileSync(join(root, DELIVERIES_DIR, "901", "broken.json"), '{"issue":"901","delivery":');
-  writeFileSync(join(root, MERGES_FILE), lines(runs.map(([issue, , merged]) => ({ issue, pr: String(Number(issue) + 200), at: iso(merged) })), { issue: 901, pr: "1101", at: iso(1) }));
+  // 902 的跟进 PR 二次合并（#1302 看板「已合并」列的演示）：2 小时前、PR 1202。趋势合并卡 3→4、每日合计 3→4；
+  // 首次过门槛率不动——分母按议题去重仍是 {901,902,903}，902 的合并交付没挂过门槛照旧算过；周期样本也不动——
+  // 902 的交付开工（51h 前）早于它上一次合并（48h 前），进不了「上一次合并之后」的样本窗。
+  // / 902's follow-up PR merges a second time (the board's merged-column demo, #1302): 2 hours ago, PR 1202. The
+  // trends' merged card goes 3→4 and the daily sum 3→4; the first-pass rate is untouched — the denominator dedupes
+  // by issue to {901,902,903} and 902's merging delivery never failed the gate, still a pass; the cycle samples are
+  // untouched too — 902's delivery started (51h back) before its previous merge (48h back), so it never enters the
+  // "after the previous merge" sample window.
+  writeFileSync(join(root, MERGES_FILE), lines([...runs.map(([issue, , merged]) => ({ issue, pr: String(Number(issue) + 200), at: iso(merged) })), { issue: "902", pr: "1202", at: iso(2) }], { issue: 901, pr: "1101", at: iso(1) }));
   const events: FailureEvent[] = [
     // 当前窗：门槛（901 第一次尝试）、审查、限额、断连、其他两条（953 的 stuck 与 959 的 leftForHuman——
     // merge 阶段非 policy 的合并失败留给人，#1156 评审；两者都算人工介入。#1185 后 land 阶段的 leftForHuman
@@ -499,21 +510,30 @@ export const writeInterruptedTimelineFiles = (root: string, at = Date.now()): vo
 };
 
 /**
- * 依赖图面板的演示数据（#1035 浏览器验收）：七个议题——在跑 258（#1184 之二起必须列进来：演示的队列快照里
+ * 依赖图面板的演示数据（#1035 浏览器验收）：八个议题——在跑 258（#1184 之二起必须列进来：演示的队列快照里
  * 258 在跑，控制台会把「拉取成功且晚于快照、不在已开列表」的在跑行反推成「可能已关闭」）；父议题 1100 排队中；
  * 1101 是它的子议题、被它挡；1102 被它挡；1103 被子议题 1101 挡而自己的 parent 是 1100（隔两层 → 角标 ↖ #1100）；
- * 1104 ⇄ 1105 一对环。views[0] 是整图（7 节点），views[1] 是按父议题 1100 的子图（1100/1101/1103，3 < 7，
- * 下拉筛选有变化可看）。
- * / The deps panel's demo data (browser check on #1035): seven issues — the running 258 (from #1184's part two it
+ * 1104 ⇄ 1105 一对环；等审 959（#1302 看板用：writeTrendFiles 给它留了一条 12 小时前的 leftForHuman 事件，
+ * 看板「待审」列的这张卡带着那条留 PR 的原因）。views[0] 是整图（8 节点），views[1] 是按父议题 1100 的子图
+ * （1100/1101/1103，3 < 8，下拉筛选有变化可看）。
+ * / The deps panel's demo data (browser check on #1035): eight issues — the running 258 (from #1184's part two it
  * must be listed: the demo's queue snapshot has 258 running, and the console back-infers a running row absent from
  * a successfully-pulled, newer open list as "possibly closed"); parent 1100 queued; 1101 its child, blocked by it;
  * 1102 blocked by it; 1103 blocked by the child 1101 while its own parent is 1100 (two layers up → the ↖ #1100
- * badge); and a 1104 ⇄ 1105 cycle. views[0] is the whole graph (7 nodes), views[1] the subtree under parent 1100
- * (1100/1101/1103, 3 < 7 — the dropdown's filter visibly changes the picture).
+ * badge); a 1104 ⇄ 1105 cycle; and 959 awaiting review (for the board, #1302: writeTrendFiles leaves it a
+ * 12-hour-old leftForHuman event, and this column's board card carries that left-the-PR reason). views[0] is the
+ * whole graph (8 nodes), views[1] the subtree under parent 1100 (1100/1101/1103, 3 < 8 — the dropdown's filter
+ * visibly changes the picture).
  */
 export const demoDepsPanel = (): { state(): DepsState; close(): void } => {
   const issues: DepsIssue[] = [
     { number: 258, title: "队列快照的标题贯通到议题页", state: "running", blockers: [] },
+    // 959 不进队列快照、没有待办项：deps 是它在看板上唯一的出处（#1302）。state review 让它落「待审」列，
+    // 留 PR 的原因取 writeTrendFiles 里那条 12 小时前的 leftForHuman 事件。
+    // 959 sits in neither the queue snapshot nor the to-do list: deps is its only board source (#1302). The review
+    // state lands it in the review column, and its left-the-PR reason comes from the 12-hour-old leftForHuman
+    // event in writeTrendFiles.
+    { number: 959, title: "解决上游合并冲突", state: "review", blockers: [] },
     { number: 1100, title: "可视化二期：总议题", state: "queued", blockers: [] },
     { number: 1101, title: "时间线泳道", state: "blocked", blockers: [1100], parent: 1100 },
     { number: 1102, title: "依赖图分层", state: "blocked", blockers: [1100] },

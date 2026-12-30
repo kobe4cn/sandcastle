@@ -18,6 +18,8 @@ import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { PHASES } from "../src/models.ts";
 import { setTermLanguage } from "../src/term.ts";
+import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
+import { MERGES_FILE } from "../src/metrics.ts";
 
 // lblOf 桩（#1230）：页面函数改走 lblOf 查标签表，抠出来真跑时桩要连 LBL_UNKNOWN 一起给——用例里的查表全部
 // 命中，兜底值不会真出现；英文用例单独覆写 LBL_UNKNOWN。
@@ -5600,6 +5602,60 @@ describe("startConsole", () => {
     const plain = await started();
     const plainChunk = await firstChunk(await fetch(`http://127.0.0.1:${plain.port}/events`, { headers: { cookie: await cookieFor(plain) } }));
     expect("deps" in (JSON.parse(plainChunk.slice("data: ".length)) as Record<string, unknown>)).toBe(false);
+  });
+
+  it("快照带 board（#1302 验收标准 2）：五列归类随 SSE 首帧下发，标题按固定顺序清洗，四个计数与列长一致，deps 议题行的类型标签照带", async () => {
+    const now = Date.parse("2026-12-30T07:00:00.000Z");
+    const root = tempDir();
+    // 队列快照：一行 skipped 等 blocker（页面写「等 #39」）。 / Queue snapshot: one skipped row waiting on a
+    // blocker (the page writes "等 #39").
+    writeQueueSnapshot(root, { at: new Date(now).toISOString(), tickets: [{ issue: "40", state: "skipped", reason: { kind: "blockers", issues: ["#39"] } }] });
+    // merges.jsonl：2 小时前合并的一条（看板的 24 小时窗口内）。 / merges.jsonl: one merge from 2 hours ago
+    // (inside the board's 24-hour window).
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    writeFileSync(join(root, MERGES_FILE), `${JSON.stringify({ issue: "50", pr: "60", at: new Date(now - 2 * 3_600_000).toISOString() })}\n`);
+    // 假面板只回缓存：卡住 12 的标题带双向与控制字符（清洗后「要人拍板：接入方式选哪个」），prOpen 30 带
+    // PR；依赖图给 30 一条 review 与已筛好的类型标签（depsPanelFor 的筛选在 deps-panel 用例里验）。
+    // / The fake panels answer from cache only: stuck 12's title carries a bidi and a control character (cleaned
+    // to 要人拍板：接入方式选哪个), prOpen 30 carries a PR; the deps graph gives 30 a review state with
+    // already-filtered type labels (depsPanelFor's filtering is checked in the deps-panel cases).
+    const todoState = {
+      items: [
+        { kind: "stuck" as const, issue: "12", title: "要人拍板：接入\u202e方式\u0007选哪个", waitedMs: 0, overdue: false, stuck: { mode: "decide" as const, category: "沙箱出错" } },
+        { kind: "prOpen" as const, issue: "30", title: "等审", waitedMs: 0, overdue: false, pr: { id: "1042" } },
+      ],
+      fetchedAt: "2026-12-30T07:00:00.000Z",
+    };
+    const depsState = {
+      fetchedAt: "2026-12-30T07:00:00.000Z",
+      issues: [
+        { number: 30, title: "等审", state: "review" as const, blockers: [], labels: ["界面", "性能", "文档", "逻辑"] },
+        { number: 99, title: "排队", state: "queued" as const, blockers: [] },
+      ],
+      views: [{ parent: null, layout: { nodes: [], edges: [], parents: [] } }],
+    };
+    const c = await startConsole({ root, port: 0, now: () => now, todo: { state: () => todoState, close: () => {} }, deps: { state: () => depsState, close: () => {} } });
+    servers.push(c);
+    const chunk = await firstChunk(await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie: await cookieFor(c) } }));
+    type BoardSnap = {
+      board?: {
+        columns: { todo: { issue: string; title: string; labels: string[]; blockers?: string[] }[]; running: unknown[]; stuck: { issue: string; title: string; labels: string[]; stuck?: unknown }[]; review: { issue: string; labels: string[]; pr?: string }[]; merged: { issue: string; pr: string }[] };
+        counts: { mergedToday: number; running: number; review: number; stuck: number };
+      };
+      deps?: { issues: { number: number; labels?: string[] }[] };
+    };
+    const snap = JSON.parse(chunk.slice("data: ".length)) as BoardSnap;
+    expect(snap.board?.counts).toEqual({ mergedToday: 1, running: 0, review: 1, stuck: 1 });
+    expect(snap.board?.columns.stuck).toEqual([{ issue: "12", title: "要人拍板：接入方式选哪个", labels: [], stuck: { mode: "decide", category: "沙箱出错" } }]);
+    expect(snap.board?.columns.review).toHaveLength(1);
+    expect(snap.board?.columns.review[0]).toMatchObject({ issue: "30", pr: "1042" });
+    expect(snap.board?.columns.review[0]?.labels).toEqual(["界面", "性能", "文档", "逻辑"]);
+    expect(snap.board?.columns.todo[0]).toMatchObject({ issue: "40", blockers: ["#39"] });
+    expect(snap.board?.columns.merged[0]).toMatchObject({ issue: "50", pr: "60" });
+    expect(snap.board?.columns.running).toEqual([]);
+    // deps 议题行带类型标签（快照原样带）。 / The deps issue rows carry the type labels (the snapshot rides them through).
+    expect(snap.deps?.issues[0].labels).toEqual(["界面", "性能", "文档", "逻辑"]);
+    await c.close();
   });
 
   it("startConsole 的 maxParallel 进 SSE 首帧快照：传 3 带 3，不传为 null（#1005 验收标准 2）", async () => {

@@ -22,13 +22,14 @@
 /** 节点五态：待动作 / 等审 PR / 在跑 / 被挡 / 排队（「4」是历史名，留着不改、免得改动面变大）。 / The five node states: needs action, PR awaiting review, running, blocked, queued ("4" is a historical name, kept as is to keep the change surface small). */
 export type DepsState4 = "action" | "review" | "running" | "blocked" | "queued";
 
-/** 输入议题：议题号、标题、四态、挡它的议题号列表、父议题号（可选）。 / An input ticket: number, title, state, blocker numbers, optional parent number. */
+/** 输入议题：议题号、标题、四态、挡它的议题号列表、父议题号（可选）、类型标签（可选，#1302：管线状态类标签筛掉后的前 3 条，deps-panel 生成时清洗并校验；depsLayout 不读它，只随行进快照给看板拷）。 / An input ticket: number, title, state, blocker numbers, optional parent number, optional type labels (#1302: the first 3 after the pipeline-state ones are filtered; deps-panel cleans and validates them when building; depsLayout never reads them — they only ride along in the snapshot for the board to copy). */
 export type DepsIssue = {
   number: number;
   title: string;
   state: DepsState4;
   blockers: number[];
   parent?: number;
+  labels?: string[];
 };
 
 /** 输出节点：网格坐标 layer / row（行按层内议题号升序、0 起）、跨层父子角标 badge、环路标记 cycle。 / An output node: grid coords layer / row (rows ascend by number within a layer, from 0), the cross-layer parent badge, the cycle flag. */

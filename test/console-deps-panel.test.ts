@@ -170,6 +170,23 @@ describe("depsPanel", () => {
     panel.close();
   });
 
+  it("labels 不是字符串列表时整键丢掉、不算畸形数据（fail-closed 但不炸整图）；是列表时逐条按固定顺序清洗、去重、截 40、最多 3 条（#1302 验收标准 2）", () => {
+    for (const bad of ["不是列表", ["界面", 3], [null]] as unknown[]) {
+      const panel = depsPanel({ gather: () => [{ ...dep(1), labels: bad } as unknown as DepsIssue, dep(2)], redact: (s) => s, now: () => NOW });
+      panel.refresh();
+      expect(panel.state().error, JSON.stringify(bad)).toBeUndefined();
+      expect(panel.state().issues.map((i) => i.number)).toEqual([1, 2]);
+      expect(panel.state().issues[0].labels).toBeUndefined();
+      panel.close();
+    }
+    const panel = depsPanel({ gather: () => [dep(1, { labels: [`左\u202e右\u0007 ${SECRET}`, "重复", "x".repeat(60), "界面", "性能"] })], redact: (s) => s.replaceAll(SECRET, "***"), now: () => NOW });
+    panel.refresh();
+    // 清洗（剥控制字符、脱敏、截 40）、去重、最多 3 条。 / Cleaned (control characters stripped, masked, clipped
+    // at 40), deduped, at most 3.
+    expect(panel.state().issues[0].labels).toEqual([`左右 ***`, "重复", "x".repeat(40)]);
+    panel.close();
+  });
+
   it("error 截到 300 字符，超长原因不会整段进页面", () => {
     const panel = depsPanel({
       gather: () => {
@@ -335,5 +352,41 @@ describe("depsPanelFor", () => {
     expect(panel.state().error).toContain(`配置读不到 ${SECRET}`);
     expect(panel.state().fetchedAt).toBeNull();
     panel.close();
+  });
+
+  it("议题行带类型标签（#1302 验收标准 2）：管线状态类标签筛掉（项目配置值、triage 词汇、needs- 前缀、sandcastle: / branch: 前缀），去重后最多 3 条", async () => {
+    const prev = process.env.SANDCASTLE_SCOPE;
+    process.env.SANDCASTLE_SCOPE = "";
+    // 议题 1 的标签里混了：picked 本身（配置值，算管线状态）、四条类型标签、stuck（sandcastle: 前缀）、
+    // triage 词汇与 needs- 前缀、branch: 前缀——筛完只剩「界面 / 性能 / 文档」三条。议题 2 验去重与清洗。
+    // / Issue 1's labels mix the picked label itself (a configured value, a pipeline state), four type labels,
+    // stuck (sandcastle: prefix), the triage vocabulary and the needs- prefix, and a branch: prefix — only
+    // 界面 / 性能 / 文档 survive. Issue 2 checks dedup and cleaning.
+    const forge = {
+      name: "github",
+      listOpenIssues: (labels: string[]) =>
+        labels[0] === DEFAULT_LABELS.picked
+          ? [
+              issue(1, "", [DEFAULT_LABELS.picked, "界面", "性能", "文档", "逻辑", DEFAULT_LABELS.stuck, "ready-for-agent", "ready-for-human", "wontfix", "needs-info", "branch:sandbox/issue-1"]),
+              issue(2, "", ["重复", "重复", "左\u202e\u0007脏", "x".repeat(60)]),
+            ]
+          : [],
+      findPr: () => undefined,
+      viewerLogin: () => "u",
+    } as unknown as Forge;
+    const loadProject = async () => ({ language: "zh", labels: DEFAULT_LABELS, forge }) as unknown as Project;
+    try {
+      const panel = await depsPanelFor(process.cwd(), { loadProject });
+      panel.refresh();
+      expect(panel.state().error).toBeUndefined();
+      expect(panel.state().issues[0].labels).toEqual(["界面", "性能", "文档"]);
+      // 去重、剥掉双向与控制字符、按码点截 40。 / Dedup, strip the bidi and control characters, clip at 40 code points.
+      expect(panel.state().issues[1].labels).toEqual(["重复", "左脏", "x".repeat(40)]);
+      panel.close();
+    } finally {
+      if (prev === undefined) delete process.env.SANDCASTLE_SCOPE;
+      else process.env.SANDCASTLE_SCOPE = prev;
+      setTermLanguage("zh", {});
+    }
   });
 });
