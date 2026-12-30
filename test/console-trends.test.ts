@@ -1,14 +1,14 @@
 /**
- * src/console/trends.ts 的单测（#1033 验收标准 1）：纯函数 trendsFor 把四种观测数据现算成四张指标卡、
+ * src/console/trends.ts 的单测（#1033 验收标准 1）：纯函数 trendsFor 把五种观测数据现算成五张指标卡、
  * 每日折线与按周的失败原因——空数据补满 0 或「—」、窗口边界算在当前窗口内、环比按好坏定方向、五类失败
  * 的优先级与按周汇总、同一交付重试多次首次过门槛率只算一次；再加 readTrendsInput 的读盘口径（缺文件、
  * 坏行、maxBytes）。评审修复（#1033 复验）也在这里：中位周期从上一次合并之后最早一次开工算起（重开不跨
  * 前次合并）、spark 里周期与首次过门槛率当天没有样本写 null、周汇总行带 partial、周期起点全用本地钟点
  * 夹具锁住。#1156 的新口径也锁在这里：等人类事件（prAwaitingMerge，以及 phase 为 land 或 class 为 policy 的
- * leftForHuman）不进失败原因与异常事件（rebase / merge 阶段的非 policy leftForHuman 照旧计失败）、人工介入按议题去重、land 阶段的 leftForHuman（等人合并）不算介入（#1185）、前窗没有可比数据时四张卡的 prev 全为 null。全部用直构的窄输入与 tempDir
+ * leftForHuman）不进失败原因与异常事件（rebase / merge 阶段的非 policy leftForHuman 照旧计失败）、人工介入按议题去重、land 阶段的 leftForHuman（等人合并）不算介入（#1185）、前窗没有可比数据时五张卡的 prev 全为 null。#1320 起第五张卡是回滚率：窗口内合并的 PR 中后来被 revert 的比例（零合并 null、越低越好、spark 按天给当天比例）。全部用直构的窄输入与 tempDir
  * 夹具，不依赖网络与真实仓库。
- * Unit tests for src/console/trends.ts (#1033 acceptance 1): the pure trendsFor computes the four kinds of
- * observational data into the four metric cards, the daily polyline and the weekly failure causes — empty data
+ * Unit tests for src/console/trends.ts (#1033 acceptance 1): the pure trendsFor computes the five kinds of
+ * observational data into the five metric cards, the daily polyline and the weekly failure causes — empty data
  * padded with 0 or "—", a window edge counting as inside the current window, the period-over-period direction
  * read as good/bad, the five failure causes' priority and weekly aggregation, one delivery retried many times
  * counting once toward the first-pass rate; plus readTrendsInput's disk rules (missing files, broken lines,
@@ -19,7 +19,9 @@
  * with phase land or class policy) stay out of the failure causes and the anomalies (a non-policy rebase / merge
  * leftForHuman still counts as a failure), interventions dedupe by issue, a land leftForHuman (awaiting a merge)
  * is no intervention (#1185), and a previous window with nothing
- * comparable reads null prev on every card. Everything uses directly constructed narrow inputs and tempDir
+ * comparable reads null prev on every card. Since #1320 the fifth card is the revert rate: the share of the
+ * window's merged PRs later reverted (null with no merges, better lower, the spark giving the day's share).
+ * Everything uses directly constructed narrow inputs and tempDir
  * fixtures, no network and no real repo.
  */
 
@@ -31,6 +33,7 @@ import { emptyTrends, readTrendsInput, trendsFor, type TrendActionRow, type Tren
 import type { FailureEvent } from "../src/events.ts";
 import type { MergeRecord } from "../src/metrics.ts";
 import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+import type { RevertRecord } from "../src/reverts.ts";
 
 /** 每个用例独立的临时目录，跑完删。 / A temp dir per case, removed afterwards. */
 const dirs: string[] = [];
@@ -76,13 +79,15 @@ const dayOf = (t: Trends, date: string): TrendDay => {
   if (d === undefined) throw new Error(`day ${date} missing`);
   return d;
 };
-const emptyInput = (): TrendsInput => ({ merges: [], events: [], deliveries: [], actions: [] });
+const emptyInput = (): TrendsInput => ({ merges: [], events: [], deliveries: [], actions: [], reverts: [] });
+/** 一条回滚记录（sha 用假 40 位 hex，读侧与回滚率都不看它）。 / One revert record (the sha a fake 40-hex; neither the reader nor the rate looks at it). */
+const rev = (pr: string, at: number): RevertRecord => ({ pr, at: iso(at), sha: "c".repeat(40) });
 
 describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
   it("空数据：合并与人工介入是 0、中位周期与首次过门槛率是「—」，前窗没有可比数据 prev 全为 null，折线按天补满 0、空周补 0", () => {
     const t = trendsFor(emptyInput(), 7, NOW);
     expect(t.days).toBe(7);
-    expect(t.cards.map((c) => c.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
+    expect(t.cards.map((c) => c.key)).toEqual(["merged", "cycle", "firstPass", "interventions", "revert"]);
     // 前窗没有任何记录（#1156）：prev 全 null，页面写「无前期数据」，0 对 0 不编造变好 / 变差。
     // / The previous window holds nothing (#1156): prev reads null across the cards, the page writes "no prior
     // data", and 0 vs 0 never invents better / worse.
@@ -90,6 +95,9 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     expect(card(t, "cycle")).toMatchObject({ value: null, prev: null, better: null });
     expect(card(t, "firstPass")).toMatchObject({ value: null, prev: null, better: null });
     expect(card(t, "interventions")).toMatchObject({ value: 0, prev: null, better: null });
+    // 回滚率窗内零合并没法算：value null（页面写「—」）。 / The revert rate can't be computed with no in-window
+    // merges: value null (the page reads "—").
+    expect(card(t, "revert")).toMatchObject({ value: null, prev: null, better: null });
     // 每日折线恰好 7 个点、从今天的本地日期往回数，全 0。 / The daily polyline: exactly 7 points counting back from today's local date, all 0.
     const today = new Date(NOW);
     const p2 = (n: number): string => String(n).padStart(2, "0");
@@ -104,6 +112,7 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     expect(card(t, "interventions").spark).toEqual(Array(7).fill(0));
     expect(card(t, "cycle").spark).toEqual(Array(7).fill(null));
     expect(card(t, "firstPass").spark).toEqual(Array(7).fill(null));
+    expect(card(t, "revert").spark).toEqual(Array(7).fill(null));
     // 周从本地周一起：这个窗口覆盖 2026-01-05 与 2026-01-12 两个周一（机时区再偏也不出这两个），首末周都没盖满 7 天。 / Weeks start Monday local: this window covers the Mondays 2026-01-05 and 2026-01-12 (no machine zone falls outside these two), neither fully covered by the window.
     expect(t.failures).toEqual([
       { week: "2026-01-05", gate: 0, review: 0, limit: 0, transient: 0, other: 0, partial: true },
@@ -146,6 +155,7 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
       ],
       deliveries: [state("7", delId(T(9))), state("7", delId(T(13))), state("8", delId(P(5, 7)))],
       actions: [act(T(14), "decide", true, "8")],
+      reverts: [],
     }, 7, NOW);
     expect(card(t, "merged")).toMatchObject({ value: 2, prev: 1, better: true });
     expect(card(t, "cycle")).toMatchObject({ value: 3 * h, prev: 5 * h, better: true });
@@ -209,6 +219,7 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
       events: [fail(T(9, 30), "gate", { delivery: dId, attempt: 1 })],
       deliveries: [state("7", dId, { attempt: 1, attempts: 2 }), state("7", dId, { attempt: 2, attempts: 2 })],
       actions: [],
+      reverts: [],
     }, 7, NOW);
     // 议题 7 窗口内合并两次，分母按议题去重仍是 1；交付第 1 次尝试挂过门槛 → 分子 0。 / Issue 7 merges twice
     // in the window, the denominator still dedupes to 1; attempt 1 failed the gate → numerator 0.
@@ -290,6 +301,7 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
       events: [],
       deliveries: [state("7", delId(at(9)))],
       actions: [],
+      reverts: [],
     }, 7, now);
     const today = t.daily.length - 1;
     expect(today).toBe(6);
@@ -436,8 +448,8 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
     expect(card(b, "interventions")).toMatchObject({ value: 0, prev: null, better: null });
   });
 
-  it("验收 #1156：前一窗口没有可比数据时四张卡的 prev 与 better 都是 null；前窗只有 prAwaitingMerge 也算没有，前窗有活动但介入为 0 仍按数字比较", () => {
-    // 当前窗有合并与失败、前窗全空：四张卡 prev / better 全 null（页面写「无前期数据」）。 / The current window
+  it("验收 #1156：前一窗口没有可比数据时五张卡的 prev 与 better 都是 null；前窗只有 prAwaitingMerge 也算没有，前窗有活动但介入为 0 仍按数字比较", () => {
+    // 当前窗有合并与失败、前窗全空：五张卡 prev / better 全 null（页面写「无前期数据」）。 / The current window
     // merges and fails while the previous one sits empty: every card's prev / better reads null (the page writes
     // "no prior data").
     const active = trendsFor({
@@ -445,8 +457,9 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
       events: [fail(T(13), "gate")],
       deliveries: [state("7", delId(T(11)))],
       actions: [],
+      reverts: [],
     }, 7, NOW);
-    for (const key of ["merged", "cycle", "firstPass", "interventions"] as const) {
+    for (const key of ["merged", "cycle", "firstPass", "interventions", "revert"] as const) {
       expect(card(active, key)).toMatchObject({ prev: null, better: null });
     }
     expect(card(active, "merged")).toMatchObject({ value: 1 });
@@ -492,6 +505,7 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
       events: [{ ...fail(T(10), "gate"), at: "坏" }, fail(T(11), "gate")],
       deliveries: [],
       actions: [{ at: "坏", action: "decide", ok: true }, act(T(12), "decide", true, "7")],
+      reverts: [],
     }, 7, NOW);
     expect(card(t, "merged")).toMatchObject({ value: 1, prev: null });
     expect(card(t, "interventions")).toMatchObject({ value: 1 });
@@ -510,11 +524,68 @@ describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
   });
 });
 
+describe("回滚率卡（#1320）", () => {
+  it("窗内 2 合并 1 回滚是 0.5；revert 早于合并不算、PR 号带 # 也对得上、不在 merges 里的回滚号不进分子", () => {
+    const t = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "10", T(10)), merge("8", "#11", T(12))],
+      reverts: [rev("10", T(11)), rev("#999", T(13))],
+    }, 7, NOW);
+    // 分母 2（10 与 #11 都算），分子 1（只有 10；999 不在 merges 里、#11 没被回滚）；前窗没有合并 prev null。
+    // / Denominator 2 (10 and #11 both), numerator 1 (only 10; 999 isn't among the merges and #11 went
+    // un-reverted); the previous window holds no merges so prev reads null.
+    expect(card(t, "revert")).toMatchObject({ value: 0.5, prev: null, better: null });
+    // revert 早于合并时间不算进分子（回滚不可能发生在合并前，读侧不猜）。 / A revert earlier than its merge
+    // never counts into the numerator (a revert can't precede the merge; the reader never guesses).
+    const early = trendsFor({ ...emptyInput(), merges: [merge("7", "10", T(10))], reverts: [rev("10", T(9))] }, 7, NOW);
+    expect(card(early, "revert")).toMatchObject({ value: 0 });
+  });
+
+  it("prev 是前一窗口同口径（恰在 start 的合并只算当前窗），越低越好", () => {
+    const start = NOW - 7 * DAY_MS;
+    const t = trendsFor({
+      ...emptyInput(),
+      merges: [
+        merge("7", "10", T(10)),
+        merge("8", "11", T(12)),
+        merge("9", "13", start),
+        merge("10", "12", P(6, 10)),
+      ],
+      reverts: [rev("10", T(13)), rev("12", P(7, 10)), rev("13", P(7, 10))],
+    }, 7, NOW);
+    // 当前窗 3 合并（恰在 start 的 13 在内）1 回滚 → 1/3；13 的回滚记录（前窗）早于它的合并时间、不进分子。
+    // 前窗 1 合并 1 回滚 → 1；1/3 < 1 且回滚率越低越好 → better true。
+    // / The current window: 3 merges (13 exactly at start included) with 1 reverted → 1/3; 13's revert record
+    // (previous window) sits before its merge time and stays out of the numerator. The previous window: 1 merge
+    // 1 revert → 1; 1/3 < 1 and lower is better → better true.
+    expect(card(t, "revert")).toMatchObject({ value: 1 / 3, prev: 1, better: true });
+  });
+
+  it("spark 按天给当天合并中被回滚的比例，当天没合并是 null；同天回滚（时间不早于合并）算进去", () => {
+    // 全用本地钟点构造：13 / 14 / 15 日各有合并，今天 15 日的合并当天就被回滚。 / Built fully in local clock
+    // time: merges on the 13th, 14th and 15th, today's (the 15th) reverted the same day.
+    const at = (h: number): number => new Date(2026, 0, 15, h).getTime();
+    const atd = (d: number, h: number): number => new Date(2026, 0, d, h).getTime();
+    const now = at(12);
+    const t = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "10", atd(14, 11)), merge("8", "11", atd(13, 10)), merge("9", "12", at(11))],
+      reverts: [rev("10", atd(14, 15)), rev("12", at(11))],
+    }, 7, now);
+    // 13 日 0/1、14 日 1/1、今天 1/1（回滚时间等于合并时间也算），更早没合并是 null。 / The 13th 0/1, the 14th
+    // 1/1, today 1/1 (a revert time equal to the merge counts), earlier days without merges read null.
+    expect(card(t, "revert").spark).toEqual([null, null, null, null, 0, 1, 1]);
+    // 卡的值：当前窗 3 合并 2 回滚 → 2/3；前窗没有合并 prev null。 / The card's value: 3 merges 2 reverted in
+    // the current window → 2/3; no previous-window merges so prev reads null.
+    expect(card(t, "revert")).toMatchObject({ value: 2 / 3, prev: null, better: null });
+  });
+});
+
 describe("emptyTrends", () => {
   it("卡片全「—」、spark 空、daily 与 failures 空，days 原样带回", () => {
     const e = emptyTrends(90);
     expect(e.days).toBe(90);
-    expect(e.cards.map((c) => c.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
+    expect(e.cards.map((c) => c.key)).toEqual(["merged", "cycle", "firstPass", "interventions", "revert"]);
     for (const c of e.cards) {
       expect(c.value).toBeNull();
       expect(c.prev).toBeNull();
@@ -528,7 +599,7 @@ describe("emptyTrends", () => {
 
 describe("readTrendsInput", () => {
   it("缺文件回全空，不抛错", () => {
-    expect(readTrendsInput(tempDir())).toEqual({ merges: [], events: [], deliveries: [], actions: [] });
+    expect(readTrendsInput(tempDir())).toEqual({ merges: [], events: [], deliveries: [], actions: [], reverts: [] });
   });
 
   it("好行读出、坏行与不合形状的行跳过；交付历史带进来", () => {

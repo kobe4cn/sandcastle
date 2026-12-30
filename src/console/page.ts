@@ -340,11 +340,11 @@ classification and counts are never recomputed here (ADR 0018 draws, never judge
 </section>
 <section data-route="trends" id="route-trends" hidden>
 <h1>${label("趋势", "Trends")}</h1>
-<!-- 趋势页（#1034，§5）的骨架：四张指标卡（大数字 + 14px 单位 + 环比 + 迷你走势线）、每日折线卡（右上
+<!-- 趋势页（#1034，§5）的骨架：五张指标卡（大数字 + 14px 单位 + 环比 + 迷你走势线）、每日折线卡（右上
 7 / 30 / 90 分段控件，role=radiogroup，默认 30）、失败原因卡、各图的展开数据表、带原因的空状态（默认隐藏）。
 数据由 loadTrends 拉 /api/trends 后填。卡上的迷你走势线是装饰性的（aria-hidden）：它画的就是该卡逐日的值，
 与页面其他文字重复，真正逐日或逐周的两张图都带 role="img"、aria-label 和各自的数据表。 / The trends page's
-(#1034, §5) skeleton: four metric cards (big number + 14px unit + delta + sparkline), the daily card (the
+(#1034, §5) skeleton: five metric cards (big number + 14px unit + delta + sparkline), the daily card (the
 7 / 30 / 90 segmented control top right, role=radiogroup, 30 by default), the failure-causes card, each figure's
 expandable data table, and the reason-carrying empty state (hidden by default). loadTrends fills it from
 /api/trends. A card's sparkline is decorative (aria-hidden): it plots the card's own per-day values again, which
@@ -355,6 +355,7 @@ an aria-label and their own data table. -->
 <div class="card kpi" id="tr-card-cycle"><span class="kpi-label">${label("中位周期", "Median cycle")}<span class="kpi-help" tabindex="0" title="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}" aria-label="${label("每次合并减该票这次合并前最早一次交付的开工时刻，取中位数", "Each merge minus the issue's earliest delivery start before that merge, reported as a median")}">?</span></span><span class="kpi-value"><b id="tr-val-cycle">—</b><span class="kpi-unit" id="tr-unit-cycle"></span></span><span class="kpi-delta" id="tr-delta-cycle"></span><span class="spark" id="tr-spark-cycle"></span></div>
 <div class="card kpi" id="tr-card-firstPass"><span class="kpi-label">${label("首次过门槛率", "First-pass rate")}<span class="kpi-help" tabindex="0" title="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}" aria-label="${label("窗口内合并的票中，合并那次交付没挂过门槛失败事件的占比", "Of the issues merged in the window, the share whose merging delivery carried no gate failure")}">?</span></span><span class="kpi-value"><b id="tr-val-firstPass">—</b><span class="kpi-unit" id="tr-unit-firstPass"></span></span><span class="kpi-delta" id="tr-delta-firstPass"></span><span class="spark" id="tr-spark-firstPass"></span></div>
 <div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("需人工介入的议题", "Issues needing a human")}<span class="kpi-help" tabindex="0" title="${label("窗口里需要人介入过的议题数（卡住、rebase / 合并失败留给人、在控制台做过决定；等人合并、策略阻断不算，同一议题只算一次）", "Issues a human had to step into within the window (stuck, a failed rebase / merge left to a human, decided in the console; awaiting a merge or a policy block does not count; each issue once)")}" aria-label="${label("窗口里需要人介入过的议题数（卡住、rebase / 合并失败留给人、在控制台做过决定；等人合并、策略阻断不算，同一议题只算一次）", "Issues a human had to step into within the window (stuck, a failed rebase / merge left to a human, decided in the console; awaiting a merge or a policy block does not count; each issue once)")}">?</span></span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
+<div class="card kpi" id="tr-card-revert"><span class="kpi-label">${label("回滚率", "Revert rate")}<span class="kpi-help" tabindex="0" title="${label("窗口内合并的 PR 中，后来在默认分支被回滚的占比（越低越好）；没有合并显示 —", "Of the PRs merged in the window, the share later reverted on the default branch (better lower); reads — with no merges")}" aria-label="${label("窗口内合并的 PR 中，后来在默认分支被回滚的占比（越低越好）；没有合并显示 —", "Of the PRs merged in the window, the share later reverted on the default branch (better lower); reads — with no merges")}">?</span></span><span class="kpi-value"><b id="tr-val-revert">—</b><span class="kpi-unit" id="tr-unit-revert"></span></span><span class="kpi-delta" id="tr-delta-revert"></span><span class="spark" id="tr-spark-revert"></span></div>
 </div>
 <p class="tr-loading" id="tr-loading-note" role="status" hidden></p>
 <section class="card" id="tr-daily-card">
@@ -734,12 +735,12 @@ at" on failure — fetchedAt keeps the last success's moment through one). -->
 <span id="dp-st-queued" hidden>${label("排队", "Queued")}</span>
 <span id="dp-fetched" hidden>${label("拉取于 {t}", "Fetched at {t}")}</span>
 <span id="dp-fetched-fail" hidden>${label("上次成功 {t}", "Last succeeded at {t}")}</span>
-<!-- 趋势页（#1034）的文案（四张卡的名字直接写在骨架里）：计数单位两态、首次过门槛率的百分号、环比「较前 {n} 天」、
-首次过门槛率环比的百分点单位、五类失败名、两图的整图 aria（迷你走势线装饰性 aria-hidden，不配文案）、结论句模板（{c} 类别 / {p} 百分比整串换）、
+<!-- 趋势页（#1034）的文案（五张卡的名字直接写在骨架里）：计数单位两态、比率卡的百分号、环比「较前 {n} 天」、
+比率卡环比的百分点单位、五类失败名、两图的整图 aria（迷你走势线装饰性 aria-hidden，不配文案）、结论句模板（{c} 类别 / {p} 百分比整串换）、
 空状态两个标题与两种原因、加载中提示、环比 sr-only 的变好 / 变差、环比方向三档与完整句模板（#1112）、无前期数据（#1156）、不满一周注记（括号随语言）、数据表四列表头。
-分类颜色 --chart-1…5 的顺序固定为门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy (the four cards' names sit
-in the skeleton itself): the two count units, the first-pass percent sign, the "vs previous {n} days" delta tail,
-the first-pass delta's percentage-point unit, the five failure-cause names, both figures' whole-figure aria
+分类颜色 --chart-1…5 的顺序固定为门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy (the five cards' names sit
+in the skeleton itself): the two count units, the ratio cards' percent sign, the "vs previous {n} days" delta tail,
+the ratio deltas' percentage-point unit, the five failure-cause names, both figures' whole-figure aria
 (the sparklines are decorative aria-hidden and carry no copy), the verdict template
 ({c} category / {p} percent swapped whole), both empty-state titles and reasons, the loading note, the delta's
 sr-only better / worse, the delta's three direction words and the full-sentence templates (#1112), the no-prior-data
@@ -5685,14 +5686,14 @@ document.getElementById("deps-filter").onchange = function () {
   if (last !== null) renderDeps(last);
 };
 // 趋势页（#1034，§5「趋势指标卡 / 每日折线 / 失败原因」）：进 #/trends 或切 7 / 30 / 90 档时 GET
-// /api/trends?days= 取数（服务端按请求现算、整串脱敏），画四张指标卡、每日折线与按周的失败原因堆叠条。
+// /api/trends?days= 取数（服务端按请求现算、整串脱敏），画五张指标卡、每日折线与按周的失败原因堆叠条。
 // 递增序号守卫：响应回来时已离开趋势页或 days 已切走就丢弃。fetch 前后 performance.now() 计时，SVG 插入
 // 完成后把耗时写进趋势区块的 data-render-ms——「90 天 1 秒内出图」（原 #973 验收标准 3）的页面侧测量，
 // 服务端侧的同款测量在 test/console-trends-perf.test.ts。SVG 全程 createElementNS + setAttribute /
 // textContent，不拼 HTML；颜色只写 token，不写 hex（§2：图表不用 --action / --warn）。
 // The trends page (#1034, §5's metric cards / daily polyline / failure causes): entering #/trends or switching
 // the 7 / 30 / 90 range fetches GET /api/trends?days= (computed fresh per request server-side, the whole string
-// redacted) and draws the four metric cards, the daily polyline and the weekly failure-cause bars. A rising
+// redacted) and draws the five metric cards, the daily polyline and the weekly failure-cause bars. A rising
 // sequence guards the fetch: a response arriving after leaving the route or after the range changed is dropped.
 // performance.now() around the fetch, and once the SVG is inserted the elapsed time lands in the trends
 // section's data-render-ms — the page-side measurement of "90 days drawn within 1s" (was acceptance 3 on
@@ -5732,16 +5733,16 @@ function trIsDate(s) {
   return typeof s === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(s);
 }
 // 响应形状校验（fail-closed）：响应虽来自本机服务端，源头是本地文件，仍按不可信校验——days 是认得出的三档、
-// cards 恰四张且键序固定、spark 逐项 null 或有限数、daily / failures 每行日期是 YYYY-MM-DD、计数都是有限数。
+// cards 恰五张且键序固定、spark 逐项 null 或有限数、daily / failures 每行日期是 YYYY-MM-DD、计数都是有限数。
 // 形状不对整页进空状态的失败原因，不给画一半的图。 / The response shape check (fail-closed): the response comes
 // from the local server but its source is local files, so it is validated as untrusted — days among the three
-// recognized ranges, exactly four cards with keys in the fixed order, each spark entry null or a finite number,
+// recognized ranges, exactly five cards with keys in the fixed order, each spark entry null or a finite number,
 // and every daily / failures row carrying a YYYY-MM-DD date and finite counts. A broken shape lands whole in the
 // empty state's failure reason, never as a half-drawn figure.
 function trOk(data) {
   if (data === null || typeof data !== "object") return false;
   if (data.days !== 7 && data.days !== 30 && data.days !== 90) return false;
-  var keys = ["merged", "cycle", "firstPass", "interventions"];
+  var keys = ["merged", "cycle", "firstPass", "interventions", "revert"];
   if (!Array.isArray(data.cards) || data.cards.length !== keys.length) return false;
   var i, j, k;
   for (i = 0; i < keys.length; i++) {
@@ -5784,10 +5785,10 @@ function trHasData(data) {
   }
   return false;
 }
-// 值与单位按卡片键格式化：cycle 页面格式化成时长（毫秒进、小时 / 分 / 秒出，§7）、firstPass 转百分比、两个
-// 计数各带语言的单位；null 或非有限数一律「—」。 / Value and unit format per card key: cycle becomes a duration
-// on the page (ms in, hours / minutes / seconds out, §7), firstPass a percentage, the two counts carry each
-// language's unit; null or a non-finite number always reads "—".
+// 值与单位按卡片键格式化：cycle 页面格式化成时长（毫秒进、小时 / 分 / 秒出，§7）、firstPass 与 revert 转
+// 百分比、两个计数各带语言的单位；null 或非有限数一律「—」。 / Value and unit format per card key: cycle becomes
+// a duration on the page (ms in, hours / minutes / seconds out, §7), firstPass and revert percentages, the two
+// counts carry each language's unit; null or a non-finite number always reads "—".
 function trValue(L, key, v) {
   if (typeof v !== "number" || !isFinite(v)) return { text: "—", unit: "" };
   if (key === "cycle") {
@@ -5795,7 +5796,7 @@ function trValue(L, key, v) {
     if (v >= 60000) return { text: String(Math.round(v / 60000)), unit: UNITS.m };
     return { text: String(Math.round(v / 1000)), unit: UNITS.s };
   }
-  if (key === "firstPass") return { text: String(Math.round(v * 100)), unit: L.pct };
+  if (key === "firstPass" || key === "revert") return { text: String(Math.round(v * 100)), unit: L.pct };
   if (key === "interventions") return { text: String(Math.round(v)), unit: L.issues };
   return { text: String(Math.round(v)), unit: L.count };
 }
@@ -5806,7 +5807,7 @@ function trAmount(L, key, d) {
   var f = trValue(L, key, Math.abs(d));
   // 两个比率相减是百分点差，不套「%」（「+5 %」读着像相对涨了 5%）。 / Two ratios subtracted give a
   // percentage-point diff, never "%" ("+5 %" reads like a relative 5% rise).
-  if (key === "firstPass") f.unit = L.pt;
+  if (key === "firstPass" || key === "revert") f.unit = L.pt;
   if (f.unit === "") return f.text;
   return f.text + " " + f.unit;
 }

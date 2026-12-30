@@ -35,6 +35,7 @@ import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
 import { messages } from "../src/i18n.ts";
 import { reviewedComment } from "../src/resume-state.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
+import { REVERTS_FILE } from "../src/reverts.ts";
 import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
@@ -326,7 +327,7 @@ const HOUR_MS = 3_600_000;
 /** 交付 ID：议题号 + 尾部 14 位 UTC 时间戳（deliveryTimestamp 的格式）。 / A delivery id: the issue plus a trailing 14-digit UTC stamp (deliveryTimestamp's format). */
 const deliveryIdAt = (issue: string, ms: number): string => `${issue}-${new Date(ms).toISOString().replace(/[-:T]/g, "").slice(0, 14)}`;
 
-/** 写趋势夹具：merges.jsonl、交付历史、events.jsonl、console-actions.jsonl。 / Writes the trend fixtures: merges.jsonl, the delivery history, events.jsonl, console-actions.jsonl. */
+/** 写趋势夹具：merges.jsonl、交付历史、events.jsonl、console-actions.jsonl、reverts.json。 / Writes the trend fixtures: merges.jsonl, the delivery history, events.jsonl, console-actions.jsonl, reverts.json. */
 export const writeTrendFiles = (root: string, at = Date.now()): void => {
   // 对齐到整秒：交付 ID 只记到秒，中位周期才是整 5h / 11h。 / Aligned to a whole second: delivery ids stop at seconds, so the median cycle comes out at exactly 5h / 11h.
   const now = Math.floor(at / 1000) * 1000;
@@ -367,6 +368,18 @@ export const writeTrendFiles = (root: string, at = Date.now()): void => {
   // untouched too — 902's delivery started (51h back) before its previous merge (48h back), so it never enters the
   // "after the previous merge" sample window.
   writeFileSync(join(root, MERGES_FILE), lines([...runs.map(([issue, , merged]) => ({ issue, pr: String(Number(issue) + 200), at: iso(merged) })), { issue: "902", pr: "1202", at: iso(2) }], { issue: 901, pr: "1101", at: iso(1) }));
+  // 回滚记录（#1320 趋势页回滚率卡的演示）：1101（72h 前合并）60h 前被 revert、1105（216h 前合并，前窗）
+  // 200h 前被 revert——days=7 时回滚率 1/4=0.25、前窗 1/2=0.5（变好），days=30 时 2/6；99 是查无此合并的
+  // 记录，分子分母都不算。scanReverts 平时由控制器写，演示夹具直接落同一份文件。
+  // / Revert records (the trends page's revert-rate card demo, #1320): 1101 (merged 72h back) reverted 60h back
+  // and 1105 (merged 216h back, the previous window) reverted 200h back — at days=7 the rate reads 1/4 = 0.25
+  // against a previous 1/2 = 0.5 (better), at days=30 it reads 2/6; 99 matches no merge and counts in neither
+  // side. scanReverts normally writes this from the controller; the demo fixture lays down the same file directly.
+  writeJsonAtomic(join(root, REVERTS_FILE), [
+    { pr: "1101", at: iso(60), sha: "c".repeat(40) },
+    { pr: "1105", at: iso(200), sha: "d".repeat(40) },
+    { pr: "99", at: iso(30), sha: "e".repeat(40) },
+  ]);
   const events: FailureEvent[] = [
     // 当前窗：门槛（901 第一次尝试）、审查、限额、断连、其他两条（953 的 stuck 与 959 的 leftForHuman——
     // merge 阶段非 policy 的合并失败留给人，#1156 评审；两者都算人工介入。#1185 后 land 阶段的 leftForHuman

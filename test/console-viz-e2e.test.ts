@@ -14,7 +14,7 @@
 // timeline's seven lanes, the gate's two stacked retries (newest first, the first one failed), the implement /
 // review retries stacked; the log tail shows *** for the fake secret and 404 for a traversal name; the SSE first
 // frame's deps carries a cross-layer badge and the parent view has fewer nodes; trends at days=90 answers the full
-// points, four cards and a non-zero gate cause. Every read route first trades the token for a cookie; SSE reads the
+// points, five cards and a non-zero gate cause. Every read route first trades the token for a cookie; SSE reads the
 // first frame only and cancels (the interval is 2 seconds — never wait for a second frame on the same connection).
 // Dark contrast is not measured in-process: the screenshots are checked by hand / the verify session per the issue's
 // Browser check (DevTools color pick + the WCAG formula).
@@ -179,7 +179,7 @@ describe("控制台可视化场景 e2e（#1035）", () => {
     for (const id of ["route-deps", "deps-filter", "deps-table"]) expect(page.body, id).toContain(`id="${id}"`);
   });
 
-  it("趋势（验收标准 2）：GET /api/trends?days=90 回 days=90、四张卡按序、daily 90 个点、failures 的 gate 合计 ≥ 1；页面带四个 tr-card 与两图两表", async () => {
+  it("趋势（验收标准 2）：GET /api/trends?days=90 回 days=90、五张卡按序、daily 90 个点、failures 的 gate 合计 ≥ 1；页面带五个 tr-card 与两图两表", async () => {
     const root = tempDir();
     writeTrendFiles(root);
     const c = await started({ root, deps: demoDepsPanel() });
@@ -188,13 +188,13 @@ describe("控制台可视化场景 e2e（#1035）", () => {
     expect(r.status).toBe(200);
     const t = JSON.parse(r.body) as { days: number; cards: { key: string }[]; daily: unknown[]; failures: Record<string, number>[] };
     expect(t.days).toBe(90);
-    expect(t.cards.map((x) => x.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
+    expect(t.cards.map((x) => x.key)).toEqual(["merged", "cycle", "firstPass", "interventions", "revert"]);
     expect(t.daily).toHaveLength(90);
     expect(t.failures.reduce((n, w) => n + (w.gate ?? 0), 0)).toBeGreaterThanOrEqual(1);
-    // 页面结构：趋势路由、四张指标卡、90 天分段钮、两张图与两张展开表。 / The page structure: the trends route,
-    // the four metric cards, the 90-day segment button, the two figures and the two expandable tables.
+    // 页面结构：趋势路由、五张指标卡、90 天分段钮、两张图与两张展开表。 / The page structure: the trends route,
+    // the five metric cards, the 90-day segment button, the two figures and the two expandable tables.
     const page = await rawApi(c.port, "/", { cookie });
     expect(page.status).toBe(200);
-    for (const id of ["route-trends", "tr-card-merged", "tr-card-cycle", "tr-card-firstPass", "tr-card-interventions", "tr-d90", "tr-daily-chart", "tr-fail-chart", "tr-daily-table", "tr-fail-table"]) expect(page.body, id).toContain(`id="${id}"`);
+    for (const id of ["route-trends", "tr-card-merged", "tr-card-cycle", "tr-card-firstPass", "tr-card-interventions", "tr-card-revert", "tr-d90", "tr-daily-chart", "tr-fail-chart", "tr-daily-table", "tr-fail-table"]) expect(page.body, id).toContain(`id="${id}"`);
   });
 });

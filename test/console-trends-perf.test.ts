@@ -1,13 +1,13 @@
 /**
  * 趋势页出图测量（#1034 验收标准 2，服务端侧）：进程内起控制台服务，夹具造 90 天数据——约 5000 行
  * events、1000 行 merges、1000 份交付历史（100 个议题 × 各 10 次），GET /api/trends?days=90 的响应
- * 时间断言 < 1000ms、daily 恰 90 个点、四张卡齐全。这是「90 天 1 秒内出图」的服务端半边测量；页面
+ * 时间断言 < 1000ms、daily 恰 90 个点、五张卡齐全。这是「90 天 1 秒内出图」的服务端半边测量；页面
  * 侧的同一测量在 src/console/page.ts（fetch 前后 performance.now()，耗时写 data-render-ms），两种
  * 测量方式与实测值写进 .pr-notes/验收说明.md。
  * The trends page's draw-time measurement (#1034 acceptance 2, the server side): an in-process console
  * server over fixtures holding 90 days of data — about 5000 event rows, 1000 merge rows and 1000 delivery
  * histories (100 issues × 10 each) — and GET /api/trends?days=90 must answer within 1000ms with exactly 90
- * daily points and all four cards. This is the server-side half of "90 days drawn within 1s"; the page-side
+ * daily points and all five cards. This is the server-side half of "90 days drawn within 1s"; the page-side
  * twin lives in src/console/page.ts (performance.now() around the fetch, the elapsed time in
  * data-render-ms), and both measurements plus their measured values go into .pr-notes/验收说明.md.
  */
@@ -109,12 +109,12 @@ describe("趋势页出图测量（#1034 验收标准 2）", () => {
     const elapsed = performance.now() - t0;
     expect(res.status).toBe(200);
     const data = JSON.parse(body) as { days: number; cards: unknown[]; daily: { date: string; merged: number; failures: number }[]; failures: unknown[] };
-    // 响应得是全量 90 天：恰 90 个每日点、四张卡、至少一做的合并数——不是兜底空串。 / The response must be
-    // the full 90 days: exactly 90 daily points, four cards, at least one counted merge — not the fallback
+    // 响应得是全量 90 天：恰 90 个每日点、五张卡、至少一做的合并数——不是兜底空串。 / The response must be
+    // the full 90 days: exactly 90 daily points, five cards, at least one counted merge — not the fallback
     // empty snapshot.
     expect(data.days).toBe(90);
     expect(data.daily).toHaveLength(90);
-    expect(data.cards).toHaveLength(4);
+    expect(data.cards).toHaveLength(5);
     expect(data.daily.reduce((n, d) => n + d.merged, 0)).toBe(1000);
     expect(data.daily.reduce((n, d) => n + d.failures, 0)).toBe(5000);
     // 验收线：1 秒内。 / The acceptance line: within one second.
@@ -141,12 +141,12 @@ describe("趋势页出图测量（#1034 验收标准 2）", () => {
       const res = await fetch(`http://127.0.0.1:${c.port}/api/trends?days=90`, { headers: { cookie } });
       expect(res.status).toBe(200);
       const data = JSON.parse(await res.text()) as { days: number; cards: unknown[]; daily: { merged: number; failures: number }[] };
-      // 断言与上一用例同口径：恰 90 个每日点、四张卡、1000 合并、5000 失败——一天都不许被窗口截掉。
-      // / Same counts as the case above: exactly 90 daily points, four cards, 1000 merges and 5000 failures —
+      // 断言与上一用例同口径：恰 90 个每日点、五张卡、1000 合并、5000 失败——一天都不许被窗口截掉。
+      // / Same counts as the case above: exactly 90 daily points, five cards, 1000 merges and 5000 failures —
       // not a single day cut off by the window.
       expect(data.days).toBe(90);
       expect(data.daily).toHaveLength(90);
-      expect(data.cards).toHaveLength(4);
+      expect(data.cards).toHaveLength(5);
       expect(data.daily.reduce((n, d) => n + d.merged, 0)).toBe(1000);
       expect(data.daily.reduce((n, d) => n + d.failures, 0)).toBe(5000);
     } finally {

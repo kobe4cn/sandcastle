@@ -461,12 +461,12 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
-  // —— #1033 浏览器验收：演示夹具带趋势数据（合并、交付历史、失败事件、控制台动作，时间都相对启动时刻），
-  // 浏览器里 GET /api/trends 能看到非空的四张卡、环比两个方向和五类失败原因。
+  // —— #1033 浏览器验收：演示夹具带趋势数据（合并、交付历史、失败事件、控制台动作、回滚记录，时间都相对启动
+  // 时刻），浏览器里 GET /api/trends 能看到非空的五张卡、环比两个方向和五类失败原因。
   // —— #1033 browser check: the demo fixture carries trend data (merges, delivery history, failure events, console
-  // actions, all timed relative to startup), so GET /api/trends in the browser shows non-empty cards, both
-  // period-over-period directions and all five failure causes.
-  it("趋势夹具（#1033 浏览器验收）：days=7 时四张卡非空且环比两个方向都有，五类失败原因各有数，同一交付重试只算一次", async () => {
+  // actions, revert records — all timed relative to startup), so GET /api/trends in the browser shows non-empty
+  // cards, both period-over-period directions and all five failure causes.
+  it("趋势夹具（#1033 浏览器验收）：days=7 时五张卡非空且环比两个方向都有，五类失败原因各有数，同一交付重试只算一次", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
     const { todo, manage } = demoDeps(root);
@@ -491,6 +491,13 @@ describe("控制台演示启动器（#1062）", () => {
     // to a human, non-policy; after #1185 the land-phase PR left for a human to merge doesn't count) against 1,
     // still worse: better false (good/bad, not up/down).
     expect(card("interventions")).toMatchObject({ value: 2, prev: 1, better: false });
+    // 回滚率（#1320）：当前窗 4 条合并里 1101 被 revert（60h 前）→ 1/4；前窗 2 条（1104、1105）里 1105 被
+    // revert（200h 前，晚于 216h 前的合并）→ 1/2，越低越好 → better true。夹具里那条 pr=99 的记录查无此合并，
+    // 两边都不算。 / The revert rate (#1320): one of the current window's four merges (1101, reverted 60h back)
+    // → 1/4; one of the previous window's two (1104, 1105 — 1105 reverted 200h back, after its 216h-back merge)
+    // → 1/2, and lower is better → better true. The fixture's pr=99 record matches no merge and counts on neither
+    // side.
+    expect(card("revert")).toMatchObject({ value: 0.25, prev: 0.5, better: true });
     const sum = (k: string) => t.failures.reduce((n, w) => n + (w[k] ?? 0), 0);
     // 其他类两条：953 的 stuck 与 959 的合并失败留给人（#1156 评审口径：非 policy 的 rebase / merge 失败照计）。
     // / Two in other: 953's stuck and 959's merge failure left to a human (#1156 review: a non-policy rebase /

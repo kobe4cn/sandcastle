@@ -4680,30 +4680,31 @@ describe("startConsole", () => {
     expect(page).toContain("var depsParentsKey = null;");
   });
 
-  it("趋势页：四张指标卡骨架、7/30/90 分段控件默认 30、两图 role=img 与 aria、展开数据表、空状态与取数计时都在页面里（#1034 验收标准 1）", () => {
+  it("趋势页：五张指标卡骨架、7/30/90 分段控件默认 30、两图 role=img 与 aria、展开数据表、空状态与取数计时都在页面里（#1034 验收标准 1，#1320 加回滚率）", () => {
     const page = consolePage();
     // 一期占位退场：趋势页是真数据骨架了。 / Phase one's placeholder is gone: the trends page is a real-data
     // skeleton now.
     expect(page).not.toContain("趋势还没有视图");
-    // 骨架 id：四张卡、每日折线卡、失败原因卡、两个图的容器、两张数据表、空状态与原因行。 / The skeleton ids:
-    // four cards, the daily card, the failure-causes card, the two figure hosts, the two data tables, the empty
+    // 骨架 id：五张卡、每日折线卡、失败原因卡、两个图的容器、两张数据表、空状态与原因行。 / The skeleton ids:
+    // five cards, the daily card, the failure-causes card, the two figure hosts, the two data tables, the empty
     // state and its reason line.
     for (const id of [
-      "tr-kpis", "tr-card-merged", "tr-card-cycle", "tr-card-firstPass", "tr-card-interventions",
-      "tr-val-merged", "tr-val-cycle", "tr-val-firstPass", "tr-val-interventions",
-      "tr-delta-merged", "tr-delta-cycle", "tr-delta-firstPass", "tr-delta-interventions",
-      "tr-spark-merged", "tr-spark-cycle", "tr-spark-firstPass", "tr-spark-interventions",
+      "tr-kpis", "tr-card-merged", "tr-card-cycle", "tr-card-firstPass", "tr-card-interventions", "tr-card-revert",
+      "tr-val-merged", "tr-val-cycle", "tr-val-firstPass", "tr-val-interventions", "tr-val-revert",
+      "tr-delta-merged", "tr-delta-cycle", "tr-delta-firstPass", "tr-delta-interventions", "tr-delta-revert",
+      "tr-spark-merged", "tr-spark-cycle", "tr-spark-firstPass", "tr-spark-interventions", "tr-spark-revert",
       "tr-daily-card", "tr-daily-chart", "tr-daily-table", "tr-daily-tbody",
       "tr-fail-card", "tr-fail-chart", "tr-fail-table", "tr-fail-tbody", "tr-fail-note",
       "tr-empty", "tr-empty-why",
     ]) {
       expect(page).toContain(`id="${id}"`);
     }
-    // 四张卡的标签文字（服务端已求值）。 / The four cards' labels (evaluated server-side).
+    // 五张卡的标签文字（服务端已求值）。 / The five cards' labels (evaluated server-side).
     expect(page).toContain("合并的 PR");
     expect(page).toContain("中位周期");
     expect(page).toContain("首次过门槛率");
     expect(page).toContain("需人工介入的议题");
+    expect(page).toContain("回滚率");
     expect(page).not.toContain("人工介入次数");
     expect(page).toContain('<span id="tr-u-issues" hidden>个</span>');
     // 7/30/90 分段控件：role=radiogroup、默认选中 30。 / The 7/30/90 segmented control: role=radiogroup with 30
@@ -4823,23 +4824,29 @@ describe("startConsole", () => {
     expect(obody).toContain("renderTrends(trCache, trCacheDays, null)");
   });
 
-  it("趋势页首次过门槛率的环比单位是百分点不是 %（#1112 起在 trAmount），没人读的卡名隐藏 span 已删（#1034 验收标准 1）", () => {
+  it("趋势页首次过门槛率与回滚率的环比单位都是百分点不是 %（#1112 起在 trAmount，#1320 回滚率并轨），没人读的卡名隐藏 span 已删（#1034 验收标准 1）", () => {
     const page = consolePage();
     const s = page.indexOf("function trAmount(");
     const body = page.slice(s, page.indexOf("\n}", s));
     expect(body).toContain("L.pt");
+    // 回滚率与首次过门槛率同一条比率分支：值转百分比、差值落百分点（trValue / trAmount 同一条件）。
+    // / The revert rate rides the same ratio branch as the first-pass rate: the value percentages, the diff
+    // lands in percentage points (the same condition in trValue / trAmount).
+    expect(body).toContain('key === "firstPass" || key === "revert"');
+    const vs = page.indexOf("function trValue(");
+    expect(page.slice(vs, page.indexOf("\n}", vs))).toContain('key === "firstPass" || key === "revert"');
     expect(page).toContain('id="tr-u-pt"');
     expect(page).not.toContain('id="tr-k-');
     expect(page).not.toContain("cards: { merged: label(");
   });
 
-  it("趋势页口径提示：四张卡与异常事件图例都有 kpi-help 且 title 非空，人工介入写明口径，失败事件改名异常事件（#1112 验收标准 2）", () => {
+  it("趋势页口径提示：五张卡与异常事件图例都有 kpi-help 且 title 非空，人工介入写明口径，失败事件改名异常事件（#1112 验收标准 2，#1320 加回滚率）", () => {
     const page = consolePage();
-    // 「?」口径提示共 5 处：四张指标卡 + 每日图例的异常事件，都带非空 title（服务端 label() 已转义，可直接进属性）。
-    // / Five "?" definition hints: the four metric cards plus the daily legend's anomalies, each with a non-empty
+    // 「?」口径提示共 6 处：五张指标卡 + 每日图例的异常事件，都带非空 title（服务端 label() 已转义，可直接进属性）。
+    // / Six "?" definition hints: the five metric cards plus the daily legend's anomalies, each with a non-empty
     // title (escaped server-side by label(), attribute-safe as-is).
     const helps = [...page.matchAll(/class="kpi-help"[^>]*?title="([^"]*)"/g)].map((m) => m[1]);
-    expect(helps).toHaveLength(5);
+    expect(helps).toHaveLength(6);
     for (const t of helps) expect(t.length).toBeGreaterThan(0);
     // 人工介入的口径用议题「决定」里给的那句（#1156：按议题去重；#1210：等人合并、策略阻断都不算；#1230：
     // 中文不再夹杂英文「policy」，统一写「策略阻断」）。 / Interventions carries the sentence the issue decided on
@@ -5068,6 +5075,21 @@ describe("startConsole", () => {
     const en = make();
     en.trCard({ ...L, ctx: "vs previous {n} days", issues: "", better: "Better", worse: "Worse", dirUp: "up", dirDown: "down", dirFlat: "unchanged", full: "vs previous {n} days: {dir} {v}", fullVerdict: ", {verdict}" }, { key: "interventions", value: 180, prev: 527, better: true, spark: [] }, 7);
     expect(en.el("tr-delta-interventions").attrs["title"]).toBe("vs previous 7 days: down 347, Better");
+    // 回滚率卡（#1320）走同一条比率分支：值 0.25 画成 25%，差值 −0.25 用百分点（「−25 个百分点」）不套 %；
+    // 越低越好且降了 → i-down + trend-up + sr-only 变好，完整句「较前 7 天减少 25 个百分点，变好」。
+    // / The revert card (#1320) rides the same ratio branch: value 0.25 draws as 25%, the −0.25 diff in
+    // percentage points ("−25 个百分点"), never "%"; lower is better and it fell → i-down + trend-up with the
+    // sr-only "better", the full sentence "较前 7 天减少 25 个百分点，变好".
+    const r = make();
+    r.trCard(L, { key: "revert", value: 0.25, prev: 0.5, better: true, spark: [] }, 7);
+    expect(r.el("tr-val-revert").textContent).toBe("25");
+    expect(r.el("tr-unit-revert").textContent).toBe("%");
+    const rv = r.el("tr-delta-revert");
+    expect(rv.className).toBe("kpi-delta trend-up");
+    expect(rv.kids[0]).toEqual({ icon: "i-down" });
+    expect(rv.kids[1]).toEqual({ className: "sr-only", textContent: "变好" });
+    expect(rv.kids[2].textContent).toContain("−25 个百分点");
+    expect(rv.attrs["title"]).toBe("较前 7 天减少 25 个百分点，变好");
     // 同一元素重画成「前窗没有可比数据」（value 是数、prev null，#1156）：环比行只写「无前期数据」——
     // 没有箭头与好坏色（class 保持中性 kpi-delta）、没有 sr-only 方向，title 与 aria-label 同写这句，
     // 上次的环比子节点一并清掉。 / The same element redrawn with nothing comparable in the previous window
@@ -5451,14 +5473,15 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="dp-fetched-fail" hidden>Last succeeded at {t}</span>');
       expect(page).toContain("Solid arrow: Blocked by");
       expect(page).toContain("Dashed line: Parent");
-      // 趋势页（#1034）：标题、四张卡、分段控件三档、图例、环比尾段、结论句模板与空状态两种原因的英文文案。
-      // / The trends page (#1034): the title, the four cards, the three range buttons, the legend, the delta's
+      // 趋势页（#1034）：标题、五张卡、分段控件三档、图例、环比尾段、结论句模板与空状态两种原因的英文文案。
+      // / The trends page (#1034): the title, the five cards, the three range buttons, the legend, the delta's
       // tail, the verdict template and both empty-state reasons in English.
       expect(page).toContain("<h1>Trends</h1>");
       expect(page).toContain("Merged PRs");
       expect(page).toContain("Median cycle");
       expect(page).toContain("First-pass rate");
       expect(page).toContain("Issues needing a human");
+      expect(page).toContain("Revert rate");
       expect(page).not.toContain("Human interventions");
       expect(page).toContain('<span id="tr-u-issues" hidden></span>');
       expect(page).toContain("Daily output");

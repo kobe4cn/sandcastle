@@ -997,7 +997,7 @@ describe("人工决定路由（#1004）", () => {
     expectNoSecretPrefix(r.body, secret);
   });
 
-  it("GET /api/trends：请求时现算四张卡与每日折线（缺省 days=30、只认 7/30/90）、整串 JSON 兜底脱敏；days 不合格 400、无 cookie 401、POST 405（#1033 验收标准 2）", async () => {
+  it("GET /api/trends：请求时现算五张卡与每日折线（缺省 days=30、只认 7/30/90）、整串 JSON 兜底脱敏；days 不合格 400、无 cookie 401、POST 405（#1033 验收标准 2）", async () => {
     const root = tempDir();
     const secret = "hush-token-trends";
     registerSecret(secret);
@@ -1015,11 +1015,15 @@ describe("人工决定路由（#1004）", () => {
     // 缺省 days=30；卡片按固定顺序；折线补满 30 个点、周汇总至少覆盖本周。 / days defaults to 30; the cards
     // follow the fixed order; the polyline pads to 30 points and the weekly rows cover at least this week.
     expect(out.days).toBe(30);
-    expect(out.cards.map((x) => x.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
+    expect(out.cards.map((x) => x.key)).toEqual(["merged", "cycle", "firstPass", "interventions", "revert"]);
     // 前一窗口没有任何活动 → prev 按取不到算 null（#1156）。 / The previous window has no activity at all →
     // prev counts as unavailable, null (#1156).
     expect(out.cards[0]).toMatchObject({ value: 1, prev: null });
     expect(out.cards[2]?.value).toBe(0);
+    // 回滚率（#1320）：窗内一条合并、没有 reverts.json（readReverts 按没有算）→ 值 0、前窗零合并 null。
+    // / The revert rate (#1320): one in-window merge and no reverts.json (readReverts counts that as none) →
+    // value 0, and null for a merge-less previous window.
+    expect(out.cards[4]).toMatchObject({ value: 0, prev: null });
     expect(out.daily).toHaveLength(30);
     expect(out.failures.length).toBeGreaterThan(0);
     expect(r.body).not.toContain(secret);
