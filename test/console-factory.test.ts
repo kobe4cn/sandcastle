@@ -224,6 +224,34 @@ describe("factoryFor 错卡只影响自己", () => {
     expect(JSON.stringify(f)).not.toContain(tokenA);
     expect(JSON.stringify(f)).not.toContain(tokenB);
   });
+
+  it("控制台进程设了绝对路径的 SANDCASTLE_PROJECT_DIR（目录里有自己的 .env）时，每个项目仍读它自己的 <root>/.sandcastle/.env 脱敏（凭据键与通知键）", () => {
+    const tokenA = "ghp-factory-pdir-aaaa";
+    const tokenB = "ghp-factory-pdir-bbbb";
+    const hookA = "https://hooks.example.test/factory-pdir-aaaa";
+    const other = tempDir();
+    writeFileSync(join(other, ".env"), "GH_TOKEN=ghp-console-own-zzzz\nSANDPIPE_NOTIFY_WEBHOOK=https://hooks.example.test/console-own\n");
+    const a = mkProject();
+    writeFileSync(join(a, ".sandcastle", ".env"), `GH_TOKEN=${tokenA}\nSANDPIPE_NOTIFY_WEBHOOK=${hookA}\n`);
+    const b = mkProject();
+    writeFileSync(join(b, ".sandcastle", ".env"), `GH_TOKEN=${tokenB}\n`);
+    const saved = process.env.SANDCASTLE_PROJECT_DIR;
+    process.env.SANDCASTLE_PROJECT_DIR = other;
+    setConsoleNotifyKeys(["SANDPIPE_NOTIFY_WEBHOOK"]);
+    try {
+      // 控制台进程的 SANDCASTLE_PROJECT_DIR 不能决定登记项目读哪份 .env（#1321 review 3）。 / The console
+      // process's SANDCASTLE_PROJECT_DIR must not decide which .env a registered project reads (#1321 review 3).
+      const f = factoryFor(reg({ path: a, name: `甲 ${tokenA} ${hookA}` }, { path: b, name: `乙 ${tokenB}` }), { now: NOW });
+      expect(cardOf(f, a).name).toBe("甲 *** ***");
+      expect(cardOf(f, b).name).toBe("乙 ***");
+      const out = JSON.stringify(f);
+      for (const v of [tokenA, tokenB, hookA]) expect(out).not.toContain(v);
+    } finally {
+      if (saved === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
+      else process.env.SANDCASTLE_PROJECT_DIR = saved;
+      setConsoleNotifyKeys([]);
+    }
+  });
 });
 
 describe("factoryFor 合计与登记两支", () => {

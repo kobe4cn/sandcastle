@@ -43,17 +43,20 @@ export function consoleRedactor(root: string, secrets?: readonly Secret[]): (s: 
 }
 
 /**
- * 每个项目自己的控制台脱敏函数（#1321 评审决定，工厂总览用）：在 consoleRedactor 的通知键之外，再读该项目
- * root 自己的 .sandcastle/.env 凭据键（sandcastleEnvAt，键名口径与 credentialUniverse / sandcastleEnv 一致），
- * 把它们的值加进这个项目的脱敏集合——总览把各项目的数据放在一个页面上，只用控制台进程 cwd 那份 .env 等于
- * 其他项目的凭据完全不脱敏。集合的任何一步读不了或解析失败（.env 是目录、没权限）都当作没有额外秘密，绝不
+ * 每个项目自己的控制台脱敏函数（#1321 评审决定，工厂总览用）：通知键与凭据键都直接读该项目 root 自己的
+ * `<root>/.sandcastle/.env`（凭据键经 sandcastleEnvAt，键名口径与 credentialUniverse / sandcastleEnv 一致），
+ * 把它们的值加进这个项目的脱敏集合——总览把各项目的数据放在一个页面上，只用控制台进程那份 .env 等于
+ * 其他项目的凭据完全不脱敏。找文件时传空 env 给 sandcastleFile：控制台进程自己设的 SANDCASTLE_PROJECT_DIR
+ * 不参与，否则每个项目都会读到控制台那份 .env（#1321 review 3）。集合的任何一步读不了或解析失败（.env 是目录、没权限）都当作没有额外秘密，绝不
  * 抛：整个额外集合丢弃（consoleRedactor 的进程级来源由服务端整串 redact 兜底），仍回 redactKnown 过一遍的
  * 函数——不报错，也不让整页失败。secrets 注入已知值，测试用。
- * The per-project console redaction function (#1321 review decision, for the factory overview): beyond
- * consoleRedactor's notify keys it also reads the credential keys of the project root's own .sandcastle/.env
- * (sandcastleEnvAt, the same key-name rules as credentialUniverse / sandcastleEnv) and adds their values to this
- * project's redaction set — the overview puts every project's data on one page, so relying only on the console
- * process's cwd .env leaves the other projects' credentials unredacted entirely. Any step of the assembly that
+ * The per-project console redaction function (#1321 review decision, for the factory overview): both the notify
+ * keys and the credential keys are read straight from the project root's own `<root>/.sandcastle/.env` (credential
+ * keys through sandcastleEnvAt, the same key-name rules as credentialUniverse / sandcastleEnv) and their values join
+ * this project's redaction set — the overview puts every project's data on one page, so relying only on the console
+ * process's .env leaves the other projects' credentials unredacted entirely. File lookup hands sandcastleFile an
+ * empty env: the console process's own SANDCASTLE_PROJECT_DIR takes no part, otherwise every project would read the
+ * console's .env (#1321 review 3). Any step of the assembly that
  * cannot be read or parsed (a directory at .env, no permission) counts as no extra secrets and never throws: the
  * whole extra set is dropped (consoleRedactor's process-level sources are covered by the server's whole-body
  * redact) and the function still answers one that runs redactKnown — no error, no whole-page failure. secrets
@@ -63,7 +66,7 @@ export function consoleProjectRedactor(root: string, secrets?: readonly Secret[]
   if (secrets !== undefined) return consoleRedactor(root, secrets);
   let values: readonly string[] = [];
   try {
-    values = knownNotifySecrets(root, notifyKeys, sandcastleEnvAt(root)).map((s) => s.value);
+    values = knownNotifySecrets(root, notifyKeys, sandcastleEnvAt(root, {}), {}).map((s) => s.value);
   } catch {
     // 某份 .env 读不了：额外集合整个当空，redactKnown 与服务端整串 redact 照常兜底。 / An unreadable .env: the
     // whole extra set reads empty, with redactKnown and the server's whole-body redact still covering the text.

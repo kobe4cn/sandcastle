@@ -1136,6 +1136,39 @@ describe("人工决定路由（#1004）", () => {
     }
   });
 
+  it("GET /api/factory：控制台进程设了绝对路径的 SANDCASTLE_PROJECT_DIR（目录里有自己的 .env）时，每个项目仍按它自己的 <root>/.sandcastle/.env 脱敏（#1321 review 3）", async () => {
+    const tokenA = "ghp-route-pdir-aaaa";
+    const tokenB = "ghp-route-pdir-bbbb";
+    const other = tempDir();
+    writeFileSync(join(other, ".env"), "GH_TOKEN=ghp-console-own-zzzz\n");
+    const mk = (token: string): string => {
+      const d = tempDir();
+      mkdirSync(join(d, ".sandcastle"), { recursive: true });
+      writeFileSync(join(d, ".sandcastle", CONFIG_FILE), "// 测试项目\n");
+      writeFileSync(join(d, ".sandcastle", ".env"), `GH_TOKEN=${token}\n`);
+      return d;
+    };
+    const a = mk(tokenA);
+    const b = mk(tokenB);
+    const registry = join(tempDir(), "projects.json");
+    writeFileSync(registry, JSON.stringify([{ path: a, name: `甲 ${tokenA}` }, { path: b, name: `乙 ${tokenB}` }]));
+    const saved = process.env.SANDCASTLE_PROJECT_DIR;
+    process.env.SANDCASTLE_PROJECT_DIR = other;
+    try {
+      const c = await started({ root: tempDir(), projectsFile: registry });
+      const r = await rawApi(c.port, "/api/factory", { cookie: await cookieFor(c) });
+      expect(r.status).toBe(200);
+      const out = JSON.parse(r.body) as { projects: { name: string }[] };
+      expect(out.projects.map((p) => p.name)).toEqual(["甲 ***", "乙 ***"]);
+      for (const token of [tokenA, tokenB]) {
+        for (let n = 4; n <= token.length; n++) expect(r.body).not.toContain(token.slice(0, n));
+      }
+    } finally {
+      if (saved === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
+      else process.env.SANDCASTLE_PROJECT_DIR = saved;
+    }
+  });
+
   it("GET /api/factory：登记文件坏 → 200 带 error 不抛（fail-closed）；空登记表 → empty:true（#1321 验收标准 1）", async () => {
     const bad = join(tempDir(), "projects.json");
     writeFileSync(bad, "这不是 json");
