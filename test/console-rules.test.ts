@@ -72,7 +72,7 @@ describe("boardRules 的逐字段清洗（#1341 验收标准 3）", () => {
     const src = "a".repeat(100) + "hush-hush-token-tail";
     const p = projectOf({ protectedPaths: [new RegExp(src)] });
     const out = boardRules(p, (s) => s.replaceAll("hush-hush", "***"));
-    // 100 + 3 + 11 = 114 码点没超 120：脱敏后的条目完整保留，原文秘密消失。 / 100 + 3 + 11 = 114 code
+    // 100 + 3 + 11 = 114 码点没超 200：脱敏后的条目完整保留，原文秘密消失。 / 100 + 3 + 11 = 114 code
     // points, under the cap: the redacted entry survives whole and the raw secret is gone.
     expect((out[0] as { paths: string[] }).paths).toEqual(["a".repeat(100) + "***-token-tail"]);
   });
