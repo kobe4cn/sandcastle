@@ -526,18 +526,23 @@ export const writeInterruptedTimelineFiles = (root: string, at = Date.now()): vo
  * visibly changes the picture).
  */
 export const demoDepsPanel = (): { state(): DepsState; close(): void } => {
+  // 类型标签（#1302）：几行带上已筛过的类型标签（真面板里由 deps-panel 的 typeLabelsOf 筛、capLabels 洗，
+  // 这里直接写筛完的样子），看板卡照同号议题原样拷——浏览器验收在快照的 deps 行与 board 卡上都看得到。
+  // / Type labels (#1302): a few rows carry already-filtered type labels (the real panel filters them with
+  // deps-panel's typeLabelsOf and cleans with capLabels; here they are written post-filter), and board cards copy
+  // the same-numbered issue's verbatim — the browser check sees them on both the snapshot's deps rows and cards.
   const issues: DepsIssue[] = [
-    { number: 258, title: "队列快照的标题贯通到议题页", state: "running", blockers: [] },
+    { number: 258, title: "队列快照的标题贯通到议题页", state: "running", blockers: [], labels: ["console"] },
     // 959 不进队列快照、没有待办项：deps 是它在看板上唯一的出处（#1302）。state review 让它落「待审」列，
     // 留 PR 的原因取 writeTrendFiles 里那条 12 小时前的 leftForHuman 事件。
     // 959 sits in neither the queue snapshot nor the to-do list: deps is its only board source (#1302). The review
     // state lands it in the review column, and its left-the-PR reason comes from the 12-hour-old leftForHuman
     // event in writeTrendFiles.
-    { number: 959, title: "解决上游合并冲突", state: "review", blockers: [] },
+    { number: 959, title: "解决上游合并冲突", state: "review", blockers: [], labels: ["bug", "merge"] },
     { number: 1100, title: "可视化二期：总议题", state: "queued", blockers: [] },
-    { number: 1101, title: "时间线泳道", state: "blocked", blockers: [1100], parent: 1100 },
-    { number: 1102, title: "依赖图分层", state: "blocked", blockers: [1100] },
-    { number: 1103, title: "趋势页接入", state: "blocked", blockers: [1101], parent: 1100 },
+    { number: 1101, title: "时间线泳道", state: "blocked", blockers: [1100], parent: 1100, labels: ["enhancement", "console", "viz"] },
+    { number: 1102, title: "依赖图分层", state: "blocked", blockers: [1100], labels: ["enhancement"] },
+    { number: 1103, title: "趋势页接入", state: "blocked", blockers: [1101], parent: 1100, labels: ["console"] },
     { number: 1104, title: "环演示 A", state: "blocked", blockers: [1105] },
     { number: 1105, title: "环演示 B", state: "blocked", blockers: [1104] },
   ];

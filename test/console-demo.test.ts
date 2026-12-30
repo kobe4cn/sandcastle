@@ -233,6 +233,16 @@ describe("控制台演示启动器（#1062）", () => {
     expect(col("merged")).toEqual(["902"]);
     expect(board.columns.merged[0]).toMatchObject({ pr: "1202" });
     expect(board.counts).toEqual({ mergedToday: 1, running: 1, review: 2, stuck: 2 });
+    // 类型标签：演示 deps 行带的类型标签原样拷到同号议题的卡上（浏览器验收能在快照里看到），deps 里没有的
+    // 议题（953 只来自待办、1001 只来自待办与交付）为空列表。 / Type labels: the demo deps rows' type labels copy
+    // verbatim onto the same-numbered cards (visible in the snapshot for the browser check); issues absent from
+    // deps (953 from the to-do list only, 1001 from the to-do list and a delivery) get an empty list.
+    expect(board.columns.review.find((x) => x.issue === "959")?.labels).toEqual(["bug", "merge"]);
+    expect(board.columns.running.find((x) => x.issue === "258")?.labels).toEqual(["console"]);
+    expect(board.columns.todo.find((x) => x.issue === "1101")?.labels).toEqual(["enhancement", "console", "viz"]);
+    expect(board.columns.stuck.find((x) => x.issue === SANDBOX_ISSUE)?.labels).toEqual(["console"]);
+    expect(board.columns.stuck.find((x) => x.issue === ISSUE)?.labels).toEqual([]);
+    expect(snap.deps?.issues.find((i) => i.number === 959)?.labels).toEqual(["bug", "merge"]);
     todo.close();
   });
 
