@@ -120,6 +120,7 @@ import {
 import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, retryGitSetup, withGitSetupRetry } from "./git-setup-retry.ts";
 import { completeReason, completedDespiteLoss, completionTracker, sessionCompleteLine, settledByAgent, trackAgent } from "./session-complete.ts";
 import { LEASE_HEARTBEAT_MS, leaseOwner, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
+import { lessonKey, recordLesson, type LessonObservationInput } from "./lessons.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
@@ -2309,6 +2310,24 @@ function recordAuthDown(issueId: string, phase: string, reason: string) {
   recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: REASON.agentAuth });
 }
 
+/**
+ * 教训沉淀三处接线共用的兜底（#1328）：recordLesson 抛错（候选文件读写失败等）只打一行警告——教训是旁路数据，
+ * 绝不影响主流程；主流程的失败事件照常走 recordIssueFailure。
+ * The fallback shared by the three lesson-learning call sites (#1328): a recordLesson throw (a candidates-file
+ * read/write failure…) only warns — lessons are side data and must never touch the main flow, whose failure events
+ * keep going through recordIssueFailure as usual.
+ */
+function recordLessonSafe(obs: LessonObservationInput): void {
+  try {
+    recordLesson(configDir(), obs, redactKnown);
+  } catch (e) {
+    console.warn(t(
+      `  ⚠ 教训没写进 lessons-candidates.json（不影响主流程）：${String(e).slice(0, 300)}`,
+      `  ⚠ Couldn't write the lesson to lessons-candidates.json (the main flow is unaffected): ${String(e).slice(0, 300)}`,
+    ));
+  }
+}
+
 function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass; reason?: string } | null = { phase: "land" }, action?: string, notifyEvent: NotifyEvent = "leftForHuman") {
   forge.addLabel(issue.id, LABEL.prOpen);
   forge.commentPr(pr, M.notMerged(reason));
@@ -3337,6 +3356,10 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
       browserAt = existsSync(join(outputs, BROWSER_DIR)) ? (await sandboxHead(sandbox)) || undefined : undefined;
       const failures = verifyFailures(result, r.completionSignal === VERIFIED);
       verifyPassed = failures.length === 0;
+      // 验证不通过记一条失败观测（#1328）：失败行原样当样本，键按规范化文本归类；记录失败不影响 verify revise。
+      // A verify failure records one observation (#1328): the failing rows are the sample as-is, the key classifies
+      // by normalized text; a recording failure doesn't touch the verify revise.
+      if (failures.length > 0) recordLessonSafe({ key: lessonKey("verify", failures.join("\n")), kind: "verify", sample: failures.join("\n"), issue: issue.id });
       if (failures.length === 0 || verifyRounds >= VERIFY_MAX) return;
       verifyRounds++;
       const name = `revise-${issue.id}-v${verifyRounds}`;
@@ -3387,6 +3410,10 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   const revisions: { items: string; run: sandcastle.SandboxRunResult }[] = [];
   while (revisions.length < REVISE_MAX && tagged(reviews.at(-1)!.stdout, "verdict") === "revise") {
     const items = tagged(reviews.at(-1)!.stdout, "revise") ?? "（reviewer 没有列出修改意见）";
+    // 评审打回记一条失败观测（#1328）：revise 意见原样当样本（recordLesson 里先脱敏再截断），键按规范化文本归类。
+    // A review send-back records one observation (#1328): the revise items are the sample as-is (redacted then
+    // truncated inside recordLesson), the key classifies by normalized text.
+    recordLessonSafe({ key: lessonKey("review", items), kind: "review", sample: items, issue: issue.id });
     const name = `revise-${issue.id}-${revisions.length + 1}`;
     // revise 前后各取一次沙箱 HEAD，算这次 revise 改了哪些文件：改到页面时下面要先重跑 verify（ADR 0019）。
     // Read the sandbox HEAD before and after the revise to get what it changed: with pages hit below, verify reruns first (ADR 0019).
@@ -3504,6 +3531,12 @@ async function gateAndCollect(
       durationMs: Date.now() - gateStartedAt,
       state: delivery?.current() ?? null,
     });
+    // 门槛失败再记一条失败观测（#1328）：样本取门槛输出的第一条失败行（取不到按空，recordLesson 会跳过认不出的），
+    // 键取最后一条 `$ ` 行的失败步骤；与上面的事件各记各的，记录失败不影响后面的 fix。
+    // A gate failure also records one observation (#1328): the sample is the gate output's first failure line ("" when
+    // none — recordLesson skips the unclassifiable), the key comes from the last `$ ` line's failed step; it's a
+    // separate record from the event above, and a recording failure doesn't touch the fix below.
+    recordLessonSafe({ key: lessonKey("gate", gateResult.stdout), kind: "gate", sample: gateFailureEvidence(gateResult.stdout, gateResult.stderr) ?? "", issue: issue.id });
     // fix 前的 HEAD：fix 有没有新提交、复审看哪段 diff，都以它为起点。取不到就是空串，不复审也不自动合并（#73）。
     // The pre-fix HEAD: the start point for whether the fix committed and which diff the re-review sees. Empty when unreadable: no re-review and no auto-merge (#73).
     const before = await sandboxHead(sandbox);

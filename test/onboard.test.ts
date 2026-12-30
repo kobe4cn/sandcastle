@@ -899,12 +899,15 @@ describe("编辑器类型", () => {
     expect(readFileSync(ignorePath, "utf8").split("\n")).toContain("artifacts/");
     // 范围热更新名单 only.txt 不提交（#874） / The hot-reload scope list only.txt isn't committed (#874)
     expect(readFileSync(ignorePath, "utf8").split("\n")).toContain("only.txt");
+    // 教训沉淀的 lessons.md 与 lessons-candidates.json 不提交（#1328，ADR 0004 宿主机本地） / Lesson learning's lessons.md and lessons-candidates.json aren't committed (#1328, ADR 0004 host-local)
+    expect(readFileSync(ignorePath, "utf8").split("\n")).toContain("lessons.md");
+    expect(readFileSync(ignorePath, "utf8").split("\n")).toContain("lessons-candidates.json");
 
     // 老项目：没有 tsconfig.json，.gitignore 是旧模板
     rmSync(tsconfigPath);
     writeFileSync(ignorePath, ".env\nlogs/\nworktrees/\n");
     expect(await updateClaudeFiles(root, overwrite)).toEqual([".sandcastle/.gitignore", ".sandcastle/tsconfig.json"]);
-    expect(readFileSync(ignorePath, "utf8")).toMatch(/^\.env\nlogs\/\nworktrees\/\n\n# Sandcastle：.*\n# Sandcastle: .*\ntsconfig\.json\nartifacts\/\nonly\.txt\n$/);
+    expect(readFileSync(ignorePath, "utf8")).toMatch(/^\.env\nlogs\/\nworktrees\/\n\n# Sandcastle：.*\n# Sandcastle: .*\ntsconfig\.json\nartifacts\/\nonly\.txt\nlessons\.md\nlessons-candidates\.json\n$/);
     expect(await updateClaudeFiles(root, overwrite)).toEqual([]);
   });
 });

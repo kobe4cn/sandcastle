@@ -563,13 +563,13 @@ export const mergeGitignore = (existing: string) =>
       "# Sandcastle: browser-check screenshots and results, playwright-cli sessions, acceptance notes (attached to the PR by the pipeline, not committed), handoff file for resumed sessions",
   );
 
-/** .sandcastle/ 下不提交的文件；onboard 按它生成 .sandcastle/.gitignore，老项目由 update 补上缺的。only.txt 是范围热更新名单（#874，每轮重读、本机个人设置）。 / Files under .sandcastle/ that aren't committed; onboard writes .sandcastle/.gitignore from this, and update adds what older projects lack. only.txt is the hot-reloaded scope list (#874, re-read every pass, a per-machine personal setting). */
-export const SANDCASTLE_IGNORES = [".env", "logs/", "worktrees/", "tsconfig.json", "artifacts/", "only.txt"];
+/** .sandcastle/ 下不提交的文件；onboard 按它生成 .sandcastle/.gitignore，老项目由 update 补上缺的。only.txt 是范围热更新名单（#874，每轮重读、本机个人设置）；lessons.md 与 lessons-candidates.json 是教训沉淀（#1328，ADR 0004：宿主机本地的自举数据不进仓库）。 / Files under .sandcastle/ that aren't committed; onboard writes .sandcastle/.gitignore from this, and update adds what older projects lack. only.txt is the hot-reloaded scope list (#874, re-read every pass, a per-machine personal setting); lessons.md and lessons-candidates.json are the lesson-learning data (#1328, ADR 0004: host-local bootstrapping data never committed). */
+export const SANDCASTLE_IGNORES = [".env", "logs/", "worktrees/", "tsconfig.json", "artifacts/", "only.txt", "lessons.md", "lessons-candidates.json"];
 export const mergeSandcastleIgnore = (existing: string) =>
   mergeIgnore(
     existing,
     SANDCASTLE_IGNORES,
-    "Sandcastle：密钥、日志、worktree、验收产物、范围名单 only.txt，以及指向本机工具路径的 tsconfig.json\n# Sandcastle: secrets, logs, worktrees, browser-check artifacts, the only.txt scope list, and tsconfig.json pointing at this machine's tool path",
+    "Sandcastle：密钥、日志、worktree、验收产物、范围名单 only.txt、教训沉淀 lessons.md 与 lessons-candidates.json，以及指向本机工具路径的 tsconfig.json\n# Sandcastle: secrets, logs, worktrees, browser-check artifacts, the only.txt scope list, lesson learning's lessons.md and lessons-candidates.json, and tsconfig.json pointing at this machine's tool path",
   );
 
 /** 声明文件在工具里的位置（npm run build 生成）。 */
