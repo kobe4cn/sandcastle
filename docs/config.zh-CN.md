@@ -145,6 +145,7 @@ PROJECT.md 的「安全与部署」是可选节（英文项目写 `## Security &
 | `notify.remindStuckHours` | `4` | 议题 stuck 超过这么多小时就再催一次（#1011），仍未处理时每 `notify.remindEveryHours` 催一次；人处理过（stuck 标签摘掉）的议题再次 stuck 重新计时。要正数，非法值启动报错 |
 | `notify.remindPrHours` | `2` | PR 等合并超过这么多小时开始催（#1011）——`prAwaitingMerge` 事件接上线（控制台二期）后生效。要正数，非法值启动报错 |
 | `notify.remindEveryHours` | `24` | 催办的重复间隔（#1011）：stuck 议题或等合并的 PR 一直没人处理时，第一次催办之后按这个间隔重复。要正数，非法值启动报错 |
+| `console.dispatchOnRemote` | `false` | 控制台页面上的一句话派活（#1325，由 #1326 接线）：控制台绑在本机地址（`127.0.0.1`、`::1`、`localhost`）时才允许派活；绑到非本机地址时要显式设 `true`——控制台现在仍只绑 `127.0.0.1`（ADR 0018），这是给非本机监听留的防御性开关；写了非布尔值启动报错 |
 | `integrity` | 无 | 合并前的一致性检查：`{ name, command(head, baseRef), broken(baseRef) }`。比如检查数据库迁移链有没有分叉：rebase 没有文本冲突，迁移链也可能断 |
 | `appendOnlyFiles` | `[]` | 只追加的索引文件。几个议题同时追加不算改同一个文件，可以并行 |
 | `acceptancePrep(branch)` | 无 | 改了页面的议题，PR「验收说明」最前面固定的准备步骤 |

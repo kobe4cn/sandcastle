@@ -180,6 +180,10 @@ _Avoid_: 全局视图、多项目面板
 一段时间窗里被 revert 的合并占比（#1319，工厂总览）：分母是控制器合并记录（`.sandcastle/logs/merges.jsonl`）里 `at` 落在窗内的合并，分子是其中 PR 号出现在回滚记录（`.sandcastle/logs/reverts.json`，控制器每轮扫默认分支提交信息得到，`src/reverts.ts`）且 revert 时间不早于合并时间的；窗内零合并不出比值、显示为没有。控制台只读这两份现成文件，不跑 git（ADR 0018）。
 _Avoid_: 失败率、回退率
 
+**一句话派活**:
+从控制台页面的一个输入框创建议题（父议题 #1310）：一句话生成草稿（标题、正文、标签），交给人确认后由 prep 会话补全验收标准再进流水线。纯函数在 `src/console/dispatch.ts`；只在控制台绑本机地址时启用，`console.dispatchOnRemote` 是给非本机监听留的显式开关（默认关闭）。
+_Avoid_: 快速建单、一键派活
+
 **槽位状态（slotState）**:
 控制器写给交付状态快照（`.sandcastle/logs/deliveries/<议题>.json`）的占用口径字段（#1155 评审决定）：`working` 会话或门槛正在跑、`gate-queued` 排在门槛队里（**占槽位**）、`ci-waiting` PR 已开、在等 forge 检查（不占）。控制台的「运行中」计数与执行槽位占用只数 working + gate-queued；状态文件没写这个字段的旧快照一律照占槽位算，控制台只读、不做任何推断（不凭日志 mtime 猜）。控制器在开工 / 排门槛 / 门槛开跑 / 开 PR / CI 过了这几个点落盘（`src/delivery-state.ts` 的 `markSlotState`）。
 _Avoid_: 槽位推断、运行状态猜测

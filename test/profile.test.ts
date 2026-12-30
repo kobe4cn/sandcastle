@@ -219,6 +219,35 @@ describe("resolveProject", () => {
     }
   });
 
+  it("console.dispatchOnRemote 不写时为 false、写 true 为 true、写 false 或空对象也是 false（#1325）", () => {
+    expect(resolveProject(minimal).console).toEqual({ dispatchOnRemote: false });
+    expect(resolveProject({ ...minimal, console: { dispatchOnRemote: true } }).console).toEqual({ dispatchOnRemote: true });
+    expect(resolveProject({ ...minimal, console: { dispatchOnRemote: false } }).console).toEqual({ dispatchOnRemote: false });
+    expect(resolveProject({ ...minimal, console: {} }).console).toEqual({ dispatchOnRemote: false });
+  });
+
+  // console 的坏配置：console 不是对象、dispatchOnRemote 写了但不是布尔值，都启动报配置错误（#1325）。
+  // Bad console config: a non-object console, or dispatchOnRemote set to anything but a boolean, fails at startup (#1325).
+  const badConsole: [string, unknown][] = [
+    ["console \"yes\"", "yes"],
+    ["console 42", 42],
+    ["console 数组", ["dispatchOnRemote"]],
+    ["console.dispatchOnRemote \"yes\"", { dispatchOnRemote: "yes" }],
+    ["console.dispatchOnRemote 1", { dispatchOnRemote: 1 }],
+  ];
+  it.each(badConsole)("%s：报配置错误", (_name, value) => {
+    expect(() => resolveProject({ ...minimal, console: value } as unknown as ProjectProfile)).toThrow(/console/);
+  });
+
+  it("英文文案：console.dispatchOnRemote 不是布尔值（#1325）", () => {
+    setTermLanguage("en", {});
+    try {
+      expect(() => resolveProject({ ...minimal, console: { dispatchOnRemote: "yes" } } as unknown as ProjectProfile)).toThrow("console.dispatchOnRemote must be a boolean");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
   it("spendLimit 不写时 ticketTokens / dayTokens 不限（undefined）、写了原样带出", () => {
     expect(resolveProject(minimal).spendLimit).toEqual({ ticketTokens: undefined, dayTokens: undefined });
     expect(resolveProject({ ...minimal, spendLimit: { ticketTokens: 2_000_000 } }).spendLimit).toEqual({ ticketTokens: 2_000_000, dayTokens: undefined });
