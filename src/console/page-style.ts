@@ -351,6 +351,9 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
    takes .card-body's 12px 16px padding so the textarea, error line and button never touch the card border
    (#1327 browser check). */
 #dispatch-form { padding:12px 16px; }
+/* 卡底照 #inbox 留 16px，和下方收件箱卡不贴成双线边框（#1327 浏览器验收）。 / The card keeps #inbox's 16px
+   bottom gap so it never fuses with the inbox card below into a double border (#1327 browser check). */
+#dispatch-card { margin:0 0 16px; }
 #dispatch-text { width:100%; box-sizing:border-box; padding:8px 10px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface-2); color:var(--fg); font:inherit; resize:vertical; }
 .dispatch-btns { display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }
 .dispatch-btns button { height:30px; padding:0 12px; border-radius:var(--r); border:1px solid var(--border-strong); background:var(--surface); font-size:13px; }

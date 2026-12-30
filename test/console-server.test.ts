@@ -6427,6 +6427,9 @@ describe("startConsole", () => {
     expect(rule("#dispatch-form {")).toContain("padding:12px 16px");
     expect(rule(".dispatch-result {")).toContain("var(--ok)");
     expect(page).toContain('<p class="dispatch-result" id="dp-result" hidden>');
+    // 浏览器验收（#1327）：派活卡与下方收件箱卡之间照 #inbox 留 16px，不贴成一条双线边框。 / Browser check
+    // (#1327): the dispatch card keeps #inbox's 16px gap above the inbox card instead of fusing into a double border.
+    expect(rule("#dispatch-card {")).toContain("margin:0 0 16px");
   });
 
   it("总览派活卡英文文案（#1327）：卡片标题、按钮与 dp-* 隐藏文案都是英文", () => {
