@@ -6719,18 +6719,25 @@ function boardLines(row) {
 }
 // 看板的一张基础卡（#1303）：议题号、类型标签、标题，加上有才画的 meta 行（阶段与「第 n/6 步」进度、已用
 // 时长、PR 号；#1305 起 PR 号旁再接 +/− 行数——CI 数据没到、kind 不是 github、对不上行或行数不合格都是
-// 「—」）。标题最多 3 行截断，全文进悬停 title（浏览器验收打回）。整卡是 <a href="#/issue/N">——议题号
-// 先过 isIssueNum，不合法就没有 href、卡不可点（fail-closed）；标题与标签来自 forge（不可信）只走
-// textContent，区块里没有按钮。 / One basic board card (#1303): the issue number, type labels and title, plus the
-// meta line drawn only when present (the phase with its "step n/6" progress, the elapsed time, the PR number;
-// from #1305 the +/- counts follow the PR number — missing CI data, a non-github kind, no matching row or counts
-// that fail the check all read "—"). The title clamps to 3 lines with its full text on hover (browser verify
-// bounce). The whole card is an <a href="#/issue/N"> — the number passes isIssueNum first, an invalid one earns no
-// href and an unclickable card (fail-closed); title and labels come from the forge (untrusted) and ride
-// textContent only, no buttons in the section.
+// 「—」）。标题最多 3 行截断，全文进悬停 title（浏览器验收打回）。#1348 起整卡是 div.board-card 容器
+// （边框、背景、padding、hover 都挂它），里面依次放整卡链接 <a class="board-card-link" href="#/issue/N">（头部
+// 标签、标题、meta 都在 a 里——详情 div 要跟它做兄弟，a 里不能嵌 a）与排在 a 后面的详情 div（boardDetail
+// 产出，renderBoard 追加）；议题号先过 isIssueNum，不合法就没有 href、卡不可点（fail-closed）；标题与标签来自
+// forge（不可信）只走 textContent，区块里没有按钮。 / One basic board card (#1303): the issue number, type labels
+// and title, plus the meta line drawn only when present (the phase with its "step n/6" progress, the elapsed time,
+// the PR number; from #1305 the +/- counts follow the PR number — missing CI data, a non-github kind, no matching
+// row or counts that fail the check all read "—"). The title clamps to 3 lines with its full text on hover (browser
+// verify bounce). From #1348 the whole card is a div.board-card container (border, background, padding and hover all
+// hang on it) holding, in order, the whole-card link <a class="board-card-link" href="#/issue/N"> (head, title and
+// meta all inside the a — the detail div must be its sibling, an a can't nest an a) and then the detail div
+// (boardDetail's output, appended by renderBoard); the number passes isIssueNum first, an invalid one earns no href
+// and an unclickable card (fail-closed); title and labels come from the forge (untrusted) and ride textContent only,
+// no buttons in the section.
 function boardCard(c, at) {
+  var card = document.createElement("div");
+  card.className = "board-card";
   var a = document.createElement("a");
-  a.className = "board-card";
+  a.className = "board-card-link";
   if (isIssueNum(c.issue)) a.href = "#/issue/" + c.issue;
   var head = document.createElement("div");
   head.className = "board-card-head";
@@ -6769,10 +6776,11 @@ function boardCard(c, at) {
     meta.textContent = bits.join(" · ");
     a.appendChild(meta);
   }
-  return a;
+  card.appendChild(a);
+  return card;
 }
-// 看板卡的细节块（#1304）：卡是整块 <a>（整卡可点），细节画在它后面的兄弟 div 里。col 是卡的列键（renderBoard
-// 传）。卡住卡画原因一句（归类短
+// 看板卡的细节块（#1304）：#1348 起细节 div 由 renderBoard 追加进卡片容器 div.board-card 里、排在整卡链接
+// <a> 后面（容器内的兄弟；a 里不能嵌 a）。col 是卡的列键（renderBoard 传）。卡住卡画原因一句（归类短
 // 标签，空串按 mode 兜底：待拍板落「等人拍板」BD.decide、其余落「出错停下」IB.stError；带阶段时按 bd-why 模板拼「卡在 泳道名」，泳道名走 tlLaneName、
 // 认不出落「其他阶段」）——正文一行：有问题原文用问题（前缀「问题：」），没有退停下评论摘录（前缀「摘录：」），
 // 都按码点截 120（服务端已按固定顺序清洗截 600，这里只管版面）——末行「到议题上回答」链接（与「等 #n」同样是 meta 行里不带类的 <a>；议题号先过
@@ -6781,10 +6789,11 @@ function boardCard(c, at) {
 // 前缀）。#1305 待审卡画四样：①留 PR 原因（「留 PR：泳道名 · 原因」，泳道名走 tlLaneName，缺原因此行省略）；
 // ②评审摘要（前缀「评审：」，缺省略）；③CI 徽标（有 PR 才画——档位文字取自 BD.ci、class 按档位，查不了或
 // 拉取失败显示「CI 未知」，绝不默认通过）；④「在 GitHub / GitLab 打开」外链（href 只回传 c.prHref 原文、
-// 先过 boardPrHost 的 safeUrl + 路径形状判断才画；挂在细节块这个卡外兄弟 div 里，绝不嵌进卡 <a>——嵌套 a
-// 非法 HTML；rel / target 固定）。文本全部 textContent（ADR 0020），链接 href 只由校验过的号码拼；没有任何可画的行时回 null，
-// renderBoard 不追加。 / A board card's detail block (#1304): the card is one whole <a> (the whole card clicks),
-// details draw in a sibling div after it. col is the card's column key (passed by renderBoard). A stuck card draws
+// 先过 boardPrHost 的 safeUrl + 路径形状判断才画；挂在细节块里——卡片容器 div.board-card 内、整卡链接
+// <a> 的兄弟 div，绝不嵌进整卡链接——嵌套 a 非法 HTML；rel / target 固定）。文本全部 textContent（ADR 0020），链接 href 只由校验过的号码拼；没有任何可画的行时回 null，
+// renderBoard 不追加。 / A board card's detail block (#1304): from #1348 the detail div is appended by renderBoard
+// into the card's div.board-card container, after the whole-card
+// link <a> (a sibling inside the container; an a can't nest an a). col is the card's column key (passed by renderBoard). A stuck card draws
 // the reason sentence (the short category, an empty one
 // falling back by mode — a decide card to "awaiting a decision" BD.decide, anything else to "stopped on error" IB.stError; with a stage the bd-why template appends "stuck at the
 // lane name" via tlLaneName, unknown falling to "other phase") — then one body line: the question verbatim with
@@ -6880,10 +6889,10 @@ function boardDetail(c, col) {
       rows.push(ciRow);
     }
     // 外链：平台照 prHref 路径形状判断（CI 关掉时也画），href 只回传 safeUrl + 形状检查都过了的 c.prHref
-    // 原文，新开标签、noopener——细节块本来就是卡 <a> 的兄弟，不产生嵌套 a。 / The link: the platform judged
-    // from the prHref path shape (drawn even with CI off), the href only ever echoing c.prHref verbatim after
-    // both the safeUrl and shape checks pass, a new tab with noopener — the detail block is already a sibling of
-    // the card's <a>, so no nested a ever appears.
+    // 原文，新开标签、noopener——细节块在卡片容器里、是整卡链接的兄弟，不产生嵌套 a。 / The link: the platform
+    // judged from the prHref path shape (drawn even with CI off), the href only ever echoing c.prHref verbatim
+    // after both the safeUrl and shape checks pass, a new tab with noopener — the detail block lives inside the
+    // card container, a sibling of the whole-card link, so no nested a ever appears.
     if (boardPrHost(c.prHref) !== null) {
       var linkRow = document.createElement("div");
       linkRow.className = "board-card-meta";
@@ -7017,11 +7026,12 @@ function renderBoard(snap) {
     list.textContent = "";
     for (var m = 0; m < cards.length; m++) {
       var li = document.createElement("li");
-      li.appendChild(boardCard(cards[m], snap.at));
-      // #1304：细节块画在整卡 <a> 后面的兄弟 div（li.kids[0] 仍是卡本身）。 / #1304: the detail block draws in a
-      // sibling div after the whole-card <a> (li.kids[0] stays the card itself).
+      // #1348：li 只挂外层 div.board-card，详情 div 追加进容器、排在整卡链接后面。 / #1348: the li mounts the
+      // outer div.board-card alone; the detail div appends into the container, after the whole-card link.
+      var card = boardCard(cards[m], snap.at);
       var d = boardDetail(cards[m], k);
-      if (d) li.appendChild(d);
+      if (d) card.appendChild(d);
+      li.appendChild(card);
       list.appendChild(li);
     }
   }

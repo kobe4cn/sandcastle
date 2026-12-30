@@ -5783,6 +5783,11 @@ describe("startConsole", () => {
     expect(renderBoardSrc).toContain('if (visibleRoute === "route-board") {');
     expect(renderBoardSrc).toContain("boardReviewKey(cols)");
     expect(renderBoardSrc).toContain("boardDetail(cards[m], k);");
+    // #1348：li 只挂外层 div.board-card，详情 div 追加进容器、排在整卡链接后面。 / #1348: the li mounts the outer
+    // div.board-card alone; the detail div appends into the container, after the whole-card link.
+    expect(renderBoardSrc).toContain("if (d) card.appendChild(d);");
+    expect(renderBoardSrc).toContain("li.appendChild(card);");
+    expect(renderBoardSrc).not.toContain("li.appendChild(d);");
     // 帮助弹窗里 g 的第二键加 b，句子带看板。 / The help dialog's g second keys gain b, the sentence names board.
     expect(page).toContain('<kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd>');
     expect(page).toContain("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 运行环境 / 设置");
@@ -5807,6 +5812,21 @@ describe("startConsole", () => {
     expect(titleRule).toContain("overflow-wrap:anywhere");
     expect(titleRule).not.toContain("nowrap");
     expect(titleRule).not.toContain("ellipsis");
+    // #1348：卡片两层——外层 div.board-card 留边框 / padding / hover，链接样式（color:inherit、
+    // text-decoration:none）挪进整卡链接 a.board-card-link。 / #1348: the card is two layers — the outer
+    // div.board-card keeps border / padding / hover, and the link styles (color:inherit, text-decoration:none)
+    // move into the whole-card link a.board-card-link.
+    const cardRule = consoleStyle().split("\n").find((l) => l.startsWith(".board-card {")) ?? "";
+    expect(cardRule).toContain("border:1px solid");
+    expect(cardRule).toContain("padding:8px 10px");
+    expect(cardRule).toContain("display:flex");
+    expect(cardRule).not.toContain("text-decoration");
+    const linkRule = consoleStyle().split("\n").find((l) => l.startsWith(".board-card-link {")) ?? "";
+    expect(linkRule).not.toBe("");
+    expect(linkRule).toContain("text-decoration:none");
+    expect(linkRule).toContain("color:inherit");
+    expect(linkRule).toContain("display:flex");
+    expect(consoleStyle().split("\n").find((l) => l.startsWith(".board-card:hover")) ?? "").not.toBe("");
     // #1305：CI 徽标五个档位的修饰 class 各自复用一个既有颜色令牌，徽标里的文字来自 bd-* span，
     // 不只靠颜色区分。 / #1305: each of the five CI badge tier classes reuses one existing colour token; the
     // badge text comes from the bd-* spans, so colour is never the only signal.
@@ -6059,10 +6079,17 @@ describe("startConsole", () => {
     expect(bar.map((c) => c.textContent)).toEqual(["#258 门槛", "#301 其他阶段", "空闲"]);
     expect(bar[0]?.className).toBe("board-slot board-slot-busy");
     expect(bar[2]?.className).toBe("board-slot board-slot-idle");
-    const cardOf = (k: string): FakeEl => doc.getElementById("bd-list-" + k).kids[0]!.kids[0]!;
-    // 卡是整块 <a>，议题号合法才有 href（bad snap 的号码不拼链接，fail-closed）。 / A card is one whole <a>; only
-    // a valid issue number earns the href (a bad snapshot's number builds no link, fail-closed).
+    // #1348：li 只挂 div.board-card 容器，cardOf 取的是容器里的整卡链接 a.board-card-link（议题号合法才有 href，
+    // bad snap 的号码不拼链接，fail-closed）。 / #1348: the li mounts the div.board-card container alone and cardOf
+    // takes the whole-card link a.board-card-link inside it (only a valid issue number earns the href, a bad
+    // snapshot's number builds no link, fail-closed).
+    const cardBoxOf = (k: string): FakeEl => doc.getElementById("bd-list-" + k).kids[0]!.kids[0]!;
+    const cardOf = (k: string): FakeEl => cardBoxOf(k).kids[0]!;
+    expect(cardBoxOf("running").kids).toHaveLength(1);
+    expect(cardBoxOf("running").tag).toBe("div");
+    expect(cardBoxOf("running").className).toBe("board-card");
     expect(cardOf("running").tag).toBe("a");
+    expect(cardOf("running").className).toBe("board-card-link");
     expect(cardOf("running").href).toBe("#/issue/258");
     expect(cardOf("running").kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "界面"]);
     expect(cardOf("running").kids[1]?.textContent).toBe("在跑卡");
@@ -6084,9 +6111,9 @@ describe("startConsole", () => {
     // 有卡的列藏起说明。 / A column holding cards hides its note.
     expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
     expect(doc.getElementById("bd-e-running").hidden).toBe(true);
-    // #1304：没带 stuck 字段的卡（依赖图来的）整 li 只有 <a> 一段，没有细节块。 / #1304: a card without a stuck
-    // field (from the deps graph) keeps the li to the single <a>, no detail block.
-    expect(doc.getElementById("bd-list-stuck").kids[0]?.kids).toHaveLength(1);
+    // #1304：没带 stuck 字段的卡（依赖图来的）容器里只有整卡链接一段，没有细节块。 / #1304: a card without a
+    // stuck field (from the deps graph) keeps the container to the single whole-card link, no detail block.
+    expect(doc.getElementById("bd-list-stuck").kids[0]?.kids[0]?.kids).toHaveLength(1);
     // #1304 验收标准 1：卡住卡带细节块——原因一句（归类，空串落「出错停下」；阶段走泳道名，认不出落「其他阶段」）、
     // 有问题时问题原文（按码点截 120，截断补省略号）、没有时退摘录，最后「到议题上回答」链接（坏议题号不拼）。
     // / Acceptance 1 on #1304: a stuck card carries a detail block — the reason sentence (the category, an empty
@@ -6114,10 +6141,12 @@ describe("startConsole", () => {
       },
     });
     const stuckLis = doc.getElementById("bd-list-stuck").kids;
-    // 每张卡仍是 li.kids[0] 的整块 <a>，细节块是它后面的兄弟 div。 / Each card is still the whole <a> at
-    // li.kids[0], the detail block a sibling div after it.
-    expect(stuckLis.map((li) => li.kids[0]?.tag)).toEqual(["a", "a", "a", "a"]);
-    const d953 = stuckLis[0]!.kids[1]!;
+    // #1348：每张卡的 li.kids[0] 是 div.board-card 容器，详情块是容器里整卡链接后面的孩子。 / #1348: each card's
+    // li.kids[0] is the div.board-card container, the detail block a child of the container after the whole-card
+    // link.
+    expect(stuckLis.map((li) => li.kids[0]?.tag)).toEqual(["div", "div", "div", "div"]);
+    expect(stuckLis.map((li) => li.kids[0]?.className)).toEqual(["board-card", "board-card", "board-card", "board-card"]);
+    const d953 = stuckLis[0]!.kids[0]!.kids[1]!;
     expect(d953.tag).toBe("div");
     // 浏览器验收打回：待拍板（mode: "decide"）的卡归类认不出时落「等人拍板」，不再误写「出错停下」。 / Browser
     // verify bounce: a decide card with no recognized category falls to "awaiting a decision", no longer the
@@ -6133,27 +6162,27 @@ describe("startConsole", () => {
     expect(d953.kids[2]?.kids[0]?.className).toBe("");
     expect(d953.kids[2]?.kids[0]?.href).toBe("#/issue/953");
     expect(d953.kids[2]?.kids[0]?.textContent).toBe("到议题上回答");
-    const d1103 = stuckLis[1]!.kids[1]!;
+    const d1103 = stuckLis[1]!.kids[0]!.kids[1]!;
     expect(d1103.kids[0]?.textContent).toBe("沙箱出错 · 卡在 准备");
     expect(d1103.kids[1]?.textContent).toBe("摘录：WorktreeError: Provider 'podman' create failed");
     expect(d1103.kids[2]?.kids[0]?.href).toBe("#/issue/1103");
     // 认不出的阶段落「其他阶段」；没有 question / excerpt 就没有正文行。 / An unknown stage falls to "other
     // phase"; no question / excerpt means no body line.
-    expect(stuckLis[2]!.kids[1]!.kids[0]?.textContent).toBe("等人拍板 · 卡在 其他阶段");
-    expect(stuckLis[2]!.kids[1]!.kids[1]?.kids[0]?.textContent).toBe("到议题上回答");
-    expect(stuckLis[2]!.kids[1]!.kids).toHaveLength(2);
+    expect(stuckLis[2]!.kids[0]!.kids[1]!.kids[0]?.textContent).toBe("等人拍板 · 卡在 其他阶段");
+    expect(stuckLis[2]!.kids[0]!.kids[1]!.kids[1]?.kids[0]?.textContent).toBe("到议题上回答");
+    expect(stuckLis[2]!.kids[0]!.kids[1]!.kids).toHaveLength(2);
     // 裸 { mode: "error" }：无归类无阶段，原因行只有兜底；坏议题号连「到议题上回答」也不画（fail-closed）。 /
     // A bare { mode: "error" }: no category, no stage, the reason row the fallback alone; a bad number drops the
     // answer link too (fail-closed).
-    expect(stuckLis[3]!.kids[1]!.kids[0]?.textContent).toBe("出错停下");
-    expect(stuckLis[3]!.kids[1]!.kids[1]).toBeUndefined();
+    expect(stuckLis[3]!.kids[0]!.kids[1]!.kids[0]?.textContent).toBe("出错停下");
+    expect(stuckLis[3]!.kids[0]!.kids[1]!.kids[1]).toBeUndefined();
     // #1304 验收标准 2：待开工卡画「等 #n」——合法号码是链接、坏号只有文本，多项之间用分隔符；队列快照的
     // 没开工原因原句照画（不另加前缀）。 / Acceptance 2 on #1304: a to-do card draws "waiting on #n" — a valid
     // number is a link, a bad one text only, items joined by the separator; the queue snapshot's not-started
     // reason draws verbatim (no extra prefix).
     const todoLi = doc.getElementById("bd-list-todo").kids[0]!;
-    expect(todoLi.kids[0]?.tag).toBe("a");
-    const dTodo = todoLi.kids[1]!;
+    expect(todoLi.kids[0]?.tag).toBe("div");
+    const dTodo = todoLi.kids[0]!.kids[1]!;
     // FakeEl 的 textContent 不聚合子节点，等行整句按子节点列表断言。 / FakeEl's textContent doesn't aggregate
     // children, so the waiting line asserts as its child list.
     expect(dTodo.kids[0]?.kids.map((k) => k.textContent)).toEqual(["等 #1100", "、", "等 #12x"]);
@@ -6172,8 +6201,8 @@ describe("startConsole", () => {
         columns: { todo: [{ issue: "41", title: "没挡卡", labels: [], queueReason: "排在前面的议题还没开工" }], running: [], stuck: [], review: [], merged: [] },
       },
     });
-    expect(doc.getElementById("bd-list-todo").kids[0]?.kids).toHaveLength(2);
-    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[1]?.kids.map((k) => k.textContent)).toEqual(["排在前面的议题还没开工"]);
+    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[0]?.kids).toHaveLength(2);
+    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[0]?.kids[1]?.kids.map((k) => k.textContent)).toEqual(["排在前面的议题还没开工"]);
     // 非法议题号：卡不拼链接但照常显示。 / An invalid issue number: no link, the card still shows.
     api.renderBoard({
       at: "2026-12-30T07:00:00.000Z",
@@ -6181,8 +6210,8 @@ describe("startConsole", () => {
       running: [],
       board: { counts: { mergedToday: 0, running: 0, review: 0, stuck: 0 }, columns: { todo: [{ issue: "12x", title: "坏号卡", labels: [] }], running: [], stuck: [], review: [], merged: [] } },
     });
-    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[0]?.href).toBe("");
-    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[0]?.kids[0]?.kids[0]?.textContent).toBe("#12x");
+    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[0]?.kids[0]?.href).toBe("");
+    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[0]?.kids[0]?.kids[0]?.kids[0]?.textContent).toBe("#12x");
     // 空列亮出说明。 / An empty column lights its note.
     expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
     expect(doc.getElementById("bd-e-running").hidden).toBe(false);
@@ -6249,8 +6278,10 @@ describe("startConsole", () => {
       },
     });
     const rc = gh.doc.getElementById("bd-list-review").kids[0]!;
-    expect(rc.kids[0]?.kids[2]?.textContent).toBe("PR #1042 · +120 −45");
-    const rd = rc.kids[1]!;
+    expect(rc.kids[0]?.tag).toBe("div");
+    expect(rc.kids[0]?.kids[0]?.tag).toBe("a");
+    expect(rc.kids[0]?.kids[0]?.kids[2]?.textContent).toBe("PR #1042 · +120 −45");
+    const rd = rc.kids[0]!.kids[1]!;
     expect(rd.tag).toBe("div");
     expect(rd.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关，留给人合并");
     expect(rd.kids[1]?.textContent).toBe("评审：实现与验收说明一致，受保护路径已放行。");
@@ -6277,12 +6308,12 @@ describe("startConsole", () => {
         columns: { todo: [], running: [], stuck: [], review: [{ issue: "31", title: "等审卡二", labels: [], pr: "60", prHref: "https://gitlab.com/g/p/-/merge_requests/60" }], merged: [] },
       },
     });
-    const gld = gl.doc.getElementById("bd-list-review").kids[0]!.kids[1]!;
+    const gld = gl.doc.getElementById("bd-list-review").kids[0]!.kids[0]!.kids[1]!;
     expect(gld.kids).toHaveLength(2);
     expect(gld.kids[0]?.kids[0]?.className).toBe("board-ci board-ci-unknown");
     expect(gld.kids[0]?.kids[0]?.textContent).toBe("CI 未知");
     expect(gld.kids[1]?.kids[0]?.textContent).toBe("在 GitLab 打开");
-    expect(gl.doc.getElementById("bd-list-review").kids[0]!.kids[0]?.kids[2]?.textContent).toBe("PR #60 · —");
+    expect(gl.doc.getElementById("bd-list-review").kids[0]!.kids[0]?.kids[0]?.kids[2]?.textContent).toBe("PR #60 · —");
     // 没有 PR 的依赖图待审卡：不画徽标行也不画外链（「CI 未知」会让人以为有 PR 查不了），整块回 null、li 只有
     // 卡本身。 / A deps-graph review card with no PR: neither a badge row nor a link draws ("CI unknown" would
     // read as a PR we failed to query), the block reads null and the li keeps the card alone.
@@ -6297,8 +6328,11 @@ describe("startConsole", () => {
       },
     });
     expect(noPr.doc.getElementById("bd-list-review").kids[0]!.kids).toHaveLength(1);
+    // #1348：整块详情回 null，容器里只有整卡链接一段。 / #1348: the whole detail block reads null, the container
+    // keeps the whole-card link alone.
+    expect(noPr.doc.getElementById("bd-list-review").kids[0]!.kids[0]!.kids).toHaveLength(1);
     // meta 行没有 PR 位就没有行数位（省略）。 / No PR slot in the meta line means no counts slot (omitted).
-    expect(noPr.doc.getElementById("bd-list-review").kids[0]!.kids[0]?.kids).toHaveLength(2);
+    expect(noPr.doc.getElementById("bd-list-review").kids[0]!.kids[0]!.kids[0]?.kids).toHaveLength(2);
     // 验收标准 3：拉取失败存 { failed: true }，徽标「CI 未知」，卡上的标题与原因照画。 / Acceptance 3: a failed
     // fetch stores { failed: true }, the badge reads "CI unknown", the card's title and reason drawn all the same.
     const bad = mkApi({ failed: true }, "route-board");
@@ -6312,10 +6346,52 @@ describe("startConsole", () => {
       },
     });
     const bd = bad.doc.getElementById("bd-list-review").kids[0]!;
-    expect(bd.kids[0]?.kids[1]?.textContent).toBe("等审卡");
-    expect(bd.kids[1]?.kids[1]?.kids[0]?.className).toBe("board-ci board-ci-unknown");
-    expect(bd.kids[1]?.kids[1]?.kids[0]?.textContent).toBe("CI 未知");
-    expect(bd.kids[1]?.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关，留给人合并");
+    expect(bd.kids[0]?.kids[0]?.kids[1]?.textContent).toBe("等审卡");
+    expect(bd.kids[0]?.kids[1]?.kids[1]?.kids[0]?.className).toBe("board-ci board-ci-unknown");
+    expect(bd.kids[0]?.kids[1]?.kids[1]?.kids[0]?.textContent).toBe("CI 未知");
+    expect(bd.kids[0]?.kids[1]?.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关，留给人合并");
+    // #1348 验收标准（FakeEl 递归断言）：卡住 / 待开工 / 待审三类卡的详情元素都是该卡 div.board-card 容器的
+    // 后代（详情 div 是容器的直接孩子、排在整卡链接后面），整卡链接 a.board-card-link 的子树里没有任何
+    // <a>——详情里的链接（到议题上回答 / 等 #n / 在 GitHub 打开）都落在容器内、链接外（嵌套 a 非法 HTML）。
+    // / Acceptance on #1348 (a FakeEl recursive walk): a stuck, to-do and review card's detail elements are all
+    // descendants of that card's div.board-card container (the detail div a direct child of the container, after
+    // the whole-card link), and the whole-card link a.board-card-link's subtree holds no <a> at all — the
+    // details' links (answer on the issue / waiting on #n / open on GitHub) all live inside the container,
+    // outside the link (nested a is illegal HTML).
+    const allFrame = mkApi({ kind: "github", prs: [{ number: 1042, branch: "sandcastle/issue-30", queued: 0, running: 0, failed: 1, passed: 2 }] }, "route-board");
+    allFrame.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 1, stuck: 1 },
+        columns: {
+          todo: [{ issue: "40", title: "排队卡", labels: [], blockers: ["#1100"], queueReason: "排在前面的议题还没开工" }],
+          running: [],
+          stuck: [{ issue: "953", title: "要人拍板", labels: [], stuck: { mode: "decide", stage: "implement", question: "要不要升级依赖" } }],
+          review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftPhase: "merge", leftReason: "autoMerge 关，留给人合并", reviewSummary: "实现与验收说明一致。" }],
+          merged: [],
+        },
+      },
+    });
+    const linkIn = (e: FakeEl): boolean => e.tag === "a" || e.kids.some(linkIn);
+    for (const key of ["stuck", "todo", "review"]) {
+      const li = allFrame.doc.getElementById("bd-list-" + key).kids[0]!;
+      const box = li.kids[0]!;
+      expect(box.tag, key).toBe("div");
+      expect(box.className, key).toBe("board-card");
+      expect(box.kids, key).toHaveLength(2);
+      const link = box.kids[0]!;
+      const detail = box.kids[1]!;
+      expect(link.tag, key).toBe("a");
+      expect(link.className, key).toBe("board-card-link");
+      expect(detail.tag, key).toBe("div");
+      // 详情 div 是容器里排在整卡链接后面的兄弟；链接子树无 a（linkIn 对链接自身为真，查的是孩子）、详情子树有 a。
+      // / The detail div a sibling inside the container, after the whole-card link; the link's subtree holds no a
+      // (linkIn is true for the link itself, the walk checks the kids), the detail's subtree holds one.
+      expect(link.kids.some(linkIn), key).toBe(false);
+      expect(linkIn(detail), key).toBe(true);
+    }
     // 验收标准 3 的拉取守卫：同一快照重复画不再拉；待审 PR 集合变了才再拉；key 排序后比较（同集合倒序不算
     // 变）；不在看板页时集合再变也不拉。 / Acceptance 3's fetch guard: redrawing the same snapshot never
     // refetches; a changed review PR set does; the key compares sorted (the same set reversed is no change); off
