@@ -7942,6 +7942,140 @@ function boardReviewKey(cols) {
   }
   return nums.sort().join(",");
 }
+// #1345：看板卡片动效（换列 FLIP、进出场淡入淡出）的模块级状态。boardPool / boardHome 记上一帧每张卡的
+// li 与所在列（按议题号 key，号过 isIssueNum 才记账）；boardSeen 记上一帧画过的议题号集合（null = 首帧或
+// 上一帧没带动效——这两种都不做进场淡入）；boardAnim 收进行中的动画档案，新帧一到先全部跳终态。
+// / #1345: module state for the board card motion (column-change FLIP, enter / leave fades). boardPool /
+// boardHome track each card's li and its column from the last frame (keyed by issue number, recorded only
+// once the number passes isIssueNum); boardSeen is the set of issue numbers the last frame drew (null = the
+// first frame or the last one without motion — neither plays an enter fade); boardAnim collects the in-flight
+// animation records, and a new frame settles them all to their end states first.
+var boardPool = {};
+var boardHome = {};
+var boardSeen = null;
+var boardAnim = [];
+// 动效开关：只在看板路由、浏览器给了 requestAnimationFrame、且系统没开「减少动态效果」时才动。全局 CSS
+// 管不住 JS 写的内联样式（reduced-motion 块只停 transition / animation），所以 JS 必须自己判断、一动不动。
+// / The motion switch: only on the board route, with requestAnimationFrame available and the system's
+// "reduce motion" off. Global CSS cannot reach inline styles written by JS (the reduced-motion block only
+// stops transitions / animations), so JS decides on its own and never animates otherwise.
+function boardMotion() {
+  return visibleRoute === "route-board" &&
+    typeof requestAnimationFrame === "function" &&
+    typeof window !== "undefined" && window.matchMedia != null &&
+    !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+// 唯一的属性写入口（ADR 0020 口径：值先在调用方过校验，再用 setAttribute 写，不拼 HTML）。旧测试替身没有
+// setAttribute，有才写——真浏览器里元素都有。 / The single attribute writer (ADR 0020: the caller checks the
+// value first, then it goes through setAttribute, never spliced HTML). The older test double lacks
+// setAttribute, so write only when present — every real element has it.
+function boardAttr(el, name, value) {
+  if (typeof el.setAttribute === "function") el.setAttribute(name, value);
+}
+// 量旧位置：DOM 更新前对上一帧每张卡取 getBoundingClientRect（视口坐标）。 / Measuring old spots: before the
+// DOM changes, take each last-frame card's getBoundingClientRect (viewport coordinates).
+function boardMeasure() {
+  var out = {};
+  var nums = Object.keys(boardPool);
+  for (var i = 0; i < nums.length; i++) out[nums[i]] = boardPool[nums[i]].getBoundingClientRect();
+  return out;
+}
+// 把一张卡直接跳到终态：清内联 transform / transition / opacity、摘 enter / leave class、正在淡出的节点从
+// DOM 移除、兜底计时器一并清。transitionend 与计时器共用这一个收尾（done 幂等，不重复跑）。
+// / Jumping one card straight to its end state: clear the inline transform / transition / opacity, strip the
+// enter / leave classes, drop a fading node from the DOM, and clear the fallback timer too. transitionend and
+// the timer share this one finisher (idempotent through done, never runs twice).
+function boardFinish(a) {
+  if (a.done) return;
+  a.done = true;
+  if (a.timer !== null) {
+    clearTimeout(a.timer);
+    a.timer = null;
+  }
+  a.el.style.transition = "";
+  a.el.style.transform = "";
+  a.el.style.opacity = "";
+  if (a.el.classList && typeof a.el.classList.remove === "function") {
+    a.el.classList.remove("board-enter-active");
+    a.el.classList.remove("board-enter");
+    a.el.classList.remove("board-leave");
+  }
+  if (a.leaving && a.el.parentNode) a.el.parentNode.removeChild(a.el);
+  var i = boardAnim.indexOf(a);
+  if (i >= 0) boardAnim.splice(i, 1);
+}
+// 打断：renderBoard 每帧先到这里，把上一帧还在进行的动画全部跳到终态（含移除正在淡出的节点），动画不叠加。
+// / Interrupting: renderBoard opens here every frame, jumping every in-flight animation from the last frame
+// to its end state (a fading node removed too) — animations never stack.
+function boardSettle() {
+  while (boardAnim.length > 0) boardFinish(boardAnim[boardAnim.length - 1]);
+}
+// 挂收尾：transitionend 或 450ms 兜底计时器——reduced-motion 的全局 transition:none 会让 transitionend 不
+// 触发，计时器必须有。 / Hanging the finishers: transitionend or the 450ms fallback timer — the
+// reduced-motion block's global transition:none keeps transitionend from firing, so the timer is required.
+function boardWait(a) {
+  var fin = function () {
+    boardFinish(a);
+  };
+  a.el.addEventListener("transitionend", fin);
+  a.timer = setTimeout(fin, 450);
+}
+// 换列 FLIP（单卡）：新位置已排版，transform 先把卡放回旧位置（无过渡），下一帧挂过渡并清 transform，卡
+// 就从旧位置滑到新位置；transform 只写在 li 上，内层 .board-card 的 hover translateY 不受影响。
+// / Column-change FLIP (one card): the new spot is already laid out, so transform first puts the card back at
+// its old one (no transition), the next frame adds the transition and clears the transform, and the card
+// slides across; the transform rides the li alone, never touching the inner .board-card's hover translateY.
+function boardFly(el, dx, dy) {
+  var a = { el: el, timer: null, done: false, leaving: false };
+  el.style.transform = "translate(" + dx + "px," + dy + "px)";
+  boardAnim.push(a);
+  requestAnimationFrame(function () {
+    if (a.done) return;
+    a.el.style.transition = "transform 400ms ease-out";
+    a.el.style.transform = "";
+  });
+  boardWait(a);
+}
+// 进场淡入（单卡）：起点 opacity 0 + scale .96（.board-enter），下一帧摘掉起点 class，过渡回原样。
+// / Entering fade (one card): the start is opacity 0 + scale .96 (.board-enter), the next frame strips the
+// start class and it transitions back to normal.
+function boardEnterLi(el) {
+  el.className = "board-enter board-enter-active";
+  var a = { el: el, timer: null, done: false, leaving: false };
+  boardAnim.push(a);
+  requestAnimationFrame(function () {
+    if (a.done) return;
+    a.el.classList.remove("board-enter");
+  });
+  boardWait(a);
+}
+// 离场淡出（单卡）：放回原来的列，position:absolute 停在旧 rect 上（淡出期间不占列内位置，列高不跳），
+// 下一帧挂 .board-leave 过渡到 opacity 0；aria-hidden 与卡内链接 tabIndex=-1（href 不动）立刻设，淡出期间
+// 没有什么还能被聚焦。 / Leaving fade (one card): back into its old column, position:absolute at the old rect
+// (no flow slot while it fades, the column height never jumps), the next frame adds .board-leave and it
+// transitions to opacity 0; aria-hidden and tabIndex=-1 on the card's links (href untouched) go on at once, so
+// nothing inside stays focusable during the fade.
+function boardFadeOut(el, ul, rect) {
+  ul.appendChild(el);
+  var u = ul.getBoundingClientRect();
+  el.style.position = "absolute";
+  el.style.left = "0px";
+  el.style.top = "0px";
+  el.style.width = rect.width + "px";
+  el.style.transform = "translate(" + (rect.left - u.left) + "px," + (rect.top - u.top) + "px)";
+  boardAttr(el, "aria-hidden", "true");
+  if (typeof el.querySelectorAll === "function") {
+    var as = el.querySelectorAll("a");
+    for (var i = 0; i < as.length; i++) as[i].tabIndex = -1;
+  }
+  var a = { el: el, timer: null, done: false, leaving: true };
+  boardAnim.push(a);
+  requestAnimationFrame(function () {
+    if (a.done) return;
+    a.el.classList.add("board-leave");
+  });
+  boardWait(a);
+}
 // 看板页（#1303，show 每帧调，跟随 2 秒 SSE 快照）：只读地画顶部四个统计、并发位置条与五列。列归类与计数
 // 用服务端算好的 board，页面不重算（ADR 0018 只画不判）；snap.board 缺席（老服务端）当全空看板，不抛错。
 // 位置条格数照 snap.infra.max（≥1 才认，读不到只画占用格），占用格是 running 里 slotState !== "ci-waiting"
@@ -7993,6 +8127,17 @@ function renderBoard(snap) {
     }
     bar.appendChild(cell);
   }
+  // #1345：先打断——上一帧还在进行的动画全部跳到终态、正在淡出的卡摘掉，再量旧位置。motion 关着（别的
+  // 路由 / reduced-motion）就不量、不画，离开的卡直接消失。 / #1345: interrupt first — every in-flight
+  // animation from the last frame jumps to its end state and fading cards drop, then old spots get measured.
+  // With motion off (another route / reduced-motion) nothing is measured or animated, and a leaving card is
+  // simply gone.
+  boardSettle();
+  var motion = boardMotion();
+  var prev = motion ? boardMeasure() : null;
+  var present = {};
+  var nextPool = {};
+  var nextHome = {};
   for (var j = 0; j < BD_COL_KEYS.length; j++) {
     var k = BD_COL_KEYS[j];
     document.getElementById("bd-h-" + k).textContent = BD.cols[k];
@@ -8005,16 +8150,63 @@ function renderBoard(snap) {
     var list = document.getElementById("bd-list-" + k);
     list.textContent = "";
     for (var m = 0; m < cards.length; m++) {
-      var li = document.createElement("li");
+      var c = cards[m];
+      // #1345：按议题号复用上一帧的同一个 li（跨列也一样——append 已在 DOM 里的节点就是移动），内容照新
+      // 数据重画；号不过 isIssueNum 的卡不记账、每帧新建（data-issue 只写验过的号，ADR 0020）。
+      // / #1345: reuse the same li as the last frame by issue number (across columns too — appending a node
+      // already in the DOM moves it), redrawing the content from the new data; a card whose number fails
+      // isIssueNum stays untracked and rebuilds every frame (data-issue only ever carries checked numbers,
+      // ADR 0020).
+      var num = isIssueNum(c.issue) ? String(c.issue) : "";
+      var li = num !== "" && boardPool[num] && !nextPool[num] ? boardPool[num] : null;
+      if (li !== null) li.textContent = "";
+      else {
+        li = document.createElement("li");
+        if (num !== "") boardAttr(li, "data-issue", num);
+      }
       // #1348：li 只挂外层 div.board-card，详情 div 追加进容器、排在整卡链接后面。 / #1348: the li mounts the
       // outer div.board-card alone; the detail div appends into the container, after the whole-card link.
-      var card = boardCard(cards[m], snap.at, k);
-      var d = boardDetail(cards[m], k);
+      var card = boardCard(c, snap.at, k);
+      var d = boardDetail(c, k);
       if (d) card.appendChild(d);
       li.appendChild(card);
       list.appendChild(li);
+      if (num !== "") {
+        present[num] = true;
+        nextPool[num] = li;
+        nextHome[num] = list;
+        // FLIP 的 L-I-P：Last（新位置已经落 DOM）量出新 rect，Invert 按旧 rect 算位移把 transform 摆回
+        // 起点不动，Play 交给 boardFly 的下一帧。只动位置变了的卡（dx、dy 都是 0 就不折腾）。
+        // / FLIP's L-I-P: Last — the new position is in the DOM, so measure the new rect; Invert — compute
+        // the offset from the old rect and park transform there, unmoving; Play — boardFly's next frame
+        // plays it. Only cards whose position changed (both dx and dy are 0) skip the dance.
+        if (motion && prev !== null && prev[num]) {
+          var r2 = li.getBoundingClientRect();
+          var dx = prev[num].left - r2.left;
+          var dy = prev[num].top - r2.top;
+          if (dx !== 0 || dy !== 0) boardFly(li, dx, dy);
+        }
+        // 进场淡入只给动效开启、且上一帧确实画过看板时的新卡（首帧与「上一帧不可见」都不淡入）。
+        // / The enter fade goes only to new cards while motion is on and the last frame really drew the
+        // board (neither the first frame nor one after an invisible frame fades in).
+        if (motion && boardSeen !== null && !boardSeen[num]) boardEnterLi(li);
+      }
     }
   }
+  // #1345：离板淡出：上一帧有、这一帧没有的议题号。motion 开着就放回原列、绝对定位在旧 rect 上淡出（列高
+  // 不跳），450ms 后 boardFinish 把节点摘掉；motion 关着时 list.textContent="" 已把节点摘走。
+  // / #1345: the leaving fade: numbers the last frame had and this one hasn't. With motion on the li returns
+  // to its old column, absolutely positioned at the old rect while it fades (the column height never jumps),
+  // and boardFinish drops the node after 450ms; with motion off list.textContent="" already detached it.
+  if (motion) {
+    for (var num2 in boardPool) {
+      if (!Object.prototype.hasOwnProperty.call(boardPool, num2) || present[num2]) continue;
+      if (prev !== null && prev[num2] && boardHome[num2]) boardFadeOut(boardPool[num2], boardHome[num2], prev[num2]);
+    }
+  }
+  boardPool = nextPool;
+  boardHome = nextHome;
+  boardSeen = motion ? present : null;
   // #1305（验收标准 3）：待审 PR 号集合变化、且当前就在看板页，才重新拉 CI——show 每 2 秒调一次本函数，
   // fetch 不能无条件放进去。key 先记下再拉：进路由时 route() 也按同一 key 预记，首帧看到没变就不双拉。
   // / #1305 (acceptance 3): only a changed review PR-number set, while actually on the board page, refetches CI —

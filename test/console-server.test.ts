@@ -5869,7 +5869,9 @@ describe("startConsole", () => {
     const renderBoardSrc = page.slice(page.indexOf("function renderBoard(snap)"), page.indexOf("\n}", page.indexOf("function renderBoard(snap)")));
     expect(renderBoardSrc).toContain('if (visibleRoute === "route-board") {');
     expect(renderBoardSrc).toContain("boardReviewKey(cols)");
-    expect(renderBoardSrc).toContain("boardDetail(cards[m], k);");
+    // #1345 起卡片按议题号增量更新，单卡变量从 cards[m] 收进循环里的 c。 / Since #1345 cards update
+    // incrementally keyed by issue, the single-card variable moved from cards[m] into the loop's c.
+    expect(renderBoardSrc).toContain("boardDetail(c, k);");
     // #1348：li 只挂外层 div.board-card，详情 div 追加进容器、排在整卡链接后面。 / #1348: the li mounts the outer
     // div.board-card alone; the detail div appends into the container, after the whole-card link.
     expect(renderBoardSrc).toContain("if (d) card.appendChild(d);");
@@ -6010,6 +6012,35 @@ describe("startConsole", () => {
     expect(styleLines.find((l) => l.startsWith(".board-slot[open] {")) ?? "").not.toBe("");
     const narrow = consoleStyle().slice(consoleStyle().indexOf("@media (max-width: 900px)"));
     expect(narrow).toContain(".board-slots .board-slot[open] { flex-basis:100%; }");
+    // #1345：看板样式的动效锁——看板区块（.board-stats 起、.board-rules 止）里所有 transition 与
+    // @keyframes 只许动 transform / opacity，唯一的具名例外是进度条的 width 过渡（#1344 的 stripes 动画
+    // 本来就只动 transform）；宽高这类布局属性不进过渡，避免逐帧回流。 / #1345: the board style's motion
+    // lock — every transition and @keyframes in the board block (from .board-stats up to .board-rules) may
+    // only animate transform / opacity, with the progress bar's width transition the sole named exception
+    // (#1344's stripes animation only transforms anyway); layout properties like width never enter a
+    // transition, so there is no per-frame reflow.
+    // 注释先剥掉再匹配：双语注释的说明文字里也会写到 transition / @keyframes 这两个词，锁只看真正的声明。
+    // / Comments strip out before matching: the bilingual comments' own prose also says transition /
+    // @keyframes, and the lock judges real declarations only.
+    const boardCss = consoleStyle()
+      .slice(consoleStyle().indexOf(".board-stats"), consoleStyle().indexOf(".board-rules {"))
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(boardCss).toContain(".board-cards { position:relative; }");
+    expect(boardCss).toContain(".board-enter { opacity:0; transform:scale(.96); }");
+    expect(boardCss).toContain(".board-enter-active { transition:opacity 400ms ease-out, transform 400ms ease-out; }");
+    expect(boardCss).toContain(".board-leave { opacity:0; transition:opacity 400ms ease-out, transform 400ms ease-out; }");
+    const boardTransProps = [...boardCss.matchAll(/transition:([^;}]+)/g)].flatMap((m) =>
+      m[1]!.split(",").map((p) => p.trim().split(/[\s(]/)[0]!),
+    );
+    expect(boardTransProps.filter((p) => p !== "transform" && p !== "opacity")).toEqual(["width"]);
+    const boardKf = [...boardCss.matchAll(/@keyframes ([a-z0-9-]+)/g)].map((m) => m[1]!);
+    expect(boardKf).toEqual(["board-prog-stripes"]);
+    // 斜纹 keyframes 的体按自己的收尾花括号切（后面还有别的规则，不能一路切到 .board-rules）。
+    // / The stripes keyframes' body slices to its own closing brace (other rules follow, so slicing all the
+    // way to .board-rules would overreach).
+    const kfStart = boardCss.indexOf("@keyframes board-prog-stripes");
+    const kfBody = boardCss.slice(kfStart, boardCss.indexOf("\n}", kfStart) + 1);
+    expect([...kfBody.matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["transform", "transform"]);
   });
 
   it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
@@ -6941,12 +6972,25 @@ describe("startConsole", () => {
             grab("slotLogFetch"),
             grab("slotPre"),
             grab("slotCell"),
+            // #1345：renderBoard 开头无条件调 boardSettle / boardMotion，且给合法卡写 data-issue 走
+            // boardAttr——这三个函数必须进沙箱；boardMeasure / boardFly 等只在动效开启时才求值，本沙箱
+            // （没有 window / rAF）motion 恒为假，不求值也不会抛。 / #1345: renderBoard unconditionally
+            // calls boardSettle / boardMotion and writes data-issue through boardAttr — these three must be
+            // in the sandbox; boardMeasure / boardFly and friends only evaluate while motion is on, and this
+            // sandbox (no window / rAF) keeps motion false, so the unevaluated ones never throw.
+            grab("boardMotion"),
+            grab("boardAttr"),
+            grab("boardSettle"),
             grab("renderBoard"),
           ].join("\n") +
           // #1343：五个 boardSlot* 是页面里的模块级状态，沙箱里没有全局，先声明再跑；回包处理器读 last，
           // 由 setLast 暴露。 / #1343: the five boardSlot* vars are module-level page state the sandbox has no
           // global for — declare them before running; the response handler reads last, exposed via setLast.
           "\nvar boardSlotOpen = {}, boardSlotCache = {}, boardSlotBusy = {}, boardSlotSeq = {}, boardSlotAt = {};\nvar last = null;\n" +
+          // #1345：卡片动效的四个模块级状态同上先声明（boardMotion 恒假，只会被读成初值）。 / #1345: the four
+          // module-level card-motion states declared the same way (motion stays false, so they only ever read
+          // as their initial values).
+          "\nvar boardPool = {}, boardHome = {}, boardSeen = null, boardAnim = [];\n" +
           "\nvar boardCiKey = null;\nvar loadBoardCiCalls = 0;\nvar loadBoardCi = function () { loadBoardCiCalls++; };\nreturn { boardStep: boardStep, boardCiTier: boardCiTier, boardPrHost: boardPrHost, boardLines: boardLines, boardLeftText: boardLeftText, boardReviewKey: boardReviewKey, renderBoard: renderBoard, loadBoardCiCalls: function () { return loadBoardCiCalls; }, setLast: function (s) { last = s; }, fetchCount: function () { return fetchCalls.length; } };",
       )(
         doc,
@@ -7796,6 +7840,392 @@ describe("startConsole", () => {
     expect(shortQ2.textContent).toBe(shortQ);
     expect(shortQ2.title).toBe(shortQ);
     expect(shortQ2.kids).toHaveLength(0);
+  });
+
+  // —— 看板动效（#1345）：卡片按议题号增量更新（li[data-issue] 跨帧复用同一节点、内容照新数据重画）、换列
+  // FLIP（transform 先放回旧位置，rAF 后挂过渡再清空，transitionend / 450ms 兜底收尾）、新卡 board-enter
+  // 淡入、离板卡 board-leave 绝对定位淡出后移除（列高不跳）、动画中途来新帧先全部跳终态不叠加、
+  // reduced-motion 与别的路由一律瞬时（不设任何内联样式、不挂任何 class）。仓库没有真浏览器测试框架，照
+  // #1316 上 decided 评论的口径：进程内假 DOM 对同一 document 先后调两次 renderBoard 锁住。
+  // —— The board motion (#1345): cards update incrementally keyed by issue number (the same li[data-issue]
+  // reused across frames, content redrawn from the new data), the column-change FLIP (transform puts the card
+  // back at its old spot first, the transition rides only after a rAF and then the transform clears, finished
+  // by transitionend / the 450ms fallback), new cards fade in via board-enter, leaving cards fade out
+  // absolutely positioned via board-leave and then drop (column heights never jump), a frame arriving
+  // mid-animation settles every in-flight card first so nothing stacks, and reduced-motion or another route
+  // stays instant (no inline styles, no classes). The repo has no real-browser test framework, so per the
+  // decided comment on #1316 an in-process fake DOM calls renderBoard twice on the same document to lock it.
+  it("看板动效（#1345）：li[data-issue] 跨帧复用、换列 FLIP 与进出场淡入淡出、中途打断跳终态、reduced-motion 与别的路由不设内联样式不挂 class", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const bdKeys = page.slice(page.indexOf("var BD_COL_KEYS"), page.indexOf("];", page.indexOf("var BD_COL_KEYS")) + 2);
+    // 动效的状态与工具函数整块切片（var boardPool … 到 renderBoard 之前），沙箱自带模块级状态，不用再补
+    // 声明。 / The motion state and helpers sliced as one block (var boardPool … up to just before
+    // renderBoard) — the sandbox carries the module state itself, no extra declarations needed.
+    const block = page.slice(page.indexOf("var boardPool"), page.indexOf("function renderBoard("));
+    const mkDoc = (els: Map<string, MotionEl>) => ({
+      getElementById: (id: string): MotionEl => {
+        let e = els.get(id);
+        if (!e) {
+          e = new MotionEl();
+          e.id = id;
+          els.set(id, e);
+        }
+        return e;
+      },
+      createElement: (tag: string): MotionEl => {
+        const e = new MotionEl();
+        e.tag = tag;
+        return e;
+      },
+    });
+    class MotionEl {
+      kids: MotionEl[] = [];
+      id = "";
+      tag = "";
+      #text = "";
+      className = "";
+      hidden = false;
+      href = "";
+      title = "";
+      target = "";
+      rel = "";
+      open = false;
+      tabIndex = 0;
+      listeners: Record<string, (() => void)[]> = {};
+      attrs: Record<string, string> = {};
+      style: Record<string, string> = {};
+      parentNode: MotionEl | null = null;
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        for (const k of this.kids) k.parentNode = null;
+        this.kids = [];
+        this.#text = v;
+      }
+      // appendChild 即移动：先从旧父节点摘掉再挂进来（真 DOM 的语义，FLIP 的跨列移动靠它）。
+      // / appendChild moves: the node detaches from its old parent first, then mounts here (the real DOM's
+      // semantics — the FLIP cross-column move rides on it).
+      appendChild(c: MotionEl): MotionEl {
+        if (c.parentNode !== null) {
+          const i = c.parentNode.kids.indexOf(c);
+          if (i >= 0) c.parentNode.kids.splice(i, 1);
+        }
+        this.kids.push(c);
+        c.parentNode = this;
+        return c;
+      }
+      removeChild(c: MotionEl): MotionEl {
+        const i = this.kids.indexOf(c);
+        if (i >= 0) this.kids.splice(i, 1);
+        c.parentNode = null;
+        return c;
+      }
+      addEventListener(type: string, fn: () => void): void {
+        (this.listeners[type] ??= []).push(fn);
+      }
+      setAttribute(n: string, v: string): void {
+        this.attrs[n] = v;
+      }
+      getAttribute(n: string): string | null {
+        return n in this.attrs ? this.attrs[n] : null;
+      }
+      classList = {
+        contains: (c: string): boolean => this.className.split(" ").includes(c),
+        add: (c: string): void => {
+          if (!this.classList.contains(c)) this.className = (this.className + " " + c).trim();
+        },
+        remove: (c: string): void => {
+          this.className = this.className.split(" ").filter((x) => x !== c).join(" ");
+        },
+      };
+      // getBoundingClientRect 按列序号与列内下标出确定性的假坐标：ul 的 id（bd-list-<键>）给列号，li 看
+      // parentNode 的列与自己在 kids 里的下标——FLIP 的 dx / dy 因此可精确断言。 / getBoundingClientRect
+      // gives deterministic fake coordinates from the column index and the in-column position: the ul's id
+      // (bd-list-<key>) gives the column, a li reads its parentNode's column plus its own kids index — so
+      // FLIP's dx / dy can be asserted exactly.
+      getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+        const COLS = ["todo", "running", "stuck", "review", "merged"];
+        const colOf = (e: MotionEl | null): number => (e !== null && e.id.indexOf("bd-list-") === 0 ? COLS.indexOf(e.id.slice(8)) : -1);
+        const cu = colOf(this);
+        if (cu >= 0) return { left: 1000 + cu * 500, top: 10000, width: 200, height: 0 };
+        const p = this.parentNode;
+        if (p === null) return { left: 0, top: 0, width: 120, height: 40 };
+        const cp = colOf(p);
+        if (cp < 0) return { left: 0, top: 0, width: 120, height: 40 };
+        return { left: 1000 + cp * 500, top: 10010 + 50 * p.kids.indexOf(this), width: 120, height: 40 };
+      }
+      querySelectorAll(sel: string): MotionEl[] {
+        const out: MotionEl[] = [];
+        const walk = (e: MotionEl): void => {
+          for (const k of e.kids) {
+            if (k.tag === sel) out.push(k);
+            walk(k);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    }
+    // 手动 rAF 队列与计时器：renderBoard 之后按需冲刷，证明「过渡只在下一帧挂上」与 450ms 兜底收尾。
+    // / A manual rAF queue and clock: flushed on demand after renderBoard, proving the transition only rides
+    // on the next frame and the 450ms fallback finish.
+    let rafQ: (() => void)[] = [];
+    const flushRaf = (): void => {
+      while (rafQ.length) rafQ.shift()!();
+    };
+    let clock: (() => void)[] = [];
+    const setTimeoutFake = (fn: () => void): number => {
+      clock.push(fn);
+      return clock.length;
+    };
+    const clearTimeoutFake = (id: number): void => {
+      clock = clock.filter((_, i) => i !== id - 1);
+    };
+    // 计时器先全部出队再执行：fin 内部的 clearTimeout 按序号过滤的是「当前」数组，边执行边清会把还没跑的
+    // 兜底 fin 误删（#1343 的同类坑：序号是入队时的位置，出队后错位）。 / The timers all dequeue first, then
+    // run: a fin's inner clearTimeout filters the CURRENT array by id, so draining while running would drop a
+    // fallback fin that hasn't fired yet (the same trap as #1343 — ids are enqueue-time positions and shift
+    // once dequeueing starts).
+    const runClock = (): void => {
+      const fns = clock;
+      clock = [];
+      for (let i = 0; i < fns.length; i++) fns[i]();
+    };
+    const BD = {
+      cols: { todo: "待开工", running: "在做", stuck: "卡住", review: "待审", merged: "已合并" },
+      empty: { todo: "队列里没有等待开工的议题", running: "现在没有进行中的交付", stuck: "没有卡住等你处理的议题", review: "没有等你评审的 PR", merged: "最近 24 小时没有合并" },
+      c: { merged: "今日合并", running: "在做", review: "待审", stuck: "卡住" },
+      idle: "空闲",
+      progress: "第 {n}/6 步",
+      steps: ["准备", "实现", "验证", "评审", "门槛", "落地"],
+      other: "其他阶段",
+      pr: "PR #{n}",
+      why: "{c} · 卡在 {s}",
+      question: "问题：",
+      excerpt: "摘录：",
+      answer: "到议题上回答",
+      decide: "等人拍板",
+      blocker: "等 #{n}",
+      sep: "、",
+      ci: { fail: "CI 失败", run: "CI 运行中", pass: "CI 通过", none: "无检查", unknown: "CI 未知" },
+      ciS: { fail: "✗ 失败", run: "◌ 进行中", pass: "✓ 检查通过" },
+      openGithub: "在 GitHub 打开",
+      openGitlab: "在 GitLab 打开",
+      reviewSum: "评审：",
+      left: "留 PR：",
+      leftAutoMerge: "autoMerge 关着，留给人合并",
+      noTitle: "（标题未取到）",
+      slot: { expand: "展开日志", collapse: "收起", empty: "日志还没有输出", fail: "日志读取失败" },
+    };
+    const isIssueNum = new Function("return " + grab("isIssueNum"))() as (n: unknown) => boolean;
+    const tlLaneName = new Function("return " + grab("tlLaneName"))() as (L: { lanes: Record<string, string>; other: string }, lane: string) => string;
+    const clipCp = new Function("return " + grab("clipCp"))() as (s: unknown, n: number) => string;
+    const safeUrl = new Function("return " + grab("safeUrl"))() as (url: unknown) => string | null;
+    const cd = (issue: string): Record<string, unknown> => ({ issue: issue, title: "卡" + issue, labels: [] });
+    const snap = (columns: Record<string, unknown[]>): Record<string, unknown> => ({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: 2 },
+      running: [],
+      board: { counts: { mergedToday: 0, running: 1, review: 0, stuck: 0 }, columns: columns },
+    });
+    const mkApi = (route: string, reduce: boolean): { doc: ReturnType<typeof mkDoc>; draw(c: Record<string, unknown[]>): void } => {
+      const els: Map<string, MotionEl> = new Map();
+      const doc = mkDoc(els);
+      const api = new Function(
+        "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
+        "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons", "fetch", "fmtShort",
+        "window", "requestAnimationFrame", "setTimeout", "clearTimeout",
+        bdKeys +
+          "\n" +
+          block +
+          "\n" +
+          [
+            grab("boardStep"),
+            grab("boardCount"),
+            grab("boardStepName"),
+            grab("boardCiTier"),
+            grab("boardType"),
+            grab("boardTypeName"),
+            grab("boardPrHost"),
+            grab("boardLines"),
+            grab("boardLeftText"),
+            grab("boardCiRow"),
+            grab("boardReviewKey"),
+            grab("boardCard"),
+            grab("boardDetail"),
+            grab("slotLogFetch"),
+            grab("slotPre"),
+            grab("slotCell"),
+            grab("renderBoard"),
+          ].join("\n") +
+          // boardSlot* 与 CI 缓存照 #1343 / #1305 的口径先声明（本用例不点日志展开，给空壳即可）。
+          // / The boardSlot* and CI cache declared up front like #1343 / #1305 (this case never opens a log
+          // expansion, empty shells suffice).
+          "\nvar boardSlotOpen = {}, boardSlotCache = {}, boardSlotBusy = {}, boardSlotSeq = {}, boardSlotAt = {};\nvar last = null;\n" +
+          "\nvar boardCiKey = null;\nvar loadBoardCi = function () {};\nreturn { renderBoard: renderBoard };",
+      )(
+        doc,
+        BD,
+        { elapsed: "已用" },
+        (startedAt: string | null): string => (startedAt ? "1 小时" : "—"),
+        isIssueNum,
+        { stError: "出错停下" },
+        (): { lanes: Record<string, string>; other: string } => ({ lanes: { prep: "准备", implement: "实现", verify: "验证", review: "评审", gate: "门槛", land: "落地", merge: "合并" }, other: "其他阶段" }),
+        tlLaneName,
+        clipCp,
+        safeUrl,
+        route,
+        null,
+        "zh",
+        (): void => {},
+        (): Promise<unknown> => Promise.reject(new Error("no fetch stub")),
+        (t: unknown): string => (t ? "12/30 08:00" : "—"),
+        // matchMedia 桩：reduce 为真时「减少动态效果」开着，boardMotion 必须自己关掉动画。 / The matchMedia
+        // stub: with reduce true the system's "reduce motion" is on and boardMotion must switch the animation
+        // off itself.
+        { matchMedia: (q: string) => ({ matches: reduce && q === "(prefers-reduced-motion: reduce)" }) },
+        (fn: () => void): void => {
+          rafQ.push(fn);
+        },
+        setTimeoutFake,
+        clearTimeoutFake,
+      ) as { renderBoard(s: Record<string, unknown>): void };
+      return { doc: doc, draw: (c: Record<string, unknown[]>): void => api.renderBoard(snap(c)) };
+    };
+    const vis = mkApi("route-board", false);
+    const doc = vis.doc;
+    const col = (k: string): MotionEl[] => doc.getElementById("bd-list-" + k).kids;
+    // ① 首帧：#258 在在做、#40 在待开工。boardSeen 为 null——所有卡都不带进场 class、不设内联样式，
+    // data-issue 已写上。 / ① The first frame: #258 running, #40 to-do. boardSeen is null — no card carries
+    // an enter class or inline style, and data-issue is already written.
+    vis.draw({ todo: [cd("40")], running: [{ issue: "258", title: "在跑卡", labels: [], phase: "gate", startedAt: null, slotState: "working" }], stuck: [], review: [], merged: [] });
+    const li40 = col("todo")[0]!;
+    const li258 = col("running")[0]!;
+    expect(li258.getAttribute("data-issue")).toBe("258");
+    expect(li40.getAttribute("data-issue")).toBe("40");
+    expect(li258.className).toBe("");
+    expect(li40.className).toBe("");
+    expect("transform" in li258.style).toBe(false);
+    // ② 第二帧：#258 换列到待审（FLIP），#999 新出现（进场淡入）。复用的是同一个 li 节点——
+    // li[data-issue] 跨帧成立。 / ② The second frame: #258 changes column to review (FLIP), #999 appears
+    // (enter fade). The reused node is the very same li — li[data-issue] holds across frames.
+    vis.draw({ todo: [cd("40"), cd("999")], running: [], stuck: [], review: [cd("258")], merged: [] });
+    const li999 = col("todo")[1]!;
+    expect(col("review")[0]).toBe(li258);
+    expect(li258.getAttribute("data-issue")).toBe("258");
+    // 冲刷 rAF 前：transform 已把卡放回旧位置（在做列 left 1500 → 待审列 left 2500），过渡还没挂。
+    // / Before the rAF flush: the transform already puts the card back at its old spot (running left 1500 →
+    // review left 2500), with no transition yet.
+    expect(li258.style.transform).toBe("translate(-1000px,0px)");
+    expect("transition" in li258.style).toBe(false);
+    // 新卡带进场起点与过渡 class，换列的旧卡不带。 / The new card carries the enter start and transition
+    // classes; the moved old card carries none.
+    expect(li999.classList.contains("board-enter")).toBe(true);
+    expect(li999.classList.contains("board-enter-active")).toBe(true);
+    expect(li258.classList.contains("board-enter")).toBe(false);
+    // 冲刷 rAF：过渡挂上、transform 清空；进场的起点 class 摘掉、过渡 class 保留到收尾。 / Flushing the
+    // rAF: the transition rides and the transform clears; the enter start class strips while the transition
+    // class stays for the finish.
+    flushRaf();
+    expect(li258.style.transition).toBe("transform 400ms ease-out");
+    expect(li258.style.transform).toBe("");
+    expect(li999.classList.contains("board-enter")).toBe(false);
+    expect(li999.classList.contains("board-enter-active")).toBe(true);
+    // 450ms 兜底计时器（transitionend 的保底）：内联 transition / transform 都清空、class 全摘。
+    // / The 450ms fallback timer (transitionend's safety net): inline transition / transform both clear and
+    // every class strips.
+    runClock();
+    expect(li258.style.transition).toBe("");
+    expect(li258.style.transform).toBe("");
+    expect(li999.classList.contains("board-enter-active")).toBe(false);
+    expect(li999.className).toBe("");
+    // ③ 中途打断：第三帧让 #258 回在做（新一轮 FLIP）、#999 离板（淡出开始）——不冲刷 rAF、不跑计时器，
+    // 直接来同一份数据的第四帧。 / ③ Interrupted mid-flight: the third frame sends #258 back to running (a
+    // new FLIP) and drops #999 off the board (its fade starts) — no rAF flush, no clock, then a fourth frame
+    // with the same data arrives.
+    vis.draw({ todo: [cd("40")], running: [cd("258")], stuck: [], review: [], merged: [] });
+    expect(col("todo")).toHaveLength(2);
+    expect(col("todo")[1]).toBe(li999);
+    // 淡出中的卡：绝对定位在旧位置（todo 内下标 1 → top 10060，列顶 top 10000）、aria-hidden、卡内链接
+    // tabIndex=-1；board-leave class 要等下一帧（rAF 没冲刷，还没挂）。 / The fading card: absolutely
+    // positioned at its old spot (todo index 1 → top 10060, the column top 10000), aria-hidden, the card's
+    // links tabIndex=-1; the board-leave class waits for the next frame (no rAF flush, not on yet).
+    expect(li999.style.position).toBe("absolute");
+    expect(li999.style.transform).toBe("translate(0px,60px)");
+    expect(li999.getAttribute("aria-hidden")).toBe("true");
+    expect(li999.kids[0]!.kids[0]!.tabIndex).toBe(-1);
+    expect(li999.classList.contains("board-leave")).toBe(false);
+    expect(li258.style.transform).toBe("translate(1000px,0px)");
+    // 第四帧（动画中途到达）：先全部跳终态——上一轮的内联样式清空、正在淡出的节点移除、class 摘掉——再
+    // 画新帧，没有重复的 li。 / The fourth frame (arriving mid-animation): everything jumps to its end state
+    // first — last round's inline styles clear, the fading node drops, classes strip — then the new frame
+    // draws with no duplicate li.
+    vis.draw({ todo: [cd("40")], running: [cd("258")], stuck: [], review: [], merged: [] });
+    expect(li258.style.transform).toBe("");
+    expect(li258.style.transition).toBe("");
+    expect(li258.className).toBe("");
+    expect(col("todo")).toHaveLength(1);
+    expect(col("todo")[0]).toBe(li40);
+    expect(col("running")[0]).toBe(li258);
+    // 上一轮排进 rAF 队列的回调在真浏览器里仍会触发（真浏览器也不能撤回已入队的 rAF），档案已 done——
+    // 回调必须是空操作，什么都不再改。 / The last round's rAF callbacks still fire in a real browser (a real
+    // browser can't retract queued rAFs either), and the records are done — the callbacks must be no-ops that
+    // change nothing.
+    flushRaf();
+    expect(li258.style.transition).toBe("");
+    expect(li258.style.transform).toBe("");
+    expect(col("todo")).toHaveLength(1);
+    const all258 = ["todo", "running", "stuck", "review", "merged"].flatMap((k) => col(k).filter((x) => x.getAttribute("data-issue") === "258"));
+    expect(all258).toEqual([li258]);
+    // ②（离场完整走一遍）：淡出的 board-leave class 在 rAF 后挂上，计时器（transitionend 的兜底）后节点
+    // 真的离开 DOM。 / ② (the leave plays out in full): the fading board-leave class rides after the rAF,
+    // and after the timer (transitionend's fallback) the node really leaves the DOM.
+    vis.draw({ todo: [cd("40"), cd("999")], running: [], stuck: [], review: [cd("258")], merged: [] });
+    const li999b = col("todo")[1]!;
+    vis.draw({ todo: [cd("40")], running: [], stuck: [], review: [cd("258")], merged: [] });
+    expect(col("todo")).toHaveLength(2);
+    expect(col("todo")[1]).toBe(li999b);
+    flushRaf();
+    expect(li999b.classList.contains("board-leave")).toBe(true);
+    runClock();
+    expect(col("todo")).toHaveLength(1);
+    expect(li999b.parentNode).toBeNull();
+    // ④ reduced-motion：换列、进场、离场都不设内联 transform / opacity / transition、不挂 enter / leave
+    // class，离板的卡直接消失；增量更新照旧——同一个 li 仍复用。 / ④ reduced-motion: column changes,
+    // entries and leaves set no inline transform / opacity / transition and no enter / leave class, and a
+    // leaving card vanishes at once; the incremental update still works — the same li is still reused.
+    const rm = mkApi("route-board", true);
+    rm.draw({ todo: [cd("40")], running: [cd("258")], stuck: [], review: [], merged: [] });
+    const rli258 = rm.doc.getElementById("bd-list-running").kids[0]!;
+    rm.draw({ todo: [cd("999")], running: [], stuck: [], review: [cd("258")], merged: [] });
+    expect(rm.doc.getElementById("bd-list-review").kids[0]).toBe(rli258);
+    expect(rli258.getAttribute("data-issue")).toBe("258");
+    expect("transform" in rli258.style).toBe(false);
+    expect("opacity" in rli258.style).toBe(false);
+    expect("transition" in rli258.style).toBe(false);
+    expect(rli258.className).toBe("");
+    expect(rm.doc.getElementById("bd-list-todo").kids).toHaveLength(1);
+    const rli999 = rm.doc.getElementById("bd-list-todo").kids[0]!;
+    expect(rli999.className).toBe("");
+    expect("transform" in rli999.style).toBe(false);
+    expect(rafQ).toHaveLength(0);
+    expect(clock).toHaveLength(0);
+    // ④（别的路由）：visibleRoute 不是看板时 motion 同样关——什么都不动画。 / ④ (another route): with
+    // visibleRoute off the board, motion switches off the same way — nothing animates.
+    const ov = mkApi("route-overview", false);
+    ov.draw({ todo: [cd("40")], running: [cd("258")], stuck: [], review: [], merged: [] });
+    const oli258 = ov.doc.getElementById("bd-list-running").kids[0]!;
+    ov.draw({ todo: [cd("999")], running: [], stuck: [], review: [cd("258")], merged: [] });
+    expect(ov.doc.getElementById("bd-list-review").kids[0]).toBe(oli258);
+    expect("transform" in oli258.style).toBe(false);
+    expect(oli258.className).toBe("");
+    expect(ov.doc.getElementById("bd-list-todo").kids).toHaveLength(1);
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径
