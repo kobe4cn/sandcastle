@@ -8728,6 +8728,35 @@ describe("startConsole", () => {
     runClock();
     expect(clock).toHaveLength(0);
     flushRaf();
+    // ⑩（#1347 二次评审打回，失败路径）：软帧不跳 boardSettle 还不够——复用的 li 每帧清空子节点、挂新的
+    // .board-card，发光（.board-card::after）与抖动（.board-card 本体）画在这个内层节点上，节点一换 CSS 动画
+    // 就从头重跑（抖两次、光被兜底计时器半路摘掉）。软帧必须复用 li 里已有的 .board-card（同一个节点），
+    // class 活到兜底计时器。 / ⑩ (#1347 second review bounce, the failing path): skipping boardSettle on soft
+    // frames is not enough — a reused li empties its children every frame and mounts a new .board-card, and
+    // the glow (.board-card::after) and shake (.board-card itself) paint on that inner node, so swapping it
+    // restarts the CSS animations (a second shake, a glow cut mid-way by the fallback timer). A soft frame must
+    // reuse the li's existing .board-card (the very same node), and the class survives until the fallback timer.
+    const cs = mkApi("route-board", false);
+    const ts1 = snap({ todo: [], running: [cd("258")], stuck: [], review: [], merged: [] });
+    cs.api.renderBoard(ts1);
+    flushRaf();
+    runClock();
+    const ts2 = snap({ todo: [], running: [], stuck: [cd("258")], review: [], merged: [] });
+    cs.api.renderBoard(ts2);
+    const tli = cs.doc.getElementById("bd-list-stuck").kids[0]!;
+    const tinner = tli.kids[0]!;
+    expect(tli.className).toContain("board-just-stuck");
+    expect(tinner.className).toContain("board-card");
+    (cs.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(ts2, true);
+    expect(tli.kids[0]).toBe(tinner);
+    expect(tli.kids).toHaveLength(1);
+    expect(tinner.className).toContain("board-card");
+    expect(tinner.className).toContain("board-card-stuck");
+    expect(tinner.kids.length).toBeGreaterThan(0);
+    expect(tli.className).toContain("board-just-stuck");
+    runClock();
+    expect(tli.className).not.toContain("board-just-stuck");
+    flushRaf();
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径

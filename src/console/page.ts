@@ -8143,6 +8143,14 @@ function boardFadeOut(el, ul, rect) {
 // (boardWait's only filter), and the caller passes the fallback timer as delay + glow duration + 200ms
 // (1800ms for a sliding card, 1400ms in place). Under reduced-motion animationend never arrives, so the
 // timer has to carry it.
+// 这张卡还有没收尾的 #1347 状态动效档案吗（renderBoard 据此决定保住内层 .board-card 节点）。 / Does this
+// card still hold an unfinished #1347 state-motion record (renderBoard keeps the inner .board-card node if so)?
+function boardFxLive(el) {
+  for (var i = 0; i < boardAnim.length; i++) {
+    if (boardAnim[i].el === el && boardAnim[i].fx && !boardAnim[i].done) return true;
+  }
+  return false;
+}
 function boardFx(el, ms) {
   var a = { el: el, timer: null, done: false, leaving: false, fx: true };
   boardAnim.push(a);
@@ -8318,8 +8326,9 @@ function renderBoard(snap, soft) {
       // ADR 0020).
       var num = isIssueNum(c.issue) ? String(c.issue) : "";
       var li = num !== "" && boardPool[num] && !nextPool[num] ? boardPool[num] : null;
-      if (li !== null) li.textContent = "";
-      else {
+      // 复用的 li 不在这里清空：要不要保住内层 .board-card 节点见下方 keep。 / A reused li is not emptied
+      // here: whether the inner .board-card node is kept is decided by keep below.
+      if (li === null) {
         li = document.createElement("li");
         if (num !== "") boardAttr(li, "data-issue", num);
       }
@@ -8328,7 +8337,23 @@ function renderBoard(snap, soft) {
       var card = boardCard(c, snap.at, k);
       var d = boardDetail(c, k);
       if (d) card.appendChild(d);
-      li.appendChild(card);
+      // #1347 二次评审打回：li 还有在途的状态动效（只有软帧会留下，常规帧开头 boardSettle 已收尾）时，内层
+      // .board-card 不换节点——发光伪元素与抖动都画在它上面，换节点会让 CSS 动画从头重跑（抖两次、光被兜底
+      // 计时器半路摘掉）。改把新卡的 className 与子节点移进旧节点。 / #1347 second review bounce: while the li
+      // still has an in-flight state animation (only soft frames leave one; a regular frame's opening
+      // boardSettle already finished it), the inner .board-card keeps its node — the glow pseudo-element and the
+      // shake paint on it, and swapping the node restarts the CSS animations (a second shake, a glow cut
+      // mid-way by the fallback timer). Instead the new card's className and children move into the old node.
+      var keep = li.children != null && li.children.length === 1 && boardFxLive(li) ? li.children[0] : null;
+      if (keep !== null && typeof keep.className === "string" && keep.className.split(" ").indexOf("board-card") >= 0) {
+        keep.className = card.className;
+        keep.textContent = "";
+        var src = card.childNodes != null ? card.childNodes : card.children;
+        while (src.length > 0) keep.appendChild(src[0]);
+      } else {
+        li.textContent = "";
+        li.appendChild(card);
+      }
       // 已在第 m 位就不动（节点不摘不挂）；否则插到第 m 位前面（跨列也是移动）。 / Already at slot m means
       // untouched (never detached nor re-mounted); otherwise it inserts before slot m (a move, across columns too).
       if (!inPlace) list.appendChild(li);
