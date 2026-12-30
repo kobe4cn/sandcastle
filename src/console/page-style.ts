@@ -342,6 +342,37 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
 #dc-submit { background:var(--fg); color:var(--bg); border-color:var(--fg); }
 #dc-submit:hover { background:var(--fg); color:var(--bg); }
 #dc-submit:disabled { opacity:.5; cursor:not-allowed; }
+
+/* ---------- 一句话派活（#1310）：总览输入卡与预览弹窗 / One-line dispatch (#1310): the overview input card and
+   the preview dialog ---------- */
+/* 输入卡：文本框满宽不溢出（box-sizing 抵掉内边距）、错误行红、按钮靠右。 / The input card: a full-width
+   textarea that never overflows (box-sizing cancels the padding), a red error line, buttons right-aligned. */
+/* 表单照 .card-body 的 12px 16px 内边距，输入框、错误行与按钮不贴卡片边框（#1327 浏览器验收）。 / The form
+   takes .card-body's 12px 16px padding so the textarea, error line and button never touch the card border
+   (#1327 browser check). */
+#dispatch-form { padding:12px 16px; }
+/* 卡底照 #inbox 留 16px，和下方收件箱卡不贴成双线边框（#1327 浏览器验收）。 / The card keeps #inbox's 16px
+   bottom gap so it never fuses with the inbox card below into a double border (#1327 browser check). */
+#dispatch-card { margin:0 0 16px; }
+#dispatch-text { width:100%; box-sizing:border-box; padding:8px 10px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface-2); color:var(--fg); font:inherit; resize:vertical; }
+.dispatch-btns { display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }
+.dispatch-btns button { height:30px; padding:0 12px; border-radius:var(--r); border:1px solid var(--border-strong); background:var(--surface); font-size:13px; }
+.dispatch-btns button:hover { background:var(--surface-2); }
+/* 预览弹窗：标题加粗、正文照 .dc-reason 的等宽 pre-wrap 逐字符断行、标签一枚一枚可换行（inline-block 自然
+   折行）、提交中提示与不限范围附注灰字。 / The preview dialog: a bold title, the body on .dc-reason's mono
+   pre-wrap breaking per character, labels as chips wrapping naturally (inline-block), the in-flight hint and
+   the unrestricted note in muted gray. */
+.dispatch-title { margin:0 0 12px; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
+.dispatch-body { margin:0 0 12px; padding:8px 10px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); font:12px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:12rem; overflow:auto; }
+.dispatch-labels { margin:0 0 12px; font-size:13px; color:var(--muted); }
+.dispatch-label { display:inline-block; margin:0 6px 4px 0; padding:1px 8px; border:1px solid var(--border-strong); border-radius:10px; font-size:12px; color:var(--fg); overflow-wrap:anywhere; }
+/* 成功结果行用绿色（--ok），不借琥珀色 .dc-cons——那是警告的颜色（#1327 浏览器验收）。 / The success line
+   is green (--ok) rather than borrowing the amber .dc-cons, which is the warning colour (#1327 browser check). */
+.dispatch-result { margin:0 0 12px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--ok) 40%,transparent); border-radius:var(--r); background:color-mix(in srgb,var(--ok) 10%,var(--surface)); color:var(--ok); font-size:13px; overflow-wrap:anywhere; }
+.dispatch-note { margin:0 0 12px; color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
+/* 窄屏：按钮换行不挤压（确认派活 / 取消两颗并列放不下时各占一行）。 / Narrow screens: the buttons wrap
+   instead of squeezing (when "confirm" and "cancel" no longer fit side by side, each takes its own row). */
+@media (max-width: 600px) { .dispatch-btns { flex-wrap:wrap; } .dispatch-btns button { flex:1 1 auto; } }
 /* 轻提示：固定底部居中，show 类切透明度（reduced-motion 时全局禁过渡、落为瞬切）；弹窗开着时它在顶层之下，
    本来也只在弹窗关闭后的快照确认时弹。 / The toast: fixed at the bottom center, the show class switches opacity
    (reduced-motion kills the transition globally — a snap); while the dialog is open it sits under the top layer,

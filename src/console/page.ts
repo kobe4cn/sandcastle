@@ -161,6 +161,24 @@ try {
 </div>
 <p class="lease" id="lease"></p>
 <p class="lease" id="action-msg" role="status"></p>
+<!-- 一句话派活（#1310，ADR 0018 / 0020）：SSE 帧 dispatch 为 true 才显示（首帧没到或帧里不是 true 一律
+hidden，fail-closed，与服务端接口的判定同源）；textarea 的 maxlength=500 与服务端 DISPATCH_MAX 一致；
+预览 → 弹窗 → 确认两步，建议题的写操作在弹窗里二次确认；来自输入与回包的文字只走 textContent。
+/ One-line dispatch (#1310, ADR 0018 / 0020): shows only when the SSE frame's dispatch is true (hidden until
+the first frame and whenever a frame says otherwise, fail-closed, one source with the endpoint's own verdict);
+the textarea's maxlength=500 matches the server's DISPATCH_MAX; preview → dialog → confirm in two steps, the
+ticket-creating write re-confirmed inside the dialog; text from the input or the response only ever rides
+textContent. -->
+<section class="card" id="dispatch-card" hidden>
+<div class="card-head"><h2>${label("一句话派活", "Dispatch in one sentence")}</h2></div>
+<form id="dispatch-form">
+<textarea id="dispatch-text" name="text" maxlength="500" rows="3" aria-label="${label("要做什么", "What to do")}"></textarea>
+<p class="dc-error" id="dispatch-error" hidden></p>
+<div class="dispatch-btns">
+<button id="dispatch-preview" type="submit">${label("预览", "Preview")}</button>
+</div>
+</form>
+</section>
 <!-- 收件箱（#1007，§1）：总览最上方的「需要你处理」，快照到了才取消 hidden；播报区在卡片外且不 hidden（display:none 会让部分读屏不播）。 / The inbox (#1007, §1): the overview's topmost "needs your attention", hidden until a snapshot arrives; the live region sits outside the card and unhidden (display:none keeps some screen readers from announcing). -->
 <section class="card" id="inbox" hidden>
 <div class="card-head"><h2>${label("需要你处理", "Needs your attention")}</h2></div>
@@ -747,6 +765,19 @@ the span, the script appends the list) and the saved toast; no {n} placeholders.
 <span id="sc-state-none" hidden>${label("当前不限范围（没有 only.txt）。", "Currently unrestricted (no only.txt).")}</span>
 <span id="sc-narrow" hidden>${label("这次保存会从不限范围收窄为 {N} 个议题。", "This save narrows the scope from unrestricted to {N} issues.")}</span>
 <span id="sc-narrow-one" hidden>${label("这次保存会从不限范围收窄为 1 个议题。", "This save narrows the scope from unrestricted to 1 issue.")}</span>
+<!-- 一句话派活（#1310）的动态文案：空句就地报错（与服务端空句文案一致）、请求失败兜底、预览弹窗标题、
+结果行（{n} 议题号占位）、议题链接文字（不提平台——GitHub 与 GitLab 都走这里）、不限范围附注与创建中提示。占位整串换、只用 split().join()。
+/ One-line dispatch's (#1310) dynamic copy: the inline empty-sentence error (the server's own wording), the
+request-failure fallback, the preview dialog's heading, the result line ({n} = issue number), the issue link
+text (platform-neutral — GitHub and GitLab both land here), the unrestricted note and the in-flight hint. Placeholders swapped whole, split().join() only. -->
+<span id="dp-empty" hidden>${label("一句话是空的，写点要做什么再派。", "The sentence is empty; write what should be done before dispatching.")}</span>
+<span id="dp-failed" hidden>${label("请求失败，稍后再试。", "The request failed; try again later.")}</span>
+<span id="dp-title" hidden>${label("派活预览", "Dispatch preview")}</span>
+<span id="dp-labels-head" hidden>${label("标签：", "Labels: ")}</span>
+<span id="dp-result-fmt" hidden>${label("已创建议题 #{n}", "Issue #{n} created")}</span>
+<span id="dp-view" hidden>${label("打开议题", "Open issue")}</span>
+<span id="dp-unrestricted" hidden>${label("当前不限范围，only.txt 保持未写。", "The scope is currently unlimited and only.txt stays unwritten.")}</span>
+<span id="dp-maybe-created" hidden>${label("议题可能已创建，请到 forge 上查看，不要再次确认。", "The issue may already exist; check the forge instead of confirming again.")}</span>
 <!-- 通知目标表（#1060）的文案：四列表头、状态格的「已设置 / 未设置」、签名密钥注明（{e} 整串换）。
 / The notify-targets table's (#1060) copy: the four column headers, the status cell's "set / unset" and the
 signing-secret note ({e} swapped whole). -->
@@ -1129,6 +1160,31 @@ never collides. -->
 <div class="dc-btns">
 <button id="ap-close" type="button">${label("取消", "Cancel")}</button>
 <button id="ap-submit" type="button" disabled>${label("确认放行", "Confirm allow")}</button>
+</div>
+</dialog>
+<!-- 一句话派活预览弹窗（#1310，ADR 0020）：照 scope-dlg / pause-dlg 的组合——原生 <dialog> + showModal，
+标题（含 {n} 占位的结果行）与标签区由脚本写 textContent；正文 <pre> 只收 textContent（草稿正文原样展示，
+不可信），结果行链接的 href 只收 safeUrl 过的 https、过不了只显示议题号文字（fail-closed）；「确认派活」才带
+confirm=1 二次 POST，「取消」关弹窗什么都不建；提交中 Esc 拦下。样式沿用 .dlg / .dc-cons / .dc-error /
+.dc-btns，标题 / 正文 / 标签 / 成功结果行用 .dispatch-*。 / The one-line dispatch preview dialog (#1310, ADR 0020):
+scope-dlg / pause-dlg's composition — a native <dialog> + showModal, the heading (the result line with its {n}
+placeholder) and the labels block script-written via textContent; the body <pre> only ever takes textContent
+(the draft body verbatim, untrusted), the result link's href only ever the safeUrl-screened https — failing
+that, the bare issue number text (fail-closed); only "confirm" re-POSTs with confirm=1, "cancel" closes without
+creating anything; Esc mid-submit is refused. Styles reuse .dlg / .dc-cons / .dc-error / .dc-btns, with
+.dispatch-* for the title / body / labels / success line. -->
+<dialog id="dispatch-dlg" class="dlg" aria-labelledby="dp-heading">
+<h2 id="dp-heading"></h2>
+<p class="dispatch-title" id="dp-title-text"></p>
+<pre class="dispatch-body" id="dp-body" aria-label="${label("议题正文", "Issue body")}"></pre>
+<p class="dispatch-labels" id="dp-labels"></p>
+<p class="dc-error" id="dp-error" hidden></p>
+<p class="dispatch-note" id="dp-busy" hidden>${label("⟳ 正在创建…", "⟳ Creating…")}</p>
+<p class="dispatch-result" id="dp-result" hidden><span id="dp-result-num"></span> <a id="dp-result-a" target="_blank" rel="noopener" hidden></a></p>
+<p class="dc-decided" id="dp-note" hidden></p>
+<div class="dc-btns">
+<button id="dp-cancel" type="button" autofocus>${label("取消", "Cancel")}</button>
+<button id="dp-confirm" type="button">${label("确认派活", "Confirm dispatch")}</button>
 </div>
 </dialog>
 <div id="toast" role="status"></div>
@@ -1948,6 +2004,18 @@ var AP = {
   issueLink: label("ap-issue-link"),
   pathsHead: label("ap-paths-head"),
   pathsMore: label("ap-paths-more")
+};
+// 一句话派活（#1310）的动态文案，照 AP 的口诀：全部来自隐藏 span。 / One-line dispatch's (#1310) dynamic
+// copy, AP's pattern: everything comes from hidden spans.
+var DP = {
+  empty: label("dp-empty"),
+  failed: label("dp-failed"),
+  title: label("dp-title"),
+  labelsHead: label("dp-labels-head"),
+  resultFmt: label("dp-result-fmt"),
+  view: label("dp-view"),
+  unrestricted: label("dp-unrestricted"),
+  maybeCreated: label("dp-maybe-created")
 };
 // kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
 // kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
@@ -3647,6 +3715,181 @@ document.getElementById("scope-save").onclick = openScope;
 // why (review note 4).
 document.getElementById("scope-list").addEventListener("change", function () {
   document.getElementById("scope-save").disabled = scopeChecked().length === 0;
+});
+// 一句话派活（#1310）：预览 → 确认两步。确认发给预览时刻捕获的同一句话——弹窗里看到的草稿就是会建出来的
+// 议题；所有来自输入与回包的文字只走 textContent（ADR 0020）；回包 number 过不了 isIssueNum 就不画结果只报
+// 错、url 过不了 safeUrl 就只显示议题号文字不给链接（fail-closed）。 / One-line dispatch (#1310): preview
+// then confirm in two steps. The confirm sends the very sentence captured at preview time — the dialog's draft
+// is exactly the ticket that gets created; every text from the input or the response rides textContent only
+// (ADR 0020); a response number failing isIssueNum draws no result, only the error, and a url failing safeUrl
+// leaves the bare number text with no link (fail-closed).
+var dpBusy = false;
+var dpText = "";
+function setDispatchBusy(busy) {
+  dpBusy = busy;
+  document.getElementById("dp-confirm").disabled = busy;
+  document.getElementById("dp-cancel").disabled = busy;
+  document.getElementById("dp-busy").hidden = !busy;
+}
+function showDispatchError(msg) {
+  var el = document.getElementById("dp-error");
+  el.textContent = msg;
+  el.hidden = false;
+}
+// 非 ok / 非 JSON 回包的兜底（照 scopeFail）：尽力读 message，读不出退 DP.failed。 / The non-ok / non-JSON
+// response fallback (scopeFail's shape): read the message best-effort, DP.failed when nothing parses.
+function dispatchFail(r) {
+  return r.text().then(function (b) {
+    var msg = "";
+    try {
+      var j = JSON.parse(b);
+      if (j && typeof j.message === "string") msg = j.message;
+    } catch (e) {}
+    throw { shown: msg || DP.failed };
+  });
+}
+// 预览：拿草稿开弹窗，不建任何东西。空输入就地报错、不发请求（与服务端空句文案一致，省一次往返）；弹窗开着
+// 或上一请求在途时不重复发。弹窗重开时确认按钮恢复（上一轮成功后收起了）、结果与错误清空。 / Preview: fetch
+// the draft and open the dialog, creating nothing. An empty input errors inline and sends nothing (the server's
+// empty-sentence wording, minus a round trip); no re-send while the dialog is open or a request is in flight.
+// Reopening restores the confirm button (folded away after a previous success) and clears result and error.
+function dispatchPreview() {
+  if (dpBusy || document.getElementById("dispatch-dlg").open) return;
+  var ta = document.getElementById("dispatch-text");
+  var text = ta.value;
+  if (text.trim() === "") {
+    var el = document.getElementById("dispatch-error");
+    el.textContent = DP.empty;
+    el.hidden = false;
+    return;
+  }
+  document.getElementById("dispatch-error").hidden = true;
+  dpBusy = true;
+  setDispatchBusy(true);
+  fetch("/api/nonce").then(function (r) {
+    if (!r.ok) return dispatchFail(r);
+    return r.json();
+  }).then(function (n) {
+    // 请求体只用点下时刻捕获的 text：提交中改输入改变不了发出的句子。 / The body only ever uses the click-time
+    // text: editing the textarea mid-submit cannot change the sentence that gets sent.
+    return fetch("/api/dispatch", {
+      method: "POST",
+      headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" },
+      body: "text=" + encodeURIComponent(text)
+    });
+  }).then(function (r) {
+    if (!r.ok) return dispatchFail(r);
+    return r.json();
+  }).then(function (out) {
+    dpBusy = false;
+    setDispatchBusy(false);
+    // 草稿形状判不过当失败（fail-closed）：不弹只有半份内容的弹窗。 / A draft failing its shape counts as a
+    // failure (fail-closed): no dialog opens with half a draft in it.
+    if (!out || out.ok !== true || typeof out.title !== "string" || typeof out.body !== "string" || !Array.isArray(out.labels)) throw { shown: DP.failed };
+    dpText = text;
+    document.getElementById("dp-heading").textContent = DP.title;
+    document.getElementById("dp-title-text").textContent = out.title;
+    document.getElementById("dp-body").textContent = out.body;
+    // 标签区：头部文字 + 每个标签一枚 span（textContent，逐个建）。 / The labels block: a heading plus one span
+    // per label (textContent, built one by one).
+    var labels = document.getElementById("dp-labels");
+    labels.textContent = "";
+    labels.appendChild(document.createTextNode(DP.labelsHead));
+    out.labels.forEach(function (l) {
+      var chip = document.createElement("span");
+      chip.className = "dispatch-label";
+      chip.textContent = String(l);
+      labels.appendChild(chip);
+    });
+    document.getElementById("dp-error").hidden = true;
+    document.getElementById("dp-result").hidden = true;
+    document.getElementById("dp-note").hidden = true;
+    document.getElementById("dp-confirm").hidden = false;
+    document.getElementById("dispatch-dlg").showModal();
+  }).catch(function (err) {
+    setDispatchBusy(false);
+    document.getElementById("dispatch-error").textContent = err && typeof err.shown === "string" ? err.shown : DP.failed;
+    document.getElementById("dispatch-error").hidden = false;
+  });
+}
+// 确认：带 confirm=1 再 POST 一次，成功在弹窗里画结果行（议题号 + 可选链接）；失败报服务端 message。取消 /
+// Esc / 成功后关弹窗都不建任何东西——创建只发生在 confirm=1 的那次 POST；成功后确认按钮收起，再点一次会建出
+// 重复议题。 / Confirm: one more POST with confirm=1; success draws the result line (issue number plus an
+// optional link) in the dialog; failure reports the server's message. Cancel, Esc or closing after success
+// create nothing — creation happens only in the confirm=1 POST; on success the confirm button folds away, one
+// more press would file a duplicate.
+function dispatchConfirm() {
+  if (dpBusy) return;
+  dpBusy = true;
+  setDispatchBusy(true);
+  document.getElementById("dp-error").hidden = true;
+  fetch("/api/nonce").then(function (r) {
+    if (!r.ok) return dispatchFail(r);
+    return r.json();
+  }).then(function (n) {
+    return fetch("/api/dispatch", {
+      method: "POST",
+      headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" },
+      body: "text=" + encodeURIComponent(dpText) + "&confirm=1"
+    });
+  }).then(function (r) {
+    if (!r.ok) return dispatchFail(r);
+    return r.json();
+  }).then(function (out) {
+    setDispatchBusy(false);
+    if (!out || out.ok !== true) throw { shown: out && typeof out.message === "string" && out.message !== "" ? out.message : DP.failed };
+    // 议题号先过校验再显示（回包不可信）：认不出就不画结果。但 ok:true 说明服务端已建好议题，确认钮先收起、
+    // 报「可能已创建」——再点一次会建出重复议题。 / The issue number passes its check before display (the
+    // response is untrusted): unrecognized, no result draws. Yet ok:true means the server already filed it, so the
+    // confirm button folds first and the error says "may already exist" — one more press would file a duplicate.
+    if (typeof out.number !== "number" || !isIssueNum(out.number)) {
+      document.getElementById("dp-confirm").hidden = true;
+      throw { shown: DP.maybeCreated };
+    }
+    document.getElementById("dp-result-num").textContent = DP.resultFmt.split("{n}").join(String(out.number));
+    var a = document.getElementById("dp-result-a");
+    var url = safeUrl(out.url);
+    if (url !== null) {
+      a.href = url;
+      a.textContent = DP.view;
+      a.hidden = false;
+    } else {
+      a.hidden = true;
+    }
+    document.getElementById("dp-result").hidden = false;
+    // 不限范围附注（服务端 unrestricted:true 才亮）。 / The unrestricted note (lit only on the server's
+    // unrestricted:true).
+    if (out.unrestricted === true) {
+      document.getElementById("dp-note").textContent = DP.unrestricted;
+      document.getElementById("dp-note").hidden = false;
+    }
+    document.getElementById("dp-confirm").hidden = true;
+  }).catch(function (err) {
+    setDispatchBusy(false);
+    showDispatchError(err && typeof err.shown === "string" ? err.shown : DP.failed);
+  });
+}
+// 「取消」在提交中被禁用（setDispatchBusy），Esc 的 cancel 事件提交中拦下（scope-dlg 同款）——确认请求在途时
+// 关掉弹窗会让人以为没建。 / "Cancel" sits disabled mid-submit (setDispatchBusy) and Esc's cancel event is
+// refused mid-submit (scope-dlg's shape) — closing while the confirm is in flight would read as nothing created.
+function closeDispatch() {
+  document.getElementById("dispatch-dlg").close();
+}
+document.getElementById("dp-cancel").onclick = closeDispatch;
+document.getElementById("dp-confirm").onclick = dispatchConfirm;
+document.getElementById("dispatch-dlg").addEventListener("cancel", function (e) {
+  if (dpBusy) e.preventDefault();
+});
+// 关闭（取消、Esc、成功后）焦点回卡片的输入框：它不随帧重画消失，禁用态只发生在提交中、关闭即解禁，不抢焦点。
+// / Closing (cancel, Esc, after success) hands focus back to the card's textarea: it never disappears with a
+// frame redraw, sits disabled only mid-submit and is re-enabled by then — no focus stealing.
+document.getElementById("dispatch-dlg").addEventListener("close", function () {
+  var ta = document.getElementById("dispatch-text");
+  if (document.activeElement !== ta) ta.focus();
+});
+document.getElementById("dispatch-form").addEventListener("submit", function (e) {
+  e.preventDefault();
+  dispatchPreview();
 });
 // 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（议题号校验过才给 href），这里只渲染；链接仍只认
 // https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。快照过期整块
@@ -7917,6 +8160,10 @@ function show(snap) {
   document.getElementById("load-error").hidden = true;
   document.getElementById("overview-grid").hidden = false;
   last = snap;
+  // 派活卡片随帧的 dispatch 开关显示（#1310）：帧里没有或不是 true 一律藏（fail-closed），与服务端接口的
+  // 判定同源。 / The dispatch card follows the frame's dispatch switch (#1310): absent from the frame or not
+  // true, it always hides (fail-closed), one source with the endpoint's own verdict.
+  document.getElementById("dispatch-card").hidden = snap.dispatch !== true;
   renderStrip(snap);
   renderRunning(snap);
   showTables(snap);

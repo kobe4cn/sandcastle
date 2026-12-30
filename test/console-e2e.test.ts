@@ -16,11 +16,12 @@
 // item → console-actions.jsonl gains one decide line. The SSE interval is a constant and can't be injected: presence
 // and absence each open their own connection and read the first frame only, then cancel.
 import { request } from "node:http";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
+import type { Forge } from "../src/forge.ts";
 import type { InfraBackend } from "../src/console/infra-env.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
@@ -60,7 +61,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（todo / deps / manage / maxParallel / pollIntervalMs / infra / ci 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / deps / manage / maxParallel / pollIntervalMs / infra / ci all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; manage?: ManageDeps; maxParallel?: number; pollIntervalMs?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string }) => {
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; manage?: ManageDeps; maxParallel?: number; pollIntervalMs?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -109,7 +110,7 @@ const firstChunk = async (res: Response): Promise<string> => {
   return new TextDecoder().decode(value);
 };
 
-type Snap = ConsoleSnapshot & { todo?: TodoState };
+type Snap = ConsoleSnapshot & { todo?: TodoState; dispatch?: boolean };
 
 /** 新开一条 /events 读首帧快照（SSE 间隔是常量，不能在同一连接上等第二帧），读完 cancel。 / Opens a NEW /events connection and reads the first frame's snapshot (the SSE interval is a constant — never wait for a second frame on the same connection), then cancels. */
 const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> => {
@@ -1236,5 +1237,186 @@ describe("运行环境页 CI 卡片整个场景（#1126）", () => {
     expect(out.kind).toBe("unknown");
     expect(out.reason).toContain("查开着的 PR 失败");
     expect(out.reason).toContain("502");
+  });
+});
+
+// 一句话派活的整个场景 e2e（#1327，验收标准 1）：进程内起控制台，管理接口接照 console-actions.test.ts 的
+// fakeDispatchForge 打桩的 forge（只实现 createIssue / issueUrl，记录入参、可注入失败），SANDCASTLE_PROJECT_DIR
+// 用 pointProjectDir 指到临时根（#1058 起的 only.txt 读写跟它走）、onlyEnv 显式传 ""（沙箱里可能带着
+// SANDCASTLE_ONLY，不传会把范围判定变成「来自环境变量」）。四个用例：预览 → 确认创建并追加进范围、审计一行
+// ok:true；预览 → 取消（不 confirm）什么都不创建、范围与审计都不动；forge 抛错回 502 友好报错、范围不动、审计
+// ok:false；dispatch 关（dispatchHost 注入非本机地址）时首帧不带开关、页面骨架照旧带 hidden 卡、过三道门的
+// POST 照样 403。
+// The whole-scenario e2e for one-line dispatch (#1327, criterion 1): the console starts in-process with the
+// manage wiring stubbed like console-actions.test.ts's fakeDispatchForge (a forge implementing only
+// createIssue / issueUrl — it records the arguments and takes an injectable failure). SANDCASTLE_PROJECT_DIR is
+// pointed at a temp root with pointProjectDir (only.txt reads and writes follow it since #1058), and onlyEnv is
+// passed as "" explicitly (the sandbox may carry SANDCASTLE_ONLY; leaving it out would turn the scope verdict
+// into "comes from the environment"). Four cases: preview → confirm creates the ticket, appends the scope and
+// audits one ok:true line; preview → cancel (no confirm) creates nothing and leaves scope and audit untouched; a
+// throwing forge answers 502 with a friendly message, the scope untouched, an ok:false audit line; with dispatch
+// off (dispatchHost injecting a non-loopback address) the first frame carries no switch, the page skeleton still
+// has the hidden card, and a POST past all three gates still answers 403.
+describe("一句话派活整个场景 e2e（#1327）", () => {
+  type Created = { title: string; body: string; labels: string[] };
+
+  /** 只实现 createIssue（可选 issueUrl）的桩 forge，记录入参、可注入失败。 / A stub forge implementing only createIssue (optional issueUrl): it records the arguments and takes an injectable failure. */
+  const fakeDispatchForge = (o: { failCreate?: Error; issueUrl?: (id: string) => string | undefined } = {}): { forge: Forge; created: Created[] } => {
+    const created: Created[] = [];
+    const forge: Forge = {
+      createIssue: (draft: { title: string; body: string; labels: string[] }) => {
+        if (o.failCreate) throw o.failCreate;
+        // 抛错不记入 created：这里记的是「真建成的票」，抛错的尝试由审计日志的 ok:false 行交代。
+        // / A throw is not recorded in created: it lists tickets that really came back; failed attempts are
+        // told by the audit log's ok:false line.
+        created.push({ title: draft.title, body: draft.body, labels: [...draft.labels] });
+        return "77";
+      },
+      ...(o.issueUrl ? { issueUrl: o.issueUrl } : {}),
+      viewerLogin: HOST_LOGIN,
+    } as unknown as Forge;
+    return { forge, created };
+  };
+
+  /** 管理接口接桩 forge 的 ManageDeps（没有待办面板，refresh 是空操作）。 / The ManageDeps wiring the stub forge into the manage routes (no to-do panel — refresh is a no-op). */
+  const dispatchManage = (forge: Forge): ManageDeps => ({ forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected, readyForAgent: DEFAULT_LABELS.readyForAgent }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => {} });
+
+  /** 把 SANDCASTLE_PROJECT_DIR 指到 root（only.txt 读写跟它走），返回恢复函数。 / Points SANDCASTLE_PROJECT_DIR at root (only.txt reads and writes follow it), returning a restore function. */
+  const pointProjectDir = (root: string): (() => void) => {
+    const prev = process.env.SANDCASTLE_PROJECT_DIR;
+    process.env.SANDCASTLE_PROJECT_DIR = root;
+    return () => {
+      if (prev === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
+      else process.env.SANDCASTLE_PROJECT_DIR = prev;
+    };
+  };
+
+  /** 读审计日志（没有文件回空数组）。 / The audit log entries (an empty array when there is no file). */
+  const actionLog = (root: string): { action: string; target: string; ok: boolean; message: string; text?: string }[] => {
+    const file = join(root, ACTION_LOG_FILE);
+    if (!existsSync(file)) return [];
+    return readFileSync(file, "utf8").trim().split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean; message: string; text?: string });
+  };
+
+  /** 派活表单体（confirm 缺省不带 = 预览）。 / The dispatch form body (confirm omitted = preview). */
+  const dispatchBody = (text: string, confirm?: boolean): string =>
+    new URLSearchParams(confirm === true ? { text, confirm: "1" } : { text }).toString();
+
+  /** 过三道门 POST /api/dispatch。 / POST /api/dispatch past all three gates. */
+  const postDispatch = async (c: Awaited<ReturnType<typeof started>>, text: string, confirm?: boolean): Promise<{ status: number | undefined; body: string }> => {
+    const cookie = await cookieFor(c);
+    return postForm(c, cookie, "/api/dispatch", await nonceOf(c, cookie), dispatchBody(text, confirm));
+  };
+
+  const SENTENCE = "帮我把登录页的报错修一下";
+
+  it("预览 → 确认：200 带议题号与链接、only.txt 追加新号、审计一行 ok:true；首帧带 dispatch 开关、页面带派活卡", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    try {
+      writeFileSync(join(root, "only.txt"), "12\n");
+      const { forge, created } = fakeDispatchForge({ issueUrl: (id) => `https://github.test/acme/widget/issues/${id}` });
+      const c = await started({ root, manage: dispatchManage(forge), onlyEnv: "" });
+      const cookie = await cookieFor(c);
+      // 页面骨架带派活卡（hidden 由页内脚本按首帧开关掀开），首帧快照 dispatch 为 true（本机监听默认启用）。
+      // / The page skeleton carries the dispatch card (hidden until the inline script lifts it by the first
+      // frame's switch); the first frame's snapshot has dispatch true (on by default for a loopback listen).
+      const page = await rawApi(c.port, "/", { cookie });
+      expect(page.status).toBe(200);
+      expect(page.body).toContain('<section class="card" id="dispatch-card" hidden>');
+      const snap = await firstFrame(c, cookie);
+      expect(snap.dispatch).toBe(true);
+      // 预览：200 带 title / body / labels，不建议题、不动范围、不写审计。 / Preview: 200 with title / body /
+      // labels, no ticket created, no scope change, no audit line.
+      const pre = await postDispatch(c, SENTENCE);
+      expect(pre.status).toBe(200);
+      const preOut = JSON.parse(pre.body) as { ok: boolean; title: string; body: string; labels: string[] };
+      expect(preOut.ok).toBe(true);
+      expect(preOut.title).toBe(SENTENCE);
+      expect(preOut.body).toBe(`${SENTENCE}\n\n由控制台派活创建，待 prep 补全验收标准`);
+      expect(preOut.labels).toEqual([DEFAULT_LABELS.readyForAgent, DEFAULT_LABELS.picked]);
+      expect(created).toEqual([]);
+      expect(readFileSync(join(root, "only.txt"), "utf8")).toBe("12\n");
+      expect(actionLog(root)).toEqual([]);
+      // 确认：200 带议题号与 forge 的链接，only.txt 追加 77，审计一行 ok:true。 / Confirm: 200 with the issue
+      // number and the forge's link, only.txt gains 77, one ok:true audit line.
+      const conf = await postDispatch(c, SENTENCE, true);
+      expect(conf.status).toBe(200);
+      const out = JSON.parse(conf.body) as { ok: boolean; number: number; url: string };
+      expect(out.ok).toBe(true);
+      expect(out.number).toBe(77);
+      expect(out.url).toBe("https://github.test/acme/widget/issues/77");
+      expect(created.map((c2) => c2.title)).toEqual([SENTENCE]);
+      expect(readFileSync(join(root, "only.txt"), "utf8")).toBe("12\n77\n");
+      const log = actionLog(root);
+      expect(log.length).toBe(1);
+      expect(log[0]?.action).toBe("dispatch");
+      expect(log[0]?.target).toBe("77");
+      expect(log[0]?.ok).toBe(true);
+      expect(log[0]?.text).toBe(SENTENCE);
+    } finally {
+      undo();
+    }
+  });
+
+  it("预览 → 取消（不 confirm）：createIssue 没被调、only.txt 原样、审计一行不加", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    try {
+      writeFileSync(join(root, "only.txt"), "12\n");
+      const { forge, created } = fakeDispatchForge();
+      const c = await started({ root, manage: dispatchManage(forge), onlyEnv: "" });
+      const pre = await postDispatch(c, SENTENCE);
+      expect(pre.status).toBe(200);
+      expect((JSON.parse(pre.body) as { ok: boolean }).ok).toBe(true);
+      expect(created).toEqual([]);
+      expect(readFileSync(join(root, "only.txt"), "utf8")).toBe("12\n");
+      expect(actionLog(root)).toEqual([]);
+    } finally {
+      undo();
+    }
+  });
+
+  it("forge 抛错：502 友好报错、only.txt 不动、审计一行 ok:false", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    try {
+      writeFileSync(join(root, "only.txt"), "12\n");
+      const { forge, created } = fakeDispatchForge({ failCreate: new Error("boom") });
+      const c = await started({ root, manage: dispatchManage(forge), onlyEnv: "" });
+      const conf = await postDispatch(c, SENTENCE, true);
+      expect(conf.status).toBe(502);
+      const out = JSON.parse(conf.body) as { ok: boolean; message: string };
+      expect(out.ok).toBe(false);
+      expect(out.message).toContain("创建议题失败");
+      expect(out.message).toContain("boom");
+      expect(created).toEqual([]);
+      expect(readFileSync(join(root, "only.txt"), "utf8")).toBe("12\n");
+      const log = actionLog(root);
+      expect(log.length).toBe(1);
+      expect(log[0]?.ok).toBe(false);
+    } finally {
+      undo();
+    }
+  });
+
+  it("dispatch 关：dispatchHost 注入非本机地址时首帧不带开关、页面照旧带 hidden 骨架、过三道门的 POST 回 403", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    try {
+      const { forge } = fakeDispatchForge();
+      const c = await started({ root, manage: dispatchManage(forge), onlyEnv: "", dispatchHost: "10.0.0.2" });
+      const cookie = await cookieFor(c);
+      const snap = await firstFrame(c, cookie);
+      expect(snap.dispatch).not.toBe(true);
+      const page = await rawApi(c.port, "/", { cookie });
+      expect(page.status).toBe(200);
+      expect(page.body).toContain('<section class="card" id="dispatch-card" hidden>');
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(403);
+      expect((JSON.parse(r.body) as { ok: boolean }).ok).toBe(false);
+    } finally {
+      undo();
+    }
   });
 });
