@@ -10,7 +10,7 @@
 // (loadProject). Only install / isolation / gate are required; everything else has defaults.
 // The output conventions between the gate script and main.ts are in GateConfig.
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { registerHooks } from "node:module";
@@ -1037,8 +1037,18 @@ function registerSelfResolver() {
   });
 }
 
-/** 读配置目录（见 configDir）里的 sandcastle.config.ts。 / Read sandcastle.config.ts from the config directory (see configDir). */
-export async function loadProject(dir = configDir()): Promise<Project> {
+/**
+ * 读配置目录（见 configDir）里的 sandcastle.config.ts。`fresh` 给控制台的按需读路由用（#1341 的 /api/rules）：
+ * 给本次 import 的 URL 追加 `?mtime=<文件 mtime 毫秒>`——同 URL 会命中 ESM 模块缓存（改写后也回旧值），mtime
+ * 一变 URL 就变、缓存不再命中，每次调用都拿到最新内容；stat 失败（文件刚好被删）按读不到配置抛。不传 fresh
+ * 行为不变，老调用方照旧吃缓存。
+ * Reads sandcastle.config.ts from the config directory (see configDir). `fresh` serves the console's on-demand
+ * read routes (#1341's /api/rules): it appends `?mtime=<the file's mtime in ms>` to this import's URL — the same
+ * URL hits the ESM module cache (an old value even after a rewrite), and a changed mtime changes the URL so the
+ * cache misses and every call sees the latest content; a stat failure (the file just vanished) throws as an
+ * unreadable config. Without fresh the behavior is unchanged and existing callers keep hitting the cache.
+ */
+export async function loadProject(dir = configDir(), o?: { fresh?: boolean }): Promise<Project> {
   registerSelfResolver();
   const file = join(dir, CONFIG_FILE);
   if (!existsSync(file))
@@ -1048,7 +1058,12 @@ export async function loadProject(dir = configDir()): Promise<Project> {
         `${file} not found: run in the project root, point SANDCASTLE_PROJECT_DIR at the config directory, or run sandpipe onboard to generate a project config (fields in docs/config.md).`,
       ),
     );
-  const mod = (await import(pathToFileURL(file).href)) as { default?: ProjectProfile };
+  const url = pathToFileURL(file);
+  // 取整到毫秒：带小数点的 query 值会被 vite / esbuild 的加载器当成扩展名拒掉（Invalid loader value）。
+  // Rounded to whole milliseconds: a fractional query value reads as a file extension to vite / esbuild's
+  // loader (Invalid loader value) and gets rejected.
+  if (o?.fresh) url.searchParams.set("mtime", String(Math.round(statSync(file).mtimeMs)));
+  const mod = (await import(url.href)) as { default?: ProjectProfile };
   if (!mod.default) throw new Error(t(`${file} 没有 default export（应为 export default defineProject({...})）。`, `${file} has no default export (expected export default defineProject({...})).`));
   return resolveProject(mod.default);
 }
