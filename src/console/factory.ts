@@ -22,7 +22,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import type { LeaseDeps } from "../lease.ts";
-import { leaseValid, readLease, sameMachine } from "../lease.ts";
+import { readLease } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { readMerges } from "../metrics.ts";
 import { isSandpipeProject, type ProjectEntry } from "../projects.ts";
@@ -30,6 +30,7 @@ import { QUEUE_JSON, readQueueSnapshot } from "../queue-snapshot.ts";
 import { readReverts, revertCounts } from "../reverts.ts";
 import { clipText, consoleRedactor, sanitizeText } from "./redact.ts";
 import { runningDeliveries } from "./run-panel.ts";
+import { controllerState } from "./snapshot.ts";
 
 /** 一天（毫秒）；「今日合并」与看板同一条滚动 24 小时口径（含恰好 24 小时）。 / One day in milliseconds; "merged today" shares the board's rolling-24-hour rule (exactly 24 hours included). */
 const DAY_MS = 86_400_000;
@@ -128,7 +129,7 @@ function cardFor(entry: ProjectEntry, o: { now: number; maxBytes?: number; deps?
     // 控制器照 snapshot.ts 的同一套判定：无租约或租约失效 offline，有效同机 online，有效不同机 otherHost。
     // The controller follows snapshot.ts's same judgment: no lease or an invalid one offline, valid on this
     // machine online, valid from another machine otherHost.
-    const controller = !lease || !leaseValid(lease, o.deps) ? "offline" : sameMachine(lease, o.deps) ? "online" : "otherHost";
+    const controller = controllerState(lease, o.deps);
     return {
       ...card,
       controller,
