@@ -2319,7 +2319,7 @@ function recordAuthDown(issueId: string, phase: string, reason: string) {
  */
 function recordLessonSafe(obs: LessonObservationInput): void {
   try {
-    recordLesson(configDir(), obs, redactKnown);
+    recordLesson(process.cwd(), obs, redactKnown);
   } catch (e) {
     console.warn(t(
       `  ⚠ 教训没写进 lessons-candidates.json（不影响主流程）：${String(e).slice(0, 300)}`,

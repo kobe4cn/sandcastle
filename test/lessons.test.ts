@@ -5,7 +5,7 @@
 // take the normalized text's first 60 code points), mergeCandidates' same-key merging / different-key separation /
 // rejected-and-adopted counting only, the observations cap, read/write fallbacks for missing and broken files
 // (never overwritten, one terminal warning), and recordLesson's redact-truncate plus reread-merge-before-write.
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -260,6 +260,12 @@ describe("recordLesson", () => {
     expect(f.candidates).toHaveLength(1);
     expect(f.candidates[0]).toMatchObject({ key: "gate:pnpm lint", count: 2, status: "pending", text: "提交前先跑通 `pnpm lint`" });
   });
+  it("root 是项目根：文件落在 <root>/.sandcastle/ 下，不套两层 .sandcastle", () => {
+    const root = tempDir();
+    recordLesson(root, { key: "gate:pnpm lint", kind: "gate", sample: "FAIL", issue: "1" }, idRedact);
+    expect(existsSync(join(root, ".sandcastle", LESSONS_CANDIDATES_FILE))).toBe(true);
+    expect(existsSync(join(root, ".sandcastle", ".sandcastle"))).toBe(false);
+  });
   it("键或样本洗完是空（认不出失败类别）就不写文件", () => {
     const root = tempDir();
     recordLesson(root, { key: "", kind: "gate", sample: "s", issue: "1" }, idRedact);
@@ -308,5 +314,9 @@ describe("常量与接线", () => {
     expect(src).toContain('recordLessonSafe({ key: lessonKey("gate", gateResult.stdout), kind: "gate"');
     expect(src).toContain('recordLessonSafe({ key: lessonKey("verify", failures.join("\\n")), kind: "verify"');
     expect(src).toContain('recordLessonSafe({ key: lessonKey("review", items), kind: "review"');
+    // root 是项目根，recordLesson 内部自己拼配置目录——传 configDir() 会套两层 .sandcastle
+    // root is the project root; recordLesson joins the config directory itself — passing configDir() nests .sandcastle twice.
+    expect(src).toContain("recordLesson(process.cwd(), obs, redactKnown)");
+    expect(src).not.toContain("recordLesson(configDir()");
   });
 });
