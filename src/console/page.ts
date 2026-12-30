@@ -4097,6 +4097,97 @@ function tlSegs(tl) {
   });
   return segs;
 }
+// 时间轴刻度整步长档位（#1046 验收标准 3）：1/5/10/15 分、0.5/1/2/3/6/12/24 小时。 / Timeline tick whole-step
+// tiers (#1046 acceptance 3): 1/5/10/15 min, 0.5/1/2/3/6/12/24 h.
+var TICK_STEPS = [60000, 300000, 600000, 900000, 1800000, 3600000, 7200000, 10800000, 21600000, 43200000, 86400000];
+// 刻度标签整值拼法：0 写「0 分」，跨天带余下的小时（36 小时 →「1 天 12 小时」，不与 24 小时的「1 天」
+// 重复），小时带余分，其余只写分。 / Whole-value tick label: 0 reads "0 m", past a day keeps the remaining
+// hours (36 h → "1 d 12 h", never a duplicate of 24 h's "1 d"), an hour keeps its minutes, the rest are
+// minutes only.
+function tlTickLabel(ms) {
+  var m = Math.round(ms / 60000);
+  if (m <= 0) return "0 " + UNITS.m;
+  var d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+  if (d > 0) {
+    if (h > 0) return d + " " + UNITS.d + " " + h + " " + UNITS.h;
+    return d + " " + UNITS.d;
+  }
+  if (h > 0) return mm > 0 ? h + " " + UNITS.h + " " + mm + " " + UNITS.m : h + " " + UNITS.h;
+  return mm + " " + UNITS.m;
+}
+// 刻度选取（#1297）：先按时长取档（能 ≤5 格铺满轴长的最小一档；轴长超过 24 小时 ×6 再翻倍到 ≤6 格——
+// 2 天、4 天仍是整值），再按可用宽度放大：相邻标签按 tlTextW 实宽 + text-anchor 换算的占宽区间相撞
+// （留 6px 间隙）且候选多于 3 个时，沿 TICK_STEPS 升一档、顶档后翻倍（标签永远是整值，绝不出
+// 「2 小时 16 分」）；候选只剩 ≤3 个就不再放大——放大只能退化到 2 个整档，不如按实宽从右往左丢掉与已留
+// 区间相撞的刻度，0 刻度强制保留（区间先占位）。锚点照旧：轴起点或贴左 40px 用 start、贴右 48px 用 end、
+// 其余 middle，刻度位置本身不动。返回 [{ms, x, anchor, text}]，drawTimeline 只照着画。
+// / Tick selection (#1297): take the duration tier first (the smallest tiling the axis in at most five;
+// past 6x24h double until at most six tiles — 2 days, 4 days, still whole values), then widen by available
+// width: while adjacent labels' occupied intervals (from tlTextW widths + text-anchor) collide (6px gap kept)
+// and more than 3 candidates remain, step up TICK_STEPS a tier and double past the top (a label is always a
+// whole value, never "2 h 16 m"); at 3 or fewer candidates widening could only degenerate to 2 whole tiers,
+// so drop instead — right-to-left, every tick whose interval hits a kept one goes, the 0 tick stays for good
+// (its interval reserved first). Anchors as before: start at the axis start or within 40px of the left edge,
+// end within 48px of the right, middle otherwise, tick positions themselves never moving. Returns
+// [{ms, x, anchor, text}] for drawTimeline to draw.
+function tlTicks(minMs, maxMs, spanW, trackX) {
+  if (!(maxMs > minMs) || !(spanW > 0)) return [];
+  var spanMs = maxMs - minMs;
+  var step = TICK_STEPS[TICK_STEPS.length - 1];
+  var ti;
+  for (ti = 0; ti < TICK_STEPS.length; ti++) {
+    if (spanMs / TICK_STEPS[ti] <= 5) { step = TICK_STEPS[ti]; break; }
+  }
+  while (spanMs / step > 6) step *= 2;
+  var gap = 6;
+  // 一档步长的候选刻度：ms 是距轴起点的偏移，left / right 是标签按锚点换算的占宽区间。
+  // / One step's candidate ticks: ms is the offset from the axis start, left / right the label's occupied
+  // interval converted by anchor.
+  var candidates = function (st) {
+    var list = [];
+    for (var tv = minMs; tv <= maxMs; tv += st) {
+      var off = tv - minMs;
+      var x = trackX + (off / spanMs) * spanW;
+      var anchor = "middle";
+      if (tv === minMs || x < trackX + 40) anchor = "start";
+      else if (x > trackX + spanW - 48) anchor = "end";
+      var text = tlTickLabel(off);
+      var w = tlTextW(text);
+      var left = x, right = x;
+      if (anchor === "start") { left = x; right = x + w; }
+      else if (anchor === "end") { left = x - w; right = x; }
+      else { left = x - w / 2; right = x + w / 2; }
+      list.push({ ms: off, x: x, anchor: anchor, text: text, left: left, right: right });
+    }
+    return list;
+  };
+  // 相邻候选的区间相撞（留 6px 间隙）。 / Adjacent candidates' intervals collide (6px gap kept).
+  var collide = function (list) {
+    for (var i = 1; i < list.length; i++) {
+      if (list[i].left < list[i - 1].right + gap) return true;
+    }
+    return false;
+  };
+  var list = candidates(step);
+  while (collide(list) && list.length > 3) {
+    var ix = TICK_STEPS.indexOf(step);
+    step = ix >= 0 && ix + 1 < TICK_STEPS.length ? TICK_STEPS[ix + 1] : step * 2;
+    list = candidates(step);
+  }
+  // 从右往左丢掉与已留区间相撞的刻度，收尾按 ms 升序排回。 / Drop ticks whose interval hits a kept one,
+  // right to left, then sort back by ms.
+  var kept = [list[0]];
+  var i2;
+  for (i2 = list.length - 1; i2 >= 1; i2--) {
+    var hit = false;
+    for (var k = 0; k < kept.length; k++) {
+      if (list[i2].left < kept[k].right + gap && kept[k].left < list[i2].right + gap) { hit = true; break; }
+    }
+    if (!hit) kept.push(list[i2]);
+  }
+  kept.sort(function (a, b) { return a.ms - b.ms; });
+  return kept;
+}
 function drawTimeline(num, tl) {
   var host = document.getElementById("tl-svg");
   var tbody = document.getElementById("tl-tbody");
@@ -4180,48 +4271,21 @@ function drawTimeline(num, tl) {
   if (!isFinite(min) || !isFinite(max)) { min = 0; max = 60000; }
   if (max <= min) max = min + 60000;
   var y = segs.length > 0 ? 26 : 8;
-  // 时刻轴刻度（#1046 验收标准 3）：只取整步长（1/5/10/15 分、0.5/1/2/3/6/12/24 小时），从能 ≤5 格铺满
-  // 轴长的最小步长挑，标轴起点的整倍数——标签永远是整值（30 分、2 小时），绝不出「2 小时 16 分」。
-  // 靠边的刻度只挪标签锚点（start / end），刻度位置本身不动。
-  // / Time-axis ticks (#1046 acceptance 3): whole steps only (1/5/10/15 min, 0.5/1/2/3/6/12/24 h), picking the
-  // smallest step that tiles the axis in at most five and labeling whole multiples from the axis start — a
-  // label is always a whole value (30 min, 2 h), never "2 h 16 min". Edge ticks only move their label anchor
-  // (start / end), the tick position itself never moves.
-  var TICK_STEPS = [60000, 300000, 600000, 900000, 1800000, 3600000, 7200000, 10800000, 21600000, 43200000, 86400000];
-  function tickLabel(ms) {
-    var m = Math.round(ms / 60000);
-    if (m <= 0) return "0 " + UNITS.m;
-    var d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
-    if (d > 0) {
-      if (h > 0) return d + " " + UNITS.d + " " + h + " " + UNITS.h;
-      return d + " " + UNITS.d;
-    }
-    if (h > 0) return mm > 0 ? h + " " + UNITS.h + " " + mm + " " + UNITS.m : h + " " + UNITS.h;
-    return mm + " " + UNITS.m;
-  }
+  // 时刻轴刻度（#1046 验收标准 3，#1297 起按可用宽度取间隔）：档位、整值标签与相撞丢弃都在顶层纯函数
+  // tlTicks（TICK_STEPS / tlTickLabel 同在顶层），这里只照返回的 {x, anchor, text} 画。
+  // / Time-axis ticks (#1046 acceptance 3, width-paced since #1297): the tiers, whole-value labels and the
+  // collision drop all live in the top-level pure tlTicks (TICK_STEPS / tlTickLabel are top-level too);
+  // drawing here only follows the returned {x, anchor, text}.
   if (segs.length > 0) {
-    var spanMs = max - min;
-    var step = TICK_STEPS[TICK_STEPS.length - 1];
-    for (var ti = 0; ti < TICK_STEPS.length; ti++) {
-      if (spanMs / TICK_STEPS[ti] <= 5) { step = TICK_STEPS[ti]; break; }
-    }
-    // 轴长超过 24 小时 ×6（issue 跑了一个多月）时步长翻倍到铺满 ≤6 格为止——2 天、4 天仍是整值。
-    // / When the axis runs past 6×24h (an issue open for over a month) the step doubles until it tiles in at
-    // most six — 2 days, 4 days, still whole values.
-    while (spanMs / step > 6) step *= 2;
-    for (var tv = min; tv <= max; tv += step) {
+    tlTicks(min, max, SPAN_W, TRACK_X).forEach(function (t) {
       var tick = document.createElementNS(SVGNS, "text");
-      var tx = TRACK_X + ((tv - min) / spanMs) * SPAN_W;
-      tick.setAttribute("x", String(tx));
+      tick.setAttribute("x", String(t.x));
       tick.setAttribute("y", "16");
-      var anchor = "middle";
-      if (tv === min || tx < TRACK_X + 40) anchor = "start";
-      else if (tx > TRACK_X + SPAN_W - 48) anchor = "end";
-      tick.setAttribute("text-anchor", anchor);
+      tick.setAttribute("text-anchor", t.anchor);
       tick.setAttribute("class", "tl-tick");
-      tick.textContent = tickLabel(tv - min);
+      tick.textContent = t.text;
       svg.appendChild(tick);
-    }
+    });
   }
   lanes.forEach(function (ln, li) {
     var y0 = y;

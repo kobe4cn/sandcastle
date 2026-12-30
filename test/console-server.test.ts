@@ -3922,20 +3922,25 @@ describe("startConsole", () => {
     expect(page).toContain("ResizeObserver");
     expect(page).toContain('rotate(45');
     expect(page).toContain("seg-point");
-    // #1046 验收标准 3：刻度只取整步长（TICK_STEPS），时刻手拼 24 小时、不问浏览器 locale，单位「天」
-    // 走隐藏 span；数据表把点段的起止收成一个时刻（s.point 分叉）。字号只许 12/13/14/16/20（10/11px 清掉）。
-    // / #1046 acceptance 3: ticks take whole steps only (TICK_STEPS), times are hand-built 24h and never ask
-    // the browser's locale, the "day" unit goes through a hidden span; the data table folds a point's start
-    // and end into one moment (the s.point branch). Font sizes stay 12/13/14/16/20 (no 10/11px).
-    expect(page).toContain("TICK_STEPS");
+    // #1046 验收标准 3：刻度只取整步长（顶层 TICK_STEPS，#1297 起档位与标签提成 tlTicks / tlTickLabel），
+    // 时刻手拼 24 小时、不问浏览器 locale，单位「天」走隐藏 span；数据表把点段的起止收成一个时刻
+    // （s.point 分叉）。字号只许 12/13/14/16/20（10/11px 清掉）。
+    // / #1046 acceptance 3: ticks take whole steps only (top-level TICK_STEPS; since #1297 the tiers and
+    // labels live in tlTicks / tlTickLabel), times are hand-built 24h and never ask the browser's locale, the
+    // "day" unit goes through a hidden span; the data table folds a point's start and end into one moment
+    // (the s.point branch). Font sizes stay 12/13/14/16/20 (no 10/11px).
+    expect(page).toContain("var TICK_STEPS = [60000, 300000, 600000, 900000, 1800000, 3600000, 7200000, 10800000, 21600000, 43200000, 86400000];");
+    expect(page).toContain("function tlTicks(minMs, maxMs, spanW, trackX) {");
     expect(page).not.toContain("toLocaleTimeString");
     expect(page).toContain('<span id="u-d" hidden>天</span>');
     expect(page).toContain("s.point ?");
     // 空泳道右列只写一个「—」：次数行只在有段时画（#1046 验收标准 3）。
     expect(page).toContain("if (rows.length > 0) {\n      cnt.textContent = pickCount(L.timesOne, L.times, count)");
     expect(page).not.toContain(": \"—\";\n    g.appendChild(tot);\n    g.appendChild(cnt);");
-    // tickLabel 跨天带余下的小时（36 小时 →「1 天 12 小时」，不与 24 小时的「1 天」重复）。 / tickLabel keeps
-    // the remaining hours past a day (36 h → "1 d 12 h", never a duplicate of 24 h's "1 d").
+    // tickLabel 提成顶层 tlTickLabel（#1297），跨天仍带余下的小时（36 小时 →「1 天 12 小时」，不与 24 小时
+    // 的「1 天」重复）。 / tickLabel is now the top-level tlTickLabel (#1297), still keeping the remaining
+    // hours past a day (36 h → "1 d 12 h", never a duplicate of 24 h's "1 d").
+    expect(page).toContain("function tlTickLabel(ms) {");
     expect(page).toContain('if (h > 0) return d + " " + UNITS.d + " " + h + " " + UNITS.h;');
     expect(page).not.toContain("font-size:10px");
     expect(page).not.toContain("font-size:11px");
@@ -5240,6 +5245,78 @@ describe("startConsole", () => {
     created.length = 0;
     trDailyChart(L, 30, mkDaily(30), 1440);
     expect(labels().map((l) => l.text)).toEqual(["12/1", "12/6", "12/11", "12/16", "12/21", "12/26", "12/30"]);
+  });
+
+  it("议题时间轴刻度按可用宽度取间隔：窄屏相邻标签占宽区间互不相交、0 刻度保留，宽屏（1440）序列不变（#1297）", () => {
+    const page = consolePage();
+    // 从页面字符串切出顶层 tlTickLabel / tlTicks / tlTextW 与 TICK_STEPS 真跑（drawTimeline 依赖 DOM，纯函数
+    // 不用）；中英两套单位分别注入（隐藏 span 的值：zh 天 / 小时 / 分 / 秒，en d / h / m / s）。
+    // / Cut the top-level tlTickLabel / tlTicks / tlTextW and TICK_STEPS out of the page string and run them
+    // for real (drawTimeline needs a DOM, the pure functions don't); Chinese and English unit sets injected
+    // separately (the hidden spans read: zh 天 / 小时 / 分 / 秒, en d / h / m / s).
+    const grab = (name: string) => {
+      const at = page.indexOf("function " + name + "(");
+      expect(at).toBeGreaterThan(0);
+      return page.slice(at, page.indexOf("\n}", at) + 3);
+    };
+    const tsAt = page.indexOf("var TICK_STEPS = ");
+    expect(tsAt).toBeGreaterThan(0);
+    const TICK_STEPS = new Function(
+      "return " + page.slice(tsAt + "var TICK_STEPS = ".length, page.indexOf(";", tsAt)) + ";",
+    )() as number[];
+    expect(TICK_STEPS.length).toBe(11);
+    const tlTextW = new Function(grab("tlTextW") + "\nreturn tlTextW;")() as (t: string) => number;
+    const mk = (units: Record<string, string>) =>
+      new Function("UNITS", "TICK_STEPS", "tlTextW", grab("tlTickLabel") + "\n" + grab("tlTicks") + "\nreturn tlTicks;")(
+        units, TICK_STEPS, tlTextW,
+      ) as (minMs: number, maxMs: number, spanW: number, trackX: number) => { ms: number; x: number; anchor: string; text: string }[];
+    const zh = mk({ h: "小时", m: "分", s: "秒", d: "天" });
+    const en = mk({ h: "h", m: "m", s: "s", d: "d" });
+    // 占宽区间按 text-anchor 换算（tlTextW 估宽）：相邻区间不相交，首刻度是 0、start 锚。
+    // / Occupied intervals converted by text-anchor (tlTextW widths): adjacent intervals disjoint, the first
+    // tick at 0 with the start anchor.
+    type Tick = ReturnType<typeof zh>;
+    const check = (ticks: Tick) => {
+      expect(ticks.length).toBeGreaterThan(0);
+      expect(ticks[0].ms).toBe(0);
+      expect(ticks[0].anchor).toBe("start");
+      let prevRight = -Infinity;
+      for (const t of ticks) {
+        const w = tlTextW(t.text);
+        const left = t.anchor === "start" ? t.x : t.anchor === "end" ? t.x - w : t.x - w / 2;
+        expect(left).toBeGreaterThan(prevRight);
+        prevRight = left + w;
+      }
+    };
+    const texts = (ticks: Tick) => ticks.map((t) => t.text);
+    const TRACK_X = 96;
+    // 跨度复现议题点名的重叠（2.5 天的「1 天」/「2 天」）加短轴（90 分、6 小时）；宽度 72（SPAN_W 下限）、
+    // 76（390 视口）、608（768 视口），中英都要过。 / Spans reproduce the issue's overlap (2.5 d's "1 天" vs
+    // "2 天") plus short axes (90 min, 6 h); widths 72 (the SPAN_W floor), 76 (a 390 viewport), 608 (768),
+    // both languages.
+    for (const spanW of [72, 76, 608]) {
+      for (const spanMs of [2.5 * 86400000, 90 * 60000, 6 * 3600000]) {
+        check(zh(0, spanMs, spanW, TRACK_X));
+        check(en(0, spanMs, spanW, TRACK_X));
+      }
+    }
+    // 窄屏 2.5 天不再同时出现「1 天」和「2 天」（390 宽下旧行为两者相撞）：留 0 和「2 天」，中间的丢掉。
+    // / At a narrow width a 2.5 d span no longer shows "1 天" and "2 天" together (they collided at 390
+    // before): 0 and "2 天" stay, the middle one drops.
+    expect(texts(zh(0, 2.5 * 86400000, 76, TRACK_X))).toEqual(["0 分", "2 天"]);
+    expect(texts(en(0, 2.5 * 86400000, 76, TRACK_X))).toEqual(["0 m", "2 d"]);
+    // 宽屏序列不变：2.5 天在 1440（SPAN_W≈1184）与 768（SPAN_W≈608）仍是旧算法的 12 小时档 6 刻度（中英）。
+    // / Wide-screen sequences unchanged: a 2.5 d span keeps the old algorithm's 12-hour tier with 6 ticks at
+    // 1440 (SPAN_W≈1184) and 768 (SPAN_W≈608), both languages.
+    const wide25 = ["0 分", "12 小时", "1 天", "1 天 12 小时", "2 天", "2 天 12 小时"];
+    expect(texts(zh(0, 2.5 * 86400000, 1184, TRACK_X))).toEqual(wide25);
+    expect(texts(en(0, 2.5 * 86400000, 1184, TRACK_X))).toEqual(["0 m", "12 h", "1 d", "1 d 12 h", "2 d", "2 d 12 h"]);
+    expect(texts(zh(0, 2.5 * 86400000, 608, TRACK_X))).toEqual(wide25);
+    // 短轴与长轴（走 >6 格翻倍老规则的 40 天）在 1440 也照旧。 / Short axes and long ones (40 days through
+    // the old >6-tile doubling rule) stay the same at 1440 too.
+    expect(texts(zh(0, 90 * 60000, 1184, TRACK_X))).toEqual(["0 分", "30 分", "1 小时", "1 小时 30 分"]);
+    expect(texts(zh(0, 6 * 3600000, 1184, TRACK_X))).toEqual(["0 分", "2 小时", "4 小时", "6 小时"]);
+    expect(texts(zh(0, 40 * 86400000, 1184, TRACK_X))).toEqual(["0 分", "8 天", "16 天", "24 天", "32 天", "40 天"]);
   });
 
   it("趋势页失败分支的空状态标题是「趋势数据暂不可用」，无数据分支仍是「趋势还没有数据」（#1095 验收标准 2）", () => {
