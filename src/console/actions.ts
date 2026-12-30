@@ -670,7 +670,7 @@ const dispatchScopeReject = (reason: "env" | "envBroken" | "unparsable"): string
 /**
  * 一句话派活（#1326，父议题 #1310）：表单字段 text（一句话）与 confirm。不带 confirm=1 是预览——只回 draftIssue
  * 的 {title, body, labels}，不碰 forge、不写文件、不写日志（直接 return 不走 finish，push:false 让 serveAction
- * 不补推 SSE 帧）。带 confirm=1 的顺序照 #1310 decided 的范围语义（fail-closed，宁可少做也不写坏范围）：读
+ * 不补推 SSE 帧；空或超长的预览同样直接回 400）。带 confirm=1 的顺序照 #1310 decided 的范围语义（fail-closed，宁可少做也不写坏范围）：读
  * only.txt（读错 500，还没创建）→ appendScope(file, env, 0) 预检（号位用 0 占位，appendScope 只看旧文本与环境
  * 变量；reject 回 409，一个 forge 调用都不发）→ createIssue（redactingForge 已包，标题与正文发出前过脱敏；抛错
  * 或返回值不是 1–9 位数字回 502，GitHub 的 createIssue 返回的是链接末段、不保证是数字）→ 建成后**重读一次**
@@ -681,7 +681,7 @@ const dispatchScopeReject = (reason: "env" | "envBroken" | "unparsable"): string
  * appendActionLog；失败 target 记空串）。manage 与 dispatch 开关的门在 handleAction 的分支里（503 / 403）。
  * One-line dispatch (#1326, parent #1310): form fields text (the sentence) and confirm. Without confirm=1 it is a
  * preview — the draftIssue {title, body, labels} only, no forge, no file write, no log line (a bare return, never
- * finish, with push:false so serveAction skips the SSE push). With confirm=1 the order follows decision A of #1310's
+ * finish, with push:false so serveAction skips the SSE push; an empty / too-long preview answers 400 the same bare way). With confirm=1 the order follows decision A of #1310's
  * decided (fail-closed — rather do less than write a broken scope): read only.txt (a read error answers 500, before
  * creating anything) → appendScope(file, env, 0) as the pre-check (the number slot is a 0 placeholder; appendScope
  * only looks at the old text and the variable; a reject answers 409 before a single forge call) → createIssue
@@ -700,10 +700,15 @@ const handleDispatch = (root: string, call: ActionCall, manage: ManageDeps, deps
   const form = new URLSearchParams(call.form ?? "");
   const text = form.get("text") ?? "";
   const draft = draftIssue(text, { readyForAgent: manage.labels.readyForAgent, picked: manage.labels.picked });
+  const confirmed = form.get("confirm") === "1";
   if (!draft.ok) {
-    return finish(400, "", false, draft.reason === "empty" ? t("一句话是空的，写点要做什么再派。", "The sentence is empty; write what should be done before dispatching.") : t(`一句话超过 ${DISPATCH_MAX} 个码点，精简后再派。`, `The sentence exceeds ${DISPATCH_MAX} code points; trim it before dispatching.`), text);
+    const message = draft.reason === "empty" ? t("一句话是空的，写点要做什么再派。", "The sentence is empty; write what should be done before dispatching.") : t(`一句话超过 ${DISPATCH_MAX} 个码点，精简后再派。`, `The sentence exceeds ${DISPATCH_MAX} code points; trim it before dispatching.`);
+    // 只有确认请求才记审计日志：不带 confirm=1 的无效输入仍是预览请求，照样 400 但不写日志（验收标准 3）。
+    // Only confirmations are audited: invalid input without confirm=1 is still a preview request, 400 all the same but unlogged (criterion 3).
+    if (!confirmed) return { status: 400, body: { ok: false, message }, push: false };
+    return finish(400, "", false, message, text);
   }
-  if (form.get("confirm") !== "1") {
+  if (!confirmed) {
     return { status: 200, body: { ok: true, message: t("这是预览；带 confirm=1 确认后才会创建议题并更新范围。", "This is a preview; the ticket is created and the scope updated only after confirming with confirm=1."), title: draft.title, body: draft.body, labels: draft.labels }, push: false };
   }
   let file: string | null;

@@ -2526,7 +2526,7 @@ describe("一句话派活（#1310）", () => {
     }
   });
 
-  it("空一句话与超 500 码点回 400，范围文件不动、审计日志记 ok:false 与原文（验收标准 1、3）", async () => {
+  it("空一句话与超 500 码点回 400，范围文件不动；确认请求记 ok:false 与原文、预览请求不记（验收标准 1、3）", async () => {
     const root = tempDir();
     const undo = pointProjectDir(root);
     let c: Awaited<ReturnType<typeof started>> | undefined;
@@ -2534,10 +2534,19 @@ describe("一句话派活（#1310）", () => {
       writeFileSync(onlyPath(root), "12\n");
       const { forge, created } = fakeDispatchForge();
       c = await started({ root, manage: manageDeps(forge).deps });
-      const empty = await postDispatch(c, "   ");
+      // 不带 confirm=1 的无效输入仍是预览请求：照样 400，但不写审计日志（验收标准 3）。
+      // Invalid input without confirm=1 is still a preview request: 400 all the same, but no audit line (criterion 3).
+      const emptyPreview = await postDispatch(c, "   ");
+      expect(emptyPreview.status).toBe(400);
+      expect(emptyPreview.body).toContain("一句话是空的");
+      const longPreview = await postDispatch(c, "一".repeat(501));
+      expect(longPreview.status).toBe(400);
+      expect(longPreview.body).toContain("超过 500 个码点");
+      expect(existsSync(join(root, ACTION_LOG_FILE))).toBe(false);
+      const empty = await postDispatch(c, "   ", true);
       expect(empty.status).toBe(400);
       expect(empty.body).toContain("一句话是空的");
-      const long = await postDispatch(c, "一".repeat(501));
+      const long = await postDispatch(c, "一".repeat(501), true);
       expect(long.status).toBe(400);
       expect(long.body).toContain("超过 500 个码点");
       expect(created).toEqual([]);
