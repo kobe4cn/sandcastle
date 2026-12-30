@@ -388,6 +388,57 @@ describe("控制台场景走通 e2e（#1009）", () => {
     }
   });
 
+  // #1296 三处外观修复的收尾核对（#1299，父议题 #1296）：#1297 与 #1298 合并后，一个用例同时锁住三处——
+  // 议题时间轴刻度按可用宽度取间隔的顶层函数（页面字符串里有 function tlTicks(，drawTimeline 真调它）、宽屏
+  // #notify-denied 的省略号截断（样式表里有 ellipsis 一条，renderNotify 只在 denied 分支把全文写进 title）、
+  // 中文 prep 泳道名改叫「准备」（#1230 当时的例外撤掉，英文仍是 Prep）。真实显示仍靠发版前的浏览器复测
+  // （控制台测试没有真浏览器）。
+  // / The closing check for #1296's three cosmetic fixes (#1299, parent #1296): with #1297 and #1298 merged,
+  // one case locks all three at once — the top-level function that picks timeline ticks by available width
+  // (function tlTicks( in the page string, really called from drawTimeline), the wide-screen ellipsis
+  // truncation of #notify-denied (one ellipsis rule in the stylesheet, renderNotify writing the full text into
+  // title only in the denied branch), and the Chinese prep lane renamed to "准备" (#1230's exception withdrawn;
+  // English stays "Prep"). The real rendering still rides on the pre-release browser pass (the console tests
+  // have no real browser).
+  it("#1296 三处外观修复收尾核对（#1299）：tlTicks 按宽度取刻度且 drawTimeline 调用、宽屏 #notify-denied 省略号截断且 denied 分支写 title、中文 prep 泳道「准备」英文 Prep；同一服务切语言再取一遍", async () => {
+    const root = tempDir();
+    writeFreshLease(root);
+    writeScenarioFiles(root);
+    const srv = await started({ root });
+    const cookie = await cookieFor(srv);
+    // 修复 1（#1297）：刻度段是顶层纯函数 tlTicks，drawTimeline 真调它（光有声明不调用锁不住行为）。
+    // / Fix 1 (#1297): tick picking lives in the top-level pure tlTicks, really called from drawTimeline (a
+    // declaration without the call wouldn't lock the behavior).
+    const zh = (await rawApi(srv.port, "/", { cookie })).body;
+    expect(zh).toContain("function tlTicks(");
+    expect(zh).toMatch(/function drawTimeline\([\s\S]*?\btlTicks\(/);
+    // 修复 2（#1298）：宽屏单行省略号截断一条在样式表；页面脚本 title 写在 denied 分支里（整函数切片定位，
+    // 同 #1049 的源码锁写法；三态行为本身由 console-server 那条锁逐分支断言）。 / Fix 2 (#1298): the
+    // wide-screen single-line ellipsis rule in the stylesheet; the page script writes title inside the denied
+    // branch (located on a slice of the whole function, like #1049's source lock; the three-branch behavior
+    // itself is asserted branch by branch by the console-server lock).
+    expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; min-width:0; overflow:hidden; text-overflow:ellipsis; }");
+    const fn = zh.slice(zh.indexOf("function renderNotify()"), zh.indexOf("// 见过的通知 id"));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn.indexOf('notifyDenied.setAttribute("title", NOTIFY.denied);')).toBeGreaterThan(fn.indexOf('} else if (p === "denied") {'));
+    expect(fn.indexOf('notifyDenied.setAttribute("title", NOTIFY.denied);')).toBeLessThan(fn.indexOf("notifyBtn.textContent = NOTIFY.btn;"));
+    // 修复 3（#1299）：中文 prep 泳道名「准备」，原始键「prep」不再上页面。 / Fix 3 (#1299): the Chinese prep
+    // lane reads "准备"; the raw key "prep" never shows on the page again.
+    expect(zh).toContain('<span id="tl-lane-prep" hidden>准备</span>');
+    expect(zh).not.toContain('<span id="tl-lane-prep" hidden>prep</span>');
+    // 英文整份再取一遍：语言在渲染时取，同一服务切语言即可（finally 还原中文）。 / The English page fetched
+    // again in full: language is taken at render time, so the same server serves both (restored to Chinese in
+    // finally).
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const en = (await rawApi(srv.port, "/", { cookie })).body;
+      expect(en).toContain('<span id="tl-lane-prep" hidden>Prep</span>');
+      expect(en).toContain("function tlTicks(");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("遗留交付（控制器已重启）整个场景（#1161 验收标准）：有效租约下 #779 的 owner 记着已失效控制器——快照 running 不含它、stale 单独带它（restarted），owner 是当前持有者的 #258 照旧在跑，/api/infra 不把它算在跑，队列面板以它为占用方的文件冲突行改口，页面带 if-stale-restarted 骨架；owner 原串不进快照 JSON", async () => {
     const root = tempDir();
     writeFreshLease(root);
