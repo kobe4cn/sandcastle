@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { MergeRecord } from "../src/metrics.ts";
-import { parseReverts, readReverts, REVERTS_FILE, revertRate, scanReverts, writeRevertsFile, type RevertRecord } from "../src/reverts.ts";
+import { parseReverts, readReverts, REVERTS_FILE, revertCounts, revertRate, scanReverts, writeRevertsFile, type RevertRecord } from "../src/reverts.ts";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -206,6 +206,32 @@ describe("revertRate", () => {
 
   it("revert 的时间解析不了的不算", () => {
     expect(revertRate([merge("1", M1)], [R("1", "garbage")], START, NOW)).toBe(0);
+  });
+});
+
+describe("revertCounts（工厂总览四 #1321 的分子分母导出）", () => {
+  const R = (pr: string, at: string): RevertRecord => ({ pr, at, sha: sha(1) });
+  const START = Date.parse("2026-12-02T00:00:00.000Z");
+  const NOW = Date.parse("2026-12-03T00:00:00.000Z");
+  const M1 = "2026-12-02T10:00:00.000Z";
+  const M2 = "2026-12-02T12:00:00.000Z";
+  const RV = "2026-12-02T14:00:00.000Z";
+
+  it("与 revertRate 同输入的分子分母：两个合并一个被 revert 是 { merged: 2, reverted: 1 }，零合并 { merged: 0, reverted: 0 }", () => {
+    expect(revertCounts([merge("10", M1), merge("11", M2)], [R("10", RV)], START, NOW)).toEqual({ merged: 2, reverted: 1 });
+    expect(revertCounts([], [R("10", RV)], START, NOW)).toEqual({ merged: 0, reverted: 0 });
+  });
+
+  it("口径与 revertRate 一致：窗外合并不进分母、revert 早于合并不进分子、PR 号 # 归一", () => {
+    expect(revertCounts([merge("10", M1), merge("12", new Date(START - 1).toISOString())], [R("10", RV)], START, NOW)).toEqual({ merged: 1, reverted: 1 });
+    expect(revertCounts([merge("10", M1)], [R("10", new Date(Date.parse(M1) - 1).toISOString())], START, NOW)).toEqual({ merged: 1, reverted: 0 });
+    expect(revertCounts([merge("#10", M1)], [R("10", RV)], START, NOW)).toEqual({ merged: 1, reverted: 1 });
+  });
+
+  it("revertRate 复用它：有合并时等于 reverted / merged，零合并回 null", () => {
+    const merges = [merge("10", M1), merge("11", M2)];
+    const reverts = [R("10", RV)];
+    expect(revertRate(merges, reverts, START, NOW)).toBe(revertCounts(merges, reverts, START, NOW).reverted / revertCounts(merges, reverts, START, NOW).merged);
   });
 });
 

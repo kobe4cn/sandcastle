@@ -35,9 +35,10 @@ import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.t
 import { splitPicked } from "../src/issue-lists.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
+import { MERGES_FILE } from "../src/metrics.ts";
 import { readLimits } from "../src/models.ts";
 import { CANCEL_REQUESTS_DIR } from "../src/ops.ts";
-import { DEFAULT_LABELS } from "../src/profile.ts";
+import { CONFIG_FILE, DEFAULT_LABELS } from "../src/profile.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { reviewContext } from "../src/review-context.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -62,7 +63,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（now 可注入验 nonce 过期；decide 注入人工决定依赖），自动登记收尾。 / Starts a server on a random port (now injectable for the nonce-expiry case; decide injects the manual-decision deps), registered for teardown. */
-const started = async (o: { root: string; now?: () => number; manage?: ManageDeps }) => {
+const started = async (o: { root: string; now?: () => number; manage?: ManageDeps; projectsFile?: string }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -1049,6 +1050,73 @@ describe("人工决定路由（#1004）", () => {
     // 无 cookie 401（读路由）；POST 到读路由 405。 / No cookie 401 (a read route); POST to a read route 405.
     expect((await rawApi(c.port, "/api/trends", {})).status).toBe(401);
     expect((await rawApi(c.port, "/api/trends", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
+  });
+
+  it("GET /api/factory：请求时按登记文件逐项目现算（好卡数字、错卡只标自己、合计相加）；秘密值不出现在响应、无 cookie 401、POST 405（#1321 验收标准 3）", async () => {
+    const secret = "hush-token-factory";
+    registerSecret(secret);
+    // 一个好项目：sandpipe 配置 + 一条在跑交付 + 一条刚发生的合并。 / One good project: the sandpipe config,
+    // one running delivery, and one just-now merge.
+    const good = tempDir();
+    mkdirSync(join(good, ".sandcastle"), { recursive: true });
+    writeFileSync(join(good, ".sandcastle", CONFIG_FILE), "// 测试项目\n");
+    saveDeliveryState(good, {
+      repo: good, issue: "258", delivery: "d-258", attempt: 1, attempts: 1,
+      phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40), slotState: "working",
+    });
+    mkdirSync(join(good, ".sandcastle/logs"), { recursive: true });
+    writeFileSync(join(good, MERGES_FILE), `${JSON.stringify({ issue: "42", pr: "12", at: new Date().toISOString() })}\n`);
+    // 登记文件写在另一个临时目录：一个好项目（名字里埋秘密值）加一个不存在的路径。 / The registry lives in
+    // another temp dir: one good project (the secret planted in its display name) plus a missing path.
+    const registry = join(tempDir(), "projects.json");
+    writeFileSync(registry, JSON.stringify([{ path: good, name: `工厂 ${secret}` }, { path: join(tempDir(), "gone") }]));
+    const c = await started({ root: tempDir(), projectsFile: registry });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/factory", { cookie });
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as {
+      empty: boolean; error?: string;
+      totals: { running: number; mergedToday: number; revertRate: number | null };
+      projects: { name: string; path: string; error?: string; controller: string; counts: { running: number; mergedToday: number }; revertRate: number | null }[];
+    };
+    expect(out.empty).toBe(false);
+    expect(out.error).toBeUndefined();
+    expect(out.projects).toHaveLength(2);
+    // 好卡：在做 1、今日合并 1、30 天 1 合并 0 回滚 → 回滚率 0；没有租约 → offline。 / The good card: 1
+    // running, 1 merged today, 1 merge in 30 days with 0 reverts → rate 0; no lease → offline.
+    expect(out.projects[0]).toMatchObject({ name: "工厂 ***", path: good, controller: "offline", counts: { running: 1, mergedToday: 1 }, revertRate: 0, merged30: 1, reverted30: 0 });
+    expect(out.projects[1]?.error).toBe("missing");
+    // 合计只加好卡。 / The totals sum the good cards only.
+    expect(out.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0 });
+    expect(r.body).not.toContain(secret);
+    expectNoSecretPrefix(r.body, secret);
+    expect(r.body.endsWith("\n")).toBe(true);
+    // 无 cookie 401（读路由）；POST 到读路由 405。 / No cookie 401 (a read route); POST to a read route 405.
+    expect((await rawApi(c.port, "/api/factory", {})).status).toBe(401);
+    expect((await rawApi(c.port, "/api/factory", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
+  });
+
+  it("GET /api/factory：登记文件坏 → 200 带 error 不抛（fail-closed）；空登记表 → empty:true（#1321 验收标准 1）", async () => {
+    const bad = join(tempDir(), "projects.json");
+    writeFileSync(bad, "这不是 json");
+    const c = await started({ root: tempDir(), projectsFile: bad });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/factory", { cookie });
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { empty: boolean; error?: string; projects: unknown[] };
+    expect(out.empty).toBe(false);
+    expect(out.error).toContain("登记文件不是合法 JSON");
+    expect(out.projects).toEqual([]);
+    // 空登记表没有卡、empty:true、没有 error。 / An empty registry carries no cards, empty:true, no error.
+    const empty = join(tempDir(), "projects.json");
+    writeFileSync(empty, "[]");
+    const c2 = await started({ root: tempDir(), projectsFile: empty });
+    const r2 = await rawApi(c2.port, "/api/factory", { cookie: await cookieFor(c2) });
+    expect(r2.status).toBe(200);
+    const out2 = JSON.parse(r2.body) as { empty: boolean; error?: string; projects: unknown[] };
+    expect(out2.empty).toBe(true);
+    expect(out2.error).toBeUndefined();
+    expect(out2.projects).toEqual([]);
   });
 
   it("文案分两路：终端语言 en 时响应 message 是英文，评论正文仍按项目语言（SANDPIPE_LANG=zh）是中文", async () => {

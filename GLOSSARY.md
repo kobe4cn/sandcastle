@@ -177,7 +177,7 @@ _Avoid_: 仪表盘、dashboard、看板（「看板」如今只指控制台里�
 _Avoid_: 看板（不带「页」会被读成整个控制台，用全称）
 
 **工厂总览**:
-跨项目的一层视图（父议题 #1309）：把本机登记的多个 sandpipe 项目放在一起看。登记文件 `~/.config/sandpipe/projects.json`（设了 `XDG_CONFIG_HOME` 就在那下面）记每项的绝对路径和可选显示名，由 `sandpipe projects add|remove|list` 维护；「sandpipe 项目」指目录下有 `.sandcastle/sandcastle.config.ts` 的项目。总览页面挂在控制台里。
+跨项目的一层视图（父议题 #1309）：把本机登记的多个 sandpipe 项目放在一起看。登记文件 `~/.config/sandpipe/projects.json`（设了 `XDG_CONFIG_HOME` 就在那下面）记每项的绝对路径和可选显示名，由 `sandpipe projects add|remove|list` 维护；「sandpipe 项目」指目录下有 `.sandcastle/sandcastle.config.ts` 的项目。总览页面挂在控制台里；顶部的合计回滚率是各项目 30 天分子分母相加后再除，不是各项目比率的平均（#1321）。
 _Avoid_: 全局视图、多项目面板
 
 **回滚率**:

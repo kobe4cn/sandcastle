@@ -39,6 +39,8 @@ import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
+import { emptyFactory, factoryFor } from "./factory.ts";
+import { projectsFile, readProjects } from "../projects.ts";
 import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraEnv } from "./infra-env.ts";
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
 import { isStaleRecord, runningDeliveries, stripOwner } from "./run-panel.ts";
@@ -173,6 +175,8 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * （backend 由 ui() 从项目配置判一次、podman 用异步执行器；回答在闭包里缓存 10 秒，now 拨这个钟），不传时
  * backend 视为「未知」。#1125 起另有可选 ci（CiConfig）：GET /api/infra/ci 按需回运行环境页的 CI 块（collectCi
  * 同步调 gh / glab，闭包里缓存 60 秒、?refresh=1 重拉），没传时整块回 unknown——fail-closed，不装成正常。
+ * #1321 起另有可选 projectsFile（本机项目登记文件路径，缺省 projectsFile(process.env)）：GET /api/factory
+ * 按需回工厂总览，请求时逐个项目现算（factory.ts 只读本机文件，不跑 git、不访问网络、不进 SSE）。
  * 返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
  * （测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、
  * 清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
@@ -198,13 +202,16 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * without infra the backend reads as unknown. #1125 adds the optional ci (CiConfig): GET /api/infra/ci answers
  * the infra page's CI block on demand (collectCi calling gh / glab synchronously, cached in this closure for 60
  * seconds with ?refresh=1 re-pulling), and without ci the whole block answers unknown — fail-closed, never
- * looking normal. Returns the link printed for the user (the token shows up only
+ * looking normal. #1321 adds the optional projectsFile (the local project registry's path, defaulting to
+ * projectsFile(process.env)): GET /api/factory answers the factory overview on demand, computed fresh per
+ * request project by project (factory.ts only reads local files — no git, no network, never in the SSE).
+ * Returns the link printed for the user (the token shows up only
  * there), the
  * address and port actually bound, the live SSE count (tests watch it to check disconnect cleanup) and close();
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -665,6 +672,33 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
           body = JSON.stringify(trendsFor(readTrendsInput(o.root, MAX_BYTES), days, o.now?.() ?? Date.now()));
         } catch {
           body = JSON.stringify(emptyTrends(days));
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(`${redact(body)}\n`);
+        return;
+      }
+      // 工厂总览（#1321，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405。数据在请求时按
+      // 登记文件（o.projectsFile，缺省 projectsFile(process.env)）逐个项目现算（factory.ts 只读本机文件、
+      // 不跑 git、不访问网络，ADR 0018 / 0020），不缓存、不进每 2 秒的 SSE line()；整串 JSON 过控制台脱敏
+      // 再返回（卡上的名字与路径在序列化前已逐个清洗，这里是兜底）；读盘或计算抛错回 200 带空总览（总览
+      // 是派生视图，缺数据按「没有」读，不给 500）。
+      // The factory overview (#1321, a GET read route): rides on the cookie (the read 401 happened in the auth
+      // layer), non-GET 405. The data is computed fresh per request from the registry (o.projectsFile, defaulting
+      // to projectsFile(process.env)), project by project (factory.ts only reads local files — no git, no
+      // network, ADR 0018 / 0020), uncached and never inside the SSE line() every 2 seconds; the whole JSON
+      // string passes the console's redaction before returning (each card's name and path are cleaned one by one
+      // before serialization, this is the backstop); an unexpected throw while reading still answers 200 with
+      // the empty overview (the overview is a derived view, missing data reads as "none", never 500).
+      if (route.kind === "factory") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        let body: string;
+        try {
+          body = JSON.stringify(factoryFor(readProjects(o.projectsFile ?? projectsFile()), { now: o.now?.() ?? Date.now(), maxBytes: MAX_BYTES }));
+        } catch {
+          body = JSON.stringify(emptyFactory(o.now?.() ?? Date.now()));
         }
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(`${redact(body)}\n`);

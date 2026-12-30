@@ -112,7 +112,8 @@ export type Nonces = ReturnType<typeof createNonces>;
  * 写路由（人工决定）；#1030 起另有 /api/timeline/:issue 读路由（议题详情的时间线，请求时现算）；#1031 起另有
  * /api/log/:issue 读路由（时间线色块展开的日志尾部，?file= 指定日志名）；#1033 起另有 /api/trends 读路由
  * （趋势聚合，请求时现算）；#1121 起另有 /api/infra 读路由（运行环境页的沙箱与服务，按需现算、服务端缓存 10 秒）；
- * #1125 起另有 /api/infra/ci 读路由（运行环境页的 CI 块，按需现算、服务端缓存 60 秒、?refresh=1 重拉）。
+ * #1125 起另有 /api/infra/ci 读路由（运行环境页的 CI 块，按需现算、服务端缓存 60 秒、?refresh=1 重拉）；
+ * #1321 起另有 /api/factory 读路由（工厂总览聚合，请求时按登记文件逐项目现算）。
  * 认不出的路径回 null（server 回 404）。
  * The /api route parse (one source of truth shared by server.ts and handleAction): /api/nonce is a GET read; each
  * write action names one path whose last segment is the delivery id / profile name (raw bytes, decoded in
@@ -126,10 +127,11 @@ export type Nonces = ReturnType<typeof createNonces>;
  * (the trends aggregation, computed fresh per request); #1121 adds the /api/infra read route (the infra page's
  * sandboxes and services, computed fresh on demand and cached server-side for 10 seconds); #1125 adds the
  * /api/infra/ci read route (the infra page's CI block, computed fresh on demand and cached server-side for 60
- * seconds, ?refresh=1 re-pulls).
+ * seconds, ?refresh=1 re-pulls); #1321 adds the /api/factory read route (the factory-overview aggregation,
+ * computed fresh per request from the registry, one project at a time).
  * An unrecognized path returns null (the server answers 404).
  */
-export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" } | { kind: "trends" } | { kind: "infra" } | { kind: "infraCi" };
+export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" } | { kind: "trends" } | { kind: "factory" } | { kind: "infra" } | { kind: "infraCi" };
 
 const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide", "issue-pause": "issue-pause", "issue-unpause": "issue-unpause", "allow-protected": "allow-protected" };
 
@@ -138,6 +140,7 @@ export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/scope") return { kind: "action", action: "scope" };
   if (pathname === "/api/settings") return { kind: "settings" };
   if (pathname === "/api/trends") return { kind: "trends" };
+  if (pathname === "/api/factory") return { kind: "factory" };
   if (pathname === "/api/infra") return { kind: "infra" };
   if (pathname === "/api/infra/ci") return { kind: "infraCi" };
   const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause|allow-protected)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+))$/.exec(pathname);
