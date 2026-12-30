@@ -6695,7 +6695,9 @@ function boardDetail(c) {
   if (s) {
     // 归类空串时按 mode 兜底：待拍板落「等人拍板」，其余落「出错停下」。 / An empty category falls back by mode:
     // a decide card to "awaiting a decision", anything else to "stopped on error".
-    var cat = typeof s.category === "string" && s.category !== "" ? s.category : s.mode === "decide" ? BD.decide : IB.stError;
+    var cat = IB.stError;
+    if (typeof s.category === "string" && s.category !== "") cat = s.category;
+    else if (s.mode === "decide") cat = BD.decide;
     var lane = typeof s.stage === "string" && s.stage !== "" ? tlLaneName(tlLabels(), s.stage) : null;
     var why = document.createElement("div");
     why.className = "board-card-meta";
