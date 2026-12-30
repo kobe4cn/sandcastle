@@ -5943,8 +5943,8 @@ describe("startConsole", () => {
     // confirm sentences, over-limit plus the two read failures, the count template and the dialog's three lines.
     for (const [id, zh] of [
       ["lx-title", "项目经验规则"],
-      ["lx-pending-h", "待批准的候选"],
-      ["lx-rules-h", "已生效规则"],
+      ["lx-pending-title", "待批准的候选"],
+      ["lx-rules-title", "已生效规则"],
       ["lx-pending-empty", "没有待批准的候选。"],
       ["lx-rules-empty", "还没有已生效规则。"],
       ["lx-adopt", "采纳"],
@@ -5955,13 +5955,14 @@ describe("startConsole", () => {
       ["lx-confirm-edit", "将把改过的文本写进 .sandcastle/lessons.md，候选保留原文。确定采纳吗？"],
       ["lx-confirm-reject", "将驳回这条候选，同一类失败以后不再提出。确定驳回吗？"],
       ["lx-confirm-delete", "将从 .sandcastle/lessons.md 删掉这条规则，候选改回驳回。确定删除吗？"],
-      ["lx-over", "规则总长超过上限，已截断，请精简。"],
+      ["lx-over-text", "规则总长超过上限，已截断，请精简。"],
       ["lx-err-corrupt", "经验规则文件读不出结构，暂不显示；先手工修好 .sandcastle 下的两份文件再操作。"],
       ["lx-err-unreadable", "经验规则文件读不了，暂不显示。"],
       ["lx-count", "出现 {n} 次"],
+      ["lx-count-one", "出现 1 次"],
       ["lx-dlg-title", "修改后采纳"],
-      ["lx-dlg-cons", "保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。"],
-      ["lx-dlg-save", "保存"],
+      ["lx-dlg-cons-text", "保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。"],
+      ["lx-dlg-save-text", "保存"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -5976,7 +5977,14 @@ describe("startConsole", () => {
     expect(page).toContain('<button id="lx-dlg-cancel" type="button" autofocus>');
     expect(page).toContain('<button id="lx-dlg-save" type="button">');
     expect(page).toContain('title: label("lx-title")');
-    expect(page).toContain('over: label("lx-over")');
+    // 整页 id 不重复：隐藏文案 span 与可见节点同 id 时 getElementById 取到的是先出现的那个——#1331 验收时
+    // 两组标题空白、弹窗「保存」点不动就是这个原因。 / No id repeats on the page: when a hidden copy span shares
+    // an id with a visible node, getElementById returns whichever comes first — #1331's browser check found blank
+    // group headings and a dead Save button for exactly this reason.
+    const idCount = new Map<string, number>();
+    for (const m of page.matchAll(/\sid="([^"]+)"/g)) idCount.set(m[1]!, (idCount.get(m[1]!) ?? 0) + 1);
+    expect([...idCount].filter(([, n]) => n > 1)).toEqual([]);
+    expect(page).toContain('over: label("lx-over-text")');
     expect(page).toContain("errCorrupt: label(");
     expect(page).toContain("errUnreadable: label(");
     // show 每帧调 renderBoard、renderBoard 末尾调 renderLessons：跟现有 2 秒 SSE 快照自动刷新，不新增轮询。
@@ -6015,6 +6023,11 @@ describe("startConsole", () => {
     expect(rule(".lx-list {")).toContain("flex-direction:column");
     expect(rule(".lx-note {")).toContain("var(--warn)");
     expect(rule(".lx-ops {")).toContain("flex-wrap:wrap");
+    // 区块卡没有 .card-head / .card-body，内边距直接给到卡上，并和上面的列区隔开 16px（#1331 验收：标题贴边框、
+    // 卡贴着列区）。 / The section card has no .card-head / .card-body, so it carries its own padding and sits 16px
+    // below the columns (#1331's browser check: heading against the border, card touching the columns).
+    expect(rule("#lessons {")).toContain("padding:12px 16px");
+    expect(rule("#lessons {")).toContain("margin-top:16px");
   });
 
   it("项目经验规则区块英文文案（#1331）：标题、两组、按钮与提示都是英文", () => {
@@ -6023,8 +6036,8 @@ describe("startConsole", () => {
       const page = consolePage();
       for (const [id, en] of [
         ["lx-title", "Project lessons"],
-        ["lx-pending-h", "Candidates pending approval"],
-        ["lx-rules-h", "Effective rules"],
+        ["lx-pending-title", "Candidates pending approval"],
+        ["lx-rules-title", "Effective rules"],
         ["lx-pending-empty", "No candidates waiting for approval."],
         ["lx-rules-empty", "No effective rules yet."],
         ["lx-adopt", "Adopt"],
@@ -6035,15 +6048,16 @@ describe("startConsole", () => {
         ["lx-confirm-edit", "This writes the edited text into .sandcastle/lessons.md; the candidate keeps its original. Adopt it?"],
         ["lx-confirm-reject", "This rejects the candidate; this failure class will not be proposed again. Reject it?"],
         ["lx-confirm-delete", "This removes the rule from .sandcastle/lessons.md and flips the candidate back to rejected. Delete it?"],
-        ["lx-over", "The rules are over the length cap and were truncated — trim them down."],
+        ["lx-over-text", "The rules are over the length cap and were truncated — trim them down."],
         ["lx-err-corrupt", "The lessons files are unreadable as a structure; nothing is shown for now — fix the two files under .sandcastle by hand first."],
         // 隐藏 span 过 escapeHtml，撇号是 &#39;，浏览器 textContent 还原成 '。 / The hidden span is HTML-escaped, so
         // the apostrophe is &#39; in the markup and textContent turns it back into '.
         ["lx-err-unreadable", "The lessons files can&#39;t be read; nothing is shown for now."],
         ["lx-count", "seen {n} times"],
+        ["lx-count-one", "seen once"],
         ["lx-dlg-title", "Adopt as edited"],
-        ["lx-dlg-cons", "Saving writes the textbox&#39;s content into .sandcastle/lessons.md as a project lesson for coming sessions."],
-        ["lx-dlg-save", "Save"],
+        ["lx-dlg-cons-text", "Saving writes the textbox&#39;s content into .sandcastle/lessons.md as a project lesson for coming sessions."],
+        ["lx-dlg-save-text", "Save"],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -7251,6 +7265,7 @@ describe("startConsole", () => {
       errCorrupt: "经验规则文件读不出结构，暂不显示；先手工修好 .sandcastle 下的两份文件再操作。",
       errUnreadable: "经验规则文件读不了，暂不显示。",
       count: "出现 {n} 次",
+      countOne: "出现一次",
     };
     // opButton 与两个行构造函数从页面切片取出（真函数，busy 查 actBusy），renderLessons 连同它们一起在沙箱里跑。
     // / opButton and the two row builders are sliced out of the page (real ones, busy consulting actBusy);
@@ -7290,6 +7305,11 @@ describe("startConsole", () => {
     expect(cand.className).toBe("lx-item");
     expect(cand.kids[0]?.textContent).toBe("提交前先跑通测试");
     expect(cand.kids[1]?.textContent).toBe("#12、#13、出现 2 次");
+    // 次数为 1 走单数文案（英文 "seen once"，不是 "seen 1 times"）。 / A count of 1 takes the singular copy
+    // (English "seen once", not "seen 1 times").
+    const one = mkApi();
+    one.api.renderLessons({ lessons: { candidates: [{ id: "b1b2c3d4e5f6", text: "x", issues: ["7"], count: 1 }], rules: [], overLimit: false, error: null } });
+    expect(one.doc.getElementById("lx-cand-list").kids[0]?.kids[1]?.textContent).toBe("#7、出现一次");
     const candBtns = cand.kids[2]?.kids ?? [];
     expect(candBtns.map((b) => b.textContent)).toEqual(["采纳", "修改后采纳", "驳回"]);
     // 候选行上写 data-lx-id（弹窗关闭后按它把焦点还回本行）。 / A candidate row carries data-lx-id (the dialog's

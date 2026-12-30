@@ -697,6 +697,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    as written and a long line never bursts its card); meta and empty states are muted; the over-limit /
    read-failure notes take the warn colour; a row's action buttons wrap when one line runs out (never squeezed
    or overflowing). ---------- */
+/* 区块卡自身的内边距与上间距：卡里没有 .card-head / .card-body，内边距直接给到卡上（照它们的 12px 16px）；
+   看板路由是普通块容器没有 gap，上外边距 16px 对齐 .stack 的卡间距。 / The section card's own padding and top
+   spacing: it has no .card-head / .card-body, so the padding sits on the card itself (their 12px 16px); the
+   board route is a plain block with no gap, so a 16px top margin matches .stack's card spacing. */
+#lessons { padding:12px 16px; margin-top:16px; }
 .lx-list { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
 .lx-item { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; min-width:0; }
 .lx-text { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }

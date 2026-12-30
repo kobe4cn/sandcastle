@@ -678,13 +678,16 @@ judged from the prHref path shape), and the review-summary / left-PR prefixes. -
 queue, carrying none), hidden in the page for boardCard to pick. -->
 <span id="bd-no-title" hidden>${label("（标题未取到）", "(title unavailable)")}</span>
 <!-- 项目经验规则区块（#1331）的文案：区块标题、两组标题与空状态、四个操作按钮、四个确认句、超长与两种读
-失败提示、次数模板（{n} 调用处整串替换）与修改后采纳弹窗的标题 / 说明 / 保存。 / The project-lessons
-section's (#1331) copy: the section title, the two groups' headings and empty states, the four action buttons,
-the four confirm sentences, the over-limit and two read-failure notes, the count template ({n} swapped whole at
-the call site) and the edit dialog's title / explanation / save. -->
+失败提示、次数模板（{n} 调用处整串替换；次数为 1 另取单数句）与修改后采纳弹窗的标题 / 说明 / 保存。span 的
+id 不能和可见节点重名（getElementById 取先出现的那个），所以两组标题、超长提示与弹窗两句用 -title / -text 后缀。 / The
+project-lessons section's (#1331) copy: the section title, the two groups' headings and empty states, the four
+action buttons, the four confirm sentences, the over-limit and two read-failure notes, the count template ({n}
+swapped whole at the call site; a count of 1 takes its own singular line) and the edit dialog's title /
+explanation / save. A span's id must not repeat a visible node's (getElementById returns whichever comes first),
+hence the -title / -text suffixes on the group headings, the over-limit note and the dialog's two lines. -->
 <span id="lx-title" hidden>${label("项目经验规则", "Project lessons")}</span>
-<span id="lx-pending-h" hidden>${label("待批准的候选", "Candidates pending approval")}</span>
-<span id="lx-rules-h" hidden>${label("已生效规则", "Effective rules")}</span>
+<span id="lx-pending-title" hidden>${label("待批准的候选", "Candidates pending approval")}</span>
+<span id="lx-rules-title" hidden>${label("已生效规则", "Effective rules")}</span>
 <span id="lx-pending-empty" hidden>${label("没有待批准的候选。", "No candidates waiting for approval.")}</span>
 <span id="lx-rules-empty" hidden>${label("还没有已生效规则。", "No effective rules yet.")}</span>
 <span id="lx-adopt" hidden>${label("采纳", "Adopt")}</span>
@@ -695,13 +698,14 @@ the call site) and the edit dialog's title / explanation / save. -->
 <span id="lx-confirm-edit" hidden>${label("将把改过的文本写进 .sandcastle/lessons.md，候选保留原文。确定采纳吗？", "This writes the edited text into .sandcastle/lessons.md; the candidate keeps its original. Adopt it?")}</span>
 <span id="lx-confirm-reject" hidden>${label("将驳回这条候选，同一类失败以后不再提出。确定驳回吗？", "This rejects the candidate; this failure class will not be proposed again. Reject it?")}</span>
 <span id="lx-confirm-delete" hidden>${label("将从 .sandcastle/lessons.md 删掉这条规则，候选改回驳回。确定删除吗？", "This removes the rule from .sandcastle/lessons.md and flips the candidate back to rejected. Delete it?")}</span>
-<span id="lx-over" hidden>${label("规则总长超过上限，已截断，请精简。", "The rules are over the length cap and were truncated — trim them down.")}</span>
+<span id="lx-over-text" hidden>${label("规则总长超过上限，已截断，请精简。", "The rules are over the length cap and were truncated — trim them down.")}</span>
 <span id="lx-err-corrupt" hidden>${label("经验规则文件读不出结构，暂不显示；先手工修好 .sandcastle 下的两份文件再操作。", "The lessons files are unreadable as a structure; nothing is shown for now — fix the two files under .sandcastle by hand first.")}</span>
 <span id="lx-err-unreadable" hidden>${label("经验规则文件读不了，暂不显示。", "The lessons files can't be read; nothing is shown for now.")}</span>
 <span id="lx-count" hidden>${label("出现 {n} 次", "seen {n} times")}</span>
+<span id="lx-count-one" hidden>${label("出现 1 次", "seen once")}</span>
 <span id="lx-dlg-title" hidden>${label("修改后采纳", "Adopt as edited")}</span>
-<span id="lx-dlg-cons" hidden>${label("保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。", "Saving writes the textbox's content into .sandcastle/lessons.md as a project lesson for coming sessions.")}</span>
-<span id="lx-dlg-save" hidden>${label("保存", "Save")}</span>
+<span id="lx-dlg-cons-text" hidden>${label("保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。", "Saving writes the textbox's content into .sandcastle/lessons.md as a project lesson for coming sessions.")}</span>
+<span id="lx-dlg-save-text" hidden>${label("保存", "Save")}</span>
 <!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记引导与登记文件读不了、加载失败。
 / The factory page's (#1322) copy: the five count names on the cards, the controller's three states, the three error
 notes, the launch command, the empty-registry guide, the unreadable registry and the load failure. -->
@@ -1508,8 +1512,8 @@ var BD = {
 // the edit dialog's title / explanation / save.
 var LX = {
   title: label("lx-title"),
-  pendingH: label("lx-pending-h"),
-  rulesH: label("lx-rules-h"),
+  pendingH: label("lx-pending-title"),
+  rulesH: label("lx-rules-title"),
   pendingEmpty: label("lx-pending-empty"),
   rulesEmpty: label("lx-rules-empty"),
   adopt: label("lx-adopt"),
@@ -1520,13 +1524,14 @@ var LX = {
   confirmEdit: label("lx-confirm-edit"),
   confirmReject: label("lx-confirm-reject"),
   confirmDelete: label("lx-confirm-delete"),
-  over: label("lx-over"),
+  over: label("lx-over-text"),
   errCorrupt: label("lx-err-corrupt"),
   errUnreadable: label("lx-err-unreadable"),
   count: label("lx-count"),
+  countOne: label("lx-count-one"),
   dlgTitle: label("lx-dlg-title"),
-  dlgCons: label("lx-dlg-cons"),
-  dlgSave: label("lx-dlg-save")
+  dlgCons: label("lx-dlg-cons-text"),
+  dlgSave: label("lx-dlg-save-text")
 };
 // 工厂页（#1322）的文案包：五个计数名（卡的格子用）、控制器三态、三种错误说明（err 用无原型对象——错误码
 // 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、空登记引导与登记文件读不了、加载失败。
@@ -7804,7 +7809,7 @@ function lessonCandItem(c) {
   for (var i = 0; i < issues.length; i++) {
     if (typeof issues[i] === "string" && issues[i] !== "") parts.push("#" + issues[i]);
   }
-  if (typeof c.count === "number" && isFinite(c.count) && c.count >= 0) parts.push(LX.count.split("{n}").join(String(c.count)));
+  if (typeof c.count === "number" && isFinite(c.count) && c.count >= 0) parts.push(c.count === 1 ? LX.countOne : LX.count.split("{n}").join(String(c.count)));
   if (parts.length > 0) {
     var meta = document.createElement("p");
     meta.className = "lx-meta";
