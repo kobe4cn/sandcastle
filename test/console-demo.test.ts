@@ -246,6 +246,25 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
+  // —— 看板页（#1303）：演示服务端出的页面带看板路由区块与七项导航（区块只读、没有按钮），页面级留给浏览器验收。
+  // —— The board page (#1303): the demo server's page carries the board route section and the seven-item nav (the
+  // section is read-only, no buttons); page-level checking stays with the browser check.
+  it("演示页面带看板区块（#1303）：导航第七项、五列容器、区块里没有按钮", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<a href="#/board" data-route="board">');
+    expect(page.body).toContain('<section data-route="board" id="route-board" hidden>');
+    const board = page.body.slice(page.body.indexOf('<section data-route="board" id="route-board" hidden>'), page.body.indexOf('<section data-route="trends" id="route-trends" hidden>'));
+    expect(board.length).toBeGreaterThan(0);
+    expect(board).not.toContain("<button");
+    todo.close();
+  });
+
   // —— #1216：演示 #258 的门槛段在跑、耗时不许再显示「0 秒」——夹具的门槛日志名时刻往前挪几分钟，
   // 在跑段终点取当前时刻，起止差是分钟级，与横条长度一致。
   // —— #1216: the demo's #258 gate segment runs and its duration no longer reads "0 秒" — the fixture's gate

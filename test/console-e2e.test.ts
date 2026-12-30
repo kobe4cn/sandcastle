@@ -170,9 +170,10 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(withToken.status).toBe(302);
     const page = await rawApi(c.port, "/", { cookie });
     expect(page.status).toBe(200);
-    // 导航恰好 5 项、顺序固定（深链接的路由名）。 / Exactly 5 nav items in a fixed order (the deep links' route names).
+    // 导航恰好 7 项、顺序固定（深链接的路由名；看板排在依赖图与趋势之间，#1303）。 / Exactly 7 nav items in a
+    // fixed order (the deep links' route names; board sits between deps and trends, #1303).
     const nav = page.body.slice(page.body.indexOf('<nav class="nav"'), page.body.indexOf("</nav>"));
-    expect([...nav.matchAll(/data-route="([a-z]+)"/g)].map((m) => m[1])).toEqual(["overview", "issues", "deps", "trends", "infra", "settings"]);
+    expect([...nav.matchAll(/data-route="([a-z]+)"/g)].map((m) => m[1])).toEqual(["overview", "issues", "deps", "board", "trends", "infra", "settings"]);
     expect(nav).toContain('href="#/trends"');
     for (const a of ANCHORS) expect(page.body, a).toContain(a);
     // 主题切换、深链接、键盘的机制都在页内脚本里（截图核对前的进程内锁）。 / The theme toggle, deep links and

@@ -584,6 +584,38 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    tail lives on the issue page. */
 .slot-tail { margin:0; color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
+/* ---------- 看板页（#1303）：顶部四统计、并发位置条与五列卡片。宽屏五列均分（minmax(0,1fr) 防长标题把列
+   撑宽、整页横向溢出，#1284 的教训），≤900px 退单列，细的窄屏适配留给后续子议题。 / The board page (#1303):
+   the top four counters, the parallel slot bar and the five card columns. At desktop width the five columns share
+   the row evenly (minmax(0,1fr) keeps a long title from widening a column and the whole page — the #1284
+   lesson); one column at ≤900px, finer narrow-screen fitting left to a later sub-issue. ---------- */
+.board-stats { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px; margin:0 0 12px; }
+.board-stat { display:flex; flex-direction:column; gap:2px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; min-width:0; }
+.board-stat-n { font-size:20px; font-weight:600; }
+.board-stat-l { color:var(--muted); font-size:12px; }
+/* 位置条：占用格与空格的状态不只靠颜色——占用格带 surface-2 底，空格虚线边框加 muted（.slot 同款做法）。 /
+   The slot bar: occupied vs idle never rides color alone — occupied cells carry the surface-2 fill, idle cells a
+   dashed border plus muted (the .slot cells' own trick). */
+.board-slots { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 16px; }
+.board-slot { display:inline-block; padding:3px 10px; border:1px solid var(--border); border-radius:999px; font-size:12px; min-width:0; }
+.board-slot-busy { background:var(--surface-2); }
+.board-slot-idle { border-style:dashed; color:var(--muted); }
+.board-cols { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:12px; align-items:start; }
+.board-col { min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; }
+.board-col-h { font-size:13px; margin:0 0 8px; }
+.board-empty { margin:0; color:var(--muted); font-size:12px; }
+.board-cards { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
+.board-cards li { min-width:0; }
+/* 整卡一个链接：继承正文色、去掉下划线，卡内结构自己排；hover 只描边不加底，区别于可点行的按钮样式。 /
+   A card is one whole link: inherit the body color, no underline, the card's own layout inside; hover only
+   outlines — distinct from the clickable-row button look. */
+.board-card { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; color:inherit; text-decoration:none; min-width:0; }
+.board-card:hover { border-color:var(--muted); }
+.board-card-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; min-width:0; }
+.board-tag { color:var(--muted); font-size:12px; border:1px solid var(--border); border-radius:999px; padding:0 8px; white-space:nowrap; }
+.board-card-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.board-card-meta { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
 /* ---------- 运行环境页 CI 卡片（#1126）：刷新按钮推到卡头右侧（卡头是 flex，seg-ctl 同款做法）；排队超
    10 分钟的 PR 行整行标黄。 / The infra page's CI card (#1126): the refresh button pushes to the card head's
    right (the head is flex, the seg-ctl's own trick); a PR row queued past 10 minutes flags amber whole. ---------- */
@@ -663,6 +695,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   /* 运行环境页的槽位格子窄屏退单列（§6，#1113）。 / The infra page's slot cells fall back to a single column on
      narrow screens (§6, #1113). */
   .card ul.slots { grid-template-columns:1fr; }
+  /* 看板页五列窄屏退单列、四统计退两列（#1303：粗适配即可，细的留给后续子议题）。 / The board page's five
+     columns fall back to one and the four counters to two on narrow screens (#1303: coarse fitting here, the
+     fine pass left to a later sub-issue). */
+  .board-cols { grid-template-columns:1fr; }
+  .board-stats { grid-template-columns:repeat(2, minmax(0,1fr)); }
   /* 收件箱行退化为四段（§6：徽章 / 一句话 / 等待与超时 / 整宽主按钮），⋯ 按钮浮在右上角。 / Inbox rows fall
      back to four stacks (§6: badge / sentence / wait and overdue / a full-width primary button), the ⋯ button
      floating at the top right. */

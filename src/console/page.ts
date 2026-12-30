@@ -119,6 +119,7 @@ try {
 <a href="#/overview" data-route="overview"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg>${label("总览", "Overview")}</a>
 <a href="#/issues" data-route="issues"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>${label("议题", "Issues")}</a>
 <a href="#/deps" data-route="deps"><svg class="i" aria-hidden="true"><use href="#i-graph"/></svg>${label("依赖图", "Dependencies")}</a>
+<a href="#/board" data-route="board"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>${label("看板", "Board")}</a>
 <a href="#/trends" data-route="trends"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg>${label("趋势", "Trends")}</a>
 <a href="#/infra" data-route="infra"><svg class="i" aria-hidden="true"><use href="#i-running"/></svg>${label("运行环境", "Infrastructure")}</a>
 <a href="#/settings" data-route="settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>${label("设置", "Settings")}</a>
@@ -309,6 +310,31 @@ one sentence each for the cycle stroke and the cross-layer badge. -->
 <svg class="i" aria-hidden="true"><use href="#i-warn"/></svg>
 <b>${label("拉取失败", "Fetch failed")}</b>
 <p id="deps-error"></p>
+</div>
+</section>
+<section data-route="board" id="route-board" hidden>
+<h1>${label("看板", "Board")}</h1>
+<!-- 看板页（#1303，父票 #1301）的骨架：顶部四个统计（数字照服务端 board.counts）、并发位置条（格数照
+snap.infra.max，占用格 = running 里 slotState !== "ci-waiting" 的交付）与五列容器（列序固定，卡片由
+renderBoard 按 board.columns 填）。只读：区块里没有按钮，整卡是跳 #/issue/<n> 的链接，列归类与计数页面不重算
+（ADR 0018 只画不判）。 / The board page's (#1303, parent #1301) skeleton: the top four counters (numbers from
+the server's board.counts), the parallel slot bar (cell count from snap.infra.max, occupied cells = running
+deliveries with slotState !== "ci-waiting") and the five column containers (fixed order, renderBoard fills the
+cards from board.columns). Read-only: no buttons in the section, a whole card is one link to #/issue/<n>, and
+classification and counts are never recomputed here (ADR 0018 draws, never judges). -->
+<div class="board-stats">
+<div class="board-stat"><span class="board-stat-n" id="bd-n-merged">0</span><span class="board-stat-l" id="bd-l-merged"></span></div>
+<div class="board-stat"><span class="board-stat-n" id="bd-n-running">0</span><span class="board-stat-l" id="bd-l-running"></span></div>
+<div class="board-stat"><span class="board-stat-n" id="bd-n-review">0</span><span class="board-stat-l" id="bd-l-review"></span></div>
+<div class="board-stat"><span class="board-stat-n" id="bd-n-stuck">0</span><span class="board-stat-l" id="bd-l-stuck"></span></div>
+</div>
+<div class="board-slots" id="board-slots"></div>
+<div class="board-cols">
+<section class="board-col"><h2 class="board-col-h" id="bd-h-todo"></h2><p class="board-empty" id="bd-e-todo" hidden></p><ul class="board-cards" id="bd-list-todo"></ul></section>
+<section class="board-col"><h2 class="board-col-h" id="bd-h-running"></h2><p class="board-empty" id="bd-e-running" hidden></p><ul class="board-cards" id="bd-list-running"></ul></section>
+<section class="board-col"><h2 class="board-col-h" id="bd-h-stuck"></h2><p class="board-empty" id="bd-e-stuck" hidden></p><ul class="board-cards" id="bd-list-stuck"></ul></section>
+<section class="board-col"><h2 class="board-col-h" id="bd-h-review"></h2><p class="board-empty" id="bd-e-review" hidden></p><ul class="board-cards" id="bd-list-review"></ul></section>
+<section class="board-col"><h2 class="board-col-h" id="bd-h-merged"></h2><p class="board-empty" id="bd-e-merged" hidden></p><ul class="board-cards" id="bd-list-merged"></ul></section>
 </div>
 </section>
 <section data-route="trends" id="route-trends" hidden>
@@ -512,6 +538,35 @@ from /api/settings's notify. -->
 <span id="t-failed" hidden>${label("拉取失败，数据来自", "fetch failed; data from")}</span>
 <span id="t-pending" hidden>${label("尚未拉取", "not fetched yet")}</span>
 <span id="lbl-unknown" hidden>${label("未知", "Unknown")}</span>
+<!-- 看板页（#1303）的文案：五列名与空状态说明、四个统计名、并发位置条的「空闲」、固定六步与「第 {n}/6 步」
+进度、「其他阶段」和 PR 号；列归类与计数都是服务端算好的，这些 span 只放句子。 / The board page's (#1303)
+copy: the five column names and empty-state notes, the four counter names, the slot bar's "idle", the fixed six
+steps with the "step {n}/6" progress, the other-phase wording and the PR number; classification and counts are
+computed server-side, these spans only hold the sentences. -->
+<span id="bd-col-todo" hidden>${label("待开工", "To do")}</span>
+<span id="bd-col-running" hidden>${label("在做", "In progress")}</span>
+<span id="bd-col-stuck" hidden>${label("卡住", "Stuck")}</span>
+<span id="bd-col-review" hidden>${label("待审", "In review")}</span>
+<span id="bd-col-merged" hidden>${label("已合并", "Merged")}</span>
+<span id="bd-empty-todo" hidden>${label("队列里没有等待开工的议题", "No issues waiting to start in the queue")}</span>
+<span id="bd-empty-running" hidden>${label("现在没有进行中的交付", "No deliveries in progress")}</span>
+<span id="bd-empty-stuck" hidden>${label("没有卡住等你处理的议题", "No issues stuck waiting on you")}</span>
+<span id="bd-empty-review" hidden>${label("没有等你评审的 PR", "No PRs waiting for your review")}</span>
+<span id="bd-empty-merged" hidden>${label("最近 24 小时没有合并", "Nothing merged in the last 24 hours")}</span>
+<span id="bd-c-merged" hidden>${label("今日合并", "Merged today")}</span>
+<span id="bd-c-running" hidden>${label("在做", "In progress")}</span>
+<span id="bd-c-review" hidden>${label("待审", "In review")}</span>
+<span id="bd-c-stuck" hidden>${label("卡住", "Stuck")}</span>
+<span id="bd-idle" hidden>${label("空闲", "Idle")}</span>
+<span id="bd-progress" hidden>${label("第 {n}/6 步", "Step {n}/6")}</span>
+<span id="bd-step-prep" hidden>${label("准备", "Prep")}</span>
+<span id="bd-step-implement" hidden>${label("实现", "Implement")}</span>
+<span id="bd-step-verify" hidden>${label("验证", "Verify")}</span>
+<span id="bd-step-review" hidden>${label("评审", "Review")}</span>
+<span id="bd-step-gate" hidden>${label("门槛", "Gate")}</span>
+<span id="bd-step-land" hidden>${label("落地", "Land")}</span>
+<span id="bd-step-other" hidden>${label("其他阶段", "Other phase")}</span>
+<span id="bd-pr" hidden>${label("PR #{n}", "PR #{n}")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
 <span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
 <span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
@@ -891,7 +946,7 @@ tables' headers. -->
 <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd></td><td>${label("命令面板", "Command palette")}</td></tr>
 <tr><td><kbd>j</kbd> <kbd>k</kbd></td><td>${label("在当前页的列表里移动焦点", "Move focus within the current page's lists")}</td></tr>
 <tr><td><kbd>Enter</kbd></td><td>${label("执行所在行的主动作（或打开链接）", "Run the focused row's primary action (or open its link)")}</td></tr>
-<tr><td><kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd></td><td>${label("g 后按第二键跳页：总览 / 议题 / 依赖图 / 趋势 / 运行环境 / 设置", "After g a second key jumps: overview / issues / deps / trends / infra / settings")}</td></tr>
+<tr><td><kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd></td><td>${label("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 运行环境 / 设置", "After g a second key jumps: overview / issues / deps / board / trends / infra / settings")}</td></tr>
 <tr><td><kbd>?</kbd></td><td>${label("快捷键帮助", "This help")}</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>${label("关闭弹窗，焦点回到触发元素", "Close the dialog; focus returns to the trigger")}</td></tr>
 </tbody></table>
@@ -1085,7 +1140,7 @@ var CTRL = {
   offline: { icon: "i-action", cls: "t-action" },
   otherHost: { icon: "i-warn", cls: "t-warn" }
 };
-var ROUTES = ["overview", "issues", "deps", "trends", "infra", "settings"];
+var ROUTES = ["overview", "issues", "deps", "board", "trends", "infra", "settings"];
 // 时长单位与横幅文案（服务端 t() 定好）；d 供时间线刻度标「天」。 / Duration units and the banner copy
 // (decided server-side by t()); d feeds the timeline's "day" tick labels.
 var UNITS = {
@@ -1199,6 +1254,23 @@ var INFRA = {
   ciTagYes: label("if-ci-tag-yes"),
   ciTagNo: label("if-ci-tag-no")
 };
+// 看板页（#1303）的文案包：列名、空状态、统计名按服务端语言定好；steps 按固定六步的顺序排（boardStep 的
+// 1–6 对应下标 0–5），progress / pr 里的 {n} 由调用处整串替换。 / The board page's (#1303) copy bundle: column
+// names, empty states and counter names decided in the server's language; steps ordered by the fixed six steps
+// (boardStep's 1–6 index 0–5 here), the {n} in progress / pr swapped whole at the call site.
+var BD = {
+  cols: { todo: label("bd-col-todo"), running: label("bd-col-running"), stuck: label("bd-col-stuck"), review: label("bd-col-review"), merged: label("bd-col-merged") },
+  empty: { todo: label("bd-empty-todo"), running: label("bd-empty-running"), stuck: label("bd-empty-stuck"), review: label("bd-empty-review"), merged: label("bd-empty-merged") },
+  c: { merged: label("bd-c-merged"), running: label("bd-c-running"), review: label("bd-c-review"), stuck: label("bd-c-stuck") },
+  idle: label("bd-idle"),
+  progress: label("bd-progress"),
+  steps: [label("bd-step-prep"), label("bd-step-implement"), label("bd-step-verify"), label("bd-step-review"), label("bd-step-gate"), label("bd-step-land")],
+  other: label("bd-step-other"),
+  pr: label("bd-pr")
+};
+// 看板五列的页面顺序（待开工 → 已合并），键名照快照 board.columns。 / The board's five columns in page order
+// (to do → merged), the keys matching the snapshot's board.columns.
+var BD_COL_KEYS = ["todo", "running", "stuck", "review", "merged"];
 // 议题页队列卡片的空状态（§6 三件事：现状、为什么、可以做什么）。 / The issue page's queue-card empty state
 // (the three §6 things: the state now, why, and what to do).
 var QUEUE_EMPTY = {
@@ -6262,8 +6334,8 @@ function icon(name) {
   svg.appendChild(use);
   return svg;
 }
-// hash 路由：#/overview 等六个认得出的路由切主区并高亮导航；认不出的 hash 显示总览（不回写 URL，刷新后仍按
-// 原 hash 判）。初始就调一次，刷新后停在原处。 / Hash routing: the six recognized routes switch the main area
+// hash 路由：#/overview 等七个认得出的路由切主区并高亮导航；认不出的 hash 显示总览（不回写 URL，刷新后仍按
+// 原 hash 判）。初始就调一次，刷新后停在原处。 / Hash routing: the seven recognized routes switch the main area
 // and highlight the nav; an unknown hash shows the overview without rewriting the URL, so a refresh still judges
 // by the original hash. Called once up front, which is what keeps a refresh on the same route.
 function route() {
@@ -6281,9 +6353,9 @@ function route() {
   routedIssue = seg !== null && num !== "" ? num : null;
   visibleRoute = seg !== null ? "route-issue" : "route-" + key;
   ROUTES.forEach(function (r) {
-    // 显隐和高亮是两个变量：#/issue/<n> 的 key 是 "issue"，不在 ROUTES 里，六个区块全隐藏、只剩议题区块
+    // 显隐和高亮是两个变量：#/issue/<n> 的 key 是 "issue"，不在 ROUTES 里，七个区块全隐藏、只剩议题区块
     // （#1023 验收：列表不再和详情一起显示）；导航仍按父路由高亮「议题」。 / Visibility and highlighting are
-    // two variables: a #/issue/<n> hash has the key "issue", which is not in ROUTES, so all six sections hide
+    // two variables: a #/issue/<n> hash has the key "issue", which is not in ROUTES, so all seven sections hide
     // and only the issue section shows (acceptance on #1023: the list no longer renders under the detail);
     // the nav still highlights Issues, the deep link's parent route.
     document.getElementById("route-" + r).hidden = r !== key;
@@ -6528,6 +6600,132 @@ function infraStaleCell(r) {
 // infra-slots.ts's priority), shown only while an empty cell exists or nothing runs at all; the waiting one
 // carries a link to the issues page; a limit's reset time rides fmtShort (#1130: HH:MM the same day, MM/DD HH:MM
 // across days, matching the status strip). The list and the reason line both clear before every redraw.
+// 交付阶段键到固定六步的映射（#1303）：prep→1；implement / revise / fix→2；verify→3；review / re-review→4；
+// gate / accept / pr→5；land / merge / rebase→6。认不出的键回 0，卡片显示「其他阶段」、不显示进度。自包含：
+// 不碰 DOM、不调 label()，测试把函数源码抠出去执行；键查在普通对象字面上做，原型链上的键（constructor 等）
+// 不是数字，一样回 0。 / The delivery phase key to the fixed six steps (#1303): prep→1; implement / revise /
+// fix→2; verify→3; review / re-review→4; gate / accept / pr→5; land / merge / rebase→6. An unknown key returns
+// 0 — the card shows the other-phase wording, no progress. Self-contained: no DOM, no label(); tests lift the
+// source out and run it. The lookup runs on a plain object literal, so prototype-chain keys (constructor and
+// friends) aren't numbers and return 0 all the same.
+function boardStep(phase) {
+  var s = { prep: 1, implement: 2, revise: 2, fix: 2, verify: 3, review: 4, "re-review": 4, gate: 5, accept: 5, pr: 5, land: 6, merge: 6, rebase: 6 };
+  return typeof s[phase] === "number" ? s[phase] : 0;
+}
+// 步号到步名（BD.steps 下标 0–5），认不出的阶段归「其他阶段」。 / The step number to its name (BD.steps index
+// 0–5), an unrecognized phase reading as the other-phase wording.
+function boardStepName(phase) {
+  var step = boardStep(phase);
+  return step > 0 ? BD.steps[step - 1] : BD.other;
+}
+// 统计数字只认 ≥0 的数（快照 JSON 来的，读不到当 0，不给 undefined 拼进页面）。 / A counter reads only a ≥0
+// number (it arrives via snapshot JSON; unreadable counts as 0, never stringifying undefined onto the page).
+function boardCount(v) {
+  return typeof v === "number" && v >= 0 ? String(Math.floor(v)) : "0";
+}
+// 看板的一张基础卡（#1303）：议题号、类型标签、标题，加上有才画的 meta 行（阶段与「第 n/6 步」进度、已用
+// 时长、PR 号）。整卡是 <a href="#/issue/N">——议题号先过 isIssueNum，不合法就没有 href、卡不可点
+// （fail-closed）；标题与标签来自 forge（不可信）只走 textContent，区块里没有按钮。 / One basic board card
+// (#1303): the issue number, type labels and title, plus the meta line drawn only when present (the phase with
+// its "step n/6" progress, the elapsed time, the PR number). The whole card is an <a href="#/issue/N"> — the
+// number passes isIssueNum first, an invalid one earns no href and an unclickable card (fail-closed); title and
+// labels come from the forge (untrusted) and ride textContent only, no buttons in the section.
+function boardCard(c, at) {
+  var a = document.createElement("a");
+  a.className = "board-card";
+  if (isIssueNum(c.issue)) a.href = "#/issue/" + c.issue;
+  var head = document.createElement("div");
+  head.className = "board-card-head";
+  var num = document.createElement("b");
+  num.textContent = "#" + c.issue;
+  head.appendChild(num);
+  var labels = Array.isArray(c.labels) ? c.labels : [];
+  for (var i = 0; i < labels.length; i++) {
+    var tag = document.createElement("span");
+    tag.className = "board-tag";
+    tag.textContent = labels[i];
+    head.appendChild(tag);
+  }
+  a.appendChild(head);
+  var ttl = document.createElement("span");
+  ttl.className = "board-card-title";
+  ttl.textContent = c.title || "—";
+  a.appendChild(ttl);
+  var bits = [];
+  if (c.phase) {
+    bits.push(boardStepName(c.phase));
+    var step = boardStep(c.phase);
+    if (step > 0) bits.push(BD.progress.split("{n}").join(String(step)));
+    bits.push(INFRA.elapsed + " " + elapsed(c.startedAt, at));
+  }
+  if (typeof c.pr === "string" && c.pr !== "") bits.push(BD.pr.split("{n}").join(c.pr));
+  if (bits.length) {
+    var meta = document.createElement("span");
+    meta.className = "board-card-meta";
+    meta.textContent = bits.join(" · ");
+    a.appendChild(meta);
+  }
+  return a;
+}
+// 看板页（#1303，show 每帧调，跟随 2 秒 SSE 快照）：只读地画顶部四个统计、并发位置条与五列。列归类与计数
+// 用服务端算好的 board，页面不重算（ADR 0018 只画不判）；snap.board 缺席（老服务端）当全空看板，不抛错。
+// 位置条格数照 snap.infra.max（≥1 才认，读不到只画占用格），占用格是 running 里 slotState !== "ci-waiting"
+// 的交付（等 CI 的不占位置），busy 多于格数时格子跟着加——越界在跑的交付宁可可见也不藏。 / The board page
+// (#1303, called by show every frame riding the 2-second SSE snapshot): read-only drawing of the top four
+// counters, the parallel slot bar and the five columns. Classification and counts ride the server's board, never
+// recomputed here (ADR 0018 draws, never judges); a missing snap.board (an older server) reads as an empty board
+// without throwing. The slot bar's cell count follows snap.infra.max (only ≥1 counts; without it only occupied
+// cells draw); occupied cells are running deliveries with slotState !== "ci-waiting" (a CI wait holds no slot),
+// and busy beyond max grows the bar — an over-capacity running delivery stays visible instead of hidden.
+function renderBoard(snap) {
+  var board = snap.board || {};
+  var counts = board.counts || {};
+  var cols = board.columns || {};
+  document.getElementById("bd-n-merged").textContent = boardCount(counts.mergedToday);
+  document.getElementById("bd-n-running").textContent = boardCount(counts.running);
+  document.getElementById("bd-n-review").textContent = boardCount(counts.review);
+  document.getElementById("bd-n-stuck").textContent = boardCount(counts.stuck);
+  // 静态标签每帧照文案包回填（幂等，页面语言不变）。 / Static labels refill from the copy bundle every frame
+  // (idempotent — the page language never changes).
+  document.getElementById("bd-l-merged").textContent = BD.c.merged;
+  document.getElementById("bd-l-running").textContent = BD.c.running;
+  document.getElementById("bd-l-review").textContent = BD.c.review;
+  document.getElementById("bd-l-stuck").textContent = BD.c.stuck;
+  var busy = (snap.running || []).filter(function (r) {
+    return r && r.slotState !== "ci-waiting";
+  });
+  var max = snap.infra && typeof snap.infra.max === "number" && snap.infra.max >= 1 ? snap.infra.max : null;
+  var bar = document.getElementById("board-slots");
+  bar.textContent = "";
+  var n = max === null ? busy.length : Math.max(max, busy.length);
+  for (var i = 0; i < n; i++) {
+    var cell = document.createElement("span");
+    var r = busy[i];
+    if (r) {
+      cell.className = "board-slot board-slot-busy";
+      cell.textContent = "#" + r.issue + " " + boardStepName(r.phase);
+    } else {
+      cell.className = "board-slot board-slot-idle";
+      cell.textContent = BD.idle;
+    }
+    bar.appendChild(cell);
+  }
+  for (var j = 0; j < BD_COL_KEYS.length; j++) {
+    var k = BD_COL_KEYS[j];
+    document.getElementById("bd-h-" + k).textContent = BD.cols[k];
+    var cards = Array.isArray(cols[k]) ? cols[k] : [];
+    var empty = document.getElementById("bd-e-" + k);
+    empty.textContent = BD.empty[k];
+    empty.hidden = cards.length > 0;
+    var list = document.getElementById("bd-list-" + k);
+    list.textContent = "";
+    for (var m = 0; m < cards.length; m++) {
+      var li = document.createElement("li");
+      li.appendChild(boardCard(cards[m], snap.at));
+      list.appendChild(li);
+    }
+  }
+}
 function renderInfra(snap) {
   var list = document.getElementById("infra-slots");
   var reasonEl = document.getElementById("infra-reason");
@@ -7087,6 +7285,7 @@ function show(snap) {
   renderQueue(snap);
   renderIssues(snap);
   renderInfra(snap);
+  renderBoard(snap);
   renderBanners(snap);
   renderDeps(snap);
   if (routedIssue !== null) renderIssue(routedIssue);
@@ -7207,10 +7406,10 @@ cmdkInput.addEventListener("keydown", function (e) {
     jumpCmdk(cmdkActive);
   }
 });
-// 键盘（§6）：⌘K / Ctrl+K 命令面板、? 帮助、g + o/i/d/t/e/s 跳页、j / k 移动行焦点；焦点在输入框或弹窗里时
+// 键盘（§6）：⌘K / Ctrl+K 命令面板、? 帮助、g + o/i/d/b/t/e/s 跳页、j / k 移动行焦点；焦点在输入框或弹窗里时
 // 单键一律不响应（Esc 关弹窗是 <dialog> 的原生行为，关闭后焦点也由原生回到触发元素）。g 等第二键，期间按
 // 别的键就取消；跳页映射用无原型对象避免 __proto__ 这类键。 / Keyboard (§6): ⌘K / Ctrl+K the palette, ? help,
-// g + o/i/d/t/e/s jumps and j / k row focus; while the focus sits in an input or a dialog single keys never respond
+// g + o/i/d/b/t/e/s jumps and j / k row focus; while the focus sits in an input or a dialog single keys never respond
 // (Esc closing a dialog is the <dialog>'s native behavior, which also returns focus to the trigger). g waits for
 // its second key and any other key in between cancels; the jump map is a prototype-less object to keep
 // __proto__-like keys out.
@@ -7218,6 +7417,7 @@ var GOTO = Object.create(null);
 GOTO.o = "overview";
 GOTO.i = "issues";
 GOTO.d = "deps";
+GOTO.b = "board";
 GOTO.t = "trends";
 GOTO.e = "infra";
 GOTO.s = "settings";

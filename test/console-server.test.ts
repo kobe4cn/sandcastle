@@ -523,10 +523,10 @@ describe("startConsole", () => {
     expect(free.textContent).toBe("清除全部");
   });
 
-  it("外壳骨架：左导航六项、主区六个路由区块、状态条五项和主题按钮（#1005 验收标准 1、3）", () => {
+  it("外壳骨架：左导航七项、主区七个路由区块、状态条五项和主题按钮（#1005 验收标准 1、3，#1303 加看板）", () => {
     const page = consolePage();
-    // 导航六个入口和主区六个区块一一对应。 / Six nav entries map one-to-one onto six main-area sections.
-    for (const r of ["overview", "issues", "deps", "trends", "infra", "settings"]) {
+    // 导航七个入口和主区七个区块一一对应。 / Seven nav entries map one-to-one onto seven main-area sections.
+    for (const r of ["overview", "issues", "deps", "board", "trends", "infra", "settings"]) {
       expect(page).toContain(`<a href="#/${r}" data-route="${r}">`);
       expect(page).toContain(`id="route-${r}"`);
     }
@@ -546,9 +546,9 @@ describe("startConsole", () => {
     expect(page).toContain("sandpipe-theme");
     expect(page).toContain("sseState(true)");
     expect(page).toContain("sseState(false)");
-    // 总览默认显示，其余五页先藏起来。 / The overview shows by default; the other five pages start hidden.
+    // 总览默认显示，其余六页先藏起来。 / The overview shows by default; the other six pages start hidden.
     expect(page).toContain('<section data-route="overview" id="route-overview">');
-    for (const r of ["issues", "deps", "trends", "infra", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
+    for (const r of ["issues", "deps", "board", "trends", "infra", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
   });
 
   it("运行环境页「沙箱与服务」卡片（#1121）：两张表 + 状态行加空状态的骨架、if-env-* 隐藏文案中英齐、进路由才按需拉 /api/infra（seq + 可见路由双守卫），新脚本不碰 innerHTML", () => {
@@ -3200,9 +3200,9 @@ describe("startConsole", () => {
     expect(page).toContain("主题：深");
   });
 
-  it("中文文案：导航、状态条和限额状态（#1005 验收标准 2）", () => {
+  it("中文文案：导航、状态条和限额状态（#1005 验收标准 2，#1303 加看板）", () => {
     const page = consolePage();
-    for (const w of ["总览", "议题", "依赖图", "趋势", "设置"]) expect(page).toContain(`>${w}</a>`);
+    for (const w of ["总览", "议题", "依赖图", "看板", "趋势", "设置"]) expect(page).toContain(`>${w}</a>`);
     expect(page).toContain("运行中");
     expect(page).toContain("无限额");
     expect(page).toContain("限额中");
@@ -3217,7 +3217,7 @@ describe("startConsole", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
       const page = consolePage();
-      for (const w of ["Overview", "Issues", "Dependencies", "Trends", "Settings"]) expect(page).toContain(`>${w}</a>`);
+      for (const w of ["Overview", "Issues", "Dependencies", "Board", "Trends", "Settings"]) expect(page).toContain(`>${w}</a>`);
       expect(page).toContain("No limit");
       expect(page).toContain("Limited");
       expect(page).toContain("lifts at");
@@ -3249,13 +3249,13 @@ describe("startConsole", () => {
     expect(page).toContain('e.key === "Escape" || inTextTarget(tgt)');
     expect(page).toContain('tgt.closest("dialog")');
     expect(page).toContain('tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!(tg && tg.isContentEditable)');
-    // g 等第二键；六个跳页映射（无原型对象，防 __proto__ 这类键）。 / g waits for its second key; the six jump
+    // g 等第二键；七个跳页映射（无原型对象，防 __proto__ 这类键）。 / g waits for its second key; the seven jump
     // entries (a prototype-less object, keeping __proto__-like keys out).
     expect(page).toContain("var pendingG = false;");
     // 带 Ctrl / ⌘ / Alt 的组合键（如 Ctrl+J 下载、Alt+G）不进单键分支，并取消挂着的 g。 / Combos with Ctrl /
     // ⌘ / Alt (e.g. Ctrl+J downloads, Alt+G) skip the single-key branch and cancel a pending g.
     expect(page).toContain("if (e.ctrlKey || e.metaKey || e.altKey) {\n    pendingG = false;\n    return;\n  }");
-    for (const [k, r] of [["o", "overview"], ["i", "issues"], ["d", "deps"], ["t", "trends"], ["e", "infra"], ["s", "settings"]] as const) {
+    for (const [k, r] of [["o", "overview"], ["i", "issues"], ["d", "deps"], ["b", "board"], ["t", "trends"], ["e", "infra"], ["s", "settings"]] as const) {
       expect(page).toContain(`GOTO.${k} = "${r}"`);
     }
     // j / k 在当前可见路由的行间移动；行靠 tabindex=0 进来，Enter 执行主动作。 / j / k move across the visible
@@ -5659,6 +5659,262 @@ describe("startConsole", () => {
     // deps 议题行带类型标签（快照原样带）。 / The deps issue rows carry the type labels (the snapshot rides them through).
     expect(snap.deps?.issues[0].labels).toEqual(["界面", "性能", "文档", "逻辑"]);
     await c.close();
+  });
+
+  it("看板页骨架（#1303）：导航第七项、路由区块、五列容器、bd-* 中文文案齐全、区块只读没有按钮、g b 跳页进帮助", () => {
+    const page = consolePage();
+    // 导航项在依赖图与趋势之间（顺序数组三处锁：nav 本体、ROUTES、e2e 的导航用例）。 / The nav entry sits between
+    // deps and trends (three order locks: the nav itself, ROUTES, and the e2e nav case).
+    expect(page).toContain('<a href="#/board" data-route="board"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>看板</a>');
+    expect(page).toContain('var ROUTES = ["overview", "issues", "deps", "board", "trends", "infra", "settings"];');
+    // 路由区块带顶部四统计、并发位置条与五列容器；列序固定 待开工 / 在做 / 卡住 / 待审 / 已合并。 / The route
+    // section carries the top four counters, the parallel slot bar and the five column containers; the column
+    // order is fixed: to do / in progress / stuck / in review / merged.
+    expect(page).toContain('<section data-route="board" id="route-board" hidden>');
+    for (const k of ["todo", "running", "stuck", "review", "merged"]) {
+      expect(page).toContain(`id="bd-h-${k}"`);
+      expect(page).toContain(`id="bd-e-${k}"`);
+      expect(page).toContain(`id="bd-list-${k}"`);
+    }
+    for (const id of ["bd-n-merged", "bd-n-running", "bd-n-review", "bd-n-stuck", "bd-l-merged", "bd-l-running", "bd-l-review", "bd-l-stuck", "board-slots"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    // 隐藏文案 span：五列名、五条空状态、四个统计名、空闲、进度、六步、其他阶段、PR 号。 / The hidden copy spans:
+    // five column names, five empty-state notes, four counter names, idle, the progress, six steps, other phase,
+    // the PR number.
+    for (const [id, zh] of [
+      ["bd-col-todo", "待开工"],
+      ["bd-col-running", "在做"],
+      ["bd-col-stuck", "卡住"],
+      ["bd-col-review", "待审"],
+      ["bd-col-merged", "已合并"],
+      ["bd-empty-todo", "队列里没有等待开工的议题"],
+      ["bd-empty-running", "现在没有进行中的交付"],
+      ["bd-empty-stuck", "没有卡住等你处理的议题"],
+      ["bd-empty-review", "没有等你评审的 PR"],
+      ["bd-empty-merged", "最近 24 小时没有合并"],
+      ["bd-c-merged", "今日合并"],
+      ["bd-c-running", "在做"],
+      ["bd-c-review", "待审"],
+      ["bd-c-stuck", "卡住"],
+      ["bd-idle", "空闲"],
+      ["bd-progress", "第 {n}/6 步"],
+      ["bd-step-prep", "准备"],
+      ["bd-step-implement", "实现"],
+      ["bd-step-verify", "验证"],
+      ["bd-step-review", "评审"],
+      ["bd-step-gate", "门槛"],
+      ["bd-step-land", "落地"],
+      ["bd-step-other", "其他阶段"],
+      ["bd-pr", "PR #{n}"],
+    ] as const) {
+      expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
+    }
+    // 区块整段只读：没有任何按钮（ADR 0018 只画不判）。 / The whole section is read-only: not a single button
+    // (ADR 0018 draws, never judges).
+    const board = page.slice(page.indexOf('<section data-route="board" id="route-board" hidden>'), page.indexOf('<section data-route="trends" id="route-trends" hidden>'));
+    expect(board.length).toBeGreaterThan(0);
+    expect(board).not.toContain("<button");
+    expect(board).not.toContain("opButton");
+    // show() 每帧都调 renderBoard：跟现有 2 秒 SSE 快照自动刷新。 / show() calls renderBoard every frame: the
+    // refresh rides the existing 2-second SSE snapshot.
+    const show = page.slice(page.indexOf("function show(snap)"), page.indexOf("\n}\n", page.indexOf("function show(snap)")));
+    expect(show).toContain("renderBoard(snap);");
+    // 帮助弹窗里 g 的第二键加 b，句子带看板。 / The help dialog's g second keys gain b, the sentence names board.
+    expect(page).toContain('<kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd>');
+    expect(page).toContain("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 运行环境 / 设置");
+  });
+
+  it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      for (const [id, en] of [
+        ["bd-col-todo", "To do"],
+        ["bd-col-running", "In progress"],
+        ["bd-col-stuck", "Stuck"],
+        ["bd-col-review", "In review"],
+        ["bd-col-merged", "Merged"],
+        ["bd-empty-todo", "No issues waiting to start in the queue"],
+        ["bd-empty-running", "No deliveries in progress"],
+        ["bd-empty-stuck", "No issues stuck waiting on you"],
+        ["bd-empty-review", "No PRs waiting for your review"],
+        ["bd-empty-merged", "Nothing merged in the last 24 hours"],
+        ["bd-c-merged", "Merged today"],
+        ["bd-idle", "Idle"],
+        ["bd-progress", "Step {n}/6"],
+        ["bd-step-prep", "Prep"],
+        ["bd-step-implement", "Implement"],
+        ["bd-step-verify", "Verify"],
+        ["bd-step-review", "Review"],
+        ["bd-step-gate", "Gate"],
+        ["bd-step-land", "Land"],
+        ["bd-step-other", "Other phase"],
+        ["bd-pr", "PR #{n}"],
+      ] as const) {
+        expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
+      }
+      expect(page).toContain("After g a second key jumps: overview / issues / deps / board / trends / infra / settings");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("看板页渲染（#1303）：boardStep 六步映射认不出回 0、renderBoard 照服务端 board 画统计与五列、位置条只认非等 CI 的占用格、bad snap 当全空看板", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const bdKeys = page.slice(page.indexOf("var BD_COL_KEYS"), page.indexOf("];", page.indexOf("var BD_COL_KEYS")) + 2);
+    class FakeEl {
+      kids: FakeEl[] = [];
+      tag = "";
+      #text = "";
+      className = "";
+      hidden = false;
+      href = "";
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.#text = v;
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+      }
+    }
+    const els = new Map<string, FakeEl>();
+    const doc = {
+      getElementById: (id: string): FakeEl => {
+        let e = els.get(id);
+        if (!e) {
+          e = new FakeEl();
+          els.set(id, e);
+        }
+        return e;
+      },
+      createElement: (tag: string): FakeEl => {
+        const e = new FakeEl();
+        e.tag = tag;
+        return e;
+      },
+    };
+    const BD = {
+      cols: { todo: "待开工", running: "在做", stuck: "卡住", review: "待审", merged: "已合并" },
+      empty: { todo: "队列里没有等待开工的议题", running: "现在没有进行中的交付", stuck: "没有卡住等你处理的议题", review: "没有等你评审的 PR", merged: "最近 24 小时没有合并" },
+      c: { merged: "今日合并", running: "在做", review: "待审", stuck: "卡住" },
+      idle: "空闲",
+      progress: "第 {n}/6 步",
+      steps: ["准备", "实现", "验证", "评审", "门槛", "落地"],
+      other: "其他阶段",
+      pr: "PR #{n}",
+    };
+    const isIssueNum = new Function("return " + grab("isIssueNum"))() as (n: unknown) => boolean;
+    const api = new Function(
+      "document", "BD", "INFRA", "elapsed", "isIssueNum",
+      bdKeys + "\n" + grab("boardStep") + "\n" + grab("boardCount") + "\n" + grab("boardStepName") + "\n" + grab("boardCard") + "\n" + grab("renderBoard") + "\nreturn { boardStep: boardStep, renderBoard: renderBoard };",
+    )(doc, BD, { elapsed: "已用" }, (startedAt: string | null): string => (startedAt ? "1 小时" : "—"), isIssueNum) as {
+      boardStep(phase: unknown): number;
+      renderBoard(snap: Record<string, unknown>): void;
+    };
+    // 六步映射（#1303 拍板）：prep→1、implement / revise / fix→2、verify→3、review / re-review→4、gate / accept /
+    // pr→5、land / merge / rebase→6；认不出的键（含原型链上的 constructor 与 undefined）回 0。 / The six-step map
+    // (decided on #1303): prep→1, implement / revise / fix→2, verify→3, review / re-review→4, gate / accept /
+    // pr→5, land / merge / rebase→6; an unknown key (a prototype-chain constructor or undefined included) returns 0.
+    expect(api.boardStep("prep")).toBe(1);
+    expect(api.boardStep("implement")).toBe(2);
+    expect(api.boardStep("revise")).toBe(2);
+    expect(api.boardStep("fix")).toBe(2);
+    expect(api.boardStep("verify")).toBe(3);
+    expect(api.boardStep("review")).toBe(4);
+    expect(api.boardStep("re-review")).toBe(4);
+    expect(api.boardStep("gate")).toBe(5);
+    expect(api.boardStep("accept")).toBe(5);
+    expect(api.boardStep("pr")).toBe(5);
+    expect(api.boardStep("land")).toBe(6);
+    expect(api.boardStep("merge")).toBe(6);
+    expect(api.boardStep("rebase")).toBe(6);
+    expect(api.boardStep("mystery")).toBe(0);
+    expect(api.boardStep("constructor")).toBe(0);
+    expect(api.boardStep(undefined)).toBe(0);
+    // 满员快照：统计照 counts、位置条 max=3 画三格（等 CI 的 300 不占位、认不出的阶段写「其他阶段」、余格写
+    // 「空闲」）；五列各出卡，卡上议题号 / 标题 / 标签 / 阶段进度 / 已用 / PR 齐。 / A full snapshot: the counters
+    // ride counts, the slot bar draws three cells at max=3 (the CI-waiting 300 holds no slot, an unknown phase
+    // reads other phase, the spare cell reads idle); all five columns produce cards with the issue number / title /
+    // labels / phase progress / elapsed / PR all present.
+    const iso = "2026-12-30T06:00:00.000Z";
+    api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: 3 },
+      running: [
+        { issue: "258", phase: "gate", slotState: "working", startedAt: iso },
+        { issue: "300", phase: "implement", slotState: "ci-waiting", startedAt: null },
+        { issue: "301", phase: "mystery", slotState: "working", startedAt: null },
+      ],
+      board: {
+        counts: { mergedToday: 1, running: 2, review: 1, stuck: 1 },
+        columns: {
+          todo: [{ issue: "40", title: "排队卡", labels: [] }],
+          running: [{ issue: "258", title: "在跑卡", labels: ["界面"], phase: "gate", startedAt: iso, slotState: "working" }],
+          stuck: [{ issue: "12", title: "", labels: ["性能"] }],
+          review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042" }],
+          merged: [{ issue: "50", title: "合并卡", labels: [], pr: "60" }],
+        },
+      },
+    });
+    const t = (id: string): string => doc.getElementById(id).textContent;
+    expect(t("bd-n-merged")).toBe("1");
+    expect(t("bd-n-running")).toBe("2");
+    expect(t("bd-n-review")).toBe("1");
+    expect(t("bd-n-stuck")).toBe("1");
+    expect(t("bd-l-merged")).toBe("今日合并");
+    expect(t("bd-h-todo")).toBe("待开工");
+    expect(t("bd-e-review")).toBe("没有等你评审的 PR");
+    const bar = doc.getElementById("board-slots").kids;
+    expect(bar.map((c) => c.textContent)).toEqual(["#258 门槛", "#301 其他阶段", "空闲"]);
+    expect(bar[0]?.className).toBe("board-slot board-slot-busy");
+    expect(bar[2]?.className).toBe("board-slot board-slot-idle");
+    const cardOf = (k: string): FakeEl => doc.getElementById("bd-list-" + k).kids[0]!.kids[0]!;
+    // 卡是整块 <a>，议题号合法才有 href（bad snap 的号码不拼链接，fail-closed）。 / A card is one whole <a>; only
+    // a valid issue number earns the href (a bad snapshot's number builds no link, fail-closed).
+    expect(cardOf("running").tag).toBe("a");
+    expect(cardOf("running").href).toBe("#/issue/258");
+    expect(cardOf("running").kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "界面"]);
+    expect(cardOf("running").kids[1]?.textContent).toBe("在跑卡");
+    expect(cardOf("running").kids[2]?.textContent).toBe("门槛 · 第 5/6 步 · 已用 1 小时");
+    expect(cardOf("review").kids[2]?.textContent).toBe("PR #1042");
+    expect(cardOf("merged").kids[2]?.textContent).toBe("PR #60");
+    expect(cardOf("todo").href).toBe("#/issue/40");
+    // 无 meta 的列（待开工 / 卡住）不画 meta 行；空标题照 — 显示；空列亮出说明。 / Columns without meta (to do /
+    // stuck) draw no meta line; an empty title shows —; an empty column lights its note.
+    expect(cardOf("todo").kids).toHaveLength(2);
+    expect(cardOf("stuck").kids[1]?.textContent).toBe("—");
+    // 有卡的列藏起说明。 / A column holding cards hides its note.
+    expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
+    expect(doc.getElementById("bd-e-running").hidden).toBe(true);
+    // 非法议题号：卡不拼链接但照常显示。 / An invalid issue number: no link, the card still shows.
+    api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: { counts: { mergedToday: 0, running: 0, review: 0, stuck: 0 }, columns: { todo: [{ issue: "12x", title: "坏号卡", labels: [] }], running: [], stuck: [], review: [], merged: [] } },
+    });
+    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[0]?.href).toBe("");
+    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[0]?.kids[0]?.kids[0]?.textContent).toBe("#12x");
+    // 空列亮出说明。 / An empty column lights its note.
+    expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
+    expect(doc.getElementById("bd-e-running").hidden).toBe(false);
+    // 位置条 max 读不到只画占用格；snap.board 整个缺席（老服务端）当全空看板，五列清空、说明全亮、不抛错。
+    // / Without a readable max the bar draws occupied cells only; a wholly missing snap.board (an older server)
+    // reads as an empty board — five columns cleared, every note lit, no throw.
+    api.renderBoard({ at: "2026-12-30T07:00:00.000Z", running: [{ issue: "9", phase: "verify", slotState: "working", startedAt: null }] });
+    expect(doc.getElementById("board-slots").kids.map((c) => c.textContent)).toEqual(["#9 验证"]);
+    expect(t("bd-n-merged")).toBe("0");
+    expect(doc.getElementById("bd-list-todo").kids).toHaveLength(0);
+    expect(doc.getElementById("bd-e-todo").hidden).toBe(false);
   });
 
   it("startConsole 的 maxParallel 进 SSE 首帧快照：传 3 带 3，不传为 null（#1005 验收标准 2）", async () => {
