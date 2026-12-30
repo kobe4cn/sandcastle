@@ -176,6 +176,10 @@ _Avoid_: 仪表盘、dashboard、看板
 跨项目的一层视图（父议题 #1309）：把本机登记的多个 sandpipe 项目放在一起看。登记文件 `~/.config/sandpipe/projects.json`（设了 `XDG_CONFIG_HOME` 就在那下面）记每项的绝对路径和可选显示名，由 `sandpipe projects add|remove|list` 维护；「sandpipe 项目」指目录下有 `.sandcastle/sandcastle.config.ts` 的项目。总览页面挂在控制台里。
 _Avoid_: 全局视图、多项目面板
 
+**回滚率**:
+一段时间窗里被 revert 的合并占比（#1319，工厂总览）：分母是控制器合并记录（`.sandcastle/logs/merges.jsonl`）里 `at` 落在窗内的合并，分子是其中 PR 号出现在回滚记录（`.sandcastle/logs/reverts.json`，控制器每轮扫默认分支提交信息得到，`src/reverts.ts`）且 revert 时间不早于合并时间的；窗内零合并不出比值、显示为没有。控制台只读这两份现成文件，不跑 git（ADR 0018）。
+_Avoid_: 失败率、回退率
+
 **槽位状态（slotState）**:
 控制器写给交付状态快照（`.sandcastle/logs/deliveries/<议题>.json`）的占用口径字段（#1155 评审决定）：`working` 会话或门槛正在跑、`gate-queued` 排在门槛队里（**占槽位**）、`ci-waiting` PR 已开、在等 forge 检查（不占）。控制台的「运行中」计数与执行槽位占用只数 working + gate-queued；状态文件没写这个字段的旧快照一律照占槽位算，控制台只读、不做任何推断（不凭日志 mtime 猜）。控制器在开工 / 排门槛 / 门槛开跑 / 开 PR / CI 过了这几个点落盘（`src/delivery-state.ts` 的 `markSlotState`）。
 _Avoid_: 槽位推断、运行状态猜测
