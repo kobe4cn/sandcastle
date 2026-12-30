@@ -54,7 +54,8 @@ import { repoWebBase } from "./queue-panel.ts";
 import { todoPanel, type TodoState } from "./todo-panel.ts";
 import { depsPanelFor, type DepsState } from "./deps-panel.ts";
 import { sandcastleEnv } from "../models.ts";
-import type { Forge } from "../forge.ts";
+import { bodiesBy, type Forge } from "../forge.ts";
+import { parseReviewed } from "../resume-state.ts";
 import { loadProject, type Project } from "../profile.ts";
 import { readNotifyUrl } from "../notify.ts";
 import { notifyEnvKeys, type ResolvedNotifyTarget } from "../notify-targets.ts";
@@ -921,6 +922,10 @@ export async function todoPanelFor(
   // 上面的懒解析。 / The stuck classification (#1220): stuckLookupFor wires latestStuck and the event stream
   // (the factory's note carries the full rules); the viewer login goes through the lazy resolution above.
   const stuckFor = stuckLookupFor(root, { forge, viewerLogin: viewerOf, agentLogin: project.agentLogin, redact });
+  // 评审摘要（#1304）：reviewLookupFor 接 reviewed 标记解析（工厂注释里有完整口径），viewer 登录名走上面的懒解析。
+  // / The review summary (#1304): reviewLookupFor wires the reviewed marker parsing in (the factory's note carries
+  // the full rules); the viewer login goes through the lazy resolution above.
+  const reviewFor = reviewLookupFor(root, { forge, viewerLogin: viewerOf, agentLogin: project.agentLogin, redact });
   return todoPanel({
     gather: (now) => {
       if (!resolved) {
@@ -935,6 +940,7 @@ export async function todoPanelFor(
     },
     redact,
     stuck: stuckFor,
+    review: reviewFor,
   });
 }
 
@@ -944,7 +950,8 @@ export async function todoPanelFor(
  * 最近一条非 land 事件，#1224；readEvents 读不了当空事件流，stage 留空、页面只写「已等 <时长>」）。事件流每次
  * 查取重读一次（阶段要新鲜；查取只在面板 refresh 里按卡住行发生，每 2 分钟几次小文件读）；forge 或文件出抛错由
  * 面板的 stuckMark 降级，不影响清单本身。控制台服务（todoPanelFor）和演示器（test/console-demo.ts 的
- * demoDeps）共用这一个接法，页面快照里的卡住行与弹窗才是一个口径。
+ * demoDeps）共用这一个接法，页面快照里的卡住行与弹窗才是一个口径。#1304：返回值另带 question（decide 行的
+ * needs-human 问题原文）与 excerpt（停评论摘录）。
  * The stuck classification's lookup factory (#1220): per issue number the issue's comments give mode / category
  * (latestStuck, one check shared with the decide route), and the stage goes through stuckPhase's priority (the
  * needs-human needsDecision event → this delivery's latest stuck event → the latest non-land event, #1224; an
@@ -953,7 +960,8 @@ export async function todoPanelFor(
  * refresh — a few small file reads every 2 minutes); a throwing forge or file degrades through the panel's
  * stuckMark — the list itself is never affected. The console server (todoPanelFor) and the demo launcher
  * (test/console-demo.ts's demoDeps) share this one wiring, so the snapshot's stuck rows and the dialog read the
- * same way.
+ * same way. #1304: the result also carries question (a decide row's needs-human question verbatim) and excerpt
+ * (the stop comment's excerpt).
  */
 export function stuckLookupFor(
   root: string,
@@ -969,7 +977,52 @@ export function stuckLookupFor(
       // stream: the stage stays unset, the page writes only "waited <duration>" (#1224).
     }
     const stage = stuckPhase(events, issue);
-    return { mode: s.mode, ...(s.category === "" ? {} : { category: s.category }), ...(stage === undefined ? {} : { stage }) };
+    // #1304：decide 行另带 question——needs-human 问题原文（弹窗同源的 reason；已决定 / 作废后 mode 不是
+    // decide，自然不带）；error 行另带 excerpt——停评论摘录（latestStuck 已按固定顺序清洗，空串不带字段）。
+    // #1304: a decide row also carries question — the needs-human question verbatim (the popup's reason from the
+    // same source; once decided or voided the mode is no longer decide, so it drops out); an error row also
+    // carries excerpt — the stop comment's excerpt (latestStuck cleans it in the fixed order, an empty string
+    // leaving the field out).
+    return {
+      mode: s.mode,
+      ...(s.category === "" ? {} : { category: s.category }),
+      ...(stage === undefined ? {} : { stage }),
+      ...(s.mode === "decide" && s.reason !== "" ? { question: s.reason } : {}),
+      ...(s.excerpt === "" ? {} : { excerpt: s.excerpt }),
+    };
+  };
+}
+
+/**
+ * 评审摘要的查取工厂（#1304）：按议题号读评论，先按可信作者（viewer 与 agent 身份，含 bot 变体，stuckLogins
+ * 同一份判据，ADR 0006）过滤正文、再 parseReviewed——标记取的是最新一条，不先滤作者的话伪造的更新标记会赢。
+ * 解析不出（没有标记或标记损坏）或 forge 抛错都返回 undefined，面板端再逐行清洗截 300。root 与 stuckLookupFor
+ * 的工厂签名对齐（此查取只连 forge、不读盘）。注意与编排侧的差别（#1304 拍板）：resume 的 resumeReviewed 只认
+ * 宿主机身份写的标记（防 agent 自评放行），这里的口径是「可信身份写的都显示」——收件箱与看板只读、不驱动任何
+ * 动作，agent 写的评审摘要也给人看。调用时机：每个 pr-open 行一次 issueComments，照旧发生在面板 2 分钟一次的
+ * refresh 里，没有新增轮询或缓存。
+ * The review summary's lookup factory (#1304): per issue number the issue's comments are read, the bodies filtered
+ * by trusted authors first (viewer and agent identities including the bot variant — one check with stuckLogins,
+ * ADR 0006) and only then parseReviewed — the marker takes the latest, so without filtering authors first a forged
+ * newer marker would win. Unparseable (no marker or a broken one) and a throwing forge both return undefined; the
+ * panel side cleans and clips at 300 per row. root lines up with stuckLookupFor's factory signature (this lookup
+ * only reaches the forge, never the disk). Note the difference from the orchestration side (decided on #1304):
+ * resume's resumeReviewed only honors markers written by the host identity (so an agent can't approve its own
+ * work), while the display rule here is "trusted identities all show" — the inbox and the board are read-only and
+ * drive no action, so a summary the agent wrote is still shown to people. Call timing: one issueComments per
+ * pr-open row, still inside the panel's 2-minute refresh — no new polling or caching.
+ */
+export function reviewLookupFor(
+  root: string,
+  o: { forge: Forge; viewerLogin: () => string | undefined; agentLogin: string | undefined; redact: (s: string) => string },
+): (issue: string) => { summary: string } | undefined {
+  return (issue) => {
+    try {
+      const r = parseReviewed(bodiesBy(o.forge.issueComments(issue), stuckLogins(o.viewerLogin(), o.agentLogin)));
+      return r === null ? undefined : { summary: r.summary };
+    } catch {
+      return undefined;
+    }
   };
 }
 

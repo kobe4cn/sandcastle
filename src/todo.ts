@@ -50,17 +50,22 @@ export type TodoKind = "stuck" | "prOpen" | "needsTriage" | "mainBroken";
 /**
  * 收件箱卡住行的分类标记（#1220）：decide=做决定（弹窗拿 needs-human 问题当原因）；error=出错停下（行主按钮
  * 改「打开议题」），category 是归类短标签（如「沙箱出错」，认不出没有这个字段），stage 是卡在哪个阶段
- * （events.jsonl 最后一条事件的 phase，没有也没有这个字段）。只有卡住行带；注入失败或结果畸形时只剩
- * mode: "error"。
+ * （events.jsonl 最后一条事件的 phase，没有也没有这个字段）。#1304：decide 行另有 question——needs-human
+ * 问题原文（latestStuck 的 reason，弹窗同源）；error 行另有 excerpt——停下评论剥掉「Sandcastle 停下了：」前缀
+ * 的摘录。两者都按 sanitizeText → redact → clipText 清洗截 600，不是字符串或为空串时没有字段。只有卡住行带；
+ * 注入失败或结果畸形时只剩 mode: "error"。
  * The inbox stuck row's classification mark (#1220): decide=do decide (the popup's reason is the needs-human
  * question); error=stopped on an error (the row's primary button becomes "open the issue"), category is the short
  * category label (like "sandbox error"; the field is absent when unrecognized), stage is where it got stuck (the
- * phase of the last event in events.jsonl; absent when there is none). Only stuck rows carry it; a failed or
- * malformed injection leaves just mode: "error".
+ * phase of the last event in events.jsonl; absent when there is none). #1304: a decide row also carries question —
+ * the needs-human question verbatim (latestStuck's reason, the same source as the popup); an error row also carries
+ * excerpt — the stop comment's excerpt minus the "Sandcastle 停下了：" prefix. Both are cleaned through sanitizeText
+ * → redact → clipText and clipped at 600; a non-string or empty value leaves the field out. Only stuck rows carry
+ * it; a failed or malformed injection leaves just mode: "error".
  */
-export type StuckMark = { mode: "decide" | "error"; category?: string; stage?: string };
+export type StuckMark = { mode: "decide" | "error"; category?: string; stage?: string; question?: string; excerpt?: string };
 
-/** 一条待办：类别、议题号（不带 #）、标题、议题的链接、pr-open 项对上的 PR、等了多久、是否超过 24 小时；卡住行另有分类标记 stuck（#1220）。 / One to-do: kind, issue number (no #), title, the issue's link, the matched PR on a pr-open item, how long waited, whether past 24 hours; a stuck row also carries its classification mark stuck (#1220). */
+/** 一条待办：类别、议题号（不带 #）、标题、议题的链接、pr-open 项对上的 PR、等了多久、是否超过 24 小时；卡住行另有分类标记 stuck（#1220）；pr-open 行另有 review——评审摘要（#1304：可信作者的 reviewed 标记解析出的 summary，清洗后截 300；解析不出或抛错时没有这个字段）。 / One to-do: kind, issue number (no #), title, the issue's link, the matched PR on a pr-open item, how long waited, whether past 24 hours; a stuck row also carries its classification mark stuck (#1220); a pr-open row also carries review — the review summary (#1304: the summary parsed from a trusted author's reviewed marker, cleaned and clipped at 300; unparseable or throwing leaves the field out). */
 export type TodoItem = {
   kind: TodoKind;
   issue: string;
@@ -70,6 +75,7 @@ export type TodoItem = {
   waitedMs: number;
   overdue: boolean;
   stuck?: StuckMark;
+  review?: { summary: string };
 };
 
 /** 每类等的事件（needs-triage、main-broken 永远没有对应事件，直接退回 updatedAt）。 / The event each kind waits on (needs-triage and main-broken never have one and fall back to updatedAt directly). */

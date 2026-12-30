@@ -5684,9 +5684,11 @@ describe("startConsole", () => {
     for (const id of ["bd-n-merged", "bd-n-running", "bd-n-review", "bd-n-stuck", "bd-l-merged", "bd-l-running", "bd-l-review", "bd-l-stuck", "board-slots"]) {
       expect(page).toContain(`id="${id}"`);
     }
-    // 隐藏文案 span：五列名、五条空状态、四个统计名、空闲、进度、六步、其他阶段、PR 号。 / The hidden copy spans:
-    // five column names, five empty-state notes, four counter names, idle, the progress, six steps, other phase,
-    // the PR number.
+    // 隐藏文案 span：五列名、五条空状态、四个统计名、空闲、进度、六步、其他阶段、PR 号；#1304 另带卡住细节
+    // （原因模板、问题 / 摘录前缀、到议题回答）、等 #n 与分隔符。 / The hidden copy spans: five column names,
+    // five empty-state notes, four counter names, idle, the progress, six steps, other phase, the PR number;
+    // #1304 adds the stuck detail (the reason template, the question / excerpt prefixes, answer on the issue),
+    // waiting-on and the separator.
     for (const [id, zh] of [
       ["bd-col-todo", "待开工"],
       ["bd-col-running", "在做"],
@@ -5712,6 +5714,12 @@ describe("startConsole", () => {
       ["bd-step-land", "落地"],
       ["bd-step-other", "其他阶段"],
       ["bd-pr", "PR #{n}"],
+      ["bd-why", "{c} · 卡在 {s}"],
+      ["bd-question", "问题："],
+      ["bd-excerpt", "摘录："],
+      ["bd-answer", "到议题上回答"],
+      ["bd-blocker", "等 #{n}"],
+      ["bd-sep", "、"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -5777,6 +5785,12 @@ describe("startConsole", () => {
         ["bd-step-land", "Land"],
         ["bd-step-other", "Other phase"],
         ["bd-pr", "PR #{n}"],
+        ["bd-why", "{c} · stuck at {s}"],
+        ["bd-question", "Question: "],
+        ["bd-excerpt", "Excerpt: "],
+        ["bd-answer", "Answer on the issue"],
+        ["bd-blocker", "waiting on #{n}"],
+        ["bd-sep", ", "],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -5838,12 +5852,33 @@ describe("startConsole", () => {
       steps: ["准备", "实现", "验证", "评审", "门槛", "落地"],
       other: "其他阶段",
       pr: "PR #{n}",
+      why: "{c} · 卡在 {s}",
+      question: "问题：",
+      excerpt: "摘录：",
+      answer: "到议题上回答",
+      blocker: "等 #{n}",
+      sep: "、",
     };
     const isIssueNum = new Function("return " + grab("isIssueNum"))() as (n: unknown) => boolean;
+    // #1304：细节块用到泳道名与码点截断，真函数从页面切片取出；tlLabels 注入假表（真函数读缓存 DOM，沙箱里没有）。 /
+    // #1304: the detail block needs the lane names and code-point clipping — the real functions sliced out of the
+    // page; tlLabels injects a fake table (the real one reads a cached DOM the sandbox lacks).
+    const tlLaneName = new Function("return " + grab("tlLaneName"))() as (L: { lanes: Record<string, string>; other: string }, lane: string) => string;
+    const clipCp = new Function("return " + grab("clipCp"))() as (s: unknown, n: number) => string;
     const api = new Function(
-      "document", "BD", "INFRA", "elapsed", "isIssueNum",
-      bdKeys + "\n" + grab("boardStep") + "\n" + grab("boardCount") + "\n" + grab("boardStepName") + "\n" + grab("boardCard") + "\n" + grab("renderBoard") + "\nreturn { boardStep: boardStep, renderBoard: renderBoard };",
-    )(doc, BD, { elapsed: "已用" }, (startedAt: string | null): string => (startedAt ? "1 小时" : "—"), isIssueNum) as {
+      "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
+      bdKeys + "\n" + grab("boardStep") + "\n" + grab("boardCount") + "\n" + grab("boardStepName") + "\n" + grab("boardCard") + "\n" + grab("boardDetail") + "\n" + grab("renderBoard") + "\nreturn { boardStep: boardStep, renderBoard: renderBoard };",
+    )(
+      doc,
+      BD,
+      { elapsed: "已用" },
+      (startedAt: string | null): string => (startedAt ? "1 小时" : "—"),
+      isIssueNum,
+      { stError: "出错停下" },
+      (): { lanes: Record<string, string>; other: string } => ({ lanes: { prep: "准备", implement: "实现", verify: "验证", review: "评审", gate: "门槛", land: "落地" }, other: "其他阶段" }),
+      tlLaneName,
+      clipCp,
+    ) as {
       boardStep(phase: unknown): number;
       renderBoard(snap: Record<string, unknown>): void;
     };
@@ -5927,6 +5962,85 @@ describe("startConsole", () => {
     // 有卡的列藏起说明。 / A column holding cards hides its note.
     expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
     expect(doc.getElementById("bd-e-running").hidden).toBe(true);
+    // #1304：没带 stuck 字段的卡（依赖图来的）整 li 只有 <a> 一段，没有细节块。 / #1304: a card without a stuck
+    // field (from the deps graph) keeps the li to the single <a>, no detail block.
+    expect(doc.getElementById("bd-list-stuck").kids[0]?.kids).toHaveLength(1);
+    // #1304 验收标准 1：卡住卡带细节块——原因一句（归类，空串落「出错停下」；阶段走泳道名，认不出落「其他阶段」）、
+    // 有问题时问题原文（按码点截 120，截断补省略号）、没有时退摘录，最后「到议题上回答」链接（坏议题号不拼）。
+    // / Acceptance 1 on #1304: a stuck card carries a detail block — the reason sentence (the category, an empty
+    // one falling to "stopped on error"; the stage through the lane names, unknown falling to "other phase"), the
+    // question verbatim when present (clipped at 120 code points with an ellipsis when cut), the excerpt otherwise,
+    // and finally the answer-on-the-issue link (a bad number builds none).
+    api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 0, stuck: 4 },
+        columns: {
+          todo: [{ issue: "40", title: "排队卡", labels: [], blockers: ["#1100", "12x"], queueReason: "排满：并发位置已占完" }],
+          running: [],
+          stuck: [
+            { issue: "953", title: "要人拍板", labels: [], stuck: { mode: "decide", stage: "implement", question: "要".repeat(130) } },
+            { issue: "1103", title: "沙箱出错", labels: [], stuck: { mode: "error", category: "沙箱出错", stage: "prep", excerpt: "WorktreeError: Provider 'podman' create failed" } },
+            { issue: "1104", title: "认不出阶段", labels: [], stuck: { mode: "decide", stage: "mystery" } },
+            { issue: "12x", title: "裸卡住", labels: [], stuck: { mode: "error" } },
+          ],
+          review: [],
+          merged: [],
+        },
+      },
+    });
+    const stuckLis = doc.getElementById("bd-list-stuck").kids;
+    // 每张卡仍是 li.kids[0] 的整块 <a>，细节块是它后面的兄弟 div。 / Each card is still the whole <a> at
+    // li.kids[0], the detail block a sibling div after it.
+    expect(stuckLis.map((li) => li.kids[0]?.tag)).toEqual(["a", "a", "a", "a"]);
+    const d953 = stuckLis[0]!.kids[1]!;
+    expect(d953.tag).toBe("div");
+    expect(d953.kids[0]?.textContent).toBe("出错停下 · 卡在 实现");
+    expect(d953.kids[1]?.textContent).toBe("问题：" + "要".repeat(120) + "…");
+    expect(d953.kids[2]?.tag).toBe("a");
+    expect(d953.kids[2]?.href).toBe("#/issue/953");
+    expect(d953.kids[2]?.textContent).toBe("到议题上回答");
+    const d1103 = stuckLis[1]!.kids[1]!;
+    expect(d1103.kids[0]?.textContent).toBe("沙箱出错 · 卡在 准备");
+    expect(d1103.kids[1]?.textContent).toBe("摘录：WorktreeError: Provider 'podman' create failed");
+    expect(d1103.kids[2]?.href).toBe("#/issue/1103");
+    // 认不出的阶段落「其他阶段」；没有 question / excerpt 就没有正文行。 / An unknown stage falls to "other
+    // phase"; no question / excerpt means no body line.
+    expect(stuckLis[2]!.kids[1]!.kids.map((k) => k.textContent)).toEqual(["出错停下 · 卡在 其他阶段", "到议题上回答"]);
+    // 裸 { mode: "error" }：无归类无阶段，原因行只有兜底；坏议题号连「到议题上回答」也不画（fail-closed）。 /
+    // A bare { mode: "error" }: no category, no stage, the reason row the fallback alone; a bad number drops the
+    // answer link too (fail-closed).
+    expect(stuckLis[3]!.kids[1]!.kids[0]?.textContent).toBe("出错停下");
+    expect(stuckLis[3]!.kids[1]!.kids[1]).toBeUndefined();
+    // #1304 验收标准 2：待开工卡画「等 #n」——合法号码是链接、坏号只有文本，多项之间用分隔符；队列快照的
+    // 没开工原因原句照画（不另加前缀）。 / Acceptance 2 on #1304: a to-do card draws "waiting on #n" — a valid
+    // number is a link, a bad one text only, items joined by the separator; the queue snapshot's not-started
+    // reason draws verbatim (no extra prefix).
+    const todoLi = doc.getElementById("bd-list-todo").kids[0]!;
+    expect(todoLi.kids[0]?.tag).toBe("a");
+    const dTodo = todoLi.kids[1]!;
+    // FakeEl 的 textContent 不聚合子节点，等行整句按子节点列表断言。 / FakeEl's textContent doesn't aggregate
+    // children, so the waiting line asserts as its child list.
+    expect(dTodo.kids[0]?.kids.map((k) => k.textContent)).toEqual(["等 #1100", "、", "等 #12x"]);
+    expect(dTodo.kids[0]?.kids[0]?.tag).toBe("a");
+    expect(dTodo.kids[0]?.kids[0]?.href).toBe("#/issue/1100");
+    expect(dTodo.kids[0]?.kids[1]?.tag).toBe("span");
+    expect(dTodo.kids[0]?.kids[2]?.tag).toBe("span");
+    expect(dTodo.kids[1]?.textContent).toBe("排满：并发位置已占完");
+    // 没被挡的卡没有「等」行，只有队列原因。 / An unblocked card has no waiting line, just the queue reason.
+    api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 0, stuck: 0 },
+        columns: { todo: [{ issue: "41", title: "没挡卡", labels: [], queueReason: "排在前面的议题还没开工" }], running: [], stuck: [], review: [], merged: [] },
+      },
+    });
+    expect(doc.getElementById("bd-list-todo").kids[0]?.kids).toHaveLength(2);
+    expect(doc.getElementById("bd-list-todo").kids[0]?.kids[1]?.kids.map((k) => k.textContent)).toEqual(["排在前面的议题还没开工"]);
     // 非法议题号：卡不拼链接但照常显示。 / An invalid issue number: no link, the card still shows.
     api.renderBoard({
       at: "2026-12-30T07:00:00.000Z",
