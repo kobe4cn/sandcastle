@@ -69,11 +69,11 @@ export function emptyFactory(now: number): Factory {
 /**
  * 一个登记项目折成一张卡。判定顺序：路径非绝对或不存在 → missing；目录下没有 sandpipe 配置 → notProject；
  * .sandcastle/.env 读不了（建不出 redactor）、run.lock 存在但解析不出租约、queue.json 存在但读不出快照、或读的过程中抛错 → broken。名字与路径是不可信
- * 文本：sanitizeText 剥控制字符 → redactP（每个项目自己的 .sandcastle/.env 秘密）→ clipText，固定顺序。
+ * 文本：sanitizeText 剥控制字符 → redactP（每个项目自己 .sandcastle/.env 里的通知密钥；凭据键仍按控制台进程自己的 .env，服务端整串 redact 同此）→ clipText，固定顺序。
  * Folds one registered project into one card. Judgment order: a non-absolute or missing path → missing; no
  * sandpipe config under the directory → notProject; an unreadable .sandcastle/.env (no redactor), a run.lock that exists but parses no lease, a queue.json that
  * exists but reads no snapshot, or a throw while reading → broken. The name and path are untrusted text:
- * sanitizeText strips control characters, then redactP (the project's own .sandcastle/.env secrets), then
+ * sanitizeText strips control characters, then redactP (the notify secrets in the project's own .sandcastle/.env; credential keys still follow the console process's own .env, as does the server's whole-body redact), then
  * clipText — the fixed order.
  */
 function cardFor(entry: ProjectEntry, o: { now: number; maxBytes?: number; deps?: LeaseDeps; localHost: string }): FactoryCard {
