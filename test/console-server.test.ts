@@ -8228,6 +8228,26 @@ describe("startConsole", () => {
     runClock();
     expect(col("todo")).toHaveLength(1);
     expect(li999b.parentNode).toBeNull();
+    // ③b 真浏览器里的打断（#1345 验收补修）：rAF 已冲刷、过渡正在跑时，只清内联 transition 会退回默认的
+    // transition: all 0s，all 仍含 transform，按规范正在跑的过渡不取消，下一帧量到的是半路位置。打断必须
+    // 先设 transition:none 并强制一次排版（量 rect）取消过渡，再清回空。 / ③b Interrupting in a real browser
+    // (#1345 acceptance fix): with the rAF flushed and the transition running, clearing only the inline
+    // transition falls back to the default transition: all 0s — all still covers transform, so per spec the
+    // running transition is not cancelled and the next frame measures a half-way spot. The interrupt must set
+    // transition:none and force a layout (a rect read) to cancel it, then clear back to empty.
+    vis.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("258")] });
+    flushRaf();
+    expect(li258.style.transition).toBe("transform 400ms ease-out");
+    const seen: string[] = [];
+    layoutProbe = () => {
+      seen.push(li258.style.transition + "|" + li258.style.transform);
+    };
+    vis.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("258")] });
+    layoutProbe = null;
+    expect(seen[0]).toBe("none|");
+    expect(li258.style.transition).toBe("");
+    expect(li258.style.transform).toBe("");
+    runClock();
     // ④ reduced-motion：换列、进场、离场都不设内联 transform / opacity / transition、不挂 enter / leave
     // class，离板的卡直接消失；增量更新照旧——同一个 li 仍复用。 / ④ reduced-motion: column changes,
     // entries and leaves set no inline transform / opacity / transition and no enter / leave class, and a

@@ -8007,8 +8007,26 @@ function boardFinish(a) {
 // 打断：renderBoard 每帧先到这里，把上一帧还在进行的动画全部跳到终态（含移除正在淡出的节点），动画不叠加。
 // / Interrupting: renderBoard opens here every frame, jumping every in-flight animation from the last frame
 // to its end state (a fading node removed too) — animations never stack.
+// 真浏览器里只清内联 transition 会退回默认的 transition: all 0s——all 仍含 transform / opacity，按规范正在
+// 跑的过渡不会取消，下一帧量到的是半路位置。所以先设 transition:none 并强制一次排版（量 rect）把过渡真正
+// 取消在终态，再清回空（此刻值已不变，不会起新过渡）。 / In a real browser clearing only the inline
+// transition falls back to the default transition: all 0s — all still covers transform / opacity, so per spec
+// a running transition is not cancelled and the next frame would measure a half-way spot. So set
+// transition:none and force one layout (a rect read) to truly cancel at the end state, then clear back to
+// empty (the values no longer change, so no new transition starts).
 function boardSettle() {
-  while (boardAnim.length > 0) boardFinish(boardAnim[boardAnim.length - 1]);
+  var cut = [];
+  while (boardAnim.length > 0) {
+    var a = boardAnim[boardAnim.length - 1];
+    boardFinish(a);
+    if (!a.leaving) {
+      a.el.style.transition = "none";
+      cut.push(a.el);
+    }
+  }
+  if (cut.length === 0) return;
+  cut[0].getBoundingClientRect();
+  for (var i = 0; i < cut.length; i++) cut[i].style.transition = "";
 }
 // 挂收尾：transitionend 或 450ms 兜底计时器——reduced-motion 的全局 transition:none 会让 transitionend 不
 // 触发，计时器必须有。 / Hanging the finishers: transitionend or the 450ms fallback timer — the
