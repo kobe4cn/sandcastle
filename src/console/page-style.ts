@@ -480,10 +480,12 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 /* ---------- 趋势页（#1034；§8 颜色只吃 token，§2 图表不碰 --action / --warn——环比文字例外，#1112 变差用
    --action） / Trends page (#1034; §8 colors only from tokens, §2 charts never touch --action / --warn — the
    delta text excepted, #1112 puts worse in --action) ---------- */
-/* 四张指标卡一行（窄屏退单列）：大数字 20px、单位 14px 灰、96×32 迷你走势线、环比一行。 / Four metric cards to
-   a row (single column on narrow screens): the big number at 20px, a 14px gray unit, a 96×32 sparkline, the
-   delta on its own line. */
-.kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:16px; }
+/* 五张指标卡一行（中间宽度退三列、窄屏退单列）：大数字 20px、单位 14px 灰、96×32 迷你走势线、环比一行。
+   minmax(0,1fr) 而不是 1fr：裸 1fr 的最小值是内容宽，英文的长卡题会把列连同整页撑宽。 / Five metric cards to
+   a row (three columns at mid widths, single column on narrow screens): the big number at 20px, a 14px gray
+   unit, a 96×32 sparkline, the delta on its own line. minmax(0,1fr) rather than 1fr: a bare 1fr's minimum is
+   its content width, and the longer English card labels would widen the column and the page with it. */
+.kpis { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:12px; margin-bottom:16px; }
 .kpi { display:flex; flex-direction:column; gap:6px; padding:14px 16px; }
 .kpi-label { color:var(--muted); font-size:13px; }
 /* 「?」口径提示（#1112）：muted 小圆框跟在标签旁，悬停 / 聚焦出 title 里的完整口径句；焦点圈走全局
@@ -690,6 +692,13 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
      390px and would otherwise push the page to 394px (found in #1289's check). */
   .top-actions { flex-wrap:wrap; min-width:0; }
   #notify-denied { white-space:normal; overflow:visible; text-overflow:clip; }
+  /* 趋势页五张指标卡在 901–1100px 退三列（#1320）：五列每列约 130px，英文卡题「Issues needing a human」
+     与环比「vs previous 30 days」都要折三四行、卡被撑得高低不齐；三列两行排得开也读得清。≤900px 的单列
+     在下面的窄屏查询里。 / The trends page's five metric cards drop to three columns at 901–1100px (#1320):
+     five columns give each about 130px, where the English labels ("Issues needing a human") and deltas ("vs
+     previous 30 days") wrap three or four lines deep and the cards end up unevenly tall; three columns in two
+     rows fit and read fine. The single column at ≤900px lives in the narrow query below. */
+  .kpis { grid-template-columns:repeat(3, minmax(0, 1fr)); }
 }
 
 /* ---------- 窄屏（§6：≤900px 退化为单列，导航变顶部横向滚动） / Narrow screens (§6: single column at ≤900px,
@@ -710,7 +719,7 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
      the overview's runs table widened the column and the page while .table-scroll never scrolled (found in
      #1284's check). */
   .grid-2 { grid-template-columns:minmax(0,1fr); }
-  /* 趋势页四张指标卡窄屏退单列（§6）。 / The trends page's four metric cards fall back to a single column on
+  /* 趋势页五张指标卡窄屏退单列（§6）。 / The trends page's five metric cards fall back to a single column on
      narrow screens (§6). */
   .kpis { grid-template-columns:1fr; }
   /* 运行环境页的槽位格子窄屏退单列（§6，#1113）。 / The infra page's slot cells fall back to a single column on
