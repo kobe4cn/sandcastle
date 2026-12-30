@@ -694,6 +694,27 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    and max() keeps at least 240px visible on short viewports; the ≤900px media query lifts the cap and stacks
    the columns. */
 .board-cards { max-height:max(240px, calc(100vh - 420px)); overflow-y:auto; }
+/* #1345：卡片动效——换列 FLIP 的 transform 由 JS 内联设在 li 上（不设到 .board-card，hover 的 translateY
+   在内层 div 上互不打架）；进出场走 class：.board-enter 是淡入起点（opacity 0 + scale .96），
+   .board-enter-active / .board-leave 挂过渡，只碰 transform / opacity（样式锁：看板样式块的 transition /
+   @keyframes 只许这两个属性，进度条的 width 过渡是唯一点名例外，斜纹 keyframes 只动 translateX 本身合规）。
+   .board-cards 加 position:relative，离场卡由 JS 设 position:absolute 放回旧 rect——淡出期间不占列内位置、
+   列高不跳；aria-hidden 与卡内链接 tabIndex=-1 也由 JS 加。reduced-motion 时 JS 一面就不动画，这几条
+   class 根本不挂；文件尾部的全局 transition:none 另让 transitionend 不触发，收尾靠 JS 的 450ms 兜底计时器。
+   / #1345: card motion — the FLIP's transform for a column change is set inline on the li by JS (never on
+   .board-card, so hover's translateY on the inner div never fights it); enter / leave ride classes:
+   .board-enter is the fade-in start (opacity 0 + scale .96), .board-enter-active / .board-leave carry the
+   transitions, touching only transform / opacity (the style lock: the board style block's transition /
+   @keyframes may only involve those two, the progress bar's width transition being the sole named exception,
+   and the stripes keyframes only moving translateX, compliant on its own). .board-cards gains
+   position:relative so a leaving card, set position:absolute at its old rect by JS, holds no flow slot while
+   fading and never jumps the column height; JS adds aria-hidden and the links' tabIndex=-1 too. Under
+   reduced-motion JS never animates and these classes never go on at all; the global transition:none near the
+   file's tail also keeps transitionend from firing, so the finish rides JS's 450ms fallback timer. */
+.board-cards { position:relative; }
+.board-enter { opacity:0; transform:scale(.96); }
+.board-enter-active { transition:opacity 400ms ease-out, transform 400ms ease-out; }
+.board-leave { opacity:0; transition:opacity 400ms ease-out, transform 400ms ease-out; }
 /* #1348 起卡片是两层：外层 div.board-card 出边框、背景、padding 与 hover（只描边不加底，区别于可点行的按钮
    样式），里面的整卡链接 a.board-card-link 继承正文色、去掉下划线，自己排头部 / 标题 / meta；详情 div 是它在
    容器里的兄弟。 / From #1348 a card is two layers: the outer div.board-card carries the border, background, padding
