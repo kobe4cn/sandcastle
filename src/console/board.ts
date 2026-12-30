@@ -6,8 +6,10 @@
 // 卡片带议题号（剥 # 的裸号，页面自己拼「等 #n」）、标题与类型标签，再按来源带：在跑卡带 phase /
 // startedAt / slotState（交付记录原样，phase 清洗）；待审卡带 pr / prHref（待办项校验过的原样）、留 PR 的
 // 原因（events.jsonl 里该议题最后一条 notify 为 leftForHuman / prAwaitingMerge 的事件的原因与阶段，文件顺序
-// 靠后者算新，没有就不带）与评审摘要（#1305：待办项的 review.summary，待办面板清洗截过 300，这里再走一遍
-// 同一顺序）；待开工卡带 blockers（kind blockers 的行从 links 里挑 #数字 形式的文本）与
+// 靠后者算新，没有就不带）、结构化原因码（#1349：那条事件是 prAwaitingMerge 时带 leftCode autoMergeOff，
+// 页面按它把「中文 / 英文」双语句换成界面语言的映射文案）与评审摘要（#1305：待办项的 review.summary，
+// 待办面板清洗截过 300，这里再走一遍同一顺序）；待开工卡带 blockers（kind blockers 的行从 links 里挑 #数字
+// 形式的文本）与
 // queueReason（QueueRow.reason 原文）；卡住卡带待办项的 stuck 分类标记（待办面板清洗过的对象原样带，不重建）；
 // 已合并卡带 pr 与 mergedAt。
 // 标题、原因、评审摘要、phase、合并 PR 号按固定顺序清洗：sanitizeText → redact → clipText（标题 200、原因与
@@ -32,8 +34,10 @@
 // source: running cards carry phase / startedAt / slotState (verbatim from the delivery record, phase cleaned);
 // review cards carry pr / prHref (verbatim from the validated to-do item), the left-PR reason (the reason and
 // phase of that issue's last event in events.jsonl whose notify is leftForHuman / prAwaitingMerge, later file
-// order winning, absent when there is none) and the review summary (#1305: the to-do item's review.summary,
-// cleaned and clipped at 300 by the to-do panel, run through the same order again here); to-do cards carry
+// order winning, absent when there is none), the structured reason code (#1349: leftCode autoMergeOff when that
+// event is prAwaitingMerge — the page swaps the "Chinese / English" dual sentence for the mapped text in the
+// interface language off it) and the review summary (#1305: the to-do item's review.summary, cleaned and clipped
+// at 300 by the to-do panel, run through the same order again here); to-do cards carry
 // blockers (#-number texts picked from a
 // kind-blockers row's links) and queueReason (QueueRow.reason verbatim); stuck cards carry the to-do item's stuck
 // classification mark (the panel-cleaned object verbatim, never rebuilt); merged cards carry pr and mergedAt.
@@ -75,11 +79,12 @@ export type BoardCard = {
   phase?: string;
   startedAt?: string | null;
   slotState?: string | null;
-  /** 待审：PR 号与链接（待办项原样）、留 PR 的原因与阶段（事件清洗后）、评审摘要（#1305，待办项的 review.summary 再走一遍本模块清洗）。 / Review: the PR id and link (verbatim from the to-do item), the left-PR reason and phase (cleaned from the event), the review summary (#1305, the to-do item's review.summary re-cleaned by this module). */
+  /** 待审：PR 号与链接（待办项原样）、留 PR 的原因与阶段（事件清洗后）、结构化原因码（#1349，最后一条留 PR 事件是 prAwaitingMerge 时为 autoMergeOff，页面用它按界面语言只显示一种原因）、评审摘要（#1305，待办项的 review.summary 再走一遍本模块清洗）。 / Review: the PR id and link (verbatim from the to-do item), the left-PR reason and phase (cleaned from the event), the structured reason code (#1349, autoMergeOff when that issue's last left-PR event is prAwaitingMerge — the page uses it to show only one reason in the interface language), the review summary (#1305, the to-do item's review.summary re-cleaned by this module). */
   pr?: string;
   prHref?: string;
   leftReason?: string;
   leftPhase?: string;
+  leftCode?: "autoMergeOff";
   reviewSummary?: string;
   /** 待开工：等着的议题号（#数字 文本原样）、没开工的原因原文。 / To-do: the issue numbers waited on (#-number texts verbatim), the no-start reason verbatim. */
   blockers?: string[];
@@ -177,6 +182,22 @@ export function boardFor(o: {
     if (e.notify !== "leftForHuman" && e.notify !== "prAwaitingMerge") continue;
     leftEvents.set(bare(e.issue), e);
   }
+  // 留 PR 事件的展开（待审卡两个来源共用）：原因与阶段照旧清洗；结构化原因码（#1349）按事件类型派生——
+  // 控制器里 prAwaitingMerge 只在 autoMerge 关着的两个出口产生（main.ts 的 leaveForHuman），页面用它把
+  // 「中文 / 英文」双语句换成界面语言的映射文案；leftForHuman 出口多样，不猜码。不改事件格式（ADR 0018）。
+  // The left event's expansion (shared by the review card's two sources): the reason and phase cleaned as before;
+  // the structured reason code (#1349) derives from the event kind — prAwaitingMerge is only produced by the two
+  // autoMerge-off exits in the controller (main.ts's leaveForHuman), and the page uses the code to swap the
+  // "Chinese / English" dual sentence for the mapped text in the interface language; the leftForHuman exits are
+  // too varied to guess a code. The event format stays untouched (ADR 0018).
+  const leftFields = (left: FailureEvent | undefined): Partial<Pick<BoardCard, "leftReason" | "leftPhase" | "leftCode">> =>
+    left === undefined
+      ? {}
+      : {
+          leftReason: clean(left.reason, REASON_LIMIT),
+          leftPhase: clean(left.phase, PHASE_LIMIT),
+          ...(left.notify === "prAwaitingMerge" ? { leftCode: "autoMergeOff" as const } : {}),
+        };
 
   // —— 卡住（最高优先级）：待办 stuck 项在前、依赖图 action 在后。 / Stuck (highest priority): stuck to-do
   // items first, deps action issues after.
@@ -203,7 +224,7 @@ export function boardFor(o: {
       // The review summary (#1305): the to-do item's review.summary exists only on prOpen items, re-cleaned by
       // the same pipeline as titles and reasons before reaching the card.
       ...(item.review === undefined ? {} : { reviewSummary: clean(item.review.summary, REASON_LIMIT) }),
-      ...(left === undefined ? {} : { leftReason: clean(left.reason, REASON_LIMIT), leftPhase: clean(left.phase, PHASE_LIMIT) }),
+      ...leftFields(left),
     });
   }
   for (const d of depsIssues) {
@@ -213,7 +234,7 @@ export function boardFor(o: {
       issue: String(d.number),
       title: titleOf(String(d.number)),
       labels: labelsOf(String(d.number)),
-      ...(left === undefined ? {} : { leftReason: clean(left.reason, REASON_LIMIT), leftPhase: clean(left.phase, PHASE_LIMIT) }),
+      ...leftFields(left),
     });
   }
   // —— 在跑：交付记录（phase 清洗、startedAt / slotState 原样）。 / Running: delivery records (phase cleaned,

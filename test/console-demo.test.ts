@@ -221,12 +221,19 @@ describe("控制台演示启动器（#1062）", () => {
     expect(board.columns.review.find((x) => x.issue === PR_OPEN_ISSUE)).toMatchObject({
       pr: PR_OPEN_PR,
       reviewSummary: REVIEWED_SUMMARY,
+      // 原因原文（双语句）不改、快照照带；prAwaitingMerge 事件派生出 leftCode（#1349），页面按界面语言只显示一种。
+      // / The raw reason (the dual sentence) stays and rides the snapshot; the prAwaitingMerge event derives
+      // leftCode (#1349) for the page to show only one form per the interface language.
       leftReason: "autoMerge 关着，留给人合并 / autoMerge off, left to a human merge",
       leftPhase: "merge",
+      leftCode: "autoMergeOff",
     });
     const r959 = board.columns.review.find((x) => x.issue === "959");
     expect(r959?.leftReason).toContain("合并冲突留给人");
     expect(r959?.leftPhase).toBe("merge");
+    // 959 的最后一条留 PR 事件是 leftForHuman：不派生原因码。 / 959's last left-PR event is leftForHuman: no
+    // reason code derives.
+    expect(r959).not.toHaveProperty("leftCode");
     // 在做：258（门槛里干活、占一个槽位）。 / Running: 258 (working inside the gate, holding one slot).
     expect(board.columns.running.find((x) => x.issue === "258")).toMatchObject({ phase: "gate", slotState: "working" });
     // 待开工：队列的 scheduled / skipped 行按队列面板的行序（953 被卡住列认领走、258 的 running 行不进这列）；
