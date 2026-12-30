@@ -1,12 +1,12 @@
 // 控制台第二期 A7 的场景走通 e2e（#1009，#970 的 Scenario）：进程内起控制台（假 forge + 真 todoPanel），
-// 一个用例锁新外壳的页面结构与四块面板的数据来源（导航 6 项、状态条 5 格、主题切换 / 命令面板 / 帮助 / 决定弹窗、
+// 一个用例锁新外壳的页面结构与四块面板的数据来源（导航 7 项、状态条 5 格、主题切换 / 命令面板 / 帮助 / 决定弹窗、
 // 收件箱与运行 / 待办 / 队列 / 用量 / 限额面板，首帧 SSE 快照 controller 在线、待办含 stuck 议题），一个用例锁
 // 租约过期时首帧 controller 离线、页面带离线横幅元素，一个用例把人工决定走完整条链路：/api/stuck 的选项 A、B
 // → 取 nonce → choice=B 过三道门 → 假 forge 发「决定：B（经控制台）」、依次摘 stuck 与 ready-for-human、
 // 从不加 decided → setImmediate 刷新后新开 /events 的首帧里这条 stuck 待办消失 → console-actions.jsonl 多一行
 // decide。SSE 间隔是常量不能注入：消失 / 在场都各开一条新连接读首帧，读完 cancel，不等第二帧。
 // The scenario e2e for console phase 2 A7 (#1009, #970's Scenario): the console starts in-process (fake forge +
-// real todoPanel). One case locks the new shell's page structure and where the four panels' data comes from (5 nav
+// real todoPanel). One case locks the new shell's page structure and where the four panels' data comes from (7 nav
 // items, 5 strip stats, theme toggle / command palette / help / decide dialog, the inbox and running / to-do /
 // queue / usage / limits panels; the first SSE frame's controller online and the to-do carrying the stuck issue).
 // One case locks the expired lease: the first frame's controller offline and the page carrying the offline banner
@@ -123,7 +123,7 @@ const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> =>
 // —— 场景夹具（#1062 起挪进 test/console-demo.ts，与演示器共用）：一个 stuck 议题（#953）+ 一条在跑交付 + 队列 / 用量 / 限额文件 ——
 // —— The scenario fixtures (moved into test/console-demo.ts in #1062, shared with the demo): one stuck issue (#953) + one running delivery + queue / usage / limits files. ——
 
-/** 新外壳的页面锚点（page.ts）：导航 6 项之外的结构都在这份清单里。 / The new shell's page anchors (page.ts): everything beyond the 6 nav items lives in this list. */
+/** 新外壳的页面锚点（page.ts）：导航 7 项之外的结构都在这份清单里。 / The new shell's page anchors (page.ts): everything beyond the 7 nav items lives in this list. */
 const ANCHORS = [
   '<div class="status-strip" id="strip"',
   'id="stat-controller"',
@@ -148,7 +148,7 @@ const ANCHORS = [
 ];
 
 describe("控制台场景走通 e2e（#1009）", () => {
-  it("新外壳与四块面板（验收标准 1）：token 换 cookie 后页面带导航 6 项、状态条、主题 / 命令面板 / 帮助 / 决定弹窗与离线横幅锚点，首帧快照在线且四块面板各有数据", async () => {
+  it("新外壳与四块面板（验收标准 1）：token 换 cookie 后页面带导航 7 项、状态条、主题 / 命令面板 / 帮助 / 决定弹窗与离线横幅锚点，首帧快照在线且四块面板各有数据", async () => {
     const root = tempDir();
     writeFreshLease(root);
     writeScenarioFiles(root);
@@ -298,7 +298,8 @@ describe("控制台场景走通 e2e（#1009）", () => {
   // 层 .table-scroll 在容器里横向滚动；#notify-denied 在 ≤1100px（窄屏加 #1298 评审打回的中间宽度
   // 901～1100）放开换行、抵消宽屏的省略号截断（宽屏单行截断属于 #1298）；趋势页两张 SVG 图（trDailyChart
   // 的 .trend-chart、trFailChart 的 .stack-bar）设 max-width:100% 随容器缩放；运行表的阶段 / 已用时长格加
-  // cell-nowrap 窄屏不折行；表头本来就全局 nowrap。
+  // cell-nowrap 窄屏不折行；表头本来就全局 nowrap；看板页窄屏的三条规则（#1306：五列退单列、四统计退两列、
+  // 类型标签放开换行）也锁在 ≤900px 的媒体查询块里。
   // / #1284: the conditions for "no horizontal overflow at 390px on any page" are locked as structure and style
   // (the real scrollWidth is measured page by page by verify's browser acceptance, see the issue's Browser
   // check; the decided comment picked option A, no Playwright dependency). The five wide tables (the overview
@@ -308,8 +309,10 @@ describe("控制台场景走通 e2e（#1009）", () => {
   // mid widths 901–1100 from #1298's review rejection) and undoes the wide-screen ellipsis truncation (that
   // single line belongs to #1298); the trends page's two SVG figures (trDailyChart's .trend-chart,
   // trFailChart's .stack-bar) set max-width:100% and scale with their container; the runs table's phase /
-  // elapsed cells carry cell-nowrap so they never fold on narrow screens; headers were already nowrap globally.
-  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 中间宽度与窄屏（≤1100px）能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap；英文夹具再断言一遍", async () => {
+  // elapsed cells carry cell-nowrap so they never fold on narrow screens; headers were already nowrap globally;
+  // the board page's three narrow-screen rules (#1306: five columns fall to one, the counters to two, the type
+  // tags wrap) are locked inside the ≤900px media-query block too.
+  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 中间宽度与窄屏（≤1100px）能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap、看板 ≤900px 三条规则（#1306）；英文夹具再断言一遍", async () => {
     // 页面结构断言随服务端语言跑一遍（标签随语言变，结构不变）；样式断言语言无关，一并放进每组。
     // / The page-structure assertions run once per server language (labels follow the language, the structure
     // doesn't change); the style assertions are language-independent and ride along in each group.
@@ -372,6 +375,14 @@ describe("控制台场景走通 e2e（#1009）", () => {
       // never scrolled (found in #1284's check: overview at 407 / 443px).
       expect(consoleStyle()).toContain(".grid-2 { grid-template-columns:minmax(0,1fr); }");
       expect(consoleStyle()).not.toContain(".grid-2 { grid-template-columns:1fr; }");
+      // 看板页窄屏三条规则（#1306）：五列退单列、四统计退两列、类型标签放开换行——都在 ≤900px 的媒体查询块
+      // 里（.board-cols / .board-stats 的宽屏版在块外，锚在块上才锁得住生效范围）。 / The board page's three
+      // narrow-screen rules (#1306): five columns fall back to one, the four counters to two, and the type tags
+      // wrap again — all inside the ≤900px media-query block (the wide-screen .board-cols / .board-stats rules
+      // live outside the block, so anchoring on the block is what locks where they apply).
+      expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.board-cols \{ grid-template-columns:1fr; \}/);
+      expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.board-stats \{ grid-template-columns:repeat\(2, minmax\(0,1fr\)\); \}/);
+      expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.board-tag \{ white-space:normal; overflow-wrap:anywhere; \}/);
     };
     const root = tempDir();
     writeFreshLease(root);
