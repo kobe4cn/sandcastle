@@ -5778,13 +5778,15 @@ function trCard(L, c, days) {
   host.appendChild(trSpark(c.spark));
 }
 // 每日折线（§5）：第一条合并的 PR 实线（--chart-1）、第二条异常事件虚线（--chart-4），末端各加圆点；纵轴
-// 5 条网格线（含 0 与最大刻度）、左侧刻度值；横轴约 6 个日期刻度。整图 role="img" + aria-label，数据表在下。
+// 5 条网格线（含 0 与最大刻度）、左侧刻度值；横轴约 6 个日期刻度，间隔按图内可用宽取，与右侧离得太近的
+// 刻度往左丢、最后一天保留且不与前一标签重叠（#1294）。整图 role="img" + aria-label，数据表在下。
 // 宽按容器实际宽出图（#1046 的同一口径：藏着时 clientWidth 0 退 760，显示后 ResizeObserver 按真宽补画）。
 // / The daily polyline (§5): merged PRs solid in --chart-1, anomalies dashed in --chart-4, a dot at each line's
 // end; five horizontal gridlines (0 through the max tick) with their values at the left; about six date ticks
-// across. The whole figure carries role="img" + an aria-label, its data table sits below. Width draws at the
-// container's real width (#1046's same rule: a hidden host has clientWidth 0 and falls back to 760, with the
-// ResizeObserver catching up at the real width once shown).
+// across, spaced by the chart's inner width — ticks too close to the one on their right drop leftward, the last
+// day stays and never overlaps the label before it (#1294). The whole figure carries role="img" + an aria-label,
+// its data table sits below. Width draws at the container's real width (#1046's same rule: a hidden host has
+// clientWidth 0 and falls back to 760, with the ResizeObserver catching up at the real width once shown).
 // 纵轴 5 个刻度（#1034 浏览器验收第 7 项）：步长取整数 ceil(max/4)（至少 1），刻度 0、s、2s、3s、4s 两两不同，
 // 最大值小（2、3）时也不会取整后重复成两条叠在一起的线；顶刻度 4s 不小于数据最大值。 / The five y ticks (#1034
 // browser check item 7): an integer step ceil(max/4) (at least 1) gives 0, s, 2s, 3s, 4s, all distinct — a small
@@ -5835,19 +5837,41 @@ function trDailyChart(L, days, daily, W) {
     tv.textContent = String(v);
     svg.appendChild(tv);
   }
-  var step = Math.max(1, Math.ceil(n / 6));
+  // x 轴刻度（#1294）：间隔按图内可用宽取——相邻刻度中点至少差 MINGAP；末标签 anchor=end 朝左伸一个标签
+  // 宽、前一个中点标签朝左伸半宽，两标签中点至少要差 52.5px，MINGAP 取 56 留余量。最后一天强制保留，
+  // 从右往左把与右侧已留标签离得太近的刻度丢掉；宽屏时按天数的间隔起作用、序列不变。
+  // / X ticks (#1294): the interval follows the chart's inner width — adjacent tick centers differ by at least
+  // MINGAP; the end-anchored last label extends a full label width left and the previous middle label half of
+  // one, so the centers need 52.5px apart and MINGAP takes 56 for margin. The last day always stays; ticks too
+  // close to the kept label on their right are dropped scanning right to left; on wide screens the per-day
+  // count still sets the step and the sequence is unchanged.
+  var MINGAP = 56;
+  var byWidth = chartW > 0 ? Math.ceil((MINGAP * (n - 1)) / chartW) : 1;
+  var step = Math.max(1, Math.ceil(n / 6), byWidth);
+  var sel = [];
   for (i = 0; i < n; i++) {
-    if (i % step !== 0 && i !== n - 1) continue;
+    if (i % step === 0 || i === n - 1) sel.push(i);
+  }
+  var keep = [];
+  var lastX = null;
+  for (i = sel.length - 1; i >= 0; i--) {
+    var sx = X(sel[i]);
+    if (lastX !== null && lastX - sx < MINGAP) continue;
+    lastX = sx;
+    keep.push(sel[i]);
+  }
+  for (i = keep.length - 1; i >= 0; i--) {
+    var idx = keep[i];
     var xl = document.createElementNS(SVGNS, "text");
-    xl.setAttribute("x", X(i).toFixed(1));
+    xl.setAttribute("x", X(idx).toFixed(1));
     xl.setAttribute("y", String(H - 8));
     var anchor;
-    if (i === 0) anchor = "start";
-    else if (i === n - 1) anchor = "end";
+    if (idx === 0) anchor = "start";
+    else if (idx === n - 1) anchor = "end";
     else anchor = "middle";
     xl.setAttribute("text-anchor", anchor);
     xl.setAttribute("class", "chart-axis");
-    xl.textContent = trMd(daily[i].date);
+    xl.textContent = trMd(daily[idx].date);
     svg.appendChild(xl);
   }
   var lines = [["merged", null], ["failures", "5 3"]];
