@@ -711,7 +711,7 @@ export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoSta
   // todo 的演示起不了放行弹窗。 / manage carries the todo read getter (review note 7 on #1059): the allow
   // preview read route and the write route map the PR back to its issue through the to-do cache — a demo without
   // it could never open the allow dialog.
-  const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh(), todo: () => todo.state() };
+  const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected, readyForAgent: DEFAULT_LABELS.readyForAgent }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh(), todo: () => todo.state() };
   return { forge, todo, manage };
 };
 

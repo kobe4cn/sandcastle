@@ -7,6 +7,11 @@
 // decided；text 去掉 HTML 注释定界符再发；防护（格式、限长、content-type）与 GET /api/stuck 的作者过滤都有锁。
 // 设置页保存（#1058）：POST /api/scope 三道门照旧，名单只收当前开着的议题号、空勾选拒、旧文件解析不出或读不了
 // 都 fail-closed 不写，原子写保留手写注释，GET /api/settings 带出开着的议题与当前名单（没有文件为 null）。
+// 一句话派活（#1310）：POST /api/dispatch 三道门照旧、非表单 415、空与超 500 码点 400；无 confirm=1 只回预览、
+// 不调 forge 不写文件不记日志；范围来自环境变量或解析不出都在建议题之前 409；确认成功建议题、按追加语义写
+// only.txt（不限范围不写并说明），forge 抛错 / 返回号不合法 502，建成后再写范围失败 500 且带议题号；GitHub /
+// GitLab 真实现各一条成功用例锁 argv 数组与「原文只在正文参数里」；审计日志成功失败各一行（原文脱敏截 200），
+// 预览不写。
 // The console's write actions (console 4, #685; the manual decision included since #1004): on a real server, the
 // three gates — no nonce, a nonce used twice, an expired nonce (injected now), a wrong or missing Origin, no cookie,
 // and a POST with the token in the URL all answer 403 with .sandcastle/logs/requests never created; POSTing cancel
@@ -20,12 +25,20 @@
 // (#1058): POST /api/scope keeps the same three gates, the list only takes currently open issue numbers, an empty
 // selection is refused, an unparsable or unreadable old file writes nothing (fail-closed), the atomic write keeps
 // hand-written comments, and GET /api/settings carries the open issues and the current list (null when no file).
+// One-line dispatch (#1310): POST /api/dispatch keeps the three gates, non-form 415, empty and over-500-code-point
+// 400; without confirm=1 it answers the preview only — no forge, no file write, no log line; a scope from the
+// variable or an unparsable one rejects 409 before the ticket is created; a confirmed success creates the ticket
+// and updates only.txt by the append semantics (unrestricted writes nothing and says so), a forge throw or an
+// invalid number answers 502, and failing the post-create scope write answers 500 with the issue number; the real
+// GitHub / GitLab forges each get one success case locking the argv arrays and "the sentence only in the body arg";
+// the audit log writes one line per confirmation (the sentence redacted and capped at 200), previews write none.
 import { request } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
+import { DISPATCH_NOTE } from "../src/console/dispatch.ts";
 import { startConsole } from "../src/console/server.ts";
 import { latestStuck, stuckLogins } from "../src/console/stuck.ts";
 import { type TodoState } from "../src/console/todo-panel.ts";
@@ -38,6 +51,8 @@ import { runLockPath } from "../src/lifecycle.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
 import { readLimits } from "../src/models.ts";
 import { CANCEL_REQUESTS_DIR } from "../src/ops.ts";
+import { gitlabForge } from "../src/forges/gitlab.ts";
+import { githubForge } from "../src/forges/github.ts";
 import { CONFIG_FILE, DEFAULT_LABELS } from "../src/profile.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { reviewContext } from "../src/review-context.ts";
@@ -62,8 +77,8 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** 起一个随机端口的服务（now 可注入验 nonce 过期；decide 注入人工决定依赖），自动登记收尾。 / Starts a server on a random port (now injectable for the nonce-expiry case; decide injects the manual-decision deps), registered for teardown. */
-const started = async (o: { root: string; now?: () => number; manage?: ManageDeps; projectsFile?: string }) => {
+/** 起一个随机端口的服务（now 可注入验 nonce 过期；decide 注入人工决定依赖；dispatchOnRemote / dispatchHost / onlyEnv 给一句话派活的用例），自动登记收尾。 / Starts a server on a random port (now injectable for the nonce-expiry case; decide injects the manual-decision deps; dispatchOnRemote / dispatchHost / onlyEnv for the one-line dispatch cases), registered for teardown. */
+const started = async (o: { root: string; now?: () => number; manage?: ManageDeps; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -510,7 +525,7 @@ const manageDeps = (forge: Forge, todo?: TodoState, viewer: string = HOST_LOGIN)
   return {
     deps: {
       forge,
-      labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected },
+      labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected, readyForAgent: DEFAULT_LABELS.readyForAgent },
       viewer,
       agentLogin: AGENT_LOGIN,
       refresh: () => {
@@ -685,7 +700,7 @@ describe("人工决定路由（#1004）", () => {
     expect(calls.comments).toHaveLength(2);
   });
 
-  it("防护（验收标准 2）：三道门任一不过 403、议题号与请求体格式 4xx、超 4 KB 回 413、content-type 不对回 415，全程不调 forge", async () => {
+  it("防护（验收标准 2）：三道门任一不过 403、议题号与请求体格式 4xx、超 8 KB 回 413、content-type 不对回 415，全程不调 forge", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
     const { deps } = manageDeps(forge);
@@ -710,8 +725,10 @@ describe("人工决定路由（#1004）", () => {
     expect((await postForm(c, cookie, "/api/decide/abc", await nonceOf(c, cookie), "choice=A")).status).toBe(400);
     expect((await postForm(c, cookie, "/api/decide/1234567890", await nonceOf(c, cookie), "choice=A")).status).toBe(400);
     expect((await postForm(c, cookie, "/api/decide/%C3", await nonceOf(c, cookie), "choice=A")).status).toBe(400);
-    // 请求体超过 4 KB 回 413；content-type 不是表单回 415。 / A body over 4 KB 413; a non-form content type 415.
-    expect((await postForm(c, cookie, path, await nonceOf(c, cookie), `choice=A&pad=${"x".repeat(5000)}`)).status).toBe(413);
+    // 请求体超过 8 KB（#1326 起 4 提 8，派活的 body 带草稿议题全文）回 413；content-type 不是表单回 415。
+    // / A body over 8 KB (4 raised to 8 since #1326, a dispatch's body carries the full draft issue) 413; a
+    // non-form content type 415.
+    expect((await postForm(c, cookie, path, await nonceOf(c, cookie), `choice=A&pad=${"x".repeat(9000)}`)).status).toBe(413);
     expect((await postForm(c, cookie, path, await nonceOf(c, cookie), "choice=A", "text/plain")).status).toBe(415);
     // 没发过评论、没动过标签；唯一一次读是 choice=C 那次校验读（只读、允许）。 / Nothing posted, no label
     // touched; the only read is the choice=C validation read (read-only, allowed).
@@ -2415,5 +2432,519 @@ describe("卡住恢复链（#1231）", () => {
     expect(r.status).toBe(200);
     expect(calls.comments).toEqual(["决定：B（经控制台）"]);
     expect(calls.removed).toEqual([DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]);
+  });
+});
+
+describe("一句话派活（#1310）", () => {
+  /** createIssue 的入参记录（标题 / 正文 / 标签）。 / The createIssue arguments on record (title / body / labels). */
+  type Created = { title: string; body: string; labels: string[] };
+
+  /** 只实现 createIssue（可选 issueUrl）的桩 forge，记录入参、可注入失败与「创建后」钩子。 / A stub forge implementing only createIssue (optional issueUrl): it records the arguments and takes injectable failure and an "after create" hook. */
+  const fakeDispatchForge = (o: { number?: string; failCreate?: Error; issueUrl?: (id: string) => string | undefined; afterCreate?: () => void } = {}): { forge: Forge; created: Created[] } => {
+    const created: Created[] = [];
+    const forge: Forge = {
+      createIssue: (draft: { title: string; body: string; labels: string[] }) => {
+        created.push({ title: draft.title, body: draft.body, labels: [...draft.labels] });
+        o.afterCreate?.();
+        if (o.failCreate) throw o.failCreate;
+        return o.number ?? "77";
+      },
+      ...(o.issueUrl ? { issueUrl: o.issueUrl } : {}),
+      viewerLogin: HOST_LOGIN,
+    } as unknown as Forge;
+    return { forge, created };
+  };
+
+  /** 真 githubForge 包一层假 gh：记录 argv、按顺序回放输出。 / The real githubForge over a fake gh: it records argv and replays outputs in order. */
+  const fakeGh = (...outputs: string[]): { forge: Forge; calls: string[][] } => {
+    const calls: string[][] = [];
+    return { calls, forge: githubForge((args) => { calls.push(args); return outputs.shift() ?? ""; }) };
+  };
+
+  /** 真 gitlabForge 包一层假 glab：记录 argv、按顺序回放输出。 / The real gitlabForge over a fake glab: it records argv and replays outputs in order. */
+  const fakeGlab = (...outputs: string[]): { forge: Forge; calls: string[][] } => {
+    const calls: string[][] = [];
+    return { calls, forge: gitlabForge((args) => { calls.push(args); return outputs.shift() ?? ""; }) };
+  };
+
+  // 一句话正文里带断言标记，且标记落在 80 码点之后（标题最多截 80 码点，绝不可能带上它）。 / The sentence carries an
+  // assertion marker past 80 code points (the title clips at 80, so it can never pick the marker up).
+  const SENTENCE = "帮我把登录页的报错修一下";
+  const LONG_SENTENCE =
+    "请把导入向导第三步的行政区划选择改成可跳过，并在页面页脚加上当前版本的构建号、构建时间和对应提交号，方便现场排查问题时把版本一次报全，也省得再让人翻构建日志逐条对。另请在导出报告里附上这两项。\n（这行是给断言用的标记 SENTINEL-MARKER-9Q）";
+
+  /** 派活表单体（confirm 缺省不带 = 预览）。 / The dispatch form body (confirm omitted = preview). */
+  const dispatchBody = (text: string, confirm?: boolean): string =>
+    new URLSearchParams(confirm === true ? { text, confirm: "1" } : { text }).toString();
+
+  /** 过三道门 POST /api/dispatch。 / POST /api/dispatch past all three gates. */
+  const postDispatch = async (c: Awaited<ReturnType<typeof started>>, text: string, confirm?: boolean): Promise<{ status: number | undefined; body: string }> => {
+    const cookie = await cookieFor(c);
+    return postForm(c, cookie, "/api/dispatch", await nonceOf(c, cookie), dispatchBody(text, confirm));
+  };
+
+  /** 读审计日志（没有文件回空数组）。 / The audit log entries (an empty array when there is no file). */
+  const actionLog = (root: string): { action: string; target: string; ok: boolean; message: string; text?: string }[] => {
+    const file = join(root, ACTION_LOG_FILE);
+    if (!existsSync(file)) return [];
+    return readFileSync(file, "utf8").trim().split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean; message: string; text?: string });
+  };
+
+  it("三道门：缺 nonce / 错 Origin / 缺 cookie 一律 403，非表单 415；forge 与 only.txt 都不动（验收标准 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const { forge, created } = fakeDispatchForge();
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const cookie = await cookieFor(c);
+      const nonce = await nonceOf(c, cookie);
+      const body = dispatchBody(SENTENCE, true);
+      const form = "application/x-www-form-urlencoded";
+      // 缺 nonce（表单类型要在服务层的 415 门之前带上，缺 nonce 的 403 来自 actions 的第二道门）。 / No nonce (the
+      // form type must come first — the server layer's 415 gate sits ahead of actions' nonce gate).
+      expect((await rawApi(c.port, "/api/dispatch", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, contentType: form, body })).status).toBe(403);
+      // Origin 不是控制台自己的地址。 / The Origin is not the console's own address.
+      expect((await rawApi(c.port, "/api/dispatch", { method: "POST", cookie, origin: "http://127.0.0.1:9", nonce, contentType: form, body })).status).toBe(403);
+      // 缺 cookie。 / No cookie.
+      expect((await rawApi(c.port, "/api/dispatch", { method: "POST", origin: `http://127.0.0.1:${c.port}`, nonce, contentType: form, body })).status).toBe(403);
+      // 不是表单。 / Not a form.
+      expect((await rawApi(c.port, "/api/dispatch", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, contentType: "application/json", body })).status).toBe(415);
+      expect(created).toEqual([]);
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+      // 进了 handleAction 的两道 403（缺 nonce、错 Origin）走 finish，审计日志记 ok:false、空 target；
+      // 服务层的缺 cookie 与非表单 415 不进审计日志。 / The two 403s that reach handleAction (no nonce, wrong
+      // Origin) go through finish and land in the log as ok:false with an empty target; the server-layer no-cookie
+      // refusal and the non-form 415 never reach it.
+      const log = actionLog(root);
+      expect(log).toHaveLength(2);
+      expect(log.every((e) => e.action === "dispatch" && e.ok === false && e.target === "" && e.text === undefined)).toBe(true);
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("空一句话与超 500 码点回 400，范围文件不动；确认请求记 ok:false 与原文、预览请求不记（验收标准 1、3）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const { forge, created } = fakeDispatchForge();
+      c = await started({ root, manage: manageDeps(forge).deps });
+      // 不带 confirm=1 的无效输入仍是预览请求：照样 400，但不写审计日志（验收标准 3）。
+      // Invalid input without confirm=1 is still a preview request: 400 all the same, but no audit line (criterion 3).
+      const emptyPreview = await postDispatch(c, "   ");
+      expect(emptyPreview.status).toBe(400);
+      expect(emptyPreview.body).toContain("一句话是空的");
+      const longPreview = await postDispatch(c, "一".repeat(501));
+      expect(longPreview.status).toBe(400);
+      expect(longPreview.body).toContain("超过 500 个码点");
+      expect(existsSync(join(root, ACTION_LOG_FILE))).toBe(false);
+      const empty = await postDispatch(c, "   ", true);
+      expect(empty.status).toBe(400);
+      expect(empty.body).toContain("一句话是空的");
+      const long = await postDispatch(c, "一".repeat(501), true);
+      expect(long.status).toBe(400);
+      expect(long.body).toContain("超过 500 个码点");
+      expect(created).toEqual([]);
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+      const log = actionLog(root);
+      expect(log).toHaveLength(2);
+      expect(log.every((e) => e.action === "dispatch" && e.ok === false && e.target === "")).toBe(true);
+      expect(log[0]?.text).toBe("   ");
+      // 审计日志的 text 走 cut（200 码点）。 / The log's text goes through cut (200 code points).
+      expect(log[1]?.text).toBe("一".repeat(200));
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("预览（不带 confirm）回标题 / 正文 / 标签，不建议题、不写 only.txt、不记审计日志（验收标准 2、3）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const { forge, created } = fakeDispatchForge();
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, SENTENCE);
+      expect(r.status).toBe(200);
+      const out = JSON.parse(r.body) as { ok: boolean; title: string; body: string; labels: string[]; message: string };
+      expect(out.ok).toBe(true);
+      expect(out.title).toBe(SENTENCE);
+      expect(out.body).toBe(`${SENTENCE}\n\n${DISPATCH_NOTE}`);
+      expect(out.labels).toEqual([DEFAULT_LABELS.readyForAgent, DEFAULT_LABELS.picked]);
+      expect(out.message).toContain("预览");
+      expect(created).toEqual([]);
+      expect(existsSync(onlyPath(root))).toBe(false);
+      expect(existsSync(join(root, ACTION_LOG_FILE))).toBe(false);
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("范围来自 SANDCASTLE_ONLY 时确认即 409（议题没建）；设了但解析不出也 409（验收标准 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    let c2: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const { forge, created } = fakeDispatchForge();
+      c = await started({ root, manage: manageDeps(forge).deps, onlyEnv: "12,13" });
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(409);
+      expect(r.body).toContain("环境变量 SANDCASTLE_ONLY");
+      expect(created).toEqual([]);
+      expect(existsSync(onlyPath(root))).toBe(false);
+      // 设了但解析不出。 / Set but not parsable.
+      const { forge: forge2, created: created2 } = fakeDispatchForge();
+      c2 = await started({ root, manage: manageDeps(forge2).deps, onlyEnv: "foo" });
+      const r2 = await postDispatch(c2, SENTENCE, true);
+      expect(r2.status).toBe(409);
+      expect(r2.body).toContain("设了但解析不出");
+      expect(created2).toEqual([]);
+      const log = actionLog(root);
+      expect(log).toHaveLength(2);
+      expect(log.every((e) => e.ok === false && e.target === "" && e.text === SENTENCE)).toBe(true);
+    } finally {
+      undo();
+      await c?.close();
+      await c2?.close();
+    }
+  });
+
+  it("only.txt 解析不出议题号时确认即 409（议题没建），文件原样保留（验收标准 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "# 备注\nfoo\n");
+      const { forge, created } = fakeDispatchForge();
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(409);
+      expect(r.body).toContain("解析不出");
+      expect(created).toEqual([]);
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("# 备注\nfoo\n");
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("确认成功：创建议题并按 #1325 语义追加 only.txt，回议题号与 url，审计日志记 target 与原文（验收标准 2、3）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const { forge, created } = fakeDispatchForge({ issueUrl: (id) => `https://github.test/acme/widget/issues/${id}` });
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(200);
+      const out = JSON.parse(r.body) as { ok: boolean; number: number; url: string; message: string };
+      expect(out.ok).toBe(true);
+      expect(out.number).toBe(77);
+      expect(out.url).toBe("https://github.test/acme/widget/issues/77");
+      expect(out.message).toContain("已创建议题 #77");
+      expect(created).toEqual([{ title: SENTENCE, body: `${SENTENCE}\n\n${DISPATCH_NOTE}`, labels: [DEFAULT_LABELS.readyForAgent, DEFAULT_LABELS.picked] }]);
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n77\n");
+      expect(actionLog(root)).toEqual([{ at: expect.any(String), action: "dispatch", target: "77", ok: true, message: expect.any(String), text: SENTENCE }]);
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("不限范围（only.txt 不存在且无环境变量）时确认成功不写文件，响应带 unrestricted:true（验收标准 2）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const { forge, created } = fakeDispatchForge();
+      c = await started({ root, manage: manageDeps(forge).deps, onlyEnv: "" });
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(200);
+      const out = JSON.parse(r.body) as { ok: boolean; number: number; unrestricted?: boolean; message: string };
+      expect(out.ok).toBe(true);
+      expect(out.number).toBe(77);
+      expect(out.unrestricted).toBe(true);
+      expect(out.message).toContain("不限范围");
+      expect(created).toHaveLength(1);
+      expect(existsSync(onlyPath(root))).toBe(false);
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("forge 抛错回 502 且 only.txt 不动、审计日志 ok:false；返回值不是议题号也 502（验收标准 2、3）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    let c2: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const { forge, created } = fakeDispatchForge({ failCreate: new Error("boom") });
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(502);
+      expect(r.body).toContain("创建议题失败");
+      expect(created).toHaveLength(1);
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+      expect(actionLog(root)[0]?.ok).toBe(false);
+      expect(actionLog(root)[0]?.target).toBe("");
+      // 返回值不是合法议题号。 / The return value is not a valid issue number.
+      const { forge: forge2 } = fakeDispatchForge({ number: "https://example.test/none" });
+      c2 = await started({ root, manage: manageDeps(forge2).deps });
+      const r2 = await postDispatch(c2, SENTENCE, true);
+      expect(r2.status).toBe(502);
+      expect(r2.body).toContain("不是合法议题号");
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+    } finally {
+      undo();
+      await c?.close();
+      await c2?.close();
+    }
+  });
+
+  it("gh 失败的 502 只带 stderr 首行：原文与命令行参数不进响应 message 与审计日志（评审意见 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      // 照 execFileSync 的错误形状：message 是「Command failed: 整条命令行」再接 stderr。 / Shaped like an
+      // execFileSync error: the message is "Command failed: <whole command line>" followed by stderr.
+      const forge = githubForge((args) => {
+        throw Object.assign(new Error(`Command failed: gh ${args.join(" ")}\nHTTP 403: Resource not accessible`), { stderr: "HTTP 403: Resource not accessible\n" });
+      });
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, LONG_SENTENCE, true);
+      expect(r.status).toBe(502);
+      const message = (JSON.parse(r.body) as { message: string }).message;
+      expect(message).toContain("HTTP 403");
+      expect(message).not.toContain("SENTINEL-MARKER-9Q");
+      expect(message).not.toContain("--body");
+      const last = actionLog(root).at(-1)!;
+      expect(last.ok).toBe(false);
+      expect(last.message).toContain("HTTP 403");
+      expect(last.message).not.toContain("SENTINEL-MARKER-9Q");
+      expect(last.message).not.toContain("--body");
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("没有 stderr 时 Command failed / 超时的 message 只留笼统原因，不带命令行（评审意见 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    const servers: Awaited<ReturnType<typeof started>>[] = [];
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const errors = [
+        (args: string[]) => new Error(`Command failed: gh ${args.join(" ")}`),
+        (args: string[]) => new Error(`command timed out (60s): gh ${args.join(" ").slice(0, 200)}`),
+        (args: string[]) => new Error(`命令超时（60 秒）：gh ${args.join(" ").slice(0, 200)}`),
+      ];
+      for (const make of errors) {
+        const forge = githubForge((args) => { throw make(args); });
+        const c = await started({ root, manage: manageDeps(forge).deps });
+        servers.push(c);
+        const r = await postDispatch(c, LONG_SENTENCE, true);
+        expect(r.status).toBe(502);
+        const message = (JSON.parse(r.body) as { message: string }).message;
+        expect(message).not.toContain("--title");
+        expect(message).not.toContain("issue create");
+        expect(actionLog(root).at(-1)!.message).not.toContain("--title");
+      }
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+    } finally {
+      undo();
+      for (const s of servers) await s.close();
+    }
+  });
+
+  it("议题已建但重读 only.txt 失败 / 范围解析不出：回 500 并带议题号、请手工加范围（验收标准 2）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    let c2: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      // 重读失败：only.txt 被换成目录。 / The re-read fails: only.txt is swapped for a directory.
+      writeFileSync(onlyPath(root), "12\n");
+      const file = onlyPath(root);
+      const { forge } = fakeDispatchForge({ afterCreate: () => { rmSync(file); mkdirSync(file); } });
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(500);
+      expect(r.body).toContain("议题 #77 已创建");
+      expect(r.body).toContain("请手工把 #77 加进范围");
+      // 重读成功但解析不出（先把上一幕留下的目录换回文件）。 / The re-read succeeds but does not parse (first swap
+      // the directory left by the previous act back for a file).
+      rmSync(onlyPath(root), { recursive: true });
+      writeFileSync(onlyPath(root), "12\n");
+      const { forge: forge2 } = fakeDispatchForge({ afterCreate: () => writeFileSync(onlyPath(root), "foo\n") });
+      c2 = await started({ root, manage: manageDeps(forge2).deps });
+      const r2 = await postDispatch(c2, SENTENCE, true);
+      expect(r2.status).toBe(500);
+      expect(r2.body).toContain("范围没有更新");
+      expect(r2.body).toContain("#77");
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("foo\n");
+    } finally {
+      undo();
+      await c?.close();
+      await c2?.close();
+    }
+  });
+
+  it("英文界面下范围拒绝的 409 / 建成后 500 文案完整，不被 200 字的 cut 截掉（浏览器验收小问题）", async () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    const servers: Awaited<ReturnType<typeof started>>[] = [];
+    try {
+      const messageOf = (r: { body: string }) => (JSON.parse(r.body) as { message: string }).message;
+      // 环境变量独占范围 / 解析不出 / only.txt 解析不出，三条 409 各自带完整的处理建议。 / The three 409s each keep
+      // their whole remedy: variable-only scope, unparsable variable, unparsable only.txt.
+      const env = await started({ root, manage: manageDeps(fakeDispatchForge().forge).deps, onlyEnv: "12,13" });
+      servers.push(env);
+      expect(messageOf(await postDispatch(env, SENTENCE, true))).toMatch(/save the scope from the settings page\.$/);
+      const broken = await started({ root, manage: manageDeps(fakeDispatchForge().forge).deps, onlyEnv: "foo" });
+      servers.push(broken);
+      expect(messageOf(await postDispatch(broken, SENTENCE, true))).toMatch(/fix or clear it first\.$/);
+      writeFileSync(onlyPath(root), "foo\n");
+      const unparsable = await started({ root, manage: manageDeps(fakeDispatchForge().forge).deps });
+      servers.push(unparsable);
+      expect(messageOf(await postDispatch(unparsable, SENTENCE, true))).toMatch(/tidy the file by hand first\.$/);
+      // 建成后 only.txt 被改得解析不出：议题号与「手工加」都留在消息里。 / After creation only.txt turns
+      // unparsable: the issue number and the add-by-hand ask both survive.
+      writeFileSync(onlyPath(root), "12\n");
+      const post = await started({ root, manage: manageDeps(fakeDispatchForge({ afterCreate: () => writeFileSync(onlyPath(root), "foo\n") }).forge).deps });
+      servers.push(post);
+      const r = await postDispatch(post, SENTENCE, true);
+      expect(r.status).toBe(500);
+      expect(messageOf(r)).toMatch(/^Issue #77 was created.*add #77 by hand\.$/);
+    } finally {
+      undo();
+      for (const s of servers) await s.close();
+    }
+  });
+
+  it("GitHub 真 forge：argv 数组形状正确，整句只出现在 body 参数里；议题号与 url 回对（验收标准 2）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const { forge, calls } = fakeGh("https://github.com/acme/widget/issues/77", "https://github.com/acme/widget");
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, LONG_SENTENCE, true);
+      expect(r.status).toBe(200);
+      expect(calls).toHaveLength(2);
+      const argv = calls[0]!;
+      expect(Array.isArray(argv)).toBe(true);
+      expect(argv).toEqual([
+        "issue", "create",
+        "--title", expect.any(String),
+        "--body", expect.any(String),
+        "--label", DEFAULT_LABELS.readyForAgent,
+        "--label", DEFAULT_LABELS.picked,
+      ]);
+      const title = argv[3] as string;
+      const body = argv[5] as string;
+      expect(title.endsWith("…")).toBe(true);
+      expect(title).not.toContain("SENTINEL-MARKER-9Q");
+      expect(body).toContain("SENTINEL-MARKER-9Q");
+      expect(body).toContain(DISPATCH_NOTE);
+      // repo view 的探测只拿仓库主页，不带句子。 / The repo view probe only fetches the repo URL, sentence-free.
+      expect(calls[1]).not.toContain("SENTINEL-MARKER-9Q");
+      const out = JSON.parse(r.body) as { number: number; url: string };
+      expect(out.number).toBe(77);
+      expect(out.url).toBe("https://github.com/acme/widget/issues/77");
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n77\n");
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("GitLab 真 forge：argv 数组形状正确，整句只出现在 description 参数里；议题号与 url 回对（验收标准 2）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const { forge, calls } = fakeGlab(JSON.stringify({ iid: 77 }), JSON.stringify({ web_url: "https://gitlab.com/acme/widget/-/issues/77" }));
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, LONG_SENTENCE, true);
+      expect(r.status).toBe(200);
+      const argv = calls[0]!;
+      expect(Array.isArray(argv)).toBe(true);
+      // glab 把值并进一个参数（title=… / description=…），逐位断言。 / glab folds the value into one argument
+      // (title=… / description=…), so the assertion goes position by position.
+      expect(argv.slice(0, 4)).toEqual(["api", "--method", "POST", "projects/:id/issues"]);
+      expect([argv[4], argv[6], argv[8]]).toEqual(["-f", "-f", "-f"]);
+      expect(argv[9]).toBe(`labels=${DEFAULT_LABELS.readyForAgent},${DEFAULT_LABELS.picked}`);
+      const title = (argv[5] as string).slice("title=".length);
+      const description = (argv[7] as string).slice("description=".length);
+      expect(title.endsWith("…")).toBe(true);
+      expect(title).not.toContain("SENTINEL-MARKER-9Q");
+      expect(description).toContain("SENTINEL-MARKER-9Q");
+      const out = JSON.parse(r.body) as { number: number; url: string };
+      expect(out.number).toBe(77);
+      expect(out.url).toBe("https://gitlab.com/acme/widget/-/issues/77");
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n77\n");
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("manage 没接上回 503；非本机监听且没开 opt-in 回 403，forge 不动（验收标准 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    let c2: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      c = await started({ root });
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(503);
+      expect(r.body).toContain("没有接上一句话派活");
+      const { forge, created } = fakeDispatchForge();
+      c2 = await started({ root, manage: manageDeps(forge).deps, dispatchHost: "0.0.0.0" });
+      const r2 = await postDispatch(c2, SENTENCE, true);
+      expect(r2.status).toBe(403);
+      expect(r2.body).toContain("一句话派活没有启用");
+      expect(created).toEqual([]);
+    } finally {
+      undo();
+      await c?.close();
+      await c2?.close();
+    }
+  });
+
+  it("非本机监听但开了 console.dispatchOnRemote：派活照常 200（验收标准 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const { forge, created } = fakeDispatchForge();
+      c = await started({ root, manage: manageDeps(forge).deps, dispatchHost: "0.0.0.0", dispatchOnRemote: true });
+      const r = await postDispatch(c, SENTENCE, true);
+      expect(r.status).toBe(200);
+      expect(created).toHaveLength(1);
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n77\n");
+    } finally {
+      undo();
+      await c?.close();
+    }
   });
 });

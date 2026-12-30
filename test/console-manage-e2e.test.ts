@@ -109,7 +109,7 @@ const postForm = (c: { port: number }, cookie: string, path: string, nonce: stri
 /** 管理依赖的最小接线：forge 是假件、标签用默认值（本文件不依赖待办面板）。 / The minimal manage wiring: a fake forge and the default labels (this file never relies on the to-do panel). */
 const manageFor = (forge: ReturnType<typeof makeForge>["forge"]): ManageDeps => ({
   forge,
-  labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected },
+  labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected, readyForAgent: DEFAULT_LABELS.readyForAgent },
   viewer: HOST_LOGIN,
   agentLogin: AGENT_LOGIN,
 });

@@ -1,6 +1,7 @@
 // 控制台写操作（控制台 4，#685，ADR 0018）：取消 / 重试 / 恢复 / 清除限额四个接口（#1004 起加人工决定
 // /api/decide/:issue，#1057 起再加暂停 / 恢复议题 /api/issue-pause|issue-unpause/:issue，#1058 起再加设置页保存
-// /api/scope 与它的读路由数据源 settingsSnapshot，#1059 起再加放行受保护 PR /api/allow-protected/:pr），判定和
+// /api/scope 与它的读路由数据源 settingsSnapshot，#1059 起再加放行受保护 PR /api/allow-protected/:pr，#1326 起
+// 再加一句话派活 /api/dispatch（草稿与范围追加的判定在 console/dispatch.ts，#1325，这里只接线）），判定和
 // 请求文件与 CLI 共用（ops.ts 的 requestCancel / requestRetryResume、limits-cmd.ts 的 clearLimitsResult），请求
 // 文件多带 source: "console"，控制进程只看文件名消费、不受影响。写操作三道门（验收标准 2）：cookie 在 server.ts
 // 已过、这里查 Origin 等于自身地址、一次性 nonce（x-sandpipe-nonce 头，用过即作废、5 分钟过期）；任一不满足回
@@ -25,7 +26,7 @@ import { dirname, join } from "node:path";
 import { safeDelivery } from "../artifacts.ts";
 import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge, IssueState } from "../forge.ts";
-import { onlyTicketNumbers } from "../lifecycle.ts";
+import { errorLine, onlyTicketNumbers } from "../lifecycle.ts";
 import { messages } from "../i18n.ts";
 import { parseOnly, renderOnly, resolveOnlyRoots, writeOnlyAtomic } from "../only-scope.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
@@ -35,30 +36,34 @@ import type { TodoState } from "./todo-panel.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { latestStuck, stripCommentMarkers, stuckLogins } from "./stuck.ts";
 import { consoleRedactor, sanitizeText } from "./redact.ts";
+import { appendScope, DISPATCH_MAX, draftIssue } from "./dispatch.ts";
 import { allowedProtected } from "../protected-paths.ts";
 import { isAgentLogin } from "../trust.ts";
 import { t } from "../term.ts";
+import { TIMEOUT_TEXT } from "../shell.ts";
 
 /** 一次性 nonce 的有效期：发出来超过这么久就作废（用过即删与它无关）。 / The one-time nonce's time to live: issued longer ago than this, it is dead (one-time deletion is separate). */
 export const NONCE_TTL_MS = 5 * 60_000;
 
-/** 操作日志（JSONL，每行 {at, action, target, ok, message}）。 / The action log (JSONL, one {at, action, target, ok, message} per line). */
+/** 操作日志（JSONL，每行 {at, action, target, ok, message}；#1326 的 dispatch 行多带 text = 原文一句话）。 / The action log (JSONL, one {at, action, target, ok, message} per line; a #1326 dispatch line carries the extra text = the original sentence). */
 export const ACTION_LOG_FILE = ".sandcastle/logs/console-actions.jsonl";
 
-/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用；scope 是 /api/scope，#1058；allow-protected 是 /api/allow-protected/:pr，#1059）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused; scope is /api/scope, #1058; allow-protected is /api/allow-protected/:pr, #1059). */
-export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause" | "scope" | "allow-protected";
+/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用；scope 是 /api/scope，#1058；allow-protected 是 /api/allow-protected/:pr，#1059；dispatch 是 /api/dispatch，#1326）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused; scope is /api/scope, #1058; allow-protected is /api/allow-protected/:pr, #1059; dispatch is /api/dispatch, #1326). */
+export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause" | "scope" | "allow-protected" | "dispatch";
 
 /** 控制台管理写操作的依赖（#1004 的 DecideDeps 推广成共用形式，#972 后续管理票复用）：forge 已经过
  * redactingForge，viewer 是启动时 forge.viewerLogin() 的结果——取不到身份时整组不交给 startConsole，路由回 503。
- * labels 比 decide 多带 picked（暂停 = 摘它、恢复 = 加回，取 project.labels.picked，默认 "Sandcastle"）与
- * allowProtected（#1059 放行受保护 PR = 给议题加它）。refresh 是待办面板的立即刷新，决定成功后才触发（暂停 /
+ * labels 比 decide 多带 picked（暂停 = 摘它、恢复 = 加回，取 project.labels.picked，默认 "Sandcastle"）、
+ * allowProtected（#1059 放行受保护 PR = 给议题加它）与 readyForAgent（#1326 一句话派活建议题时打它）。
+ * refresh 是待办面板的立即刷新，决定成功后才触发（暂停 /
  * 恢复、放行不触发：标签不改变待办的解析结果）。todo 是待办面板的只读缓存 getter（#1059 放行时经它把 PR 号
  * 映射回关联议题；ADR 0018 平台数据 2 分钟缓存，state() 只读缓存、不碰平台）——缺席时放行路由回 503。
  * The console's management-write deps (DecideDeps from #1004 generalized into a shared shape, reused by #972's later
  * management tickets): forge has been through redactingForge, viewer is forge.viewerLogin()'s result from startup —
  * when the identity can't be read, the whole group is never handed to startConsole and the routes answer 503.
  * labels carries picked beyond decide's two (pause removes it, resume adds it back; project.labels.picked, default
- * "Sandcastle") and allowProtected (#1059's allow-protected-PR grants add it to the issue). refresh is the to-do
+ * "Sandcastle"), allowProtected (#1059's allow-protected-PR grants add it to the issue) and readyForAgent (#1326's
+ * dispatch labels the ticket it creates with it). refresh is the to-do
  * panel's immediate refresh, fired only after a successful decision (pause / resume and allow don't fire it: the
  * label doesn't change what the to-do parses). todo is the to-do panel's read-only cache getter (#1059's allow maps
  * a PR number back to its linked issue through it; ADR 0018's 2-minute platform-data cache, state() reads the cache
@@ -66,7 +71,7 @@ export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decid
  */
 export type ManageDeps = {
   forge: Forge;
-  labels: { stuck: string; readyForHuman: string; picked: string; allowProtected: string };
+  labels: { stuck: string; readyForHuman: string; picked: string; allowProtected: string; readyForAgent: string };
   viewer: string;
   agentLogin?: string;
   refresh?: () => void;
@@ -113,7 +118,8 @@ export type Nonces = ReturnType<typeof createNonces>;
  * /api/log/:issue 读路由（时间线色块展开的日志尾部，?file= 指定日志名）；#1033 起另有 /api/trends 读路由
  * （趋势聚合，请求时现算）；#1121 起另有 /api/infra 读路由（运行环境页的沙箱与服务，按需现算、服务端缓存 10 秒）；
  * #1125 起另有 /api/infra/ci 读路由（运行环境页的 CI 块，按需现算、服务端缓存 60 秒、?refresh=1 重拉）；
- * #1321 起另有 /api/factory 读路由（工厂总览聚合，请求时按登记文件逐项目现算）。
+ * #1321 起另有 /api/factory 读路由（工厂总览聚合，请求时按登记文件逐项目现算）；#1326 起另有 /api/dispatch 写路由
+ * （一句话派活，照 scope 不带 target，一句话在表单里）。
  * 认不出的路径回 null（server 回 404）。
  * The /api route parse (one source of truth shared by server.ts and handleAction): /api/nonce is a GET read; each
  * write action names one path whose last segment is the delivery id / profile name (raw bytes, decoded in
@@ -128,7 +134,8 @@ export type Nonces = ReturnType<typeof createNonces>;
  * sandboxes and services, computed fresh on demand and cached server-side for 10 seconds); #1125 adds the
  * /api/infra/ci read route (the infra page's CI block, computed fresh on demand and cached server-side for 60
  * seconds, ?refresh=1 re-pulls); #1321 adds the /api/factory read route (the factory-overview aggregation,
- * computed fresh per request from the registry, one project at a time).
+ * computed fresh per request from the registry, one project at a time); #1326 adds the /api/dispatch write route
+ * (one-line dispatch, target-less like scope — the sentence rides in the form).
  * An unrecognized path returns null (the server answers 404).
  */
 export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" } | { kind: "trends" } | { kind: "factory" } | { kind: "infra" } | { kind: "infraCi" };
@@ -138,6 +145,7 @@ const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel",
 export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/nonce") return { kind: "nonce" };
   if (pathname === "/api/scope") return { kind: "action", action: "scope" };
+  if (pathname === "/api/dispatch") return { kind: "action", action: "dispatch" };
   if (pathname === "/api/settings") return { kind: "settings" };
   if (pathname === "/api/trends") return { kind: "trends" };
   if (pathname === "/api/factory") return { kind: "factory" };
@@ -156,11 +164,11 @@ export function matchApiRoute(pathname: string): ApiRoute | null {
 /** 一次写操作请求带进来的信息：路由段（server.ts 已按 matchApiRoute 认过）加 Origin / nonce 头（多值头不算带，fail-closed）和限长读到的请求体（decide 与 issue-pause 用，server.ts 读好传进来）。 / What one write-action request brings: the route segments (already matched via matchApiRoute in server.ts), the Origin / nonce headers (a multi-valued header counts as absent, fail-closed) and the body read up to the limit (decide and issue-pause use it; server.ts reads it and passes it in). */
 export type ActionCall = { action: ActionName; rawTarget?: string; origin?: string; nonce?: string; form?: string };
 
-/** handleAction 的依赖：nonce 表、控制台自己的端口（Origin 要等于它的地址）和可选的 manage 依赖（decide 与暂停 / 恢复共用，没接上时这些路由回 503）。 / handleAction's deps: the nonce table, the console's own port (the Origin must equal its address) and the optional manage deps (decide and pause / resume share them; those routes answer 503 without). */
-export type ActionDeps = { nonces: Nonces; port: number; manage?: ManageDeps };
+/** handleAction 的依赖：nonce 表、控制台自己的端口（Origin 要等于它的地址）、可选的 manage 依赖（decide 与暂停 / 恢复共用，没接上时这些路由回 503）、一句话派活的启用判定（#1326：server.ts 用同一个 dispatchEnabled 结果填，没带就当关）与范围的环境变量值（#1326，照 settingsSnapshot 把 process.env.SANDCASTLE_ONLY 做成可注入）。 / handleAction's deps: the nonce table, the console's own port (the Origin must equal its address), the optional manage deps (decide and pause / resume share them; those routes answer 503 without), one-line dispatch's enabled verdict (#1326: server.ts fills it with the same dispatchEnabled result; absent counts as off) and the scope's environment-variable value (#1326, process.env.SANDCASTLE_ONLY made injectable like settingsSnapshot). */
+export type ActionDeps = { nonces: Nonces; port: number; manage?: ManageDeps; dispatch?: boolean; onlyEnv?: string };
 
-/** 接口的返回：HTTP 状态加 {ok, message}（中英文按终端语言）。 / The endpoint's answer: an HTTP status plus {ok, message} (in the terminal language). */
-export type ActionResult = { status: number; body: { ok: boolean; message: string } };
+/** 接口的返回：HTTP 状态加 {ok, message}（中英文按终端语言），派活等接口再带自己的字段（title/body/labels、number/url/unrestricted）；push 为 false 时 serveAction 不补推 SSE 帧（#1326 的预览）。 / The endpoint's answer: an HTTP status plus {ok, message} (in the terminal language), with a route's own fields alongside (title/body/labels, number/url/unrestricted for dispatch); push:false makes serveAction skip the SSE push (#1326's preview). */
+export type ActionResult = { status: number; body: { ok: boolean; message: string } & Record<string, unknown>; push?: boolean };
 
 /** decode 并校验一个路径段（交付 id 或档案名，同一套字符集）：decodeURIComponent 抛错、空串、字符集不对都算格式不对回 null。 / Decodes and validates one path segment (a delivery id or profile name, the same charset): a decodeURIComponent throw, an empty string or a bad charset are all bad format, returning null. */
 const decodeSegment = (raw: string): string | null => {
@@ -649,6 +657,155 @@ const handleScope = (root: string, call: ActionCall, manage: ManageDeps, finish:
 };
 
 /**
+ * 建议题失败的原因（#1326 评审意见 1）：execFileSync 的报错 message 是「Command failed: gh issue create --title … --body
+ * <原文>」，shell.ts 的超时报错也拼着命令行——原文不能进 message / 审计日志，命令行占满 200 字还会把真正的原因截掉。
+ * 有非空 stderr 只取它的第一行非空文本（errorLine，已脱敏）；没有就看 message 首行，以 Command failed: 或超时前缀
+ * 开头只回笼统原因，否则回首行。
+ * Why creating the issue failed (review note 1 on #1326): an execFileSync error message is "Command failed: gh issue
+ * create --title … --body <sentence>", and shell.ts's timeout error carries the command line too — the sentence must
+ * stay out of the message / audit log, and a 200-char-filling command line would cut off the real reason. A non-blank
+ * stderr yields only its first non-empty line (errorLine, redacted); otherwise the message's first line is used, cut
+ * down to a generic reason when it starts with Command failed: or a timeout prefix.
+ */
+const createFailReason = (e: unknown): string => {
+  const stderr = (e as { stderr?: unknown } | null | undefined)?.stderr;
+  if (stderr !== undefined && stderr !== null && String(stderr).trim() !== "") return errorLine(e);
+  const first = (e instanceof Error ? e.message : String(e)).split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+  if (new RegExp(`^(?:Error: )?(?:${TIMEOUT_TEXT})`).test(first)) return t("命令超时", "the command timed out");
+  if (/^(?:Error: )?Command failed:/.test(first)) return t("forge 命令执行失败（没有错误输出）", "the forge command failed (no error output)");
+  return first;
+};
+
+/**
+ * 范围拒绝的理由（预检 409 与建成后的 500 共用）：why 只说原因、短到能嵌进 500 的「议题 #n 已创建…」里，fix 是
+ * 409 的处理建议。英文整句都控制在 200 字以内——finish 的 cut 截 200，超了会把处理建议截掉（浏览器验收）。
+ * Scope-reject reasons (shared by the pre-check's 409 and the post-create 500): why is the cause alone, short enough
+ * to sit inside the 500's "Issue #n was created…", and fix is the 409's remedy. The English sentences stay under 200
+ * chars — finish's cut caps at 200 and would clip the remedy (browser check).
+ */
+const dispatchScopeWhy = (reason: "env" | "envBroken" | "unparsable"): string => {
+  switch (reason) {
+    case "env":
+      return t("范围只由环境变量 SANDCASTLE_ONLY 决定，写文件会整体取代它", "the scope comes from SANDCASTLE_ONLY alone and a file write would replace it");
+    case "envBroken":
+      return t("环境变量 SANDCASTLE_ONLY 设了但解析不出议题号", "SANDCASTLE_ONLY is set but does not parse to issue numbers");
+    case "unparsable":
+      return t("only.txt 里有解析不出议题号的内容", "only.txt holds something that is not an issue number");
+  }
+};
+
+/** 预检 409 的整句：原因 + 没建议题 + 处理建议。 / The pre-check 409's sentence: cause, no ticket created, remedy. */
+const dispatchScopeReject = (reason: "env" | "envBroken" | "unparsable"): string => {
+  const why = dispatchScopeWhy(reason);
+  switch (reason) {
+    case "env":
+      return t(`${why}，派活没有创建议题；请清掉该变量或改用设置页保存范围。`, `${why[0]!.toUpperCase()}${why.slice(1)}; no ticket was created — clear the variable or save the scope from the settings page.`);
+    case "envBroken":
+      return t(`${why}，派活没有创建议题；请先修正或清掉它。`, `${why}; no ticket was created — fix or clear it first.`);
+    case "unparsable":
+      return t(`${why}，派活没有创建议题；请先手工整理这个文件。`, `${why}; no ticket was created — tidy the file by hand first.`);
+  }
+};
+
+/**
+ * 一句话派活（#1326，父议题 #1310）：表单字段 text（一句话）与 confirm。不带 confirm=1 是预览——只回 draftIssue
+ * 的 {title, body, labels}，不碰 forge、不写文件、不写日志（直接 return 不走 finish，push:false 让 serveAction
+ * 不补推 SSE 帧；空或超长的预览同样直接回 400）。带 confirm=1 的顺序照 #1310 decided 的范围语义（fail-closed，宁可少做也不写坏范围）：读
+ * only.txt（读错 500，还没创建）→ appendScope(file, env, 0) 预检（号位用 0 占位，appendScope 只看旧文本与环境
+ * 变量；reject 回 409，一个 forge 调用都不发）→ createIssue（redactingForge 已包，标题与正文发出前过脱敏；抛错
+ * 或返回值不是 1–9 位数字回 502，GitHub 的 createIssue 返回的是链接末段、不保证是数字）→ 建成后**重读一次**
+ * only.txt 再 appendScope(file, env, n)：write 走 writeOnlyAtomic 原子写，unrestricted 不写并在回包
+ * unrestricted:true 说明，重读失败 / 写失败 / 此时 reject 都回 500 且 message 带议题号——议题已经存在，人得知道
+ * 把哪个号补进范围。成功回 {number, url}，url 取 forge.issueUrl?.(String(n))（可选方法，redactingForge 原样保留），
+ * 缺席或抛错整个省略、绝不挡成功。确认派活成功失败都经 finish 写一行审计日志（原文进 text 字段，脱敏截 200 在
+ * appendActionLog；失败 target 记空串）。manage 与 dispatch 开关的门在 handleAction 的分支里（503 / 403）。
+ * One-line dispatch (#1326, parent #1310): form fields text (the sentence) and confirm. Without confirm=1 it is a
+ * preview — the draftIssue {title, body, labels} only, no forge, no file write, no log line (a bare return, never
+ * finish, with push:false so serveAction skips the SSE push; an empty / too-long preview answers 400 the same bare way). With confirm=1 the order follows decision A of #1310's
+ * decided (fail-closed — rather do less than write a broken scope): read only.txt (a read error answers 500, before
+ * creating anything) → appendScope(file, env, 0) as the pre-check (the number slot is a 0 placeholder; appendScope
+ * only looks at the old text and the variable; a reject answers 409 before a single forge call) → createIssue
+ * (already wrapped by redactingForge, the title and body redacted before they go out; a throw or a return that is
+ * not 1–9 digits answers 502 — GitHub's createIssue returns a URL's last segment and need not be a number) → once
+ * created, **re-read** only.txt and appendScope(file, env, n): write goes through writeOnlyAtomic's atomic write,
+ * unrestricted writes nothing and says so with unrestricted:true, and a failed re-read / failed write / reject here
+ * all answer 500 with the issue number in the message — the ticket exists now, so the human must learn which number
+ * to add to the scope. Success answers {number, url}, url from forge.issueUrl?.(String(n)) (an optional method,
+ * kept verbatim by redactingForge) — omitted entirely when missing or throwing, never blocking success. Every
+ * confirmation, success or failure, writes one audit-log line through finish (the sentence in the text field,
+ * redacted and capped at 200 in appendActionLog; failures log an empty target). The manage and dispatch-switch
+ * gates live in handleAction's branch (503 / 403).
+ */
+const handleDispatch = (root: string, call: ActionCall, manage: ManageDeps, deps: ActionDeps, finish: (status: number, target: string, ok: boolean, message: string, text?: string) => ActionResult): ActionResult => {
+  const form = new URLSearchParams(call.form ?? "");
+  const text = form.get("text") ?? "";
+  const draft = draftIssue(text, { readyForAgent: manage.labels.readyForAgent, picked: manage.labels.picked });
+  const confirmed = form.get("confirm") === "1";
+  if (!draft.ok) {
+    const message = draft.reason === "empty" ? t("一句话是空的，写点要做什么再派。", "The sentence is empty; write what should be done before dispatching.") : t(`一句话超过 ${DISPATCH_MAX} 个码点，精简后再派。`, `The sentence exceeds ${DISPATCH_MAX} code points; trim it before dispatching.`);
+    // 只有确认请求才记审计日志：不带 confirm=1 的无效输入仍是预览请求，照样 400 但不写日志（验收标准 3）。
+    // Only confirmations are audited: invalid input without confirm=1 is still a preview request, 400 all the same but unlogged (criterion 3).
+    if (!confirmed) return { status: 400, body: { ok: false, message }, push: false };
+    return finish(400, "", false, message, text);
+  }
+  if (!confirmed) {
+    return { status: 200, body: { ok: true, message: t("这是预览；带 confirm=1 确认后才会创建议题并更新范围。", "This is a preview; the ticket is created and the scope updated only after confirming with confirm=1."), title: draft.title, body: draft.body, labels: draft.labels }, push: false };
+  }
+  let file: string | null;
+  try {
+    file = readOnlyFile(root);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return finish(500, "", false, t(`读 only.txt 失败，没有创建议题：${message}`, `Failed to read only.txt; no ticket was created: ${message}`), text);
+  }
+  const pre = appendScope(file, deps.onlyEnv, 0);
+  if (pre.kind === "reject") {
+    return finish(409, "", false, dispatchScopeReject(pre.reason), text);
+  }
+  let n: number;
+  try {
+    const created = manage.forge.createIssue({ title: draft.title, body: draft.body, labels: draft.labels });
+    if (!/^[1-9]\d{0,8}$/.test(created)) {
+      return finish(502, "", false, t(`创建议题的返回不是合法议题号：${created}`, `The issue creation did not return a valid issue number: ${created}`), text);
+    }
+    n = Number(created);
+  } catch (e) {
+    const message = createFailReason(e);
+    return finish(502, "", false, t(`创建议题失败：${message}`, `Creating the issue failed: ${message}`), text);
+  }
+  // 建成后重读再追加：范围可能刚被别的进程改过（控制器与控制台写同一个文件），预检的文本不算数。
+  // Re-read and append after creating: the scope may have just changed under us (the controller and the console
+  // write the same file), so the pre-check's text no longer counts.
+  let after: string | null;
+  try {
+    after = readOnlyFile(root);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return finish(500, "", false, t(`议题 #${n} 已创建，但重读 only.txt 失败、范围没有更新，请手工把 #${n} 加进范围：${message}`, `Issue #${n} was created, but re-reading only.txt failed and the scope was not updated; add #${n} by hand: ${message}`), text);
+  }
+  const post = appendScope(after, deps.onlyEnv, n);
+  if (post.kind === "write") {
+    try {
+      writeOnlyAtomic(join(configDir(root), "only.txt"), post.text);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      return finish(500, "", false, t(`议题 #${n} 已创建，但 only.txt 没有写成，请手工把 #${n} 加进范围：${message}`, `Issue #${n} was created, but the only.txt write failed; add #${n} by hand: ${message}`), text);
+    }
+  } else if (post.kind === "reject") {
+    return finish(500, "", false, t(`议题 #${n} 已创建，但范围没有更新（${dispatchScopeWhy(post.reason)}），请手工把 #${n} 加进范围。`, `Issue #${n} was created, but the scope was not updated (${dispatchScopeWhy(post.reason)}); add #${n} by hand.`), text);
+  }
+  const unrestricted = post.kind === "unrestricted";
+  let url: string | undefined;
+  try {
+    url = manage.forge.issueUrl?.(String(n));
+  } catch {
+    url = undefined;
+  }
+  const okOut = finish(200, String(n), true, unrestricted ? t(`已创建议题 #${n}；当前不限范围，only.txt 保持未写。`, `Issue #${n} created; the scope is currently unlimited and only.txt stays unwritten.`) : t(`已创建议题 #${n}，并追加进 .sandcastle/only.txt。`, `Issue #${n} created and appended to .sandcastle/only.txt.`), text);
+  return { ...okOut, body: { ...okOut.body, number: n, ...(url === undefined ? {} : { url }), ...(unrestricted ? { unrestricted: true } : {}) } };
+};
+
+/**
  * 一次写操作（#685 验收标准 1、2）：校验顺序 Origin → nonce → 参数格式 → 结果函数（#1058 起的 scope 没有路径
  * 参数，名单在表单里、在 handleScope 里校验）。Origin 必须等于
  * `http://127.0.0.1:<port>` 或 `http://localhost:<port>`（照 hostOk 的写法），缺失也算不等；nonce 过 deps.nonces
@@ -669,9 +826,12 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
   const redact = consoleRedactor(root);
   // 每次操作（含被拒的）记一行；target / message 过脱敏截 200，同一份进日志和响应。 / Every action (rejected ones
   // included) logs one line; the target and message are redacted and capped at 200, the same text in log and response.
-  const finish = (status: number, target: string, ok: boolean, message: string): ActionResult => {
+  // text 是 #1326 派活的原文一句话：成功失败都随日志留痕（脱敏截 200 在 appendActionLog 一处做），其他动作不传。
+  // text is #1326 dispatch's original sentence: kept in the log on success and failure alike (redaction and the
+  // 200-cap happen in one place, appendActionLog); other actions never pass it.
+  const finish = (status: number, target: string, ok: boolean, message: string, text?: string): ActionResult => {
     const clean = cut(redact(message));
-    appendActionLog(root, { at: new Date().toISOString(), action: call.action, target: cut(redact(target)), ok, message: clean });
+    appendActionLog(root, { at: new Date().toISOString(), action: call.action, target: cut(redact(target)), ok, message: clean, ...(text === undefined ? {} : { text }) });
     return { status, body: { ok, message: clean } };
   };
   if (call.origin !== `http://127.0.0.1:${deps.port}` && call.origin !== `http://localhost:${deps.port}`) {
@@ -715,6 +875,23 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
     }
     return handleScope(root, call, deps.manage, finish);
   }
+  // 一句话派活（#1326）：manage 缺 503（redactingForge 都没得包，创建议题无从谈起）；deps.dispatch 不是 true
+  // （isLoopback || console.dispatchOnRemote 的结果，server.ts 注入）403——远程暴露的控制台不给一句无凭据的
+  // 表单创建议题的口子。预览也过这两道门：三道门之后才有预览，开关关着连预览都不给。
+  // One-line dispatch (#1326): manage missing answers 503 (there is no forge to wrap in redactingForge, so no
+  // ticket can be created); deps.dispatch not true (the isLoopback || console.dispatchOnRemote verdict, injected
+  // by server.ts) answers 403 — a console exposed beyond loopback gets no unauthenticated form-to-issue door.
+  // Previews pass these two gates too: the preview lives past the three gates, and with the switch off even the
+  // preview is refused.
+  if (call.action === "dispatch") {
+    if (deps.manage === undefined) {
+      return finish(503, "", false, t("控制台没有接上一句话派活（项目配置或身份取不到）。", "The console has no one-line dispatch wired up (the project config or the identity is unreadable)."));
+    }
+    if (deps.dispatch !== true) {
+      return finish(403, "", false, t("一句话派活没有启用：控制台不在本机监听，且没有开启 console.dispatchOnRemote。", "One-line dispatch is not enabled: the console is not listening on loopback and console.dispatchOnRemote is off."));
+    }
+    return handleDispatch(root, call, deps.manage, deps, finish);
+  }
   const target: string | null = call.action === "limits-clear" && call.rawTarget === undefined ? "all" : decodeSegment(call.rawTarget ?? "");
   if (target === null) {
     return finish(400, "", false, t("参数格式不对。", "Bad parameter format."));
@@ -743,17 +920,22 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
 
 /**
  * 往 .sandcastle/logs/console-actions.jsonl 追加一行（#685 验收标准 3）：写前建目录（recursive），target 和
- * message 截 200 字并过 consoleRedactor(root)。被拒的请求也记——但这里只碰日志文件，.sandcastle/logs/requests/
+ * message 截 200 字并过 consoleRedactor(root)；#1326 的 dispatch 行多带 text（原文一句话，同一套脱敏截 200）。
+ * 被拒的请求也记——但这里只碰日志文件，.sandcastle/logs/requests/
  * 只有三道门全过后的结果函数才会建。写失败抛给调用方（handleAction 里接住回 500，不让服务崩）。
  * Appends one line to .sandcastle/logs/console-actions.jsonl (#685 acceptance 3): the directory is created first
- * (recursive), the target and message capped at 200 chars and put through consoleRedactor(root). Rejected requests
+ * (recursive), the target and message capped at 200 chars and put through consoleRedactor(root); a #1326 dispatch
+ * line carries the extra text (the original sentence, the same redaction and 200-cap). Rejected requests
  * are logged too — but this only touches the log file; .sandcastle/logs/requests/ is only ever created by the result
  * functions past all three gates. A failed write throws to the caller (caught in handleAction for a 500, never
  * crashing the server).
  */
-export function appendActionLog(root: string, entry: { at: string; action: string; target: string; ok: boolean; message: string }): void {
+export function appendActionLog(root: string, entry: { at: string; action: string; target: string; ok: boolean; message: string; text?: string }): void {
   const file = join(root, ACTION_LOG_FILE);
   mkdirSync(dirname(file), { recursive: true });
   const redact = consoleRedactor(root);
-  appendFileSync(file, `${JSON.stringify({ at: entry.at, action: entry.action, target: cut(redact(entry.target)), ok: entry.ok, message: cut(redact(entry.message)) })}\n`);
+  // text 是派活的原文（#1326）：与其他字段同一套脱敏截 200；缺席时不多出键，老动作的行保持原形。
+  // text is the dispatch sentence (#1326): the same redaction and 200-cap as the other fields; when absent no key is
+  // added and the older actions' lines keep their shape.
+  appendFileSync(file, `${JSON.stringify({ at: entry.at, action: entry.action, target: cut(redact(entry.target)), ok: entry.ok, message: cut(redact(entry.message)), ...(entry.text === undefined ? {} : { text: cut(redact(entry.text)) }) })}\n`);
 }
