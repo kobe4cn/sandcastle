@@ -394,10 +394,13 @@ board.columns). The columns are read-only: no buttons in the column area, a whol
 project-lessons section (#1331) has moved into the rules card at the top (#1332) and stays this page's only
 write entry. -->
 <div class="board-stats">
-<div class="board-stat"><span class="board-stat-n" id="bd-n-merged">0</span><span class="board-stat-l" id="bd-l-merged"></span></div>
-<div class="board-stat"><span class="board-stat-n" id="bd-n-running">0</span><span class="board-stat-l" id="bd-l-running"></span></div>
-<div class="board-stat"><span class="board-stat-n" id="bd-n-review">0</span><span class="board-stat-l" id="bd-l-review"></span></div>
-<div class="board-stat"><span class="board-stat-n" id="bd-n-stuck">0</span><span class="board-stat-l" id="bd-l-stuck"></span></div>
+<!-- #1344：统计数字放大并按语义上色（今日合并绿、在做蓝、待审琥珀、卡住红），每个数字带 board-stat-<键>
+class 供样式取色。 / #1344: the stat numbers grow and take semantic colors (merged-today green, running blue,
+review amber, stuck red); each number carries a board-stat-<key> class for the stylesheet to color by. -->
+<div class="board-stat"><span class="board-stat-n board-stat-merged" id="bd-n-merged">0</span><span class="board-stat-l" id="bd-l-merged"></span></div>
+<div class="board-stat"><span class="board-stat-n board-stat-running" id="bd-n-running">0</span><span class="board-stat-l" id="bd-l-running"></span></div>
+<div class="board-stat"><span class="board-stat-n board-stat-review" id="bd-n-review">0</span><span class="board-stat-l" id="bd-l-review"></span></div>
+<div class="board-stat"><span class="board-stat-n board-stat-stuck" id="bd-n-stuck">0</span><span class="board-stat-l" id="bd-l-stuck"></span></div>
 </div>
 <div class="board-slots" id="board-slots"></div>
 <!-- #1350：列区外包横向滚动容器——宽屏五列各最小 200px、放不下时在容器里横向滚动，页面本身不出横向滚动条。
@@ -405,11 +408,17 @@ write entry. -->
 at least 200px and overflow scrolls inside the wrapper, the page itself never scrolls sideways. -->
 <div class="board-scroll">
 <div class="board-cols">
-<section class="board-col"><h2 class="board-col-h" id="bd-h-todo"></h2><p class="board-empty" id="bd-e-todo" hidden></p><ul class="board-cards" id="bd-list-todo"></ul></section>
-<section class="board-col"><h2 class="board-col-h" id="bd-h-running"></h2><p class="board-empty" id="bd-e-running" hidden></p><ul class="board-cards" id="bd-list-running"></ul></section>
-<section class="board-col"><h2 class="board-col-h" id="bd-h-stuck"></h2><p class="board-empty" id="bd-e-stuck" hidden></p><ul class="board-cards" id="bd-list-stuck"></ul></section>
-<section class="board-col"><h2 class="board-col-h" id="bd-h-review"></h2><p class="board-empty" id="bd-e-review" hidden></p><ul class="board-cards" id="bd-list-review"></ul></section>
-<section class="board-col"><h2 class="board-col-h" id="bd-h-merged"></h2><p class="board-empty" id="bd-e-merged" hidden></p><ul class="board-cards" id="bd-list-merged"></ul></section>
+<!-- #1344：列头包一层（彩色圆点 + 列名 + 数量徽章），列名仍由 renderBoard 写进 h2（h2 只有文本，textContent
+覆盖不会碰掉圆点与徽章）；数量徽章 bd-cnt-<键> 由 renderBoard 填该列卡片数。卡住列偏红底、已合并列偏绿底
+（样式按 board-col-<键> 着色）。 / #1344: each column head wraps one row (colored dot + column name + count
+badge); the name is still written by renderBoard into the h2 (text only, so the textContent overwrite never
+touches the dot or the badge); renderBoard fills the bd-cnt-<key> badge with that column's card count. The
+stuck column tints red and the merged column tints green (colored via board-col-<key> in the stylesheet). -->
+<section class="board-col board-col-todo"><div class="board-col-head"><span class="board-col-dot board-col-dot-todo"></span><h2 class="board-col-h" id="bd-h-todo"></h2><span class="board-col-count" id="bd-cnt-todo">0</span></div><p class="board-empty" id="bd-e-todo" hidden></p><ul class="board-cards" id="bd-list-todo"></ul></section>
+<section class="board-col board-col-running"><div class="board-col-head"><span class="board-col-dot board-col-dot-running"></span><h2 class="board-col-h" id="bd-h-running"></h2><span class="board-col-count" id="bd-cnt-running">0</span></div><p class="board-empty" id="bd-e-running" hidden></p><ul class="board-cards" id="bd-list-running"></ul></section>
+<section class="board-col board-col-stuck"><div class="board-col-head"><span class="board-col-dot board-col-dot-stuck"></span><h2 class="board-col-h" id="bd-h-stuck"></h2><span class="board-col-count" id="bd-cnt-stuck">0</span></div><p class="board-empty" id="bd-e-stuck" hidden></p><ul class="board-cards" id="bd-list-stuck"></ul></section>
+<section class="board-col board-col-review"><div class="board-col-head"><span class="board-col-dot board-col-dot-review"></span><h2 class="board-col-h" id="bd-h-review"></h2><span class="board-col-count" id="bd-cnt-review">0</span></div><p class="board-empty" id="bd-e-review" hidden></p><ul class="board-cards" id="bd-list-review"></ul></section>
+<section class="board-col board-col-merged"><div class="board-col-head"><span class="board-col-dot board-col-dot-merged"></span><h2 class="board-col-h" id="bd-h-merged"></h2><span class="board-col-count" id="bd-cnt-merged">0</span></div><p class="board-empty" id="bd-e-merged" hidden></p><ul class="board-cards" id="bd-list-merged"></ul></section>
 </div>
 </div>
 </section>
@@ -693,6 +702,13 @@ judged from the prHref path shape), and the review-summary / left-PR prefixes. -
 <span id="bd-ci-pass" hidden>${label("CI 通过", "CI passed")}</span>
 <span id="bd-ci-none" hidden>${label("无检查", "No checks")}</span>
 <span id="bd-ci-unknown" hidden>${label("CI 未知", "CI unknown")}</span>
+<!-- #1344：待审卡状态行用的三档短文案（带图标字符），照 boardCiTier 画出；unknown 档仍写上面的「CI 未知」，
+none 档整段省略。 / #1344: the three short per-tier texts (with their mark characters) for the review card's
+status row, drawn per boardCiTier; the unknown tier still writes the "CI unknown" above, and the none tier
+omits the whole segment. -->
+<span id="bd-ci-pass-s" hidden>${label("✓ 检查通过", "✓ checks passed")}</span>
+<span id="bd-ci-fail-s" hidden>${label("✗ 失败", "✗ failing")}</span>
+<span id="bd-ci-run-s" hidden>${label("◌ 进行中", "◌ running")}</span>
 <span id="bd-open-github" hidden>${label("在 GitHub 打开", "Open on GitHub")}</span>
 <span id="bd-open-gitlab" hidden>${label("在 GitLab 打开", "Open on GitLab")}</span>
 <span id="bd-review-sum" hidden>${label("评审：", "Review: ")}</span>
@@ -1548,6 +1564,10 @@ var BD = {
   blocker: label("bd-blocker"),
   sep: label("bd-sep"),
   ci: { fail: label("bd-ci-fail"), run: label("bd-ci-run"), pass: label("bd-ci-pass"), none: label("bd-ci-none"), unknown: label("bd-ci-unknown") },
+  // #1344：待审卡状态行的三档短文案（fail / run / pass 映射成 ✗ / ◌ / ✓），unknown 仍取 ci.unknown。 /
+  // #1344: the review card's status-row short texts (fail / run / pass map to ✗ / ◌ / ✓); unknown still takes
+  // ci.unknown.
+  ciS: { fail: label("bd-ci-fail-s"), run: label("bd-ci-run-s"), pass: label("bd-ci-pass-s") },
   openGithub: label("bd-open-github"),
   openGitlab: label("bd-open-gitlab"),
   reviewSum: label("bd-review-sum"),
@@ -7393,6 +7413,37 @@ function boardCiTier(row) {
   if (row.passed > 0) return "pass";
   return "none";
 }
+// 卡片类型（#1344）：把原始标签名映射成 bug|feature|design|perf|other——enhancement 与 feature 都算
+// feature、performance 算 perf，不区分大小写，取第一个命中的，都没命中回 other。类型名来自 forge 返回的
+// 标签，不可信，只做小写比较、绝不拼进 HTML（ADR 0020）。自包含，测试把源码抠出去执行。 / A card's type
+// (#1344): map original label names to bug|feature|design|perf|other — enhancement and feature both count as
+// feature, performance as perf, case-insensitive, the first hit wins, none hits reads other. Type names come
+// from forge-returned labels, untrusted — only lowercased comparisons, never concatenated into HTML
+// (ADR 0020). Self-contained; tests lift the source out and run it.
+function boardType(labels) {
+  var arr = Array.isArray(labels) ? labels : [];
+  for (var i = 0; i < arr.length; i++) {
+    var n = typeof arr[i] === "string" ? arr[i].toLowerCase() : "";
+    if (n === "bug") return "bug";
+    if (n === "enhancement" || n === "feature") return "feature";
+    if (n === "design") return "design";
+    if (n === "performance") return "perf";
+  }
+  return "other";
+}
+// 卡片类型名（#1344）：第一个命中已知类型名的原始标签（保留原样大小写），都没命中回空串——圆点照画（灰色
+// 档）但不写名字（没有可写的已知类型名；decided 评论）。 / A card's type name (#1344): the first original
+// label whose name hits a known type (original casing kept), none hits reads the empty string — the dot still
+// draws (the gray tier) but carries no name (no known type name to write; the decided comment).
+function boardTypeName(labels) {
+  var arr = Array.isArray(labels) ? labels : [];
+  for (var i = 0; i < arr.length; i++) {
+    if (typeof arr[i] !== "string") continue;
+    var n = arr[i].toLowerCase();
+    if (n === "bug" || n === "enhancement" || n === "feature" || n === "design" || n === "performance") return arr[i];
+  }
+  return "";
+}
 // 外链平台（#1305，验收标准 1）：href 先过 safeUrl（只认 https:// 开头），路径以 /pull/<数字> 结尾回
 // github、以 /-/merge_requests/<数字> 结尾回 gitlab（leave-action 的 prLink 固定形状），都不像回 null、
 // 不画外链。平台从 prHref 的路径形状判断、不看 /api/infra/ci 的 kind——CI 关掉时 kind 是 off，但外链仍应
@@ -7469,7 +7520,15 @@ function boardLeftText(reason, code, lang, map) {
 // （边框、背景、padding、hover 都挂它），里面依次放整卡链接 <a class="board-card-link" href="#/issue/N">（头部
 // 标签、标题、meta 都在 a 里——详情 div 要跟它做兄弟，a 里不能嵌 a）与排在 a 后面的详情 div（boardDetail
 // 产出，renderBoard 追加）；议题号先过 isIssueNum，不合法就没有 href、卡不可点（fail-closed）；标题与标签来自
-// forge（不可信）只走 textContent，区块里没有按钮。 / One basic board card (#1303): the issue number, type labels
+// forge（不可信）只走 textContent，区块里没有按钮。#1344 起 col 是卡的列键（renderBoard 传）：卡住列的卡根
+// 节点带 board-card-stuck（红色左边框）；头部在议题号后加类型圆点与类型名（boardType / boardTypeName 把标签名
+// 映射成 bug|feature|design|perf|other，取第一个命中的，都没命中画灰点不写名；每个原始标签的 .board-tag 再按
+// 自己的名字带 board-type-<类> class，类型色只给圆点用）；整卡链接末尾加状态行 board-status，按列区分——在做
+// 画阶段名加进度条（board-prog > board-prog-fill，宽度 = boardStep(phase)/6，认不出的阶段不画条）；待审只在有
+// PR 时画（CI 档位短文案 ✓/✗/◌，unknown 仍写「CI 未知」、none 整段省略，boardLines 的「+a −d」按空格拆成
+// board-add / board-del 两个 span、回「—」整段省略）；已合并画绿色对勾加合并时间（fmtShort 回「—」时时间省略、
+// 对勾照画）；卡住画原因摘要（与细节行同一份归类文案、空串按 mode 兜底，没有 stuck 字段不画）。 / One basic
+// board card (#1303): the issue number, type labels
 // (from #1350 the full name rides the hover title) and title, plus the meta line drawn only when present (the
 // phase with its "step n/6" progress, the elapsed time, the PR number; from #1305 the +/- counts follow the PR
 // number; from #1350 a segment whose value is missing drops out — an unavailable elapsed time or failing counts
@@ -7480,10 +7539,23 @@ function boardLeftText(reason, code, lang, map) {
 // meta all inside the a — the detail div must be its sibling, an a can't nest an a) and then the detail div
 // (boardDetail's output, appended by renderBoard); the number passes isIssueNum first, an invalid one earns no href
 // and an unclickable card (fail-closed); title and labels come from the forge (untrusted) and ride textContent only,
-// no buttons in the section.
-function boardCard(c, at) {
+// no buttons in the section. From #1344 col is the card's column key (passed by renderBoard): a stuck-column
+// card's root carries board-card-stuck (the red left border); the head gains a type dot plus the type name right
+// after the issue number (boardType / boardTypeName map label names to bug|feature|design|perf|other, first hit
+// wins, no hit draws the gray dot with no name; every original label's .board-tag also carries a
+// board-type-<类> class by its own name — type colors are dots-only); and the whole-card link ends with the
+// board-status row, per column — running draws the phase name plus a progress bar (board-prog >
+// board-prog-fill, width = boardStep(phase)/6, an unknown phase draws no bar); review draws only with a PR (the
+// CI tier's short text ✓/✗/◌, unknown still writing "CI unknown" and none omitting the whole segment, with
+// boardLines' "+a −d" split on the space into board-add / board-del spans, a "—" omitting that too); merged
+// draws a green check plus the merge time (an fmtShort "—" drops the time, the check stays); stuck draws the
+// reason summary (the same category copy the detail row uses, an empty one falling back by mode, nothing when
+// the stuck field is absent).
+function boardCard(c, at, col) {
   var card = document.createElement("div");
-  card.className = "board-card";
+  // #1344：卡住列的卡根节点带 board-card-stuck（红色左边框挂在样式上）。 / #1344: a stuck-column card's root
+  // carries board-card-stuck (the red left border lives in the stylesheet).
+  card.className = "board-card" + (col === "stuck" ? " board-card-stuck" : "");
   var a = document.createElement("a");
   a.className = "board-card-link";
   if (isIssueNum(c.issue)) a.href = "#/issue/" + c.issue;
@@ -7493,9 +7565,24 @@ function boardCard(c, at) {
   num.textContent = "#" + c.issue;
   head.appendChild(num);
   var labels = Array.isArray(c.labels) ? c.labels : [];
+  // #1344：类型圆点 + 类型名（boardType 取第一个命中的标签，都没命中画灰点不写名）；每个原始标签的
+  // .board-tag 再按自己的名字带 board-type-<类> class（类型色只给圆点用，标签上的 class 只是样式钩子）。 /
+  // #1344: a type dot plus the type name (boardType takes the first matching label, no hit draws the gray dot
+  // with no name); every original label's .board-tag also carries a board-type-<类> class by its own name (type
+  // colors are dots-only, the class on a tag is just a stylesheet hook).
+  var dot = document.createElement("span");
+  dot.className = "board-type-dot board-type-" + boardType(labels);
+  head.appendChild(dot);
+  var tn = boardTypeName(labels);
+  if (tn !== "") {
+    var tne = document.createElement("span");
+    tne.className = "board-type-name";
+    tne.textContent = tn;
+    head.appendChild(tne);
+  }
   for (var i = 0; i < labels.length; i++) {
     var tag = document.createElement("span");
-    tag.className = "board-tag";
+    tag.className = "board-tag board-type-" + boardType([labels[i]]);
     tag.textContent = labels[i];
     // #1350：标签在卡上单行省略号截断，完整名字进悬停 title。 / #1350: the tag truncates on one line with an
     // ellipsis on the card, the full name rides the hover title.
@@ -7536,6 +7623,94 @@ function boardCard(c, at) {
     meta.textContent = bits.join(" · ");
     a.appendChild(meta);
   }
+  // #1344：卡片底部的状态行，画进整卡链接 a 的末尾、按列区分；一行里什么都没画出来时整行不画（st 不进
+  // DOM）。 / #1344: the card's bottom status row, appended to the whole-card link's end and told apart by
+  // column; when nothing draws into the row, the row itself never draws (st stays out of the DOM).
+  var st = document.createElement("span");
+  st.className = "board-status";
+  var stHas = false;
+  if (col === "running" && c.phase) {
+    // 阶段名 + 进度条：宽度 = boardStep(phase)/6，认不出的阶段（step 0）不画条。 / The phase name plus a
+    // progress bar: width = boardStep(phase)/6, an unknown phase (step 0) draws no bar.
+    var ph = document.createElement("span");
+    ph.textContent = boardStepName(c.phase);
+    st.appendChild(ph);
+    stHas = true;
+    var step2 = boardStep(c.phase);
+    if (step2 > 0) {
+      var prog = document.createElement("span");
+      prog.className = "board-prog";
+      var fill = document.createElement("span");
+      fill.className = "board-prog-fill";
+      fill.style.width = String(Math.round((step2 / 6) * 100)) + "%";
+      prog.appendChild(fill);
+      st.appendChild(prog);
+    }
+  }
+  if (col === "review" && typeof c.pr === "string" && c.pr !== "") {
+    var row = boardCiRow(boardCiData, c.pr);
+    var tier = boardCiTier(row);
+    var mark = document.createElement("span");
+    if (tier === "pass" || tier === "fail" || tier === "run") {
+      // 三档短文案带图标字符（✓ / ✗ / ◌），按档位上色。 / The three short texts carry their mark characters
+      // (✓ / ✗ / ◌), colored by tier.
+      mark.className = "board-st-ci board-st-ci-" + tier;
+      mark.textContent = BD.ciS[tier];
+      st.appendChild(mark);
+      stHas = true;
+    } else if (tier === "unknown") {
+      // 查不了 / 拉取失败绝不默认算通过（#1305 口径沿用）。 / An unqueryable PR or a failed fetch never reads
+      // as a default pass (#1305's rule carried over).
+      mark.className = "board-st-ci board-st-ci-unknown";
+      mark.textContent = BD.ci.unknown;
+      st.appendChild(mark);
+      stHas = true;
+    }
+    var lines = boardLines(row);
+    if (lines !== "—") {
+      var parts = lines.split(" ");
+      if (parts.length === 2) {
+        // 增绿删红：+a 与 −d 各一个 span。 / Green adds, red dels: one span each for +a and −d.
+        var ad = document.createElement("span");
+        ad.className = "board-add";
+        ad.textContent = parts[0];
+        var del = document.createElement("span");
+        del.className = "board-del";
+        del.textContent = parts[1];
+        st.appendChild(ad);
+        st.appendChild(del);
+        stHas = true;
+      }
+    }
+  }
+  if (col === "merged") {
+    // 绿色对勾 + 合并时间：fmtShort 回「—」（mergedAt 缺 / 时刻非法）时时间省略、对勾照画——卡已在已合并
+    // 列。对勾是图标字符不属文案，时间走 fmtShort。 / A green check plus the merge time: an fmtShort "—" (a
+    // missing mergedAt or a bad instant) drops the time and the check stays — the card is already in the merged
+    // column. The check is a mark character, not copy; the time rides fmtShort.
+    var ck = document.createElement("span");
+    ck.className = "board-st-merged";
+    var mt = fmtShort(c.mergedAt, at);
+    ck.textContent = "✓" + (mt !== "—" ? " " + mt : "");
+    st.appendChild(ck);
+    stHas = true;
+  }
+  if (col === "stuck") {
+    var sm = c.stuck && typeof c.stuck === "object" ? c.stuck : null;
+    if (sm) {
+      // 原因摘要：与细节行同一份归类文案（空串按 mode 兜底），不带「卡在 泳道」后半；没有 stuck 字段（依赖
+      // 图来的卡）不画。 / The reason summary: the same category copy the detail row uses (an empty one falls
+      // back by mode), without the "stuck at lane" second half; nothing when the stuck field is absent (a
+      // deps-graph card).
+      var cat2 = typeof sm.category === "string" && sm.category !== "" ? sm.category : (sm.mode === "decide" ? BD.decide : IB.stError);
+      var why = document.createElement("span");
+      why.className = "board-st-stuck";
+      why.textContent = cat2;
+      st.appendChild(why);
+      stHas = true;
+    }
+  }
+  if (stHas) a.appendChild(st);
   card.appendChild(a);
   return card;
 }
@@ -7543,7 +7718,9 @@ function boardCard(c, at) {
 // <a> 后面（容器内的兄弟；a 里不能嵌 a）。col 是卡的列键（renderBoard 传）。卡住卡画原因一句（归类短
 // 标签，空串按 mode 兜底：待拍板落「等人拍板」BD.decide、其余落「出错停下」IB.stError；带阶段时按 bd-why 模板拼「卡在 泳道名」，泳道名走 tlLaneName、
 // 认不出落「其他阶段」）——正文一行：有问题原文用问题（前缀「问题：」），没有退停下评论摘录（前缀「摘录：」），
-// 都按码点截 120（服务端已按固定顺序清洗截 600，这里只管版面）——末行「到议题上回答」链接（与「等 #n」同样是 meta 行里不带类的 <a>；议题号先过
+// 都按码点截 120——#1344 起不再在 JS 里截断：前缀照旧、正文整段放进 .board-q 子 span（CSS pre-line 保留
+// 换行、line-clamp 收起），码点超 120 时全文进该 span 的悬停 title（服务端已按固定顺序清洗截 600，这里只管
+// 版面）——末行「到议题上回答」链接（与「等 #n」同样是 meta 行里不带类的 <a>；议题号先过
 // isIssueNum，不合法不拼 href、只留文本，fail-closed）。待开工卡画「等 #n」一行（blockers 每项剥掉 # 再过
 // isIssueNum，合法才有链接；多项用分隔符隔开）与队列快照的没开工原因原句（服务端已本地化，原样画、不另加
 // 前缀）。#1305 待审卡画四样：①留 PR 原因（「留 PR：泳道名 · 原因」，泳道名走 tlLaneName，缺原因此行省略）；
@@ -7558,7 +7735,10 @@ function boardCard(c, at) {
 // falling back by mode — a decide card to "awaiting a decision" BD.decide, anything else to "stopped on error" IB.stError; with a stage the bd-why template appends "stuck at the
 // lane name" via tlLaneName, unknown falling to "other phase") — then one body line: the question verbatim with
 // the question prefix when present, the stop comment's excerpt with the excerpt prefix otherwise, both clipped at
-// 120 code points (the server cleaned and capped at 600 in the fixed order; this side only handles layout) — and a
+// 120 code points — from #1344 no JS-side clipping anymore: the prefix stays and the whole verbatim body moves
+// into a .board-q child span (CSS pre-line keeps the newlines, line-clamp collapses it), with the full text on
+// that span's hover title past 120 code points (the server cleaned and capped at 600 in the fixed order; this
+// side only handles layout) — and a
 // trailing answer-on-the-issue link (a class-less <a> in a meta row like the waiting-on line; the number passes isIssueNum first; an invalid one earns no href, text only,
 // fail-closed). A to-do card draws a "waiting on #n" line (each blockers item loses its # then passes isIssueNum,
 // only valid ones earning a link; several items joined by the separator) plus the queue snapshot's not-started
@@ -7598,7 +7778,20 @@ function boardDetail(c, col) {
     if (body !== null) {
       var line = document.createElement("div");
       line.className = "board-card-meta";
-      line.textContent = prefix + clipCp(body, 120);
+      // #1344：前缀照旧在行上，正文放进 .board-q 子 span——textContent 写整段原文（CSS 的 pre-line 保留换行、
+      // line-clamp 收起，JS 不再截断）；码点数超过 120（clipCp(body,120) !== body）时全文进这个 span 的悬停
+      // title。正文仍只走 textContent，不解析 HTML、不解析 markdown，span 里没有任何子元素。 / #1344: the
+      // prefix stays on the line while the body moves into a .board-q child span — its textContent carries the
+      // whole verbatim text (CSS's pre-line keeps the newlines and line-clamp collapses it, no JS-side clipping
+      // anymore); when the code-point count passes 120 (clipCp(body,120) !== body) the full text rides this
+      // span's hover title. The body still rides textContent only, no HTML or markdown parsing, and the span
+      // never gains child elements.
+      line.textContent = prefix;
+      var q = document.createElement("span");
+      q.className = "board-q";
+      q.textContent = body;
+      if (clipCp(body, 120) !== body) q.title = body;
+      line.appendChild(q);
       rows.push(line);
     }
     if (isIssueNum(c.issue)) {
@@ -7790,6 +7983,8 @@ function renderBoard(snap) {
     var k = BD_COL_KEYS[j];
     document.getElementById("bd-h-" + k).textContent = BD.cols[k];
     var cards = Array.isArray(cols[k]) ? cols[k] : [];
+    // #1344：列头数量徽章填该列卡片数。 / #1344: the column head's count badge takes that column's card count.
+    document.getElementById("bd-cnt-" + k).textContent = String(cards.length);
     var empty = document.getElementById("bd-e-" + k);
     empty.textContent = BD.empty[k];
     empty.hidden = cards.length > 0;
@@ -7799,7 +7994,7 @@ function renderBoard(snap) {
       var li = document.createElement("li");
       // #1348：li 只挂外层 div.board-card，详情 div 追加进容器、排在整卡链接后面。 / #1348: the li mounts the
       // outer div.board-card alone; the detail div appends into the container, after the whole-card link.
-      var card = boardCard(cards[m], snap.at);
+      var card = boardCard(cards[m], snap.at, k);
       var d = boardDetail(cards[m], k);
       if (d) card.appendChild(d);
       li.appendChild(card);

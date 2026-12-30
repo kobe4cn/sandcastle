@@ -5735,6 +5735,19 @@ describe("startConsole", () => {
     for (const id of ["bd-n-merged", "bd-n-running", "bd-n-review", "bd-n-stuck", "bd-l-merged", "bd-l-running", "bd-l-review", "bd-l-stuck", "board-slots"]) {
       expect(page).toContain(`id="${id}"`);
     }
+    // #1344：统计数字带 board-stat-<键> 上色 class；每列 section 带 board-col-<键>，列头包 board-col-head
+    // （彩色圆点 + 列名 + 数量徽章 bd-cnt-<键>）。 / #1344: the stat numbers carry board-stat-<key> color
+    // classes; each section carries board-col-<key> and each column head wraps in board-col-head (a colored dot
+    // + the column name + the bd-cnt-<key> count badge).
+    for (const k of ["merged", "running", "review", "stuck"]) {
+      expect(page).toContain(`class="board-stat-n board-stat-${k}"`);
+    }
+    for (const k of ["todo", "running", "stuck", "review", "merged"]) {
+      expect(page).toContain(`class="board-col board-col-${k}"`);
+      expect(page).toContain(`<span class="board-col-dot board-col-dot-${k}"></span>`);
+      expect(page).toContain(`id="bd-cnt-${k}"`);
+    }
+    expect(page).toContain('class="board-col-head"');
     // 隐藏文案 span：五列名、五条空状态、四个统计名、空闲、进度、六步、其他阶段、PR 号；#1304 另带卡住细节
     // （原因模板、问题 / 摘录前缀、到议题回答）、等 #n 与分隔符；#1305 再带 CI 四档与「CI 未知」、
     // 「在 GitHub / GitLab 打开」外链、评审摘要与留 PR 原因前缀。 / The hidden copy spans: five column names,
@@ -5779,6 +5792,11 @@ describe("startConsole", () => {
       ["bd-ci-pass", "CI 通过"],
       ["bd-ci-none", "无检查"],
       ["bd-ci-unknown", "CI 未知"],
+      // #1344 待审卡状态行的三档短文案（带图标字符）。 / #1344: the review card's three short per-tier status
+      // texts (with their mark characters).
+      ["bd-ci-pass-s", "✓ 检查通过"],
+      ["bd-ci-fail-s", "✗ 失败"],
+      ["bd-ci-run-s", "◌ 进行中"],
       ["bd-open-github", "在 GitHub 打开"],
       ["bd-open-gitlab", "在 GitLab 打开"],
       ["bd-review-sum", "评审："],
@@ -5912,6 +5930,46 @@ describe("startConsole", () => {
     expect(linkRule).toContain("color:inherit");
     expect(linkRule).toContain("display:flex");
     expect(consoleStyle().split("\n").find((l) => l.startsWith(".board-card:hover")) ?? "").not.toBe("");
+    // #1344：卡片 12px 圆角、轻阴影（阴影色用 color-mix 从 --fg 调出，规则里不写死 hex）、hover 只动 transform
+    // 微微抬起；卡住卡左侧 3px 红边框；标题加粗；统计数字 28px 且四档各用一个语义 token 上色；问题正文 span
+    // 保留换行（pre-line）加 4 行收起（line-clamp）加逐字符换行。 / #1344: the card gains a 12px radius and a
+    // light shadow (the shadow color mixed out of --fg via color-mix, no hardcoded hex in the rule) and hover
+    // lifts it slightly via transform alone; a stuck card gains the 3px red left border; the title turns bold;
+    // the stat numbers grow to 28px and take one semantic token each; the question body span keeps newlines
+    // (pre-line), collapses to 4 lines (line-clamp) and wraps per character.
+    expect(cardRule).toContain("border-radius:12px");
+    expect(cardRule).toContain("box-shadow:0 1px 3px color-mix(in srgb, var(--fg) 8%, transparent)");
+    expect(cardRule).not.toContain("#");
+    const hoverRule = consoleStyle().split("\n").find((l) => l.startsWith(".board-card:hover")) ?? "";
+    expect(hoverRule).toContain("transform:translateY(-2px)");
+    const sLine = consoleStyle().split("\n");
+    const sRule = (name: string) => sLine.find((l) => l.startsWith(name)) ?? "";
+    expect(sRule(".board-card-stuck {")).toContain("border-left:3px solid var(--action)");
+    expect(titleRule).toContain("font-weight:600");
+    expect(sRule(".board-stat-n {")).toContain("font-size:28px");
+    for (const [cls, tok] of [["merged", "--ok"], ["running", "--running"], ["review", "--warn"], ["stuck", "--action"]] as const) {
+      expect(sRule(`.board-stat-${cls} {`)).toContain(`color:var(${tok})`);
+    }
+    const qRule = sRule(".board-q {");
+    expect(qRule).toContain("white-space:pre-line");
+    expect(qRule).toContain("-webkit-line-clamp:4");
+    expect(qRule).toContain("overflow-wrap:anywhere");
+    // #1344：类型色只给圆点当底色（五档 board-type-* 各引用一个 --type-*）；进度条填充 --running、宽度走
+    // transition，条纹动画在 ::after 上、prefers-reduced-motion 里单独关；卡住 / 已合并列底用 color-mix 混
+    // 既有语义色。 / #1344: type colors dot the dots only (each of the five board-type-* rules references one
+    // --type-*); the progress fill takes --running with a width transition, the stripe animation lives on
+    // ::after and turns off separately under prefers-reduced-motion; the stuck / merged column backgrounds mix
+    // the existing semantic colors with color-mix.
+    for (const t of ["bug", "feature", "design", "perf", "other"]) {
+      expect(sRule(`.board-type-dot.board-type-${t} {`)).toContain(`background:var(--type-${t})`);
+    }
+    const fillRule = sRule(".board-prog-fill {");
+    expect(fillRule).toContain("background:var(--running)");
+    expect(fillRule).toContain("transition:width .4s");
+    expect(sRule(".board-prog-fill::after")).toContain("animation:board-prog-stripes");
+    expect(sLine.find((l) => l === "  .board-prog-fill::after { animation:none; }") ?? "").not.toBe("");
+    expect(sRule(".board-col-stuck {")).toContain("color-mix(in srgb, var(--action) 6%, var(--surface))");
+    expect(sRule(".board-col-merged {")).toContain("color-mix(in srgb, var(--ok) 6%, var(--surface))");
     // #1305：CI 徽标五个档位的修饰 class 各自复用一个既有颜色令牌，徽标里的文字来自 bd-* span，
     // 不只靠颜色区分。 / #1305: each of the five CI badge tier classes reuses one existing colour token; the
     // badge text comes from the bd-* spans, so colour is never the only signal.
@@ -5976,6 +6034,10 @@ describe("startConsole", () => {
         ["bd-ci-pass", "CI passed"],
         ["bd-ci-none", "No checks"],
         ["bd-ci-unknown", "CI unknown"],
+        // #1344：三档短文案的英文精确匹配。 / #1344: the three short texts' exact English matches.
+        ["bd-ci-pass-s", "✓ checks passed"],
+        ["bd-ci-fail-s", "✗ failing"],
+        ["bd-ci-run-s", "◌ running"],
         ["bd-open-github", "Open on GitHub"],
         ["bd-open-gitlab", "Open on GitLab"],
         ["bd-review-sum", "Review: "],
@@ -6750,6 +6812,9 @@ describe("startConsole", () => {
       // open state and toggle listeners (slotCell restores the expansion, compares the open set).
       open = false;
       listeners: Record<string, (() => void)[]> = {};
+      // #1344：进度条填充用 style.width 写宽度，假元素要有一只 style 袋子接住它。 / #1344: the progress fill
+      // writes its width through style.width — the fake element needs a style bag to catch it.
+      style: Record<string, string> = {};
       get textContent(): string {
         return this.#text;
       }
@@ -6788,6 +6853,8 @@ describe("startConsole", () => {
       // #1305：CI 四档与「CI 未知」、外链与两个前缀。 / #1305: the CI tiers plus "CI unknown", the external link
       // and the two prefixes.
       ci: { fail: "CI 失败", run: "CI 运行中", pass: "CI 通过", none: "无检查", unknown: "CI 未知" },
+      // #1344：待审卡状态行的三档短文案。 / #1344: the review card's three short per-tier status texts.
+      ciS: { fail: "✗ 失败", run: "◌ 进行中", pass: "✓ 检查通过" },
       openGithub: "在 GitHub 打开",
       openGitlab: "在 GitLab 打开",
       reviewSum: "评审：",
@@ -6838,7 +6905,7 @@ describe("startConsole", () => {
       const doc = mkDoc(els);
       const api = new Function(
         "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
-        "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons", "fetch",
+        "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons", "fetch", "fmtShort",
         bdKeys +
           "\n" +
           [
@@ -6846,6 +6913,8 @@ describe("startConsole", () => {
             grab("boardCount"),
             grab("boardStepName"),
             grab("boardCiTier"),
+            grab("boardType"),
+            grab("boardTypeName"),
             grab("boardPrHost"),
             grab("boardLines"),
             grab("boardLeftText"),
@@ -6887,6 +6956,10 @@ describe("startConsole", () => {
           fetchCalls.push(url);
           return fetchImpl === null ? Promise.reject(new Error("no fetch stub")) : fetchImpl(url);
         },
+        // #1344：合并时间走 fmtShort——沙箱注入桩：时刻带着回固定串、缺着回「—」，与真函数「非法回 —」的口径
+        // 一致。 / #1344: merge times ride fmtShort — the sandbox injects a stub: a present instant reads the
+        // fixed string and a missing one "—", matching the real function's "invalid reads —" rule.
+        (t: unknown): string => (t ? "12/30 08:00" : "—"),
       ) as BoardApi;
       return { doc, api };
     };
@@ -6962,10 +7035,15 @@ describe("startConsole", () => {
     expect(cardOf("running").tag).toBe("a");
     expect(cardOf("running").className).toBe("board-card-link");
     expect(cardOf("running").href).toBe("#/issue/258");
-    expect(cardOf("running").kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "界面"]);
+    // #1344：头部在议题号后插入类型圆点（labels 认不出时画灰点不写名），「界面」标签跟着圆点排后面。 /
+    // #1344: the head inserts the type dot right after the issue number (unrecognized labels draw the gray dot
+    // with no name), the "界面" tag following the dot.
+    expect(cardOf("running").kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "", "界面"]);
+    expect(cardOf("running").kids[0]?.kids[1]?.className).toBe("board-type-dot board-type-other");
+    expect(cardOf("running").kids[0]?.kids[1]?.textContent).toBe("");
     // #1350：类型标签的完整名字进悬停 title（卡上单行省略号截断后悬停仍看得到全名）。 / #1350: a tag's full
     // name rides the hover title (the on-card one-line ellipsis may clip it, the hover keeps the whole name).
-    expect(cardOf("running").kids[0]?.kids[1]?.title).toBe("界面");
+    expect(cardOf("running").kids[0]?.kids[2]?.title).toBe("界面");
     expect(cardOf("running").kids[1]?.textContent).toBe("在跑卡");
     // 浏览器验收打回第三条：标题全文进悬停 title（行数截断后悬停仍看得到整句）；#1350 起空标题显示「（标题
     // 未取到）」回退文案（title 带回退文案）、整卡链接照常可点。 / Third browser verify bounce: the full title
@@ -6982,10 +7060,45 @@ describe("startConsole", () => {
     expect(cardOf("review").kids[2]?.textContent).toBe("PR #1042");
     expect(cardOf("merged").kids[2]?.textContent).toBe("PR #60");
     expect(cardOf("todo").href).toBe("#/issue/40");
+    // #1344：列头数量徽章填该列卡片数（满员快照每列一张）。 / #1344: the column head's count badge takes that
+    // column's card count (one card per column in this full snapshot).
+    expect(t("bd-cnt-todo")).toBe("1");
+    expect(t("bd-cnt-running")).toBe("1");
+    expect(t("bd-cnt-stuck")).toBe("1");
+    expect(t("bd-cnt-review")).toBe("1");
+    expect(t("bd-cnt-merged")).toBe("1");
     // 无 meta 的列（待开工 / 卡住）不画 meta 行；空标题照回退文案显示；空列亮出说明。 / Columns without meta
     // (to do / stuck) draw no meta line; an empty title shows the fallback copy; an empty column lights its note.
     expect(cardOf("todo").kids).toHaveLength(2);
     expect(cardOf("stuck").kids[1]?.textContent).toBe("（标题未取到）");
+    // #1344：在做卡的状态行——阶段名加进度条（gate = 第 5/6 步 → 宽度 83%）。 / #1344: a running card's status
+    // row — the phase name plus a progress bar (gate = step 5/6 → width 83%).
+    expect(cardOf("running").kids[3]?.className).toBe("board-status");
+    expect(cardOf("running").kids[3]?.kids[0]?.textContent).toBe("门槛");
+    expect(cardOf("running").kids[3]?.kids[1]?.className).toBe("board-prog");
+    expect(cardOf("running").kids[3]?.kids[1]?.kids[0]?.className).toBe("board-prog-fill");
+    expect(cardOf("running").kids[3]?.kids[1]?.kids[0]?.style.width).toBe("83%");
+    // #1344：待审卡状态行——CI 数据没到时写「CI 未知」（绝不默认算通过），没有行数段；已合并卡写对勾
+    // （mergedAt 缺时时间省略）。 / #1344: a review card's status row — with no CI data yet it writes "CI
+    // unknown" (never a default pass), no counts segment; a merged card draws the check (a missing mergedAt
+    // drops the time).
+    expect(cardOf("review").kids[3]?.kids.map((k) => k.textContent)).toEqual(["CI 未知"]);
+    expect(cardOf("review").kids[3]?.kids[0]?.className).toBe("board-st-ci board-st-ci-unknown");
+    expect(cardOf("merged").kids[3]?.kids.map((k) => k.textContent)).toEqual(["✓"]);
+    expect(cardOf("merged").kids[3]?.kids[0]?.className).toBe("board-st-merged");
+    // #1344：卡住卡根节点带 board-card-stuck（红左边框钩子）；依赖图来的卡没有 stuck 字段、状态行不画
+    // （kids 仍是 头部+标题 两段）。「性能」不在已知类型名里 → 灰点、不写类型名，head 只有 号码+圆点+标签
+    // 三段。 / #1344: a stuck card's root carries board-card-stuck (the red left-border hook); a deps-graph
+    // card without a stuck field draws no status row (kids stay the head + title pair). "性能" is no known
+    // type name → a gray dot with no type name, the head holding number + dot + tag only.
+    expect(cardBoxOf("stuck").className).toBe("board-card board-card-stuck");
+    expect(cardOf("stuck").kids).toHaveLength(2);
+    expect(cardOf("stuck").kids[0]?.kids[1]?.className).toBe("board-type-dot board-type-other");
+    expect(cardOf("stuck").kids[0]?.kids[2]?.textContent).toBe("性能");
+    expect(cardOf("stuck").kids[0]?.kids[2]?.className).toBe("board-tag board-type-other");
+    // #1344：标签带 board-type-<类> class（「界面」认不出 → other）。 / #1344: a tag carries a
+    // board-type-<类> class ("界面" reads other).
+    expect(cardOf("running").kids[0]?.kids[2]?.className).toBe("board-tag board-type-other");
     // 有卡的列藏起说明。 / A column holding cards hides its note.
     expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
     expect(doc.getElementById("bd-e-running").hidden).toBe(true);
@@ -7023,14 +7136,25 @@ describe("startConsole", () => {
     // li.kids[0] is the div.board-card container, the detail block a child of the container after the whole-card
     // link.
     expect(stuckLis.map((li) => li.kids[0]?.tag)).toEqual(["div", "div", "div", "div"]);
-    expect(stuckLis.map((li) => li.kids[0]?.className)).toEqual(["board-card", "board-card", "board-card", "board-card"]);
+    // #1344：卡住列的卡容器带 board-card-stuck（红左边框）。 / #1344: card containers in the stuck column carry
+    // board-card-stuck (the red left border).
+    expect(stuckLis.map((li) => li.kids[0]?.className)).toEqual(["board-card board-card-stuck", "board-card board-card-stuck", "board-card board-card-stuck", "board-card board-card-stuck"]);
     const d953 = stuckLis[0]!.kids[0]!.kids[1]!;
     expect(d953.tag).toBe("div");
     // 浏览器验收打回：待拍板（mode: "decide"）的卡归类认不出时落「等人拍板」，不再误写「出错停下」。 / Browser
     // verify bounce: a decide card with no recognized category falls to "awaiting a decision", no longer the
     // misleading "stopped on error".
     expect(d953.kids[0]?.textContent).toBe("等人拍板 · 卡在 实现");
-    expect(d953.kids[1]?.textContent).toBe("问题：" + "要".repeat(120) + "…");
+    // #1344：正文行前缀照旧、整段原文放进 .board-q 子 span（不在 JS 里截断），码点超 120 时全文进悬停
+    // title，span 里没有任何子元素。 / #1344: the body line keeps its prefix and the whole verbatim text moves
+    // into a .board-q child span (no JS-side clipping), the full text riding the hover title past 120 code
+    // points, the span carrying no child elements.
+    expect(d953.kids[1]?.textContent).toBe("问题：");
+    const q953 = d953.kids[1]?.kids[0];
+    expect(q953?.className).toBe("board-q");
+    expect(q953?.textContent).toBe("要".repeat(130));
+    expect(q953?.title).toBe("要".repeat(130));
+    expect(q953?.kids).toHaveLength(0);
     // 「到议题上回答」与「等 #n」同一写法：div.board-card-meta 里放一个不带类的 <a>，拿普通链接色，看得出能点
     // （浏览器验收打回）。 / The answer link matches the waiting-on line: a class-less <a> inside a
     // div.board-card-meta, earning the regular link colour so it reads as clickable (browser verify bounce).
@@ -7042,7 +7166,13 @@ describe("startConsole", () => {
     expect(d953.kids[2]?.kids[0]?.textContent).toBe("到议题上回答");
     const d1103 = stuckLis[1]!.kids[0]!.kids[1]!;
     expect(d1103.kids[0]?.textContent).toBe("沙箱出错 · 卡在 准备");
-    expect(d1103.kids[1]?.textContent).toBe("摘录：WorktreeError: Provider 'podman' create failed");
+    // #1344：摘录不足 120 码点时不写悬停 title，正文整段在 .board-q span 里。 / #1344: an excerpt under 120
+    // code points writes no hover title, the whole body sitting in the .board-q span.
+    expect(d1103.kids[1]?.textContent).toBe("摘录：");
+    const q1103 = d1103.kids[1]?.kids[0];
+    expect(q1103?.className).toBe("board-q");
+    expect(q1103?.textContent).toBe("WorktreeError: Provider 'podman' create failed");
+    expect(q1103?.title).toBe("");
     expect(d1103.kids[2]?.kids[0]?.href).toBe("#/issue/1103");
     // 认不出的阶段落「其他阶段」；没有 question / excerpt 就没有正文行。 / An unknown stage falls to "other
     // phase"; no question / excerpt means no body line.
@@ -7277,7 +7407,9 @@ describe("startConsole", () => {
       const li = allFrame.doc.getElementById("bd-list-" + key).kids[0]!;
       const box = li.kids[0]!;
       expect(box.tag, key).toBe("div");
-      expect(box.className, key).toBe("board-card");
+      // #1344：卡住列的卡根节点带 board-card-stuck，其余列不带。 / #1344: a stuck-column card's root carries
+      // board-card-stuck, the other columns don't.
+      expect(box.className, key).toBe(key === "stuck" ? "board-card board-card-stuck" : "board-card");
       expect(box.kids, key).toHaveLength(2);
       const link = box.kids[0]!;
       const detail = box.kids[1]!;
@@ -7476,6 +7608,143 @@ describe("startConsole", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(fetchCalls).toHaveLength(0);
     expect(obar.kids).toHaveLength(2);
+    // #1344 验收标准 1：boardType 把标签名映射成 bug|feature|design|perf|other——enhancement 与 feature 都算
+    // feature、performance 算 perf；不区分大小写、取第一个命中的、非字符串与缺列都不算命中。boardTypeName
+    // 回第一个命中已知类型名的原始标签（保留原样大小写），没命中回空串。 / Acceptance 1 on #1344: boardType
+    // maps label names to bug|feature|design|perf|other — enhancement and feature both count as feature,
+    // performance as perf; case-insensitive, first hit wins, non-strings and missing lists never hit.
+    // boardTypeName reads back the first original label hitting a known type (original casing kept), the empty
+    // string on no hit.
+    const boardType = new Function("return " + grab("boardType"))() as (labels: unknown) => string;
+    expect(boardType(["bug", "merge"])).toBe("bug");
+    expect(boardType(["merge", "enhancement"])).toBe("feature");
+    expect(boardType(["Feature"])).toBe("feature");
+    expect(boardType(["console", "design"])).toBe("design");
+    expect(boardType(["Performance"])).toBe("perf");
+    expect(boardType(["界面"])).toBe("other");
+    expect(boardType([])).toBe("other");
+    expect(boardType(undefined)).toBe("other");
+    expect(boardType([42])).toBe("other");
+    const boardTypeName = new Function("return " + grab("boardTypeName"))() as (labels: unknown) => string;
+    expect(boardTypeName(["merge", "BUG"])).toBe("BUG");
+    expect(boardTypeName(["界面"])).toBe("");
+    expect(boardTypeName(undefined)).toBe("");
+    // #1344 验收标准 2：四种状态行按列分别画出，一张快照看全——在做卡（verify = 第 3/6 步 → 宽度 50%）画
+    // 阶段名加进度条；待审卡按 CI 档位画「◌ 进行中」加 +12 绿 / −3 红两个 span；已合并卡画对勾加合并时间；
+    // 卡住卡根带 board-card-stuck、状态行写原因摘要、bug 标签画红点；待开工卡没有状态行（kids 只有 头部+标题
+    // 两段）。 / Acceptance 2 on #1344: the four status rows draw per column, one snapshot covering all — the
+    // running card (verify = step 3/6 → width 50%) draws the phase name plus a progress bar; the review card
+    // draws "◌ running" by CI tier plus a green +12 / red −3 span pair; the merged card draws the check plus the
+    // merge time; the stuck card's root carries board-card-stuck with the reason summary in its status row and a
+    // red dot off the bug label; the to-do card draws no status row (kids stay the head + title pair).
+    const vis = mkApi({ kind: "github", prs: [{ number: 1042, branch: "sandcastle/issue-30", queued: 0, running: 1, failed: 0, passed: 0, additions: 12, deletions: 3 }] }, "route-board");
+    vis.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 1, running: 1, review: 1, stuck: 1 },
+        columns: {
+          todo: [{ issue: "40", title: "排队卡", labels: [] }],
+          running: [{ issue: "77", title: "验证卡", labels: [], phase: "verify", startedAt: null, slotState: "ci-waiting" }],
+          stuck: [{ issue: "953", title: "要人拍板", labels: ["bug"], stuck: { mode: "decide", stage: "implement", question: "要不要升级依赖" } }],
+          review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042" }],
+          merged: [{ issue: "50", title: "合并卡", labels: ["performance"], pr: "60", mergedAt: "2026-12-30T06:30:00.000Z" }],
+        },
+      },
+    });
+    const vcard = (k: string): FakeEl => vis.doc.getElementById("bd-list-" + k).kids[0]!.kids[0]!.kids[0]!;
+    expect(vcard("running").kids[3]?.kids[0]?.textContent).toBe("验证");
+    expect(vcard("running").kids[3]?.kids[1]?.kids[0]?.style.width).toBe("50%");
+    expect(vcard("review").kids[3]?.kids.map((k) => k.textContent)).toEqual(["◌ 进行中", "+12", "−3"]);
+    expect(vcard("review").kids[3]?.kids[0]?.className).toBe("board-st-ci board-st-ci-run");
+    expect(vcard("review").kids[3]?.kids[1]?.className).toBe("board-add");
+    expect(vcard("review").kids[3]?.kids[2]?.className).toBe("board-del");
+    expect(vcard("merged").kids[3]?.kids.map((k) => k.textContent)).toEqual(["✓ 12/30 08:00"]);
+    // #1344：performance 标签画黄点、类型名写原名「performance」；标签自己带 board-type-perf。 / #1344: a
+    // performance label draws the yellow dot with the type name "performance"; its own tag carries
+    // board-type-perf.
+    expect(vcard("merged").kids[0]?.kids[1]?.className).toBe("board-type-dot board-type-perf");
+    expect(vcard("merged").kids[0]?.kids[2]?.textContent).toBe("performance");
+    expect(vcard("merged").kids[0]?.kids[3]?.className).toBe("board-tag board-type-perf");
+    expect(vis.doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!.className).toBe("board-card board-card-stuck");
+    // 卡住卡没有 meta 段（没 phase、没 pr），整卡链接里状态行排在 kids[2]。 / A stuck card has no meta segment
+    // (no phase, no PR), so its status row rides kids[2] of the whole-card link.
+    expect(vcard("stuck").kids).toHaveLength(3);
+    expect(vcard("stuck").kids[2]?.kids.map((k) => k.textContent)).toEqual(["等人拍板"]);
+    expect(vcard("stuck").kids[2]?.kids[0]?.className).toBe("board-st-stuck");
+    expect(vcard("stuck").kids[0]?.kids[1]?.className).toBe("board-type-dot board-type-bug");
+    expect(vcard("stuck").kids[0]?.kids[2]?.textContent).toBe("bug");
+    expect(vcard("todo").kids).toHaveLength(2);
+    // #1344：认不出的阶段不画进度条（状态行只有阶段名「其他阶段」）。 / #1344: an unknown phase draws no
+    // progress bar (the status row carries the "other phase" name alone).
+    vis.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 1, review: 0, stuck: 0 },
+        columns: { todo: [], running: [{ issue: "301", title: "怪阶段卡", labels: [], phase: "mystery", startedAt: null, slotState: "working" }], stuck: [], review: [], merged: [] },
+      },
+    });
+    expect(vcard("running").kids[3]?.kids.map((k) => k.textContent)).toEqual(["其他阶段"]);
+    expect(vcard("running").kids[3]?.kids[1]).toBeUndefined();
+    // #1344：CI none 档整段省略（有行数时状态行只剩增删两个 span，没有行数时整行不画）。 / #1344: the CI none
+    // tier omits the whole mark segment (with counts the status row keeps just the add / del span pair, without
+    // them the row never draws).
+    const none = mkApi({ kind: "github", prs: [{ number: 1042, branch: "sandcastle/issue-30", queued: 0, running: 0, failed: 0, passed: 0 }] }, "route-board");
+    none.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 1, stuck: 0 },
+        columns: { todo: [], running: [], stuck: [], review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042" }], merged: [] },
+      },
+    });
+    const ncard = none.doc.getElementById("bd-list-review").kids[0]!.kids[0]!.kids[0]!;
+    // 有 pr 就有 meta 段，基线是 头部+标题+meta 三段；none 档没画标记、也没行数 → 状态行整行不画（kids[3] 不存在）。
+    // / A pr draws the meta segment, so the baseline is head + title + meta; the none tier draws no mark and has
+    // no counts → the status row never draws (no kids[3]).
+    expect(ncard.kids).toHaveLength(3);
+    expect(ncard.kids[3]).toBeUndefined();
+    const noneAdd = mkApi({ kind: "github", prs: [{ number: 1042, branch: "sandcastle/issue-30", queued: 0, running: 0, failed: 0, passed: 0, additions: 5, deletions: 1 }] }, "route-board");
+    noneAdd.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 1, stuck: 0 },
+        columns: { todo: [], running: [], stuck: [], review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042" }], merged: [] },
+      },
+    });
+    const acard = noneAdd.doc.getElementById("bd-list-review").kids[0]!.kids[0]!.kids[0]!;
+    expect(acard.kids[3]?.kids.map((k) => k.textContent)).toEqual(["+5", "−1"]);
+    // #1344 验收标准 3：问题原文多行——含 <b>、# 标题、- 列表的原文按原样进 .board-q 的 textContent（不解析
+    // HTML、不解析 markdown，span 里没有任何子元素）；码点超 120 时全文进悬停 title。 / Acceptance 3 on #1344:
+    // a multi-line question — text carrying <b>, a "# heading" and a "- list" lands verbatim in the .board-q
+    // textContent (no HTML or markdown parsing, the span holding no child elements); past 120 code points the
+    // full text rides the hover title.
+    const richQ = "<b>加粗</b>\n# 标题\n- 列表" + "字".repeat(110);
+    vis.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 0, stuck: 1 },
+        columns: { todo: [], running: [], stuck: [{ issue: "953", title: "要人拍板", labels: [], stuck: { mode: "decide", stage: "implement", question: richQ } }], review: [], merged: [] },
+      },
+    });
+    const richLine = vis.doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!.kids[1]!.kids[1]!;
+    expect(richLine.textContent).toBe("问题：");
+    const richQ2 = richLine.kids[0]!;
+    expect(richQ2.className).toBe("board-q");
+    expect(richQ2.textContent).toContain("<b>加粗</b>");
+    expect(richQ2.textContent).toContain("# 标题");
+    expect(richQ2.textContent).toContain("- 列表");
+    expect(richQ2.textContent).toBe(richQ);
+    expect(richQ2.title).toBe(richQ);
+    expect(richQ2.kids).toHaveLength(0);
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径
