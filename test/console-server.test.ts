@@ -5955,10 +5955,15 @@ describe("startConsole", () => {
       ["fc-cmd", "cd {p} &amp;&amp; sandpipe ui"],
       ["fc-empty-guide", "还没登记项目：运行 sandpipe projects add &lt;路径&gt;"],
       ["fc-regfail", "登记文件读不出来"],
-      ["fc-fail", "工厂数据加载失败，稍后再试。"],
+      ["fc-fail-msg", "工厂数据加载失败，稍后再试。"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
+    // 失败行与它的隐藏文案不能同 id：label(id) 取文档里第一个元素，撞名会读到空的失败行（真浏览器里
+    // FC.fail 成了空串）。 / The failure line and its hidden copy must not share an id: label(id) takes the
+    // document's first element, so a clash reads the empty failure line (FC.fail became "" in a real browser).
+    expect(page.split('id="fc-fail"').length).toBe(2);
+    expect(page.split('id="fc-fail-msg"').length).toBe(2);
     // 待审 / 卡住两格固定画 —：合计行里恰有两个 >—</span> 的数字格。 / The review / stuck cells always draw
     // —: exactly two >—</span> number cells in the totals row.
     const factorySection = page.slice(page.indexOf('<section data-route="factory" id="route-factory" hidden>'), page.indexOf('<section data-route="infra" id="route-infra" hidden>'));
@@ -6010,7 +6015,7 @@ describe("startConsole", () => {
         ["fc-cmd", "cd {p} &amp;&amp; sandpipe ui"],
         ["fc-empty-guide", "No projects registered yet: run sandpipe projects add &lt;path&gt;"],
         ["fc-regfail", "Can&#39;t read the project registry"],
-        ["fc-fail", "Factory data failed to load; try again later."],
+        ["fc-fail-msg", "Factory data failed to load; try again later."],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }

@@ -643,7 +643,7 @@ notes, the launch command, the empty-registry guide, the unreadable registry and
 <span id="fc-cmd" hidden>${label("cd {p} && sandpipe ui", "cd {p} && sandpipe ui")}</span>
 <span id="fc-empty-guide" hidden>${label("还没登记项目：运行 sandpipe projects add <路径>", "No projects registered yet: run sandpipe projects add <path>")}</span>
 <span id="fc-regfail" hidden>${label("登记文件读不出来", "Can't read the project registry")}</span>
-<span id="fc-fail" hidden>${label("工厂数据加载失败，稍后再试。", "Factory data failed to load; try again later.")}</span>
+<span id="fc-fail-msg" hidden>${label("工厂数据加载失败，稍后再试。", "Factory data failed to load; try again later.")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
 <span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
 <span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
@@ -1377,7 +1377,7 @@ var FC = {
   cmd: label("fc-cmd"),
   emptyGuide: label("fc-empty-guide"),
   regfail: label("fc-regfail"),
-  fail: label("fc-fail")
+  fail: label("fc-fail-msg")
 };
 // 看板五列的页面顺序（待开工 → 已合并），键名照快照 board.columns。 / The board's five columns in page order
 // (to do → merged), the keys matching the snapshot's board.columns.
