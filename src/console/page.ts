@@ -718,6 +718,16 @@ like-named visible nodes come first and getElementById would pick them. -->
 <span id="bd-rule-onepr" hidden>${label("每张票一个 PR", "One PR per ticket")}</span>
 <span id="bd-rules-fail-text" hidden>${label("规则读取失败", "Failed to read the rules")}</span>
 <span id="bd-rules-note-text" hidden>${label("控制台每次刷新重读配置，正在跑的控制进程要重启才用新配置。", "The console re-reads the config on every refresh; a running controller picks up new settings only after a restart.")}</span>
+<!-- 并发位置展开日志（#1343，父票 #1307）的文案：展开 / 收起（summary 尾部的提示词）、日志还没有输出与
+日志读取失败（读取失败绝不冒充空日志，fail-closed）。位置条的可见节点（details / summary / pre）都不带
+id，与这里的隐藏 span 不会撞名。 / The running slot's log expansion (#1343, parent #1307) copy: expand /
+collapse (the hint at the summary's tail), "no output yet" and "failed to read" (a failed read never poses as an
+empty log, fail-closed). The slot bar's visible nodes (details / summary / pre) carry no ids at all, so nothing
+here collides with them. -->
+<span id="bd-slot-expand" hidden>${label("展开日志", "Expand log")}</span>
+<span id="bd-slot-collapse" hidden>${label("收起", "Collapse")}</span>
+<span id="bd-slot-empty" hidden>${label("日志还没有输出", "The log has no output yet")}</span>
+<span id="bd-slot-fail" hidden>${label("日志读取失败", "Failed to read the log")}</span>
 <!-- 项目经验规则区块（#1331）的文案：区块标题、两组标题与空状态、四个操作按钮、四个确认句、超长与两种读
 失败提示、次数模板（{n} 调用处整串替换；次数为 1 另取单数句）与修改后采纳弹窗的标题 / 说明 / 保存。span 的
 id 不能和可见节点重名（getElementById 取先出现的那个），所以两组标题、超长提示与弹窗两句用 -title / -text 后缀。 / The
@@ -1558,6 +1568,14 @@ var BD = {
     onePr: label("bd-rule-onepr"),
     fail: label("bd-rules-fail-text"),
     note: label("bd-rules-note-text")
+  },
+  // 并发位置展开日志（#1343）的文案包：展开 / 收起提示词、日志还没有输出、日志读取失败。 / The running slot's
+  // log-expansion (#1343) copy bundle: the expand / collapse hints, no-output-yet and read-failure notes.
+  slot: {
+    expand: label("bd-slot-expand"),
+    collapse: label("bd-slot-collapse"),
+    empty: label("bd-slot-empty"),
+    fail: label("bd-slot-fail")
   }
 };
 // 项目经验规则区块（#1331）的文案包：标题、两组标题与空状态、四个操作、四个确认句、超长与两种读失败、次数
@@ -7749,8 +7767,16 @@ function renderBoard(snap) {
   bar.textContent = "";
   var n = max === null ? busy.length : Math.max(max, busy.length);
   for (var i = 0; i < n; i++) {
-    var cell = document.createElement("span");
     var r = busy[i];
+    // #1343：带日志名且议题号合法的忙碌格画成可展开的 <details>（slotCell，内容自带），空闲格与不带日志 /
+    // 坏议题号的忙碌格照旧是 span（fail-closed：坏号不给展开控件）。 / #1343: a busy cell with a log name and a
+    // valid issue number draws as an expandable <details> (slotCell, content included); idle cells and busy ones
+    // without a log / with a bad number stay spans (fail-closed: a bad number earns no expansion control).
+    if (r && typeof r.sessionLog === "string" && r.sessionLog !== "" && isIssueNum(r.issue)) {
+      bar.appendChild(slotCell(r));
+      continue;
+    }
+    var cell = document.createElement("span");
     if (r) {
       cell.className = "board-slot board-slot-busy";
       cell.textContent = "#" + r.issue + " " + boardStepName(r.phase);
@@ -8494,6 +8520,145 @@ function loadBoardRules() {
     if (seq !== boardRulesSeq || visibleRoute !== "route-board") return;
     renderRules(null);
   });
+}
+// 并发位置展开最近日志（#1343，父票 #1307）：忙碌格带 sessionLog 时画成 <details>，展开显示该议题最新一份
+// 会话日志的最近 5 行（复用 /api/log 的服务端逐行脱敏，ADR 0018 只画不判、不加路由不加轮询）。展开集合
+// boardSlotOpen 是唯一事实，按议题号记——renderBoard 每 2 秒重画位置条，open 与缓存照它恢复，pre 直接用
+// 缓存画、不闪空。boardSlotCache 缓存回包（键是议题号，值里记 file——位置换了日志名就按没拉过画）；
+// boardSlotBusy 记在途（同一格不并发）；boardSlotSeq 照 loadBoardCi 的序号守卫丢弃收起后 / 离页后的迟到
+// 回包；boardSlotAt 记上次拉取时刻，5 秒节流（展开中每次 SSE 帧最多补拉一次）。日志行来自会话日志与 forge
+// 返回，不可信，只进 textContent（ADR 0020）。
+// The running slots' log expansion (#1343, parent #1307): a busy cell carrying sessionLog draws as a
+// <details>, the expansion showing the issue's newest session log's last 5 lines (reusing /api/log's
+// server-side per-line redaction; ADR 0018 draws, never judges — no new route, no polling). The open set
+// boardSlotOpen is the single source of truth, keyed by issue number — renderBoard redraws the bar every 2
+// seconds and restores open plus the cache from it, the pre drawn straight from the cache without flashing
+// empty. boardSlotCache caches responses (keyed by issue, the value carries the file — a cell whose log name
+// changed draws as never-fetched); boardSlotBusy marks in-flight (one cell never fetches concurrently);
+// boardSlotSeq follows loadBoardCi's sequence guard, dropping responses that arrive after a collapse or after
+// leaving the page; boardSlotAt remembers the last fetch instant, throttled to 5 seconds (an expanded cell
+// refetches at most once per SSE frame). Log lines come from session logs and forge returns, untrusted —
+// textContent only (ADR 0020).
+var boardSlotOpen = {};
+var boardSlotCache = {};
+var boardSlotBusy = {};
+var boardSlotSeq = {};
+var boardSlotAt = {};
+// 展开的格补拉一份日志：入口依次——收起的格绝不拉（第一道守卫）、不在看板页不拉、同一格在途不再发、5 秒
+// 节流；发前记序号，回包守卫照 openLog / pollLog：序号变了（收起）、已收起、已离页都丢弃不画。回包不是
+// 对象或 lines 不是数组画失败态（fail-closed，绝不冒充空日志），行只留字符串取最后 5 行存缓存；404（日志
+// 名脱敏后对不上、被清理）与非 2xx / 非 JSON / 网络失败一样画失败态，行空画空态。
+// An expanded cell's refill: at the entrance, in order — a collapsed cell never fetches (the first guard), no
+// fetch off the board page, no concurrent fetch for one cell, the 5-second throttle; the sequence records before
+// the fetch, and the response guard follows openLog / pollLog: a changed sequence (collapsed), a collapsed cell
+// or a left page drops the response without drawing. A non-object response or a non-array lines draws the
+// failure state (fail-closed, never posing as an empty log), the lines kept to strings and the last 5 cached;
+// a 404 (a name redacted into a mismatch, pruned) draws the failure state like non-2xx / non-JSON / network
+// failures, an empty lines the empty state.
+function slotLogFetch(issue, file) {
+  if (boardSlotOpen[issue] !== true || visibleRoute !== "route-board") return;
+  if (boardSlotBusy[issue] === true) return;
+  var nowMs = Date.now();
+  if (nowMs - (boardSlotAt[issue] || 0) < 5000) return;
+  boardSlotAt[issue] = nowMs;
+  boardSlotBusy[issue] = true;
+  // 序号从 0 起步：按议题号记的键不存在时 ++undefined 是 NaN，NaN !== NaN 会把每个回包丢给自己。
+  // / The sequence starts from 0: with the per-issue key absent, ++undefined is NaN, and NaN !== NaN would drop
+  // every response to itself.
+  boardSlotSeq[issue] = (boardSlotSeq[issue] || 0) + 1;
+  var seq = boardSlotSeq[issue];
+  fetch("/api/log/" + issue + "?file=" + encodeURIComponent(file)).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (out) {
+    boardSlotBusy[issue] = false;
+    if (seq !== boardSlotSeq[issue] || boardSlotOpen[issue] !== true || visibleRoute !== "route-board") return;
+    // 非对象 / 非数组先按失败画；行只留字符串再取最后 5 行（timeline 重画与新行都走同一条缓存路径）。
+    // / A non-object / non-array draws the failure first; the lines keep to strings and the last 5 (a redrawn
+    // timeline and fresh lines both ride the same cache path).
+    if (out === null || typeof out !== "object" || !Array.isArray(out.lines)) {
+      boardSlotCache[issue] = { file: file, fail: true };
+    } else {
+      var lines = out.lines.filter(function (l) { return typeof l === "string"; }).slice(-5);
+      boardSlotCache[issue] = lines.length === 0 ? { file: file, empty: true } : { file: file, lines: lines };
+    }
+    if (last !== null) renderBoard(last);
+  }).catch(function () {
+    boardSlotBusy[issue] = false;
+    if (seq !== boardSlotSeq[issue] || boardSlotOpen[issue] !== true || visibleRoute !== "route-board") return;
+    boardSlotCache[issue] = { file: file, fail: true };
+    if (last !== null) renderBoard(last);
+  });
+}
+// 展开格里那份日志的 pre：照缓存画（缓存的 file 对不上按还没拉过、留空等回包重画）；失败 / 空 / 行三态各用
+// 自己的文案，文字只走 textContent。 / The expanded cell's log pre: drawn from the cache (a mismatching cached
+// file counts as never-fetched, left blank until the response redraws it); failure / empty / lines each take
+// their own copy, text only through textContent.
+function slotPre(issue, file) {
+  var pre = document.createElement("pre");
+  pre.className = "board-slot-log";
+  var c = boardSlotCache[issue];
+  if (c && c.file === file) {
+    if (c.fail === true) pre.textContent = BD.slot.fail;
+    else if (c.empty === true) pre.textContent = BD.slot.empty;
+    else pre.textContent = c.lines.join("\\n");
+  }
+  return pre;
+}
+// 一个忙碌位置的格：带合法议题号与日志名时是 <details>（空闲格与不带日志的忙碌格仍由 renderBoard 画 span）。
+// summary 是胶囊文字加展开 / 收起提示词；toggle 处理器先比对展开集合——代码设 open（重画、恢复）也会异步
+// 触发 toggle，不比对就每帧重拉。展开：写集合、补 pre、立即拉一份（节流 / 在途守卫在 slotLogFetch 入口）；
+// 收起：写集合、序号 +1（迟到的回包丢弃）、清在途、把 pre 从这格上摘掉。议题号不合法不给展开控件
+// （fail-closed，也挡住 __proto__ 之类对象键）。
+// One busy slot's cell: with a valid issue number and log name it is a <details> (idle cells and busy ones
+// without a log still draw as spans in renderBoard). The summary is the capsule text plus the expand / collapse
+// hint; the toggle handler compares the open set first — a programmatic open (a redraw, a restore) also fires
+// toggle asynchronously, and without the comparison every frame would refetch. Expanding: write the set, append
+// the pre, fetch once right away (the throttle / in-flight guards live at slotLogFetch's entrance); collapsing:
+// write the set, bump the sequence (late responses dropped), clear in-flight, unmount the pre from this cell. A
+// number failing isIssueNum earns no expansion control (fail-closed, and it blocks __proto__-style keys too).
+function slotCell(r) {
+  var issue = String(r.issue);
+  var file = r.sessionLog;
+  var cell = document.createElement("details");
+  cell.className = "board-slot board-slot-busy";
+  var sum = document.createElement("summary");
+  cell.appendChild(sum);
+  var pre = null;
+  // 展开集合是唯一事实：summary 文案与 open 都照它写。 / The open set is the single source of truth: the
+  // summary copy and open both write from it.
+  var sync = function () {
+    var open = boardSlotOpen[issue] === true;
+    sum.textContent = "#" + issue + " " + boardStepName(r.phase) + " · " + (open ? BD.slot.collapse : BD.slot.expand);
+    cell.open = open;
+  };
+  sync();
+  if (boardSlotOpen[issue] === true) {
+    pre = slotPre(issue, file);
+    cell.appendChild(pre);
+  }
+  cell.addEventListener("toggle", function () {
+    var now = cell.open === true;
+    if ((boardSlotOpen[issue] === true) === now) return;
+    boardSlotOpen[issue] = now;
+    sum.textContent = "#" + issue + " " + boardStepName(r.phase) + " · " + (now ? BD.slot.collapse : BD.slot.expand);
+    if (now) {
+      pre = slotPre(issue, file);
+      cell.appendChild(pre);
+    } else {
+      boardSlotSeq[issue] = (boardSlotSeq[issue] || 0) + 1;
+      boardSlotBusy[issue] = false;
+      if (pre !== null) {
+        cell.removeChild(pre);
+        pre = null;
+      }
+    }
+    slotLogFetch(issue, file);
+  });
+  // 展开着的格重画时补拉一次（5 秒节流内只在 toggle 那次发过，这里续上），收起的格在 slotLogFetch 入口被挡。
+  // / An expanded cell refills on a redraw (within the 5-second throttle only the toggle's fetch went out, this
+  // continues from it); collapsed cells are stopped at slotLogFetch's entrance.
+  slotLogFetch(issue, file);
+  return cell;
 }
 // 规则卡只画（纯函数：DOM 照入参重建，不碰网络）：标题与说明小字每次都写（失败也保持卡框可见），列表清空后
 // 逐条交给 ruleLi；一条都没画出来（响应不是数组，或认不出的条目跳完后一条不剩）就按失败画——亮失败提示、

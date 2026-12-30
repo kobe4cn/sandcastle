@@ -634,6 +634,16 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-slot { display:inline-block; padding:3px 10px; border:1px solid var(--border); border-radius:999px; font-size:12px; min-width:0; }
 .board-slot-busy { background:var(--surface-2); }
 .board-slot-idle { border-style:dashed; color:var(--muted); }
+/* #1343：忙碌位置展开日志（<details>）：summary 去原生三角、加指针；展开态收圆角、加内边距；日志 pre 的
+   pre-wrap / anywhere / max-width 放基础样式不进媒体查询——日志行没有空格、可达 2000 码点，任何宽度都要
+   逐字符折行不撑破。 / #1343: a busy slot's log expansion (<details>): the summary loses its native marker and
+   gains the pointer; the open state rounds the corners and pads; the log pre's pre-wrap / anywhere / max-width
+   live in the base styles, not the media query — log lines carry no spaces and reach 2000 code points, every
+   width must fold character by character instead of bursting. */
+.board-slot summary { list-style:none; cursor:pointer; }
+.board-slot summary::-webkit-details-marker { display:none; }
+.board-slot[open] { border-radius:8px; padding:6px 10px; }
+.board-slot-log { margin:6px 0 0; padding:8px; border:1px dashed var(--border); border-radius:6px; color:var(--muted); font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; }
 /* #1350：宽屏五列各最小 200px（minmax 的下限），列区装进横向滚动容器——放不下时在容器里滚、页面本身不出
    横向滚动条（main 已 min-width:0 能收窄）；列总宽小于可用宽度时 minmax(…,1fr) 照常平分。≤900px 媒体查询里
    的单列规则不动，窄屏用不到滚动容器。 / #1350: at wide widths each of the five columns bottoms out at 200px
@@ -843,6 +853,10 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .board-cols { grid-template-columns:1fr; }
   .board-stats { grid-template-columns:repeat(2, minmax(0,1fr)); }
   .board-tag { white-space:normal; overflow-wrap:anywhere; }
+  /* #1343：展开的忙碌位置窄屏占满一行（位置条是可换行的 flex，flex-basis:100% 独占一行），日志 pre 拿得到
+     容器宽。 / #1343: an expanded busy slot takes the whole row on narrow screens (the bar is a wrapping flex,
+     flex-basis:100% claims one), giving the log pre the container's width. */
+  .board-slots .board-slot[open] { flex-basis:100%; }
   /* 工厂页窄屏（#1322）：五合计退两列、卡片退单列（260px 最小宽在 390 宽下只放一列，卡内路径与命令靠
      overflow-wrap:anywhere 逐字符换行，不再撑破）。 / The factory page on narrow screens (#1322): the five
      totals drop to two columns and the cards to a single one (a 260px minimum fits only one column at 390, and

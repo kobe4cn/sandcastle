@@ -297,6 +297,23 @@ export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING
   // and ends at the current moment (a running segment's end takes now), so the demo's running segment shows a
   // visible minutes-long span instead of identical start and end with a "0 秒" duration.
   writeFileSync(join(root, ".sandcastle/logs", `gate-258-${localStamp(Date.now() - 5 * 60_000)}.log`), "门禁跑批进行中（演示夹具）\n");
+  // 看板位置条的可展开日志（#1343）：给在跑的 258 写一份会话日志（latestIssueLog 认的三种日志里 mtime 最新
+  // 的那份——用 utimesSync 摆到 5 秒后，压过上面刚写的 gate 日志），六行内容、其中一行是假秘密（演示经 .env
+  // 认得，/api/log 逐行脱敏后展开卡里看到的是 ***）。 / The board slot bar's expandable log (#1343): write the
+  // running 258 a session log (the newest-mtime one among the three kinds latestIssueLog knows — staged 5
+  // seconds ahead with utimesSync, beating the gate log just written above), six lines with one fake-secret
+  // line (known to the demo through the .env; after /api/log's per-line redaction the expansion card shows ***).
+  const sessionLog = join(root, ".sandcastle/logs", "sandcastle-issue-258-implement-258-2.log");
+  writeFileSync(sessionLog, [
+    "[07:55:01] 开始实现看板位置展开（演示夹具）",
+    "[07:55:02] 读取 src/console/page.ts 的看板段落",
+    `SANDPIPE_NOTIFY_WEBHOOK=${DEMO_WEBHOOK_URL}`,
+    "[07:55:04] 位置条改成 details，展开拉 /api/log",
+    "[07:55:05] 回包按行脱敏，取最后 5 行",
+    "[07:55:06] 收起时序号 +1，迟到回包丢弃",
+  ].join("\n"));
+  // utimesSync 的数字参数按秒算，传毫秒会把 mtime 摆到几百年后；用 Date 传。 / utimesSync reads a number as seconds — passing ms lands the mtime centuries ahead; pass a Date.
+  utimesSync(sessionLog, new Date(Date.now() + 5000), new Date(Date.now() + 5000));
   // 已调度 1120 带一条脏标题（#1111 浏览器验收）：议题页应显示剥净、遮掉、截到 200 码点后的样子；1009 不带标题，议题页仍显示「—」。
   // / Scheduled 1120 carries a dirty title (browser check on #1111): the issues page should show it stripped, masked
   // and clipped to 200 code points; 1009 carries none and still shows "—".
@@ -615,6 +632,21 @@ export const DEMO_NOTIFY: ResolvedNotifyTarget[] = [
 ];
 /** 演示用的假 webhook URL（只写 generic 那行；example.invalid 不会真发）。 / The demo's fake webhook URL (only the generic row is written; example.invalid never sends). */
 export const DEMO_WEBHOOK_URL = "https://hooks.example.invalid/demo-webhook";
+
+// 看板规则卡（#1342）的演示数据：五条固定条目——protected 用两条假路径正则、humanMerge 写
+// sandcastle:human-merge、browser、parallel n:2（与演示传的 maxParallel: 2 一致）、onePr。演示不读真配置，
+// 放在模块级导出：演示入口与场景 e2e（#1343 的展开日志用例接 GET /api/rules）共用同一份数据。
+// / The board rules card's (#1342) demo data: five fixed entries — protected with two fake path regexes,
+// humanMerge as sandcastle:human-merge, browser, parallel n:2 (matching the demo's maxParallel: 2) and onePr.
+// The demo never reads the real config; the module-level export lets the demo entry and the scenario e2e (the
+// #1343 log-expansion case wiring GET /api/rules) share one copy.
+export const demoRules: BoardRule[] = [
+  { kind: "protected", paths: ["^\\.sandcastle/(PROJECT\\.md|config\\.[a-z]+)$", "^src/trust\\.ts$"] },
+  { kind: "humanMerge", label: "sandcastle:human-merge" },
+  { kind: "browser" },
+  { kind: "parallel", n: 2 },
+  { kind: "onePr" }
+];
 
 /**
  * 已调度 1120 的快照标题（#1111 浏览器验收）：中间夹 U+202E 和 BEL、带假密钥 DEMO_WEBHOOK_URL（演示经 .env 认得）、
@@ -1106,18 +1138,6 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // --gh-fail（#1230 评审）：待办 / 依赖拉取失败、头一条卡住行没有 waitedMs。 / --gh-fail (#1230's review): the
   // to-do / deps pulls fail and the first stuck row has no waitedMs.
   const panels = args.includes("--gh-fail") ? failDemoPulls({ todo, deps: demoDepsPanel() }) : { todo, deps: demoDepsPanel() };
-  // 看板规则卡（#1342）的演示数据：五条固定条目——protected 用两条假路径正则、humanMerge 写
-  // sandcastle:human-merge、browser、parallel n:2（与这里传的 maxParallel: 2 一致）、onePr。演示不读真配置。
-  // / The board rules card's (#1342) demo data: five fixed entries — protected with two fake path regexes,
-  // humanMerge as sandcastle:human-merge, browser, parallel n:2 (matching the maxParallel: 2 passed here) and
-  // onePr. The demo never reads the real config.
-  const demoRules: BoardRule[] = [
-    { kind: "protected", paths: ["^\\.sandcastle/(PROJECT\\.md|config\\.[a-z]+)$", "^src/trust\\.ts$"] },
-    { kind: "humanMerge", label: "sandcastle:human-merge" },
-    { kind: "browser" },
-    { kind: "parallel", n: 2 },
-    { kind: "onePr" }
-  ];
   const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root), projectsFile: factoryRegistry, rules: () => Promise.resolve(demoRules) });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
