@@ -385,6 +385,22 @@ describe("控制台场景走通 e2e（#1009）", () => {
       expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.board-cols \{ grid-template-columns:1fr; \}/);
       expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.board-stats \{ grid-template-columns:repeat\(2, minmax\(0,1fr\)\); \}/);
       expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.board-tag \{ white-space:normal; overflow-wrap:anywhere; \}/);
+      // #1350：宽屏五列每列最小 200px、列区装进横向滚动容器（页面本身不出横向滚动条，列总宽小于可用宽度时
+      // 照常平分）；类型标签单行省略号截断、完整名字进悬停 title——宽屏规则在块外、窄屏三条规则锁在 ≤900px
+      // 块里（上面的锚不动）。 / #1350: at wide widths each of the five columns bottoms out at 200px and the
+      // column area sits in a horizontally scrolling wrapper (the page itself never grows a horizontal
+      // scrollbar; columns still split evenly when their total width is smaller than the available one); a tag
+      // truncates on one line with an ellipsis, its full name rides the hover title — the wide rules live
+      // outside the block, the three narrow ones stay locked inside the ≤900px block (the anchors above
+      // untouched).
+      expect(consoleStyle()).toContain(".board-scroll { overflow-x:auto; min-width:0; }");
+      const colsRule = consoleStyle().split("\n").find((l) => l.startsWith(".board-cols {")) ?? "";
+      expect(colsRule).toContain("repeat(5, minmax(200px,1fr))");
+      const tagRule = consoleStyle().split("\n").find((l) => l.startsWith(".board-tag {")) ?? "";
+      expect(tagRule).toContain("max-width:100%");
+      expect(tagRule).toContain("overflow:hidden");
+      expect(tagRule).toContain("text-overflow:ellipsis");
+      expect(page).toContain('<div class="board-scroll">\n<div class="board-cols">');
     };
     const root = tempDir();
     writeFreshLease(root);
