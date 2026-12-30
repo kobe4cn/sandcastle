@@ -773,11 +773,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   to { transform:translateX(11.32px); }
 }
 /* #1344 卡住卡的问题 / 摘录正文：pre-line 保留原文换行（标题、列表这类简单 markdown 结构按原文多行显示），
-   line-clamp 收起为 4 行，逐字符可换行（长 token 不撑破卡）；全文进悬停 title（page.ts 侧在码点超 120 时写）。
+   line-clamp 收起为 4 行，逐字符可换行（长 token 不撑破卡）；全文一律进悬停 title（page.ts 侧写，收起按版面、不按码点）。
    / #1344's stuck-card question / excerpt body: pre-line keeps the original newlines (simple markdown shapes
    like headings and lists show as-is, multi-line), line-clamp collapses it to 4 lines, and anything wraps per
-   character (a long token never breaks the card); the full text rides the hover title (page.ts writes it past
-   120 code points). */
+   character (a long token never breaks the card); the full text always rides the hover title (page.ts writes it;
+   the clamp goes by layout, not code points). */
 .board-q { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; white-space:pre-line; overflow-wrap:anywhere; }
 /* #1305 待审卡细节：CI 徽标细边框描一圈，五档各复用一个既有颜色令牌（--action / --running / --ok / --muted /
    --warn，明暗两套都过对比度），徽标里一定有文字、不只靠颜色区分档位；外链加粗以别于 meta 行的普通链接。 /
