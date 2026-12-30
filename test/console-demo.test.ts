@@ -335,6 +335,44 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
+  // —— 看板卡片修正场景 e2e（#1336，#1348 / #1349 / #1350 收尾）：页面侧的画法（详情在卡内、原因单语、缺
+  // 标题回退、meta 省略空段、标签截断）已由 console-server / console-e2e 的结构与样式断言锁住，这条锁演示
+  // 夹具的数据面正好撑起整个场景——902 只出现在 merges.jsonl（跟进 PR 1202，待办 / 队列 / 依赖图都没有
+  // 它）、1009 是没带标题的 scheduled 队列行，两张卡的标题都是空串（页面画卡时落「（标题未取到）」回退）；
+  // 1001 的留 PR 事件带结构化原因码 autoMergeOff（#1349，页面按界面语言只显示一种原因）；1101 / 1102 的
+  // 类型标签从依赖图同号议题原样拷贝（页面 max-width:100% + 省略号 + title 截断长标签）。
+  // —— The board card fix scenario e2e (#1336, closed out by #1348 / #1349 / #1350): the page side's drawing
+  // (details inside the card, single-language reasons, the missing-title fallback, meta dropping empty segments,
+  // tag truncation) is locked by console-server / console-e2e structure and style assertions; this one locks the
+  // demo fixture's data side carrying the whole scenario — 902 appears only in merges.jsonl (the follow-up PR
+  // 1202; nowhere in the to-do, queue or deps) and 1009 is a scheduled queue row without a title, both cards
+  // carrying an empty title (the page falls back to "(title unavailable)" when drawing); 1001's left-PR event
+  // carries the structured reason code autoMergeOff (#1349, the page shows only one reason per the interface
+  // language); 1101 / 1102's type labels copy verbatim from the same-numbered deps issues (the page truncates
+  // long ones with max-width:100% + ellipsis + title).
+  it("看板卡片修正场景 e2e（#1336）：902 与 1009 标题为空、1001 留 PR 带原因码 autoMergeOff、1101 与 1102 类型标签来自依赖图", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    const board = snap.board!;
+    // 缺标题的两类来源：已合并卡只在 merges 里、队列行没带标题——数据面 title 都是空串（页面画卡时才落
+    // 回退文案）。 / The two title-less sources: a merged card living only in merges and a queue row carrying
+    // none — both carry an empty title on the data side (the page falls back only when drawing).
+    const m902 = board.columns.merged.find((x) => x.issue === "902");
+    expect(m902?.pr).toBe("1202");
+    expect(m902?.title).toBe("");
+    expect(board.columns.todo.find((x) => x.issue === "1009")?.title).toBe("");
+    // 原因码（#1349）与依赖图拷贝的类型标签照快照口径进卡。 / The reason code (#1349) and the deps-copied
+    // type labels ride into the cards per the snapshot's own terms.
+    expect(board.columns.review.find((x) => x.issue === PR_OPEN_ISSUE)?.leftCode).toBe("autoMergeOff");
+    expect(board.columns.todo.find((x) => x.issue === "1101")?.labels).toEqual(["enhancement", "console", "viz"]);
+    expect(board.columns.todo.find((x) => x.issue === "1102")?.labels).toEqual(["enhancement"]);
+    todo.close();
+  });
+
   // —— 看板页（#1303）：演示服务端出的页面带看板路由区块与八项导航（区块只读、没有按钮），页面级留给浏览器验收。
   // —— The board page (#1303): the demo server's page carries the board route section and the eight-item nav (the
   // section is read-only, no buttons); page-level checking stays with the browser check.

@@ -5783,6 +5783,7 @@ describe("startConsole", () => {
       ["bd-review-sum", "评审："],
       ["bd-left", "留 PR："],
       ["bd-left-automerge", "autoMerge 关着，留给人合并"],
+      ["bd-no-title", "（标题未取到）"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -5911,6 +5912,7 @@ describe("startConsole", () => {
         ["bd-review-sum", "Review: "],
         ["bd-left", "Left PR: "],
         ["bd-left-automerge", "autoMerge off, left to a human merge"],
+        ["bd-no-title", "(title unavailable)"],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -6535,6 +6537,7 @@ describe("startConsole", () => {
       reviewSum: "评审：",
       left: "留 PR：",
       leftAutoMerge: "autoMerge 关着，留给人合并",
+      noTitle: "（标题未取到）",
     };
     const isIssueNum = new Function("return " + grab("isIssueNum"))() as (n: unknown) => boolean;
     // #1304：细节块用到泳道名与码点截断，真函数从页面切片取出；tlLabels 注入假表（真函数读缓存 DOM，沙箱里没有）。
@@ -6672,22 +6675,29 @@ describe("startConsole", () => {
     expect(cardOf("running").className).toBe("board-card-link");
     expect(cardOf("running").href).toBe("#/issue/258");
     expect(cardOf("running").kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "界面"]);
+    // #1350：类型标签的完整名字进悬停 title（卡上单行省略号截断后悬停仍看得到全名）。 / #1350: a tag's full
+    // name rides the hover title (the on-card one-line ellipsis may clip it, the hover keeps the whole name).
+    expect(cardOf("running").kids[0]?.kids[1]?.title).toBe("界面");
     expect(cardOf("running").kids[1]?.textContent).toBe("在跑卡");
-    // 浏览器验收打回第三条：标题全文进悬停 title（行数截断后悬停仍看得到整句），空标题的占位 — 一样带。 /
-    // Third browser verify bounce: the full title rides the hover title (the whole sentence stays readable after
-    // the line clamp), the — placeholder of an empty title carries it too.
+    // 浏览器验收打回第三条：标题全文进悬停 title（行数截断后悬停仍看得到整句）；#1350 起空标题显示「（标题
+    // 未取到）」回退文案（title 带回退文案）、整卡链接照常可点。 / Third browser verify bounce: the full title
+    // rides the hover title (the whole sentence stays readable after the line clamp); from #1350 an empty title
+    // shows the "(title unavailable)" fallback (the hover title carries the fallback too) and the whole-card
+    // link stays clickable.
     expect(cardOf("running").kids[1]?.title).toBe("在跑卡");
-    expect(cardOf("stuck").kids[1]?.title).toBe("—");
+    expect(cardOf("stuck").href).toBe("#/issue/12");
+    expect(cardOf("stuck").kids[1]?.title).toBe("（标题未取到）");
     expect(cardOf("running").kids[2]?.textContent).toBe("门槛 · 第 5/6 步 · 已用 1 小时");
-    // #1305：PR 号旁接行数位——CI 数据没到时「—」。 / #1305: the counts slot follows the PR number — "—" while
-    // the CI data hasn't arrived.
-    expect(cardOf("review").kids[2]?.textContent).toBe("PR #1042 · —");
-    expect(cardOf("merged").kids[2]?.textContent).toBe("PR #60 · —");
+    // #1305：PR 号旁接行数位；#1350 起取不到时该段省略——CI 数据没到就只剩「PR #1042」，不再出现孤立的「—」。
+    // / #1305: the counts slot follows the PR number; from #1350 an unavailable slot drops the segment — with
+    // the CI data absent only "PR #1042" remains, no lone "—".
+    expect(cardOf("review").kids[2]?.textContent).toBe("PR #1042");
+    expect(cardOf("merged").kids[2]?.textContent).toBe("PR #60");
     expect(cardOf("todo").href).toBe("#/issue/40");
-    // 无 meta 的列（待开工 / 卡住）不画 meta 行；空标题照 — 显示；空列亮出说明。 / Columns without meta (to do /
-    // stuck) draw no meta line; an empty title shows —; an empty column lights its note.
+    // 无 meta 的列（待开工 / 卡住）不画 meta 行；空标题照回退文案显示；空列亮出说明。 / Columns without meta
+    // (to do / stuck) draw no meta line; an empty title shows the fallback copy; an empty column lights its note.
     expect(cardOf("todo").kids).toHaveLength(2);
-    expect(cardOf("stuck").kids[1]?.textContent).toBe("—");
+    expect(cardOf("stuck").kids[1]?.textContent).toBe("（标题未取到）");
     // 有卡的列藏起说明。 / A column holding cards hides its note.
     expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
     expect(doc.getElementById("bd-e-running").hidden).toBe(true);
@@ -6795,6 +6805,21 @@ describe("startConsole", () => {
     // 空列亮出说明。 / An empty column lights its note.
     expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
     expect(doc.getElementById("bd-e-running").hidden).toBe(false);
+    // #1350：meta 的已用时长段——startedAt 没带（elapsed 回「—」）时整段省略，meta 不出现孤立的「—」；阶段与
+    // 照常能算的进度还在。 / #1350: the meta's elapsed segment — a missing startedAt (elapsed reading "—") drops
+    // the whole segment, no lone "—" in the meta; the phase and the still-computable progress stay.
+    api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 1, review: 0, stuck: 0 },
+        columns: { todo: [], running: [{ issue: "77", title: "没开始时间卡", labels: [], phase: "implement", startedAt: null, slotState: "ci-waiting" }], stuck: [], review: [], merged: [] },
+      },
+    });
+    const noTime = doc.getElementById("bd-list-running").kids[0]!.kids[0]!.kids[0]!;
+    expect(noTime.kids[2]?.textContent).toBe("实现 · 第 2/6 步");
+    expect(noTime.kids[2]?.textContent).not.toContain("—");
     // 位置条 max 读不到只画占用格；snap.board 整个缺席（老服务端）当全空看板，五列清空、说明全亮、不抛错。
     // / Without a readable max the bar draws occupied cells only; a wholly missing snap.board (an older server)
     // reads as an empty board — five columns cleared, every note lit, no throw.
@@ -6878,10 +6903,11 @@ describe("startConsole", () => {
     expect(rd.kids[3]?.kids[0]?.target).toBe("_blank");
     expect(rd.kids[3]?.kids[0]?.rel).toBe("noopener noreferrer");
     expect(rd.kids[3]?.kids[0]?.textContent).toBe("在 GitHub 打开");
-    // GitLab 形状的 prHref 画「在 GitLab 打开」；CI 数据整个没到（null）时徽标是「CI 未知」、行数位「—」，缺
-    // 原因 / 摘要的行省略，卡片照画——fail-closed，绝不默认通过。 / A GitLab-shaped prHref draws "Open on
-    // GitLab"; with the CI data wholly absent (null) the badge reads "CI unknown" and the counts slot "—", the
-    // missing reason / summary rows omitted, the card drawn all the same — fail-closed, never a default pass.
+    // GitLab 形状的 prHref 画「在 GitLab 打开」；CI 数据整个没到（null）时徽标是「CI 未知」，#1350 起行数位
+    // 省略（meta 只剩「PR #60」），缺原因 / 摘要的行省略，卡片照画——fail-closed，绝不默认通过。 / A
+    // GitLab-shaped prHref draws "Open on GitLab"; with the CI data wholly absent (null) the badge reads "CI
+    // unknown" and from #1350 the counts slot drops out (the meta keeps only "PR #60"), the missing reason /
+    // summary rows omitted, the card drawn all the same — fail-closed, never a default pass.
     const gl = mkApi(null, "route-board");
     gl.api.renderBoard({
       at: "2026-12-30T07:00:00.000Z",
@@ -6897,7 +6923,7 @@ describe("startConsole", () => {
     expect(gld.kids[0]?.kids[0]?.className).toBe("board-ci board-ci-unknown");
     expect(gld.kids[0]?.kids[0]?.textContent).toBe("CI 未知");
     expect(gld.kids[1]?.kids[0]?.textContent).toBe("在 GitLab 打开");
-    expect(gl.doc.getElementById("bd-list-review").kids[0]!.kids[0]?.kids[0]?.kids[2]?.textContent).toBe("PR #60 · —");
+    expect(gl.doc.getElementById("bd-list-review").kids[0]!.kids[0]?.kids[0]?.kids[2]?.textContent).toBe("PR #60");
     // 没有 PR 的依赖图待审卡：不画徽标行也不画外链（「CI 未知」会让人以为有 PR 查不了），整块回 null、li 只有
     // 卡本身。 / A deps-graph review card with no PR: neither a badge row nor a link draws ("CI unknown" would
     // read as a PR we failed to query), the block reads null and the li keeps the card alone.

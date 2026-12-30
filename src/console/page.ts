@@ -350,12 +350,17 @@ classification and counts are never recomputed here (ADR 0018 draws, never judge
 <div class="board-stat"><span class="board-stat-n" id="bd-n-stuck">0</span><span class="board-stat-l" id="bd-l-stuck"></span></div>
 </div>
 <div class="board-slots" id="board-slots"></div>
+<!-- #1350：列区外包横向滚动容器——宽屏五列各最小 200px、放不下时在容器里横向滚动，页面本身不出横向滚动条。
+/ #1350: the column area sits in a horizontally scrolling wrapper — at wide widths each of the five columns is
+at least 200px and overflow scrolls inside the wrapper, the page itself never scrolls sideways. -->
+<div class="board-scroll">
 <div class="board-cols">
 <section class="board-col"><h2 class="board-col-h" id="bd-h-todo"></h2><p class="board-empty" id="bd-e-todo" hidden></p><ul class="board-cards" id="bd-list-todo"></ul></section>
 <section class="board-col"><h2 class="board-col-h" id="bd-h-running"></h2><p class="board-empty" id="bd-e-running" hidden></p><ul class="board-cards" id="bd-list-running"></ul></section>
 <section class="board-col"><h2 class="board-col-h" id="bd-h-stuck"></h2><p class="board-empty" id="bd-e-stuck" hidden></p><ul class="board-cards" id="bd-list-stuck"></ul></section>
 <section class="board-col"><h2 class="board-col-h" id="bd-h-review"></h2><p class="board-empty" id="bd-e-review" hidden></p><ul class="board-cards" id="bd-list-review"></ul></section>
 <section class="board-col"><h2 class="board-col-h" id="bd-h-merged"></h2><p class="board-empty" id="bd-e-merged" hidden></p><ul class="board-cards" id="bd-list-merged"></ul></section>
+</div>
 </div>
 </section>
 <section data-route="trends" id="route-trends" hidden>
@@ -644,6 +649,10 @@ judged from the prHref path shape), and the review-summary / left-PR prefixes. -
 <span id="bd-left" hidden>${label("留 PR：", "Left PR: ")}</span>
 <!-- #1349：autoMergeOff 原因码的映射文案，按终端语言定好藏在页面里，boardLeftText 按码取。 / #1349: the autoMergeOff code's mapped text, decided in the terminal language and hidden in the page for boardLeftText to pick by the code. -->
 <span id="bd-left-automerge" hidden>${label("autoMerge 关着，留给人合并", "autoMerge off, left to a human merge")}</span>
+<!-- #1350：标题取不到时（议题只在 merges / 队列里、没带标题）卡片标题的回退文案，藏在页面里 boardCard 取。
+/ #1350: the fallback copy for a card whose title couldn't be fetched (the issue lives only in merges / the
+queue, carrying none), hidden in the page for boardCard to pick. -->
+<span id="bd-no-title" hidden>${label("（标题未取到）", "(title unavailable)")}</span>
 <!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记引导与登记文件读不了、加载失败。
 / The factory page's (#1322) copy: the five count names on the cards, the controller's three states, the three error
 notes, the launch command, the empty-registry guide, the unreadable registry and the load failure. -->
@@ -1416,7 +1425,9 @@ var BD = {
   openGitlab: label("bd-open-gitlab"),
   reviewSum: label("bd-review-sum"),
   left: label("bd-left"),
-  leftAutoMerge: label("bd-left-automerge")
+  leftAutoMerge: label("bd-left-automerge"),
+  // #1350：标题取不到时卡片标题的回退文案。 / #1350: the fallback copy for an unavailable card title.
+  noTitle: label("bd-no-title")
 };
 // 工厂页（#1322）的文案包：五个计数名（卡的格子用）、控制器三态、三种错误说明（err 用无原型对象——错误码
 // 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、空登记引导与登记文件读不了、加载失败。
@@ -7223,16 +7234,19 @@ function boardLeftText(reason, code, lang, map) {
   }
   return reason;
 }
-// 看板的一张基础卡（#1303）：议题号、类型标签、标题，加上有才画的 meta 行（阶段与「第 n/6 步」进度、已用
-// 时长、PR 号；#1305 起 PR 号旁再接 +/− 行数——CI 数据没到、kind 不是 github、对不上行或行数不合格都是
-// 「—」）。标题最多 3 行截断，全文进悬停 title（浏览器验收打回）。#1348 起整卡是 div.board-card 容器
+// 看板的一张基础卡（#1303）：议题号、类型标签（#1350 起全名进悬停 title）、标题，加上有才画的 meta 行
+// （阶段与「第 n/6 步」进度、已用时长、PR 号；#1305 起 PR 号旁再接 +/− 行数；#1350 起值缺失的段直接省略
+// ——已用时长取不到、行数不合格都不再画「—」占位）。标题取不到时显示「（标题未取到）」回退文案（title 同
+// 文案），照常可点；最多 3 行截断，全文进悬停 title（浏览器验收打回）。#1348 起整卡是 div.board-card 容器
 // （边框、背景、padding、hover 都挂它），里面依次放整卡链接 <a class="board-card-link" href="#/issue/N">（头部
 // 标签、标题、meta 都在 a 里——详情 div 要跟它做兄弟，a 里不能嵌 a）与排在 a 后面的详情 div（boardDetail
 // 产出，renderBoard 追加）；议题号先过 isIssueNum，不合法就没有 href、卡不可点（fail-closed）；标题与标签来自
 // forge（不可信）只走 textContent，区块里没有按钮。 / One basic board card (#1303): the issue number, type labels
-// and title, plus the meta line drawn only when present (the phase with its "step n/6" progress, the elapsed time,
-// the PR number; from #1305 the +/- counts follow the PR number — missing CI data, a non-github kind, no matching
-// row or counts that fail the check all read "—"). The title clamps to 3 lines with its full text on hover (browser
+// (from #1350 the full name rides the hover title) and title, plus the meta line drawn only when present (the
+// phase with its "step n/6" progress, the elapsed time, the PR number; from #1305 the +/- counts follow the PR
+// number; from #1350 a segment whose value is missing drops out — an unavailable elapsed time or failing counts
+// never draws a "—" placeholder). An unavailable title shows the "(title unavailable)" fallback (the hover title
+// carries it too) and the card stays clickable; the title clamps to 3 lines with its full text on hover (browser
 // verify bounce). From #1348 the whole card is a div.board-card container (border, background, padding and hover all
 // hang on it) holding, in order, the whole-card link <a class="board-card-link" href="#/issue/N"> (head, title and
 // meta all inside the a — the detail div must be its sibling, an a can't nest an a) and then the detail div
@@ -7255,12 +7269,18 @@ function boardCard(c, at) {
     var tag = document.createElement("span");
     tag.className = "board-tag";
     tag.textContent = labels[i];
+    // #1350：标签在卡上单行省略号截断，完整名字进悬停 title。 / #1350: the tag truncates on one line with an
+    // ellipsis on the card, the full name rides the hover title.
+    tag.title = labels[i];
     head.appendChild(tag);
   }
   a.appendChild(head);
   var ttl = document.createElement("span");
   ttl.className = "board-card-title";
-  ttl.textContent = c.title || "—";
+  // #1350：标题取不到时显示回退文案（title 也带回退文案），不再显示「—」；整卡链接不受影响照常可点。
+  // / #1350: an unavailable title shows the fallback copy (the hover title carries it too), never "—"; the
+  // whole-card link is untouched and stays clickable.
+  ttl.textContent = c.title || BD.noTitle;
   ttl.title = ttl.textContent;
   a.appendChild(ttl);
   var bits = [];
@@ -7268,13 +7288,19 @@ function boardCard(c, at) {
     bits.push(boardStepName(c.phase));
     var step = boardStep(c.phase);
     if (step > 0) bits.push(BD.progress.split("{n}").join(String(step)));
-    bits.push(INFRA.elapsed + " " + elapsed(c.startedAt, at));
+    // #1350：已用时长取不到（startedAt 缺 / 时刻非法，elapsed 回「—」）时段省略，meta 不出现孤立的「—」。
+    // / #1350: an unavailable elapsed time (a missing startedAt or a bad instant, elapsed reading "—") drops
+    // the segment, no lone "—" in the meta.
+    var used = elapsed(c.startedAt, at);
+    if (used !== "—") bits.push(INFRA.elapsed + " " + used);
   }
   if (typeof c.pr === "string" && c.pr !== "") {
     bits.push(BD.pr.split("{n}").join(c.pr));
-    // #1305：PR 号旁接 +/− 行数（对不上行或行数不合格时 boardLines 回「—」）。 / #1305: the +/- counts follow
-    // the PR number (boardLines reads "—" when no row matches or the counts fail the check).
-    bits.push(boardLines(boardCiRow(boardCiData, c.pr)));
+    // #1305：PR 号旁接 +/− 行数（对不上行或行数不合格时 boardLines 回「—」）；#1350 起取不到时该段省略。
+    // / #1305: the +/- counts follow the PR number (boardLines reads "—" when no row matches or the counts
+    // fail the check); from #1350 an unavailable slot drops the segment.
+    var lines = boardLines(boardCiRow(boardCiData, c.pr));
+    if (lines !== "—") bits.push(lines);
   }
   if (bits.length) {
     var meta = document.createElement("span");

@@ -634,7 +634,15 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-slot { display:inline-block; padding:3px 10px; border:1px solid var(--border); border-radius:999px; font-size:12px; min-width:0; }
 .board-slot-busy { background:var(--surface-2); }
 .board-slot-idle { border-style:dashed; color:var(--muted); }
-.board-cols { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:12px; align-items:start; }
+/* #1350：宽屏五列各最小 200px（minmax 的下限），列区装进横向滚动容器——放不下时在容器里滚、页面本身不出
+   横向滚动条（main 已 min-width:0 能收窄）；列总宽小于可用宽度时 minmax(…,1fr) 照常平分。≤900px 媒体查询里
+   的单列规则不动，窄屏用不到滚动容器。 / #1350: at wide widths each of the five columns bottoms out at 200px
+   (the minmax floor) and the column area sits in a horizontally scrolling wrapper — overflow scrolls inside it,
+   the page itself never grows a horizontal scrollbar (main already min-width:0 and can shrink); when the
+   columns' total width is smaller than the available one minmax(…,1fr) still splits evenly. The ≤900px
+   single-column rule in the media query stays untouched, narrow screens never reach the wrapper. */
+.board-scroll { overflow-x:auto; min-width:0; }
+.board-cols { display:grid; grid-template-columns:repeat(5, minmax(200px,1fr)); gap:12px; align-items:start; }
 .board-col { min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; }
 .board-col-h { font-size:13px; margin:0 0 8px; }
 .board-empty { margin:0; color:var(--muted); font-size:12px; }
@@ -650,7 +658,13 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-card-link { display:flex; flex-direction:column; gap:4px; min-width:0; color:inherit; text-decoration:none; }
 .board-card:hover { border-color:var(--muted); }
 .board-card-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; min-width:0; }
-.board-tag { color:var(--muted); font-size:12px; border:1px solid var(--border); border-radius:999px; padding:0 8px; white-space:nowrap; }
+/* #1350：类型标签单行省略号截断（完整名字进悬停 title）——max-width:100% 封顶、overflow:hidden 放开弹性
+   项目的自动最小尺寸让它真能缩到容器宽以内；≤900px 媒体查询里放开换行（white-space:normal 让省略号失效，
+   预期）。 / #1350: a type tag truncates on one line with an ellipsis (the full name rides the hover title) —
+   max-width:100% caps it and overflow:hidden lifts the flex item's automatic minimum size so it truly shrinks
+   inside its container; the ≤900px media query unwraps again (white-space:normal disables the ellipsis,
+   expected). */
+.board-tag { color:var(--muted); font-size:12px; border:1px solid var(--border); border-radius:999px; padding:0 8px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
 /* 卡片标题最多 3 行截断、逐词换行：1024 宽五列每列约 149px，单行省略号只露 5 个汉字、悬停也看不到全文（浏览器验收打回），全文进卡上的悬停 title——中文 ≤20 字、英文 ≤40 字符的常规标题在 1024 / 1440 都完整显示。 /
    The card title clamps to 3 lines and wraps word by word: at 1024 each of the five columns is ~149px and the
    one-line ellipsis showed ~5 Chinese characters with no full text on hover (browser verify bounce); the full text
