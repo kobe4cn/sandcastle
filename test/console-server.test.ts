@@ -6385,6 +6385,7 @@ describe("startConsole", () => {
       ["dp-result-fmt", "已创建议题 #{n}"],
       ["dp-view", "打开议题"],
       ["dp-unrestricted", "当前不限范围，only.txt 保持未写。"],
+      ["dp-maybe-created", "议题可能已创建，请到 forge 上查看，不要再次确认。"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -6410,6 +6411,15 @@ describe("startConsole", () => {
     const confirm = page.slice(page.indexOf("function dispatchConfirm()"), page.indexOf("function closeDispatch()"));
     expect(confirm).toContain("isIssueNum(out.number)");
     expect(confirm).toContain("var url = safeUrl(out.url);");
+    // review 意见 3：回包 ok:true 但议题号过不了 isIssueNum 时服务端已建好议题——这一分支里先收起确认钮再报
+    // 「可能已创建」，不留再点一次建出重复议题的口子。 / Review point 3: ok:true with a number failing isIssueNum
+    // means the server already filed the issue — that branch folds the confirm button before reporting "may
+    // already exist", leaving no second press to file a duplicate.
+    const badNum = confirm.slice(confirm.indexOf("!isIssueNum(out.number)) {"));
+    expect(badNum.indexOf('document.getElementById("dp-confirm").hidden = true;')).toBeGreaterThan(0);
+    expect(badNum.indexOf('document.getElementById("dp-confirm").hidden = true;')).toBeLessThan(badNum.indexOf("throw { shown: DP.maybeCreated };"));
+    expect(badNum.indexOf("throw { shown: DP.maybeCreated };")).toBeLessThan(badNum.indexOf("\n    }"));
+    expect(page).toContain('maybeCreated: label("dp-maybe-created")');
     // 样式：输入框满宽不溢出、正文 pre-wrap 逐字符断行、标签可换行、≤600px 按钮换行不挤压。
     // / Styles: the full-width input never overflowing, the body pre-wrap breaking per character, labels
     // wrapping, and at ≤600px the buttons wrapping instead of squeezing.
@@ -6446,6 +6456,7 @@ describe("startConsole", () => {
         ["dp-result-fmt", "Issue #{n} created"],
         ["dp-view", "Open issue"],
         ["dp-unrestricted", "The scope is currently unlimited and only.txt stays unwritten."],
+        ["dp-maybe-created", "The issue may already exist; check the forge instead of confirming again."],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }

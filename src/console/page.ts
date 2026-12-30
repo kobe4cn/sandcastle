@@ -777,6 +777,7 @@ text (platform-neutral — GitHub and GitLab both land here), the unrestricted n
 <span id="dp-result-fmt" hidden>${label("已创建议题 #{n}", "Issue #{n} created")}</span>
 <span id="dp-view" hidden>${label("打开议题", "Open issue")}</span>
 <span id="dp-unrestricted" hidden>${label("当前不限范围，only.txt 保持未写。", "The scope is currently unlimited and only.txt stays unwritten.")}</span>
+<span id="dp-maybe-created" hidden>${label("议题可能已创建，请到 forge 上查看，不要再次确认。", "The issue may already exist; check the forge instead of confirming again.")}</span>
 <!-- 通知目标表（#1060）的文案：四列表头、状态格的「已设置 / 未设置」、签名密钥注明（{e} 整串换）。
 / The notify-targets table's (#1060) copy: the four column headers, the status cell's "set / unset" and the
 signing-secret note ({e} swapped whole). -->
@@ -2013,7 +2014,8 @@ var DP = {
   labelsHead: label("dp-labels-head"),
   resultFmt: label("dp-result-fmt"),
   view: label("dp-view"),
-  unrestricted: label("dp-unrestricted")
+  unrestricted: label("dp-unrestricted"),
+  maybeCreated: label("dp-maybe-created")
 };
 // kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
 // kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
@@ -3836,9 +3838,14 @@ function dispatchConfirm() {
   }).then(function (out) {
     setDispatchBusy(false);
     if (!out || out.ok !== true) throw { shown: out && typeof out.message === "string" && out.message !== "" ? out.message : DP.failed };
-    // 议题号先过校验再显示（回包不可信）：认不出就不画结果。 / The issue number passes its check before display
-    // (the response is untrusted): unrecognized, no result draws.
-    if (typeof out.number !== "number" || !isIssueNum(out.number)) throw { shown: DP.failed };
+    // 议题号先过校验再显示（回包不可信）：认不出就不画结果。但 ok:true 说明服务端已建好议题，确认钮先收起、
+    // 报「可能已创建」——再点一次会建出重复议题。 / The issue number passes its check before display (the
+    // response is untrusted): unrecognized, no result draws. Yet ok:true means the server already filed it, so the
+    // confirm button folds first and the error says "may already exist" — one more press would file a duplicate.
+    if (typeof out.number !== "number" || !isIssueNum(out.number)) {
+      document.getElementById("dp-confirm").hidden = true;
+      throw { shown: DP.maybeCreated };
+    }
     document.getElementById("dp-result-num").textContent = DP.resultFmt.split("{n}").join(String(out.number));
     var a = document.getElementById("dp-result-a");
     var url = safeUrl(out.url);
