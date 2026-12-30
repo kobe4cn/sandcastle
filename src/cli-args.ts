@@ -29,13 +29,14 @@ export type CommandSpec = {
  * 全部子命令的规格：名字集合与 cli.ts 的分派链一致（test/cli-args.test.ts 锁住；#1239 的 README 一致性测试也用）。
  * 规格「以各模块解析代码为准」核对过：run / todo 的 `--scope` 值由 scope.ts 的 scopeArg 读（`--scope=v` 认），
  * onboard 的 `--model` / `--lang`、preview 的 `--ttl`、ui 的 `--port` 由本文件的 flagValue 读，limits 的 `clear [<档案>]` 语义在 limits-cmd.ts、
- * runner 的二级子命令 `setup` 在 runner-setup.ts、preview 的 `--ttl` 值在校验层被当 flag 值消费（不进位置参数，
+ * runner 的二级子命令 `setup` 在 runner-setup.ts、projects 的二级子命令 add / remove / list 与 `--name` 值在 projects.ts、
+ * preview 的 `--ttl` 值在校验层被当 flag 值消费（不进位置参数，
  * 已有的「30 被误当议题号」问题本议题不修）。
  * The spec for every subcommand: the name set matches cli.ts's dispatch chain (locked in test/cli-args.test.ts;
  * #1239's README consistency test uses the table too). Each row was checked against its module's parsing code:
  * run / todo read `--scope` via scope.ts's scopeArg (`--scope=v` recognized), onboard's `--model` / `--lang`, preview's
  * `--ttl` and ui's `--port` are read via this file's flagValue, limits's `clear [<profile>]` semantics live in limits-cmd.ts, runner's second-level
- * `setup` in runner-setup.ts, and preview's `--ttl` value is consumed here as a flag value (never a positional; the
+ * `setup` in runner-setup.ts, projects's second-level add / remove / list and its `--name` value in projects.ts, and preview's `--ttl` value is consumed here as a flag value (never a positional; the
  * pre-existing "30 mistaken for the issue number" problem is out of scope for this ticket).
  */
 export const COMMANDS: Record<string, CommandSpec> = {
@@ -58,6 +59,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   report: { flags: {}, positionals: [0, 1], usage: { zh: "sandpipe report [<议题号>]", en: "sandpipe report [<issue>]" } },
   usage: { flags: {}, positionals: [0, 1], usage: { zh: "sandpipe usage [<议题号>]", en: "sandpipe usage [<issue>]" } },
   limits: { flags: {}, positionals: [0, 2], usage: { zh: "sandpipe limits [clear [<档案>]]", en: "sandpipe limits [clear [<profile>]]" } },
+  projects: { flags: { "--name": { value: true } }, positionals: [1, 2], usage: { zh: "sandpipe projects add <路径> [--name <显示名>] | remove <路径> | list", en: "sandpipe projects add <path> [--name <display name>] | remove <path> | list" } },
   preview: { flags: { "--ttl": { value: true }, "--close": { value: false } }, positionals: [1, 1], usage: { zh: "sandpipe preview <议题号> [--ttl <分钟>] [--close]", en: "sandpipe preview <issue> [--ttl <minutes>] [--close]" } },
   notify: { flags: { "--test": { value: false } }, positionals: [0, 0], usage: { zh: "sandpipe notify --test", en: "sandpipe notify --test" } },
   runner: { flags: { "--yes": { value: false }, "--reregister": { value: false } }, positionals: [1, 1], usage: { zh: "sandpipe runner setup [--yes] [--reregister]", en: "sandpipe runner setup [--yes] [--reregister]" } },
