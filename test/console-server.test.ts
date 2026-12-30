@@ -2190,19 +2190,38 @@ describe("startConsole", () => {
     // 不写内联 style：间距只在 page-style.ts 一处。 / No inline style: the spacing lives only in page-style.ts.
     expect(page).not.toContain('id="inbox" hidden style=');
     // 通知拒绝说明只用现成的 muted class（.lease）；#1298 起宽屏整段放不下，说明作为 .top-actions 的 flex
-    // 子项收缩、单行省略号截断，状态条不再收缩（Live 和限额徽章不再被裁）；#1284 起单行只属于宽屏，窄屏
-    // 媒体查询里放开换行、抵消截断，390px 不再把顶栏撑宽。 / The notification-denied note rides the existing
-    // muted class (.lease); since #1298 the wide-screen line can't hold the whole sentence, so the note shrinks
-    // as a flex item of .top-actions and truncates to one line with an ellipsis while the status strip stops
-    // shrinking (the Live and limits badges are no longer clipped); since #1284 that single line belongs to
-    // wide screens only — the narrow-screen media query lets it wrap again and undoes the truncation instead of
-    // stretching the top bar at 390px.
+    // 子项收缩、单行省略号截断，状态条不再收缩（Live 和限额徽章不再被裁）；#1284 起单行只属于宽屏，≤1100px
+    // 的媒体查询里放开换行、抵消截断（#1298 评审打回把中间宽度 901～1100 纳入：状态条不收缩，这个区间单行
+    // 放不下状态条加按钮组，会把整页撑宽），390px 不再把顶栏撑宽。 / The notification-denied note rides the
+    // existing muted class (.lease); since #1298 the wide-screen line can't hold the whole sentence, so the
+    // note shrinks as a flex item of .top-actions and truncates to one line with an ellipsis while the status
+    // strip stops shrinking (the Live and limits badges are no longer clipped); since #1284 that single line
+    // belongs to wide screens only — the ≤1100px media query lets it wrap again and undoes the truncation
+    // (#1298's review rejection folded mid widths 901–1100 in: with the strip not shrinking, this range can't
+    // fit the strip plus the action group on one line and would widen the page) instead of stretching the top
+    // bar at 390px.
     expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; min-width:0; overflow:hidden; text-overflow:ellipsis; }");
     expect(consoleStyle()).toContain(".top-actions { display:flex; gap:4px; align-items:center; min-width:0; }");
     expect(consoleStyle()).toContain(".status-strip { display:flex; align-items:center; gap:4px; flex:1 0 auto; font-size:13px; }");
     expect(consoleStyle()).not.toContain("flex:1; min-width:0; overflow:hidden");
     expect(consoleStyle()).toContain("#notify-denied { white-space:normal; overflow:visible; text-overflow:clip; }");
     expect(consoleStyle()).not.toContain("#notify-denied { color:");
+    // #1298 评审打回：顶栏换行策略从 ≤900px 延伸到 ≤1100px——顶栏多行、行高放开（.app 的顶栏行从 44px 改
+    // auto），状态条独立成行、内部仍可换行（徽章不被裁），说明放开换行；页面主体仍到 ≤900px 才退化。
+    // / Rejected in #1298's review: the top-bar wrap strategy extends from ≤900px up to ≤1100px — the top bar
+    // goes multi-line with its height freed (.app's top-bar row drops the 44px for auto), the strip gets its
+    // own row and can still wrap inside it (badges unclipped), the note wraps again; the page body still only
+    // degrades at ≤900px.
+    expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?\.topbar \{ flex-wrap:wrap; height:auto; padding:8px 12px; gap:8px; \}/);
+    expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?\.app \{ grid-template-rows:auto 1fr; \}/);
+    expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?\.status-strip \{ order:3; flex-basis:100%; flex-wrap:wrap; overflow:visible; \}/);
+    expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?\.top-actions \{ flex-wrap:wrap; min-width:0; \}/);
+    expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*?#notify-denied \{ white-space:normal; overflow:visible; text-overflow:clip; \}/);
+    // 顺序锁：≤900px 时两条查询都生效，窄屏的 .app 列数行数（单列、三段行）必须盖住中间宽度的，1100 的查询
+    // 得排在 900 之前。 / Order lock: at ≤900px both queries apply and the narrow one's .app column and row
+    // counts (single column, three row bands) must override the mid-width one's, so the 1100 query has to come
+    // before the 900 one.
+    expect(consoleStyle()).toMatch(/@media \(max-width: 1100px\) \{[\s\S]*@media \(max-width: 900px\) \{[\s\S]*?\.app \{ grid-template-columns:1fr; grid-template-rows:auto auto 1fr; \}/);
   });
 
   it("运行卡片的门槛日志尾部：2000 字无空格长行在 <pre> 里按字符折行，不把表格撑出卡片（#1087 验收发现）", () => {
