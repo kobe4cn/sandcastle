@@ -30,7 +30,7 @@ import { consoleRedactor } from "../src/console/redact.ts";
 import type { BoardRule } from "../src/console/rules.ts";
 import { startConsole, reviewLookupFor, stuckLookupFor } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
-import { DELIVERIES_DIR, newDeliveryId, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
+import { DELIVERIES_DIR, newDeliveryId, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { ACTION_LOG_FILE } from "../src/console/actions.ts";
 import { LESSONS_MD_FILE, lessonId, writeLessonsFile } from "../src/lessons.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
@@ -272,6 +272,20 @@ export const writeStaleLease = (root: string): void => {
 /** 场景的磁盘夹具：在跑交付（gate 阶段）、队列快照（今天写，不 stale；#1109 起在跑行带标题、跳过行带 blockers 原因）、今天的用量一行、未过期的限额。 / The scenario's on-disk fixtures: one running delivery (gate phase), a queue snapshot (written now, not stale; since #1109 the running row carries a title and the skipped row a blockers reason), one usage line from today, an unexpired limit. */
 /** 在跑交付的 id：按进程启动时间往前 47 分钟生成，运行环境页的「已跑时长」才像真的（写死日期会越跑越长）；要旧记录的用例给 writeScenarioFiles 传自己的 id。 / The running delivery's id: generated 47 minutes before process start so the infra page's elapsed time looks real (a fixed date keeps growing). Tests that need an old record pass their own id to writeScenarioFiles. */
 export const DEMO_RUNNING_DELIVERY = newDeliveryId("258", new Date(Date.now() - 47 * 60_000));
+
+/** 演示动效场景（#1347）：把在跑的 258 挪进「已合并」列——交付状态改判 ended（在跑列的认领只收 phase !== "ended" 且 PR 未合并的交付），再往 merges.jsonl 追一条此刻的合并记录（boardFor 的认领优先级在跑压过合并，两条缺一不可）。只动 258 的状态与合并记录，writeScenarioFiles 落好的其余夹具原样不动；找不到交付状态就抛错（夹具没铺好，宁可炸也不画假场景）。 / The demo motion scenario (#1347): moves the running 258 into the "merged" column — the delivery state flips to ended (the running column only claims deliveries with phase !== "ended" and an unmerged PR) and a merge record dated this moment rides onto merges.jsonl (boardFor's claim priority ranks running over merged, so both sides are required). Only 258's state and merge record change; everything else writeScenarioFiles laid down stays untouched; a missing delivery state throws (the fixture was never laid down — better to blow up than draw a fake scenario). */
+export const moveDemoToMerged = (root: string, issue = "258", at = Date.now()): void => {
+  const s = readDeliveryState(root, issue);
+  if (!s) throw new Error(`moveDemoToMerged: 议题 ${issue} 没有交付状态 / issue ${issue} has no delivery state`);
+  saveDeliveryState(root, { ...s, phase: "ended", phaseResult: "ok" });
+  appendFileSync(join(root, MERGES_FILE), `${JSON.stringify({ issue, pr: String(Number(issue) + 200), at: new Date(at).toISOString() })}\n`);
+};
+
+/** 演示卡住场景（#1347 浏览器验收）：卡住列来自假 forge 的内存标签，运行中没有文件可改——给议题（默认在跑的 258）补 stuck 标签再刷新待办，下一帧它进卡住列（卡住优先级最高，压过在跑）。演示启动器收到 SIGUSR2 时调它。 / The demo stuck scenario (#1347's browser check): the stuck column comes from the fake forge's in-memory labels, with no file to edit at runtime — this adds the stuck label to the issue (the running 258 by default) and refreshes the to-do panel, so the next frame puts it in the stuck column (stuck ranks highest, above running). The demo launcher calls it on SIGUSR2. */
+export const moveDemoToStuck = (forge: Forge, todo: { refresh(): void }, issue = "258"): void => {
+  forge.addLabel(issue, DEFAULT_LABELS.stuck);
+  todo.refresh();
+};
 
 export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING_DELIVERY): void => {
   saveDeliveryState(root, {
@@ -1101,7 +1115,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // page's multi-project registry (#1322): passed to startConsole's projectsFile explicitly, XDG_CONFIG_HOME
   // untouched.
   const factoryRegistry = seedFactoryDemo(root);
-  const { todo, manage } = demoDeps(root);
+  const { forge, todo, manage } = demoDeps(root);
   // 「沙箱与服务」（#1121）的假 podman：两个沙箱容器（一个挂议题 953 的 worktree、一个只挂仓库内目录，
   // 议题列写「非议题沙箱」）加三个共享服务——postgres 没配健康检查（演示「未配置健康检查」）、redis 健康
   // （healthy）、minio 启动中（starting），健康列的三种文案各有一行可看（#1230）；输出照 podman ps -a /
@@ -1150,4 +1164,9 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
+  // 浏览器验收的卡住场景（#1347）：`kill -USR2 <pid>` 让在跑的 258 进卡住列（看板抖动红光、卡住计数加一）。
+  // / The browser check's stuck scenario (#1347): `kill -USR2 <pid>` moves the running 258 into the stuck column
+  // (the board's shake and red glow, the stuck count up by one).
+  process.on("SIGUSR2", () => moveDemoToStuck(forge, panels.todo));
+  console.log(`console-demo: pid ${process.pid}（kill -USR2 让 258 进卡住列 / kill -USR2 moves 258 into stuck）`);
 }

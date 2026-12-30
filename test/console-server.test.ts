@@ -5866,7 +5866,10 @@ describe("startConsole", () => {
     expect(page).toContain("boardCiKey = boardReviewKey(");
     expect(page).toContain('if (seq !== boardCiSeq || visibleRoute !== "route-board") return;');
     expect(page).toContain("boardCiData = { failed: true };");
-    const renderBoardSrc = page.slice(page.indexOf("function renderBoard(snap)"), page.indexOf("\n}", page.indexOf("function renderBoard(snap)")));
+    // 签名带 soft（#1347 评审打回）：CI 拉回与展开日志的回包拿同一帧数据重画时跳过 boardSettle，不打断
+    // 在途动画。 / The signature carries soft (#1347 review bounce): the CI refetch and log-expansion
+    // responses redraw the same frame data and skip boardSettle, leaving in-flight animations alone.
+    const renderBoardSrc = page.slice(page.indexOf("function renderBoard(snap, soft)"), page.indexOf("\n}", page.indexOf("function renderBoard(snap, soft)")));
     expect(renderBoardSrc).toContain('if (visibleRoute === "route-board") {');
     expect(renderBoardSrc).toContain("boardReviewKey(cols)");
     // #1345 起卡片按议题号增量更新，单卡变量从 cards[m] 收进循环里的 c。 / Since #1345 cards update
@@ -6026,6 +6029,10 @@ describe("startConsole", () => {
       .slice(consoleStyle().indexOf(".board-stats"), consoleStyle().indexOf(".board-rules {"))
       .replace(/\/\*[\s\S]*?\*\//g, "");
     expect(boardCss).toContain(".board-cards { position:relative; }");
+    // #1347：.board-card 自带 position:relative——绿 / 红光的 ::after 靠它做 absolute 铺底。
+    // / #1347: .board-card carries position:relative itself — the glow's ::after needs it for the absolute
+    // overlay.
+    expect(boardCss).toContain(".board-card { position:relative;");
     expect(boardCss).toContain(".board-enter { opacity:0; transform:scale(.96); }");
     expect(boardCss).toContain(".board-enter-active { transition:opacity 400ms ease-out, transform 400ms ease-out; }");
     expect(boardCss).toContain(".board-leave { opacity:0; transition:opacity 400ms ease-out, transform 400ms ease-out; }");
@@ -6034,7 +6041,10 @@ describe("startConsole", () => {
     );
     expect(boardTransProps.filter((p) => p !== "transform" && p !== "opacity")).toEqual(["width"]);
     const boardKf = [...boardCss.matchAll(/@keyframes ([a-z0-9-]+)/g)].map((m) => m[1]!);
-    expect(boardKf).toEqual(["board-breathe", "board-prog-stripes"]);
+    // #1347 的绿光 / 抖动两只 keyframes 排进锁：光只动 opacity、抖动只动 transform（样式锁两属性内）。
+    // / #1347's glow and shake keyframes join the lock: the glow touches opacity only, the shake transform
+    // only (both inside the motion lock's two properties).
+    expect(boardKf).toEqual(["board-breathe", "board-glow", "board-shake", "board-prog-stripes"]);
     // 两只 keyframes 的体按各自的收尾花括号切（后面还有别的规则，不能一路切到 .board-rules）：斜纹只动
     // transform，#1346 的呼吸光晕只动 opacity / transform。 / Both keyframes' bodies slice to their own closing
     // braces (other rules follow, so slicing all the way to .board-rules would overreach): the stripes touch
@@ -6045,6 +6055,33 @@ describe("startConsole", () => {
     };
     expect([...kfBodyOf("board-prog-stripes").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["transform", "transform"]);
     expect([...kfBodyOf("board-breathe").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["opacity", "transform", "opacity", "transform"]);
+    // #1347：光体只动 opacity（定格 box-shadow 的出现 / 退场），抖动体只动 transform（五帧横移）；状态 class
+    // 的规则本体也锁——光在 .board-card::after（box-shadow 定格、动画只写 opacity）、抖动在 .board-card 本体，
+    // class 挂 li、动画不碰 li 的 FLIP 内联 transform。 / #1347: the glow body touches opacity only (a frozen
+    // box-shadow arriving / fading), the shake body transform only (five horizontal frames); the state-class
+    // rules lock too — the glow on .board-card::after (a frozen box-shadow, animation writing opacity alone)
+    // and the shake on the .board-card body, class on the li, the animation never touching the li's FLIP
+    // inline transform.
+    expect([...kfBodyOf("board-glow").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["opacity", "opacity"]);
+    expect([...kfBodyOf("board-shake").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["transform", "transform", "transform", "transform", "transform"]);
+    const justRule = (name: string) => styleLines.find((l) => l.startsWith(name)) ?? "";
+    expect(justRule(".board-just-merged .board-card::after {")).toContain("box-shadow:0 0 0 2px var(--ok), 0 0 14px 4px color-mix(in srgb, var(--ok) 75%, transparent)");
+    expect(justRule(".board-just-stuck .board-card::after {")).toContain("box-shadow:0 0 0 2px var(--action), 0 0 14px 4px color-mix(in srgb, var(--action) 75%, transparent)");
+    expect(justRule(".board-just-merged .board-card::after {")).toContain("animation:board-glow 1.2s ease-out 1");
+    expect(justRule(".board-just-stuck .board-card::after {")).toContain("animation:board-glow 1.2s ease-out 1");
+    expect(justRule(".board-just-stuck .board-card {")).toContain("animation:board-shake .6s ease-in-out 1");
+    // #1347 评审打回：光的时长 1.2s（前一半满光再渐隐，keyframes 从 0%,40% 改 0%,50%）；同一帧还做滑动的卡
+    // 用 board-fx-delay 延后 400ms（与 FLIP 时长一致）——延迟规则必须排在两条基础规则之后（animation 简写
+    // 会把 animation-delay 归零，同优先级后写的赢）。
+    // / #1347 review bounce: the glow lasts 1.2s (full through the first half, then fading — the keyframes
+    // moved 0%,40% to 0%,50%); a card that also slides this frame takes board-fx-delay for a 400ms delay
+    // (matching the FLIP duration) — the delay rules must sit after the two base ones (the animation
+    // shorthand resets animation-delay, and the later rule wins at equal specificity).
+    expect(kfBodyOf("board-glow")).toContain("0%, 50%");
+    expect(justRule(".board-fx-delay .board-card {")).toContain("animation-delay:400ms");
+    expect(justRule(".board-fx-delay .board-card::after {")).toContain("animation-delay:400ms");
+    expect(boardCss.indexOf(".board-fx-delay .board-card {")).toBeGreaterThan(boardCss.indexOf(".board-just-stuck .board-card {"));
+    expect(boardCss.indexOf(".board-fx-delay .board-card::after {")).toBeGreaterThan(boardCss.indexOf(".board-just-merged .board-card::after {"));
     // #1346：环的颜色全走语义色变量（进度弧 --running、底环 --border、空闲底环压到 --idle），reduced-motion
     // 块单独点名呼吸光晕（真元素动画，* 规则本就停得掉，点名是给锁一个明确锚点）。 / #1346: the ring's colors
     // all ride semantic variables (the arc --running, the track --border, an idle track dropping to --idle), and
@@ -6054,7 +6091,16 @@ describe("startConsole", () => {
     expect(ringRule(".board-ring-arc {")).toContain("stroke:var(--running)");
     expect(ringRule(".board-ring-track {")).toContain("stroke:var(--border)");
     expect(ringRule(".board-slot-idle .board-ring-track {")).toContain("stroke:var(--idle)");
-    expect(consoleStyle().slice(consoleStyle().indexOf("prefers-reduced-motion"))).toContain(".board-ring-glow { animation:none; }");
+    const rmCss = consoleStyle().slice(consoleStyle().indexOf("prefers-reduced-motion"));
+    expect(rmCss).toContain(".board-ring-glow { animation:none; }");
+    // #1347：状态动效的三个动画载体在 reduced-motion 块逐一点名关掉（* 停不掉伪元素）；关掉后光停在基础
+    // opacity:0（不可见）、抖动停在起点，页面脚本的 motion 门也不写内联样式。
+    // / #1347: the state motion's three carriers each turn off by name in the reduced-motion block (* can't
+    // stop a pseudo-element); stopped, the glow rests at its base opacity:0 (invisible) and the shake at its
+    // start, and the page script's motion gate writes no inline styles either.
+    expect(rmCss).toContain(".board-just-merged .board-card::after { animation:none; }");
+    expect(rmCss).toContain(".board-just-stuck .board-card::after { animation:none; }");
+    expect(rmCss).toContain(".board-just-stuck .board-card { animation:none; }");
   });
 
   it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
@@ -6209,7 +6255,7 @@ describe("startConsole", () => {
     // show 每帧调 renderBoard、renderBoard 末尾调 renderLessons：跟现有 2 秒 SSE 快照自动刷新，不新增轮询。
     // / show calls renderBoard every frame and renderBoard ends in renderLessons: the refresh rides the existing
     // 2-second snapshot, no new polling.
-    const renderBoardSrc = page.slice(page.indexOf("function renderBoard(snap)"), page.indexOf("\n}", page.indexOf("function renderBoard(snap)")));
+    const renderBoardSrc = page.slice(page.indexOf("function renderBoard(snap, soft)"), page.indexOf("\n}", page.indexOf("function renderBoard(snap, soft)")));
     expect(renderBoardSrc).toContain("renderLessons(snap);");
     // lessonPost：表单头与 body 是教训接口的门（不带 content-type 服务端回 415），确认 / nonce / 就近结果与
     // action 同流程；id 进 URL 前按服务端同口径校验 12 位小写 hex（fail-closed）。 / lessonPost: the form header
@@ -7015,16 +7061,23 @@ describe("startConsole", () => {
             grab("boardMotion"),
             grab("boardAttr"),
             grab("boardSettle"),
+            // #1347：renderBoard 开头无条件走滚动计数 boardTick（motion 恒假 → 直写终值），它必须进沙箱；
+            // boardFx 只在动效开时才求值，本沙箱不求值也不会抛。 / #1347: renderBoard unconditionally runs
+            // the rolling counter boardTick (motion stays false → terminal written directly), so it joins the
+            // sandbox; boardFx only evaluates while motion is on and never throws unevaluated here.
+            grab("boardTick"),
             grab("renderBoard"),
           ].join("\n") +
           // #1343：五个 boardSlot* 是页面里的模块级状态，沙箱里没有全局，先声明再跑；回包处理器读 last，
           // 由 setLast 暴露。 / #1343: the five boardSlot* vars are module-level page state the sandbox has no
           // global for — declare them before running; the response handler reads last, exposed via setLast.
           "\nvar boardSlotOpen = {}, boardSlotCache = {}, boardSlotBusy = {}, boardSlotSeq = {}, boardSlotAt = {};\nvar last = null;\n" +
-          // #1345：卡片动效的四个模块级状态同上先声明（boardMotion 恒假，只会被读成初值）。 / #1345: the four
-          // module-level card-motion states declared the same way (motion stays false, so they only ever read
-          // as their initial values).
-          "\nvar boardPool = {}, boardHome = {}, boardSeen = null, boardAnim = [];\n" +
+          // #1345：卡片动效的四个模块级状态同上先声明（boardMotion 恒假，只会被读成初值）；#1347 的滚动
+          // 计数三个状态同批补上（boardTick 直写路径会记 boardTickFrom）。 / #1345: the four module-level
+          // card-motion states declared the same way (motion stays false, so they only ever read as their
+          // initial values); #1347's three rolling-counter states join the batch (boardTick's direct-write
+          // path records boardTickFrom).
+          "\nvar boardPool = {}, boardHome = {}, boardSeen = null, boardAnim = [], boardTickFrom = {}, boardTickGen = {}, boardTickRaf = {};\n" +
           "\nvar boardCiKey = null;\nvar loadBoardCiCalls = 0;\nvar loadBoardCi = function () { loadBoardCiCalls++; };\nreturn { boardStep: boardStep, boardCiTier: boardCiTier, boardPrHost: boardPrHost, boardLines: boardLines, boardLeftText: boardLeftText, boardReviewKey: boardReviewKey, renderBoard: renderBoard, loadBoardCiCalls: function () { return loadBoardCiCalls; }, setLast: function (s) { last = s; }, fetchCount: function () { return fetchCalls.length; } };",
       )(
         doc,
@@ -7994,7 +8047,7 @@ describe("startConsole", () => {
   // mid-animation settles every in-flight card first so nothing stacks, and reduced-motion or another route
   // stays instant (no inline styles, no classes). The repo has no real-browser test framework, so per the
   // decided comment on #1316 an in-process fake DOM calls renderBoard twice on the same document to lock it.
-  it("看板动效（#1345）：li[data-issue] 跨帧复用、换列 FLIP 与进出场淡入淡出、中途打断跳终态、reduced-motion 与别的路由不设内联样式不挂 class", () => {
+  it("看板动效（#1345）：li[data-issue] 跨帧复用、换列 FLIP 与进出场淡入淡出、中途打断跳终态、reduced-motion 与别的路由不设内联样式不挂 class", async () => {
     const page = consolePage();
     const grab = (name: string) => {
       const s = page.indexOf("function " + name + "(");
@@ -8049,7 +8102,10 @@ describe("startConsole", () => {
       rel = "";
       open = false;
       tabIndex = 0;
-      listeners: Record<string, (() => void)[]> = {};
+      // 事件回调带可选事件参（#1347 的状态动效按 animationName 过滤 board-glow，抖动先结束不得提前摘 class）。
+      // / Event callbacks take an optional event argument (#1347's state motion filters board-glow by
+      // animationName — the shake ending first must not strip the class early).
+      listeners: Record<string, ((ev?: { animationName?: string }) => void)[]> = {};
       attrs: Record<string, string> = {};
       style: Record<string, string> = {};
       parentNode: MotionEl | null = null;
@@ -8104,7 +8160,7 @@ describe("startConsole", () => {
         c.parentNode = this;
         return c;
       }
-      addEventListener(type: string, fn: () => void): void {
+      addEventListener(type: string, fn: (ev?: { animationName?: string }) => void): void {
         (this.listeners[type] ??= []).push(fn);
       }
       setAttribute(n: string, v: string): void {
@@ -8152,11 +8208,19 @@ describe("startConsole", () => {
       }
     }
     // 手动 rAF 队列与计时器：renderBoard 之后按需冲刷，证明「过渡只在下一帧挂上」与 450ms 兜底收尾。
-    // / A manual rAF queue and clock: flushed on demand after renderBoard, proving the transition only rides
-    // on the next frame and the 450ms fallback finish.
-    let rafQ: (() => void)[] = [];
+    // #1347：一轮只跑当前队列的快照并推进伪时间戳——滚动计数的步进回调会重排自己，整队排空会让假 rAF
+    // 死循环；过渡类回调不重排、也不读时间戳，行为不变。 / A manual rAF queue and clock: flushed on demand
+    // after renderBoard, proving the transition only rides on the next frame and the 450ms fallback finish.
+    // #1347: one round runs a snapshot of the current queue and advances a fake timestamp — the rolling
+    // counter's step re-queues itself, so draining to empty would loop the fake rAF forever; transition-style
+    // callbacks neither re-queue nor read the timestamp, so their behavior is unchanged.
+    let rafQ: ((ts?: number) => void)[] = [];
+    let rafTs = 1000;
+    let rafId = 0;
     const flushRaf = (): void => {
-      while (rafQ.length) rafQ.shift()!();
+      const q = rafQ.splice(0, rafQ.length);
+      for (let i = 0; i < q.length; i++) q[i](rafTs);
+      rafTs += 100;
     };
     let clock: (() => void)[] = [];
     const setTimeoutFake = (fn: () => void): number => {
@@ -8213,7 +8277,11 @@ describe("startConsole", () => {
       running: [],
       board: { counts: { mergedToday: 0, running: 1, review: 0, stuck: 0 }, columns: columns },
     });
-    const mkApi = (route: string, reduce: boolean): { doc: ReturnType<typeof mkDoc>; draw(c: Record<string, unknown[]>): void } => {
+    // ciLoader 为真时沙箱里装真的 loadBoardCi（fetch 桩被拒 → catch 同样重渲染，正是评审命中的路径），
+    // 默认仍是空壳——普通用例不掺 CI 拉回的迟到重渲染。 / With ciLoader true the sandbox mounts the real
+    // loadBoardCi (the fetch stub rejects — the catch re-renders too, exactly the path the review hit); the
+    // default stays a no-op so ordinary cases don't mix in CI's late re-render.
+    const mkApi = (route: string, reduce: boolean, ciLoader = false): { doc: ReturnType<typeof mkDoc>; draw(c: Record<string, unknown[]>): void; api: { renderBoard(s: Record<string, unknown>): void; noteLast?(s: unknown): void } } => {
       const els: Map<string, MotionEl> = new Map();
       const doc = mkDoc(els);
       const api = new Function(
@@ -8247,12 +8315,18 @@ describe("startConsole", () => {
             grab("slotRing"),
             grab("slotCell"),
             grab("renderBoard"),
+            // #1347 评审打回的失败路径要真的 loadBoardCi（声明被下面的空壳 var 覆盖，默认不生效）。
+            // / The #1347 review-bounce failing path needs the real loadBoardCi (its declaration is shadowed
+            // by the no-op var below unless ciLoader asks for it).
+            grab("loadBoardCi"),
           ].join("\n") +
           // boardSlot* 与 CI 缓存照 #1343 / #1305 的口径先声明（本用例不点日志展开，给空壳即可）。
           // / The boardSlot* and CI cache declared up front like #1343 / #1305 (this case never opens a log
           // expansion, empty shells suffice).
           "\nvar boardSlotOpen = {}, boardSlotCache = {}, boardSlotBusy = {}, boardSlotSeq = {}, boardSlotAt = {};\nvar last = null;\n" +
-          "\nvar boardCiKey = null;\nvar loadBoardCi = function () {};\nreturn { renderBoard: renderBoard };",
+          (ciLoader
+            ? "\nvar boardCiKey = null;\nvar boardCiSeq = 0;\nvar boardCiData = null;\nreturn { renderBoard: renderBoard, noteLast: function (s) { last = s; } };"
+            : "\nvar boardCiKey = null;\nvar loadBoardCi = function () {};\nreturn { renderBoard: renderBoard };"),
       )(
         doc,
         BD,
@@ -8274,14 +8348,30 @@ describe("startConsole", () => {
         // stub: with reduce true the system's "reduce motion" is on and boardMotion must switch the animation
         // off itself.
         { matchMedia: (q: string) => ({ matches: reduce && q === "(prefers-reduced-motion: reduce)" }) },
-        (fn: () => void): void => {
+        // 照浏览器回非零 id（boardTick 靠 boardTickRaf 非空认「正在滚」）。 / Returns a non-zero id like a
+        // browser does (boardTick reads a non-null boardTickRaf as "rolling").
+        (fn: () => void): number => {
           rafQ.push(fn);
+          return ++rafId;
         },
         setTimeoutFake,
         clearTimeoutFake,
         "http://www.w3.org/2000/svg",
-      ) as { renderBoard(s: Record<string, unknown>): void };
-      return { doc: doc, draw: (c: Record<string, unknown[]>): void => api.renderBoard(snap(c)) };
+      ) as { renderBoard(s: Record<string, unknown>): void; noteLast?(s: unknown): void };
+      // #1347：api 一并交出——滚动计数的用例要传自定义 counts（draw 的 snap 固定一组统计，滚不起来）。
+      // ciLoader 沙箱的 draw 照 show 的次序先记 last 再画（loadBoardCi 的重渲染读 last）。
+      // / #1347: api comes out too — the rolling-counter cases pass custom counts (draw's snap fixes one set,
+      // nothing to roll). The ciLoader sandbox's draw records last before drawing, the way show does
+      // (loadBoardCi's re-render reads last).
+      return {
+        doc: doc,
+        draw: (c: Record<string, unknown[]>): void => {
+          const s = snap(c);
+          api.noteLast?.(s);
+          api.renderBoard(s);
+        },
+        api: api,
+      };
     };
     const vis = mkApi("route-board", false);
     const doc = vis.doc;
@@ -8466,6 +8556,234 @@ describe("startConsole", () => {
     // #258 lands ahead of #300 in review.
     expect(sc.doc.getElementById("bd-list-review").kids.map((e) => e.attrs["data-issue"])).toEqual(["258", "300"]);
     expect(sc.doc.getElementById("bd-list-todo").kids.map((e) => e.attrs["data-issue"])).toEqual(["11", "12", "13", "14", "15", "16"]);
+    // ⑥（#1347 滚动计数）：统计从上一个目标值滚到新值（约 400ms 线性插值、Math.round 落整），首帧直写
+    // 终值；新帧打断先跳回旧目标值再重新滚，被顶掉的旧步进回调不再重排。 / ⑥ (#1347 rolling counters): a
+    // stat rolls from its previous target to the new value (~400ms linear interpolation, Math.round to land),
+    // the first frame writes the terminal value directly; a new frame first jumps back to the previous target
+    // and rolls again, and a bumped stale step callback stops re-queueing.
+    flushRaf();
+    runClock();
+    const ck = mkApi("route-board", false);
+    const statSnap = (counts: Record<string, number>): Record<string, unknown> => ({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: 2 },
+      running: [],
+      board: { counts: counts, columns: { todo: [], running: [], stuck: [], review: [], merged: [] } },
+    });
+    const mergedN = (): string => ck.doc.getElementById("bd-n-merged").textContent;
+    ck.api.renderBoard(statSnap({ mergedToday: 3, running: 0, review: 0, stuck: 0 }));
+    expect(mergedN()).toBe("3");
+    expect(rafQ).toHaveLength(0);
+    ck.api.renderBoard(statSnap({ mergedToday: 9, running: 0, review: 0, stuck: 0 }));
+    expect(mergedN()).toBe("3");
+    flushRaf();
+    expect(mergedN()).toBe("3");
+    flushRaf();
+    expect(mergedN()).toBe("5");
+    flushRaf();
+    expect(mergedN()).toBe("6");
+    flushRaf();
+    expect(mergedN()).toBe("8");
+    flushRaf();
+    expect(mergedN()).toBe("9");
+    expect(rafQ).toHaveLength(0);
+    // 中途打断：9 → 20 的新帧把数字先跳回旧目标值 9，再从头滚；滚到半路（9 与 20 之间）时来 → 0 的新帧，
+    // 数字先跳回「上一个目标值」20（不是上上次落定的 9），再从 20 滚到 0。 / Interrupting mid-roll: the 9 → 20
+    // frame first jumps back to the old target 9 then rolls from scratch; a → 0 frame arriving half-way (between
+    // 9 and 20) jumps the number back to the previous target 20 (not the 9 settled before it), then rolls 20 → 0.
+    ck.api.renderBoard(statSnap({ mergedToday: 20, running: 0, review: 0, stuck: 0 }));
+    expect(mergedN()).toBe("9");
+    flushRaf();
+    expect(mergedN()).toBe("9");
+    flushRaf();
+    const mid = Number(mergedN());
+    expect(mid).toBeGreaterThan(9);
+    expect(mid).toBeLessThan(20);
+    expect(rafQ).toHaveLength(1);
+    ck.api.renderBoard(statSnap({ mergedToday: 0, running: 0, review: 0, stuck: 0 }));
+    expect(mergedN()).toBe("20");
+    flushRaf();
+    expect(mergedN()).toBe("20");
+    expect(rafQ).toHaveLength(1);
+    flushRaf();
+    const down = Number(mergedN());
+    expect(down).toBeGreaterThan(0);
+    expect(down).toBeLessThan(20);
+    flushRaf();
+    flushRaf();
+    flushRaf();
+    expect(mergedN()).toBe("0");
+    expect(rafQ).toHaveLength(0);
+    // ⑦（#1347 reduced-motion）：计数不滚、每帧直写终值，rAF 一个不排。 / ⑦ (#1347 reduced-motion): the
+    // counters never roll, each frame writes the terminal value directly, and no rAF is queued.
+    rm.api.renderBoard(statSnap({ mergedToday: 7, running: 0, review: 0, stuck: 0 }));
+    expect(rm.doc.getElementById("bd-n-merged").textContent).toBe("7");
+    rm.api.renderBoard(statSnap({ mergedToday: 2, running: 0, review: 0, stuck: 0 }));
+    expect(rm.doc.getElementById("bd-n-merged").textContent).toBe("2");
+    expect(rafQ).toHaveLength(0);
+    // ⑧（#1347 状态动效）：上一帧在别的列、这一帧进「已合并」/「卡住」的卡挂状态 class（换列滑动时带
+    // board-fx-delay，动画延到滑动落定再演），board-glow 的 animationend 或兜底计时器（滑动卡 1800ms /
+    // 原地 1400ms）收尾摘 class，抖动先结束的 animationend 不收；新帧打断（boardSettle）同步摘 class 清
+    // 计时器；首帧与 reduced-motion 都不挂。 / ⑧ (#1347 state motion): a card that sat in another column
+    // last frame and lands in "merged" / "stuck" hangs a state class (with board-fx-delay when it also
+    // slides, so the animation starts after the slide lands), finished off by a board-glow animationend or
+    // the fallback timer (1800ms sliding / 1400ms in place) which strips the class, while the shake's
+    // earlier animationend does not finish it; a new frame interrupting (boardSettle) strips it
+    // synchronously and clears the timer; neither the first frame nor reduced-motion hangs one.
+    const fx = mkApi("route-board", false);
+    fx.draw({ todo: [cd("12")], running: [cd("258")], stuck: [], review: [], merged: [] });
+    expect(fx.doc.getElementById("bd-list-merged").kids).toHaveLength(0);
+    fx.draw({ todo: [cd("12")], running: [], stuck: [], review: [], merged: [cd("258")] });
+    const fli = fx.doc.getElementById("bd-list-merged").kids[0]!;
+    expect(fli.attrs["data-issue"]).toBe("258");
+    expect(fli.className).toBe("board-just-merged board-fx-delay");
+    expect(fli.style.transform).toBe("translate(-1500px,0px)");
+    // 两个兜底计时器：FLIP 的 transitionend 收尾 + 状态动效的 animationend 收尾。
+    // / Two fallback timers: the FLIP's transitionend finisher plus the state motion's animationend one.
+    expect(clock).toHaveLength(2);
+    // 抖动 .6s 先结束，它的 animationend 不得提前摘 class；光 1.2s 的 board-glow 到了才收。
+    // / The shake ends first at .6s and its animationend must not strip the class early; only the glow's
+    // board-glow (1.2s) finishes it.
+    fli.listeners["animationend"]![0]!({ animationName: "board-shake" });
+    expect(fli.className).toBe("board-just-merged board-fx-delay");
+    fli.listeners["animationend"]![0]!({ animationName: "board-glow" });
+    expect(fli.className).toBe("");
+    runClock();
+    expect(clock).toHaveLength(0);
+    fx.draw({ todo: [], running: [], stuck: [cd("12")], review: [], merged: [cd("258")] });
+    const sli = fx.doc.getElementById("bd-list-stuck").kids[0]!;
+    expect(sli.className).toBe("board-just-stuck board-fx-delay");
+    runClock();
+    expect(sli.className).toBe("");
+    // 打断：刚合并的卡还没来得及演完，下一帧把它挪去待审——boardSettle 同步摘 class 并清掉兜底计时器。
+    // / Interrupted: a just-merged card never finishes its show — the next frame moves it to review, and
+    // boardSettle strips the class synchronously and clears the fallback timer.
+    const fx2 = mkApi("route-board", false);
+    fx2.draw({ todo: [cd("999")], running: [], stuck: [], review: [], merged: [] });
+    fx2.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("999")] });
+    const xli = fx2.doc.getElementById("bd-list-merged").kids[0]!;
+    expect(xli.className).toBe("board-just-merged board-fx-delay");
+    fx2.draw({ todo: [], running: [], stuck: [], review: [cd("999")], merged: [] });
+    expect(xli.className).toBe("");
+    runClock();
+    expect(clock).toHaveLength(0);
+    // 上一帧所在 ul 读不出列键（没有 id）就当作没换列，不挂状态 class（与 renderBoard 注释一致）。
+    // / When last frame's ul has no readable column key (no id) treat it as no column change and hang no
+    // state class (matching the renderBoard comment).
+    const fx3 = mkApi("route-board", false);
+    fx3.draw({ todo: [cd("777")], running: [], stuck: [], review: [], merged: [] });
+    const noIdUl = fx3.doc.getElementById("bd-list-todo");
+    noIdUl.id = "";
+    fx3.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("777")] });
+    const nli = fx3.doc.getElementById("bd-list-merged").kids[0]!;
+    expect(nli.attrs["data-issue"]).toBe("777");
+    expect(nli.className).toBe("");
+    noIdUl.id = "bd-list-todo";
+    runClock();
+    // fx / fx2 各帧排队的 FLIP 回调冲掉（四份档案都已被收尾置 done，回调全是空跑），别留到 reduced-motion
+    // 的 rAF 断言里。 / Flush the FLIP callbacks queued across fx / fx2's frames (all four records already
+    // done via the finishers, the callbacks all no-op) so they don't leak into the reduced-motion rAF
+    // assertion.
+    flushRaf();
+    // 动效关着（reduced-motion）不挂状态 class。 / With motion off (reduced-motion) no state class hangs.
+    rm.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("258")] });
+    expect(rli258.className).toBe("");
+    expect(rafQ).toHaveLength(0);
+    // ⑨（#1347 评审打回，失败路径）：进卡住列的那一帧动了待审集合，loadBoardCi 的迟到重渲染（同一帧数据照
+    // last 再画一遍）不得把进行中的动画跳到终态——评审实测 3ms 时 class 与 FLIP transform 还在、14ms 全没。
+    // 修法是 CI 回来的重渲染走 soft 帧、跳过 boardSettle。真浏览器里这一拍落在动画开始后十几毫秒；进程内假
+    // DOM 没有 CSS 动画引擎，「.board-card 的 computed transform 不是 none」由样式锁（board-shake 只动
+    // .board-card 的 transform）与真浏览器验收覆盖，这里锁 class 与 li 内联 transform 的存活窗口。
+    // / ⑨ (#1347 review bounce, the failing path): the frame that moves a card into stuck also changes the
+    // review set, and loadBoardCi's late re-render (the same frame data redrawn from last) must not jump
+    // in-flight animations to their end states — the review measured the class and FLIP transform alive at
+    // 3ms and all gone at 14ms. The fix makes the CI re-render a soft frame that skips boardSettle. In a real
+    // browser this lands a dozen milliseconds into the animation; the in-process fake DOM has no CSS engine,
+    // so ".board-card's computed transform is not none" stays covered by the style lock (board-shake
+    // animates the .board-card transform only) and the real-browser check — here we lock the survival window
+    // of the class and the li's inline transform.
+    const cj = mkApi("route-board", false, true);
+    cj.draw({ todo: [], running: [cd("258")], stuck: [], review: [cd("1001")], merged: [] });
+    flushRaf();
+    runClock();
+    cj.draw({ todo: [], running: [], stuck: [cd("1001")], review: [], merged: [cd("258")] });
+    const cli1 = cj.doc.getElementById("bd-list-stuck").kids[0]!;
+    const cli2 = cj.doc.getElementById("bd-list-merged").kids[0]!;
+    expect(cli1.className).toContain("board-just-stuck");
+    expect(cli2.className).toContain("board-just-merged");
+    expect(cli1.style.transform).toBe("translate(500px,0px)");
+    expect(cli2.style.transform).toBe("translate(-1500px,0px)");
+    // CI 回包落在动画中途：微任务跑完（真 setTimeout 一拍冲净 fetch 的 then / catch 链）后，class 与
+    // transform 必须都还活着——旧代码在这里被 boardSettle 清光。 / The CI response lands mid-animation:
+    // drain the microtasks (one real setTimeout tick flushes the fetch then/catch chain) and both the class
+    // and the transform must still be alive — the old code had boardSettle wipe them right here.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cli1.className).toContain("board-just-stuck");
+    expect(cli2.className).toContain("board-just-merged");
+    expect(cli1.style.transform).toBe("translate(500px,0px)");
+    expect(cli2.style.transform).toBe("translate(-1500px,0px)");
+    // 收尾照旧：光伪元素的 animationend（board-glow 冒泡到 li）摘 class，兜底计时器清空。 / The finisher is
+    // unchanged: the glow pseudo-element's animationend (bubbling to the li) strips the class, and the
+    // fallback timers drain.
+    (cli1.listeners["animationend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.({ animationName: "board-glow" });
+    (cli2.listeners["animationend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.({ animationName: "board-glow" });
+    expect(cli1.className).not.toContain("board-just-stuck");
+    expect(cli2.className).not.toContain("board-just-merged");
+    runClock();
+    expect(clock).toHaveLength(0);
+    flushRaf();
+    // ⑩（#1347 二次评审打回，失败路径）：软帧不跳 boardSettle 还不够——复用的 li 每帧清空子节点、挂新的
+    // .board-card，发光（.board-card::after）与抖动（.board-card 本体）画在这个内层节点上，节点一换 CSS 动画
+    // 就从头重跑（抖两次、光被兜底计时器半路摘掉）。软帧必须复用 li 里已有的 .board-card（同一个节点），
+    // class 活到兜底计时器。 / ⑩ (#1347 second review bounce, the failing path): skipping boardSettle on soft
+    // frames is not enough — a reused li empties its children every frame and mounts a new .board-card, and
+    // the glow (.board-card::after) and shake (.board-card itself) paint on that inner node, so swapping it
+    // restarts the CSS animations (a second shake, a glow cut mid-way by the fallback timer). A soft frame must
+    // reuse the li's existing .board-card (the very same node), and the class survives until the fallback timer.
+    const cs = mkApi("route-board", false);
+    const ts1 = snap({ todo: [], running: [cd("258")], stuck: [], review: [], merged: [] });
+    cs.api.renderBoard(ts1);
+    flushRaf();
+    runClock();
+    const ts2 = snap({ todo: [], running: [], stuck: [cd("258")], review: [], merged: [] });
+    cs.api.renderBoard(ts2);
+    const tli = cs.doc.getElementById("bd-list-stuck").kids[0]!;
+    const tinner = tli.kids[0]!;
+    expect(tli.className).toContain("board-just-stuck");
+    expect(tinner.className).toContain("board-card");
+    (cs.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(ts2, true);
+    expect(tli.kids[0]).toBe(tinner);
+    expect(tli.kids).toHaveLength(1);
+    expect(tinner.className).toContain("board-card");
+    expect(tinner.className).toContain("board-card-stuck");
+    expect(tinner.kids.length).toBeGreaterThan(0);
+    expect(tli.className).toContain("board-just-stuck");
+    runClock();
+    expect(tli.className).not.toContain("board-just-stuck");
+    flushRaf();
+    // ⑪（#1347 三次评审打回，失败路径）：软帧（CI 回包 / 日志展开，同一帧数据）不打断在途的滚动计数——
+    // 目标值没变且正朝它滚时 boardTick 直接返回，不加代次、不取消 rAF、不写终值。 / ⑪ (#1347 third review
+    // bounce, the failing path): a soft frame (CI reply / log expand, same frame data) does not interrupt an
+    // in-flight rolling counter — with the target unchanged and a roll already heading there, boardTick returns
+    // without bumping the generation, cancelling the rAF or writing the terminal value.
+    const sk = mkApi("route-board", false);
+    const skN = (): string => sk.doc.getElementById("bd-n-merged").textContent;
+    sk.api.renderBoard(statSnap({ mergedToday: 1, running: 0, review: 0, stuck: 0 }));
+    expect(skN()).toBe("1");
+    const sk2 = statSnap({ mergedToday: 2, running: 0, review: 0, stuck: 0 });
+    sk.api.renderBoard(sk2);
+    expect(skN()).toBe("1");
+    flushRaf();
+    expect(rafQ).toHaveLength(1);
+    (sk.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(sk2, true);
+    expect(rafQ).toHaveLength(1);
+    expect(skN()).toBe("1");
+    flushRaf();
+    flushRaf();
+    flushRaf();
+    flushRaf();
+    expect(skN()).toBe("2");
+    expect(rafQ).toHaveLength(0);
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径

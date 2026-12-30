@@ -749,10 +749,44 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    stuck card gains a 3px red left border (--action). 卡片自带 --surface 底（卡住 / 已合并列的偏色底只染列的
    空白处），深浅两套主题里卡内文字都落在 --surface 上。 / The card carries its own --surface fill (the stuck /
    merged columns' tint only colors the column's gaps), so card text lands on --surface in both themes. */
-.board-card { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:12px; background:var(--surface); box-shadow:0 1px 3px color-mix(in srgb, var(--fg) 8%, transparent); font-size:13px; min-width:0; }
+.board-card { position:relative; display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:12px; background:var(--surface); box-shadow:0 1px 3px color-mix(in srgb, var(--fg) 8%, transparent); font-size:13px; min-width:0; }
 .board-card-link { display:flex; flex-direction:column; gap:4px; min-width:0; color:inherit; text-decoration:none; }
 .board-card:hover { border-color:var(--muted); transform:translateY(-2px); box-shadow:0 2px 6px color-mix(in srgb, var(--fg) 12%, transparent); }
 .board-card-stuck { border-left:3px solid var(--action); }
+/* #1347 状态动效：刚合并的卡亮一圈绿光、刚卡住的卡抖一下加红光。class 挂在 li 上，光画在 .board-card 的
+   ::after 伪元素上（box-shadow 定格、只动画 opacity——看板动效样式锁只放行 transform / opacity），抖动画在
+   .board-card 本体的 transform 上（不碰 li 的 FLIP 内联 transform）。光 1.2s（前一半满光再渐隐）、抖动 .6s，
+   抖动的 animationend 先到也不收尾，页面脚本只认 board-glow 的（另挂「延迟 + 1.2s + 200ms」兜底计时器）。
+   / #1347 state motion: a just-merged card flashes a green ring and a just-stuck one shakes once with a red
+   ring. The class rides the li while the glow paints .board-card's ::after (a frozen box-shadow animated
+   through opacity alone — the board motion style lock only admits transform / opacity), and the shake
+   animates transform on the .board-card body (never the li's FLIP inline transform). The glow lasts 1.2s (full
+   through the first half, then fading) and the shake .6s — the shake's animationend arrives first but does not
+   finish; the page script only takes board-glow's (with a delay + 1.2s + 200ms fallback timer of its own). */
+.board-just-merged .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--ok), 0 0 14px 4px color-mix(in srgb, var(--ok) 75%, transparent); opacity:0; pointer-events:none; animation:board-glow 1.2s ease-out 1; }
+.board-just-stuck .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--action), 0 0 14px 4px color-mix(in srgb, var(--action) 75%, transparent); opacity:0; pointer-events:none; animation:board-glow 1.2s ease-out 1; }
+.board-just-stuck .board-card { animation:board-shake .6s ease-in-out 1; }
+/* #1347 评审打回：同一帧还做 FLIP 滑动的卡，发光与抖动延到滑动落定（400ms，与 FLIP 时长一致）再开始——
+   两个动画与滑动同起的话，卡片约 400ms 落定时光已淡到三分之一，截图里肉眼看不出。必须放在两条基础规则之后：
+   animation 简写会把 animation-delay 归零，同优先级后写的赢。没有滑动的卡不加这个 class，零延迟直接演。
+   / #1347 review bounce: a card that also FLIP-slides this frame starts its glow and shake only once the
+   slide lands (400ms, matching the FLIP duration) — starting together meant the light was already down to a
+   third when the card landed at ~400ms, invisible in screenshots. These rules must sit after the two base
+   ones: the animation shorthand resets animation-delay to zero, and the later rule wins at equal specificity.
+   A card without a slide never gets this class and plays at zero delay. */
+.board-fx-delay .board-card { animation-delay:400ms; }
+.board-fx-delay .board-card::after { animation-delay:400ms; }
+@keyframes board-glow {
+  0%, 50% { opacity:1; }
+  100% { opacity:0; }
+}
+@keyframes board-shake {
+  0%, 100% { transform:translateX(0); }
+  20% { transform:translateX(-4px); }
+  40% { transform:translateX(4px); }
+  60% { transform:translateX(-3px); }
+  80% { transform:translateX(2px); }
+}
 /* #1344（评审打回）：卡头本身不换行，左段 .board-card-head-main（议题号 + 标签）占剩余宽度、自己换行，右段
    .board-type 因此总在第一行右上角。 / #1344 (review bounce): the head itself never wraps; the left
    .board-card-head-main (issue number + tags) takes the remaining width and wraps on its own, so the right
@@ -936,6 +970,14 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
      already stops; naming it separately gives readers and the style lock a clear anchor. Stopped, the glow sits
      still at its base opacity:.3 (no pulsing, busy still distinguishable). */
   .board-ring-glow { animation:none; }
+  /* #1347 的状态动效：绿 / 红光画在 .board-card::after 伪元素上、抖动画在 .board-card 本体上——* 停不掉
+     伪元素，三个都单独点名关掉；关掉后光停在基础 opacity:0（不可见）、抖动停在起点。 / #1347's state motion:
+     the glows paint .board-card::after and the shake paints the .board-card body — * can't stop a
+     pseudo-element, so all three turn off by name; stopped, the glow rests at its base opacity:0 (invisible)
+     and the shake at its start. */
+  .board-just-merged .board-card::after { animation:none; }
+  .board-just-stuck .board-card::after { animation:none; }
+  .board-just-stuck .board-card { animation:none; }
 }
 
 /* ---------- 中间宽度（≤1100px）：顶栏换行，页面主体照旧 / Mid widths (≤1100px): the top bar wraps, the page

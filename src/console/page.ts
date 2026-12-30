@@ -7972,6 +7972,12 @@ function boardMotion() {
 function boardAttr(el, name, value) {
   if (typeof el.setAttribute === "function") el.setAttribute(name, value);
 }
+// 挂 class：旧测试替身没有 classList 就退回拼 className（trim 免得累积空格）。 / Adding a class: older test
+// doubles lack classList, fall back to appending the className (trimmed so spaces never pile up).
+function boardClassAdd(el, c) {
+  if (el.classList && typeof el.classList.add === "function") el.classList.add(c);
+  else el.className = (el.className + " " + c).trim();
+}
 // 量旧位置：DOM 更新前对上一帧每张卡取 getBoundingClientRect（视口坐标）。 / Measuring old spots: before the
 // DOM changes, take each last-frame card's getBoundingClientRect (viewport coordinates).
 function boardMeasure() {
@@ -7980,11 +7986,13 @@ function boardMeasure() {
   for (var i = 0; i < nums.length; i++) out[nums[i]] = boardPool[nums[i]].getBoundingClientRect();
   return out;
 }
-// 把一张卡直接跳到终态：清内联 transform / transition / opacity、摘 enter / leave class、正在淡出的节点从
-// DOM 移除、兜底计时器一并清。transitionend 与计时器共用这一个收尾（done 幂等，不重复跑）。
-// / Jumping one card straight to its end state: clear the inline transform / transition / opacity, strip the
-// enter / leave classes, drop a fading node from the DOM, and clear the fallback timer too. transitionend and
-// the timer share this one finisher (idempotent through done, never runs twice).
+// 把一张卡直接跳到终态：清内联 transform / transition / opacity、摘 enter / leave class（#1347 的 fx 档案
+// 再摘 board-just-merged / board-just-stuck 与延迟用的 board-fx-delay）、正在淡出的节点从 DOM 移除、兜底计时
+// 器一并清。结束事件与计时器共用这一个收尾（done 幂等，不重复跑）。 / Jumping one card straight to its end
+// state: clear the inline transform / transition / opacity, strip the enter / leave classes (an #1347 fx
+// record also strips board-just-merged / board-just-stuck and the delay-carrying board-fx-delay), drop a
+// fading node from the DOM, and clear the fallback timer too. The end event and the timer share this one
+// finisher (idempotent through done, never runs twice).
 function boardFinish(a) {
   if (a.done) return;
   a.done = true;
@@ -7999,6 +8007,11 @@ function boardFinish(a) {
     a.el.classList.remove("board-enter-active");
     a.el.classList.remove("board-enter");
     a.el.classList.remove("board-leave");
+    if (a.fx) {
+      a.el.classList.remove("board-just-merged");
+      a.el.classList.remove("board-just-stuck");
+      a.el.classList.remove("board-fx-delay");
+    }
   }
   if (a.leaving && a.el.parentNode) a.el.parentNode.removeChild(a.el);
   var i = boardAnim.indexOf(a);
@@ -8028,15 +8041,40 @@ function boardSettle() {
   cut[0].getBoundingClientRect();
   for (var i = 0; i < cut.length; i++) cut[i].style.transition = "";
 }
-// 挂收尾：transitionend 或 450ms 兜底计时器——reduced-motion 的全局 transition:none 会让 transitionend 不
-// 触发，计时器必须有。 / Hanging the finishers: transitionend or the 450ms fallback timer — the
-// reduced-motion block's global transition:none keeps transitionend from firing, so the timer is required.
-function boardWait(a) {
+// soft 帧（#1347 评审打回）：CI 拉回与展开日志的回包会拿同一帧数据（last）整帧重画。这一拍常落在刚到的
+// 动画开始后十几毫秒，开头若照常 boardSettle，整帧的 FLIP 与状态动效全被跳到终态（评审实测：卡进卡住列
+// 3ms 时 class 与 transform 还在、14ms 全没）。soft 帧跳过收尾，让在途动画按自己的事件 / 计时器走完；
+// 数据没变，量到的旧位置等于带 transform 的当前位置，位移为零，也不会重起 FLIP。
+// / Soft frames (#1347 review bounce): the CI refetch and the log-expansion response redraw the whole board
+// from the same frame data (last). That lands a dozen milliseconds into animations that just started, and a
+// regular boardSettle there jumps the whole frame's FLIP and state motion to their end states (the review
+// measured the class and transform alive at 3ms, all gone at 14ms). A soft frame skips the settle and lets
+// in-flight animations finish on their own events / timers; the data is unchanged, so the measured old spot
+// equals the transformed current spot, the offset is zero, and no FLIP restarts either.
+// 挂收尾：结束事件或兜底计时器——transitionend 配 450ms（#1345 的过渡），animationend 配时长最长的动画加
+// 200ms（#1347：抖动 .6s 先结束，光 1.2s 后结束，只有 board-glow 的 animationend 摘得到 class）。reduced-motion
+// 的全局 transition:none / animation:none 会让这两个事件都不触发，计时器必须有。only 是可选的 animationName
+// 过滤：抖动的 animationend 先到，不能让它提前收尾。
+// / Hanging the finishers: an end event or a fallback timer — transitionend with 450ms (#1345's transitions),
+// animationend with the longest animation plus 200ms (#1347: the shake lasts .6s and ends first, the glow 1.2s,
+// so only board-glow's animationend may strip the class). reduced-motion's global transition:none /
+// animation:none keeps both events from firing, so the timers are required. only is an optional animationName
+// filter: the shake's animationend arrives first and must not finish early.
+function boardWait(a, ev, ms, only) {
   var fin = function () {
     boardFinish(a);
   };
-  a.el.addEventListener("transitionend", fin);
-  a.timer = setTimeout(fin, 450);
+  // only 只过滤事件路径：计时器回调没有事件参，照原样直通收尾（reduced-motion 全靠它）。
+  // / only filters the event path alone: the timer callback carries no event and finishes unfiltered
+  // (reduced-motion relies on it).
+  var evt = only
+    ? function (e) {
+      if (!e || e.animationName !== only) return;
+      fin();
+    }
+    : fin;
+  a.el.addEventListener(ev || "transitionend", evt);
+  a.timer = setTimeout(fin, ms || 450);
 }
 // 换列 FLIP（单卡）：新位置已排版，transform 先把卡放回旧位置（无过渡），下一帧挂过渡并清 transform，卡
 // 就从旧位置滑到新位置；transform 只写在 li 上，内层 .board-card 的 hover translateY 不受影响。
@@ -8094,6 +8132,99 @@ function boardFadeOut(el, ul, rect) {
   });
   boardWait(a);
 }
+// #1347 状态动效（单卡）：刚合并 / 刚卡住的收尾档案。fx 标记让 boardFinish 顺手摘掉状态 class；动画画在
+// 内层 .board-card 与它的伪元素上，收尾等最长的光（1.2s）：animationend 从内层冒泡到 li，但抖动 .6s 先结束，
+// 只有 board-glow 名字对上才收（boardWait 的 only 过滤），兜底计时器由调用方按「延迟 + 光时长 + 200ms」传入
+// （滑动卡 400 + 1200 + 200 = 1800ms，原地 1400ms）。reduced-motion 下 animationend 不会来，计时器必须撑住。
+// / #1347 state motion (one card): the finisher record for just-merged / just-stuck. The fx mark makes
+// boardFinish strip the state class too; the animation paints the inner .board-card and its pseudo-element,
+// and the finisher waits for the longest animation, the glow (1.2s): animationend bubbles from the inner
+// element up to the li, but the shake ends first at .6s, so only a matching board-glow name finishes
+// (boardWait's only filter), and the caller passes the fallback timer as delay + glow duration + 200ms
+// (1800ms for a sliding card, 1400ms in place). Under reduced-motion animationend never arrives, so the
+// timer has to carry it.
+// 这张卡还有没收尾的 #1347 状态动效档案吗（renderBoard 据此决定保住内层 .board-card 节点）。 / Does this
+// card still hold an unfinished #1347 state-motion record (renderBoard keeps the inner .board-card node if so)?
+function boardFxLive(el) {
+  for (var i = 0; i < boardAnim.length; i++) {
+    if (boardAnim[i].el === el && boardAnim[i].fx && !boardAnim[i].done) return true;
+  }
+  return false;
+}
+function boardFx(el, ms) {
+  var a = { el: el, timer: null, done: false, leaving: false, fx: true };
+  boardAnim.push(a);
+  boardWait(a, "animationend", ms || 1400, "board-glow");
+}
+// #1347 滚动计数：顶部四个统计数字从上一个目标值滚到新目标值（约 400ms，rAF 时间戳线性插值，Math.round 落
+// 整），textContent 写入（ADR 0020）。boardTickFrom 记每个数字 id 的「上一个目标值」——新帧打断时先跳回旧
+// 目标值再重新滚，数字不从半路起跳；boardTickGen 是每个 id 的代次号，新帧 +1，旧帧还在排队的回调一看代次
+// 不符就退出（cancelAnimationFrame 旧浏览器可能没有，代次兜底）。motion 为假（reduced-motion、别的路由、
+// 首帧）直接写终值，一帧都不滚。 / #1347 rolling counters: the top four stats roll from the previous target
+// to the new one (~400ms, linear interpolation over the rAF timestamp, Math.round to land), written through
+// textContent (ADR 0020). boardTickFrom remembers each counter id's previous target — a new frame first jumps
+// back to that old target and rolls again, so the number never starts from a half-way spot; boardTickGen is a
+// per-id generation: a new frame bumps it and a stale queued callback bails out once the generation no longer
+// matches (cancelAnimationFrame may not exist in older browsers, the generation backs it up). With motion
+// false (reduced-motion, another route, the first frame) the terminal value is written directly, no rolling.
+var boardTickFrom = {};
+var boardTickGen = {};
+var boardTickRaf = {};
+function boardTick(el, to, motion) {
+  var v = typeof to === "number" && isFinite(to) && to >= 0 ? Math.floor(to) : 0;
+  var id = typeof el.id === "string" && el.id !== "" ? el.id : "?";
+  // 软帧（CI 回包 / 日志展开，同一帧数据）目标值没变、正朝它滚着：直接返回，不加代次、不取消 rAF、不写字，
+  // 在途的滚动照常走完。 / A soft frame (CI reply / log expand, same frame data) with the target unchanged and a
+  // roll already heading there: return outright — no generation bump, no rAF cancel, no write — so the
+  // in-flight roll runs to its end.
+  if (motion && boardTickFrom[id] === v && boardTickRaf[id] !== null && boardTickRaf[id] !== undefined) return;
+  var gen = (boardTickGen[id] || 0) + 1;
+  boardTickGen[id] = gen;
+  var write = function (n) {
+    el.textContent = boardCount(n);
+  };
+  var stop = function () {
+    if (boardTickRaf[id] !== null && boardTickRaf[id] !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(boardTickRaf[id]);
+    }
+    boardTickRaf[id] = null;
+  };
+  if (!motion) {
+    stop();
+    boardTickFrom[id] = v;
+    write(v);
+    return;
+  }
+  var from = typeof boardTickFrom[id] === "number" && isFinite(boardTickFrom[id]) && boardTickFrom[id] >= 0 ? boardTickFrom[id] : v;
+  if (from === v) {
+    stop();
+    boardTickFrom[id] = v;
+    write(v);
+    return;
+  }
+  stop();
+  // 开滚前就把这次的终值记成「上一个目标值」：滚到半路（或后台标签页 rAF 停着）来新帧，跳回的是它而不是
+  // 上上次落定的值。 / Record this target as the "previous target" before rolling starts: a new frame arriving
+  // mid-roll (or while a background tab has rAF paused) jumps back to it, not to the value settled before it.
+  boardTickFrom[id] = v;
+  write(from);
+  var start = null;
+  var step = function (ts) {
+    if (boardTickGen[id] !== gen) return;
+    var now = typeof ts === "number" && isFinite(ts) ? ts : Date.now();
+    if (start === null) start = now;
+    var k = (now - start) / 400;
+    if (k >= 1) {
+      boardTickRaf[id] = null;
+      boardTickFrom[id] = v;
+      write(v);
+      return;
+    }
+    write(Math.round(from + (v - from) * k));
+    boardTickRaf[id] = requestAnimationFrame(step);
+  };
+  boardTickRaf[id] = requestAnimationFrame(step);
+}
 // 看板页（#1303，show 每帧调，跟随 2 秒 SSE 快照）：只读地画顶部四个统计、并发位置条与五列。列归类与计数
 // 用服务端算好的 board，页面不重算（ADR 0018 只画不判）；snap.board 缺席（老服务端）当全空看板，不抛错。
 // 位置条格数照 snap.infra.max（≥1 才认，读不到只画占用格），占用格是 running 里 slotState !== "ci-waiting"
@@ -8104,14 +8235,21 @@ function boardFadeOut(el, ul, rect) {
 // without throwing. The slot bar's cell count follows snap.infra.max (only ≥1 counts; without it only occupied
 // cells draw); occupied cells are running deliveries with slotState !== "ci-waiting" (a CI wait holds no slot),
 // and busy beyond max grows the bar — an over-capacity running delivery stays visible instead of hidden.
-function renderBoard(snap) {
+function renderBoard(snap, soft) {
   var board = snap.board || {};
   var counts = board.counts || {};
   var cols = board.columns || {};
-  document.getElementById("bd-n-merged").textContent = boardCount(counts.mergedToday);
-  document.getElementById("bd-n-running").textContent = boardCount(counts.running);
-  document.getElementById("bd-n-review").textContent = boardCount(counts.review);
-  document.getElementById("bd-n-stuck").textContent = boardCount(counts.stuck);
+  // #1347：顶部四个统计改走滚动计数（boardTick）。motion 先在这里取一次（后面的 FLIP 复用同一个值）；
+  // cm = 动效开且上一帧真画过看板——首帧与动效关着都直接落终值，不滚。 / #1347: the top four counters now
+  // roll through boardTick. motion is read once here (the FLIP below reuses the same value); cm = motion on
+  // AND the last frame really drew the board — the first frame and motion-off land straight on the terminal
+  // value without rolling.
+  var motion = boardMotion();
+  var cm = motion && boardSeen !== null;
+  boardTick(document.getElementById("bd-n-merged"), counts.mergedToday, cm);
+  boardTick(document.getElementById("bd-n-running"), counts.running, cm);
+  boardTick(document.getElementById("bd-n-review"), counts.review, cm);
+  boardTick(document.getElementById("bd-n-stuck"), counts.stuck, cm);
   // 静态标签每帧照文案包回填（幂等，页面语言不变）。 / Static labels refill from the copy bundle every frame
   // (idempotent — the page language never changes).
   document.getElementById("bd-l-merged").textContent = BD.c.merged;
@@ -8145,19 +8283,25 @@ function renderBoard(snap) {
     }
     bar.appendChild(cell);
   }
-  // #1345：先打断——上一帧还在进行的动画全部跳到终态、正在淡出的卡摘掉，再量旧位置。motion 关着（别的
-  // 路由 / reduced-motion）就不量、不画，离开的卡直接消失。 / #1345: interrupt first — every in-flight
-  // animation from the last frame jumps to its end state and fading cards drop, then old spots get measured.
-  // With motion off (another route / reduced-motion) nothing is measured or animated, and a leaving card is
+  // #1345：先打断——上一帧还在进行的动画全部跳到终态、正在淡出的卡摘掉，再量旧位置（soft 帧例外，见
+  // boardSettle 注释）。motion 关着（别的路由 / reduced-motion）就不量、不画，离开的卡直接消失。
+  // / #1345: interrupt first — every in-flight animation from the last frame jumps to its end state and
+  // fading cards drop, then old spots get measured (soft frames skip this, see boardSettle's comment). With
+  // motion off (another route / reduced-motion) nothing is measured or animated, and a leaving card is
   // simply gone.
-  boardSettle();
-  var motion = boardMotion();
+  if (!soft) boardSettle();
   var prev = motion ? boardMeasure() : null;
   var present = {};
   var nextPool = {};
   var nextHome = {};
   var lists = [];
   var flips = [];
+  // #1347 状态动效的候选先收集、FLIP 之后才挂 class——同一帧这张卡做不做滑动（flew）要等位移算完才知道，
+  // 延迟 class 与兜底计时时长都由它定。 / The #1347 state-motion candidates are collected first and their
+  // classes hang only after the FLIP — whether the same card also slides this frame (flew) is known only
+  // once the offsets are computed, and both the delay class and the fallback duration hang off it.
+  var fxLater = [];
+  var flew = {};
   for (var j = 0; j < BD_COL_KEYS.length; j++) {
     var k = BD_COL_KEYS[j];
     document.getElementById("bd-h-" + k).textContent = BD.cols[k];
@@ -8187,8 +8331,9 @@ function renderBoard(snap) {
       // ADR 0020).
       var num = isIssueNum(c.issue) ? String(c.issue) : "";
       var li = num !== "" && boardPool[num] && !nextPool[num] ? boardPool[num] : null;
-      if (li !== null) li.textContent = "";
-      else {
+      // 复用的 li 不在这里清空：要不要保住内层 .board-card 节点见下方 keep。 / A reused li is not emptied
+      // here: whether the inner .board-card node is kept is decided by keep below.
+      if (li === null) {
         li = document.createElement("li");
         if (num !== "") boardAttr(li, "data-issue", num);
       }
@@ -8197,7 +8342,23 @@ function renderBoard(snap) {
       var card = boardCard(c, snap.at, k);
       var d = boardDetail(c, k);
       if (d) card.appendChild(d);
-      li.appendChild(card);
+      // #1347 二次评审打回：li 还有在途的状态动效（只有软帧会留下，常规帧开头 boardSettle 已收尾）时，内层
+      // .board-card 不换节点——发光伪元素与抖动都画在它上面，换节点会让 CSS 动画从头重跑（抖两次、光被兜底
+      // 计时器半路摘掉）。改把新卡的 className 与子节点移进旧节点。 / #1347 second review bounce: while the li
+      // still has an in-flight state animation (only soft frames leave one; a regular frame's opening
+      // boardSettle already finished it), the inner .board-card keeps its node — the glow pseudo-element and the
+      // shake paint on it, and swapping the node restarts the CSS animations (a second shake, a glow cut
+      // mid-way by the fallback timer). Instead the new card's className and children move into the old node.
+      var keep = li.children != null && li.children.length === 1 && boardFxLive(li) ? li.children[0] : null;
+      if (keep !== null && typeof keep.className === "string" && keep.className.split(" ").indexOf("board-card") >= 0) {
+        keep.className = card.className;
+        keep.textContent = "";
+        var src = card.childNodes != null ? card.childNodes : card.children;
+        while (src.length > 0) keep.appendChild(src[0]);
+      } else {
+        li.textContent = "";
+        li.appendChild(card);
+      }
       // 已在第 m 位就不动（节点不摘不挂）；否则插到第 m 位前面（跨列也是移动）。 / Already at slot m means
       // untouched (never detached nor re-mounted); otherwise it inserts before slot m (a move, across columns too).
       if (!inPlace) list.appendChild(li);
@@ -8214,6 +8375,20 @@ function renderBoard(snap) {
         // / The enter fade goes only to new cards while motion is on and the last frame really drew the
         // board (neither the first frame nor one after an invisible frame fades in).
         if (motion && boardSeen !== null && !boardSeen[num]) boardEnterLi(li);
+        // #1347 状态动效：上一帧在别的列、这一帧进「已合并」（绿光）或「卡住」（一次抖动加红光）的卡记进
+        // 候选（class 等五列落定、FLIP 位移算完后统一挂，见 fxLater）。首帧（boardSeen 为 null）与动效关着
+        // 都不挂。列键从 boardHome 的 ul id 取（bd-list-<键>），取不到（旧测试替身没有 id）就当作没换列，
+        // 宁可不动。 / #1347 state motion: a card that sat in a different column last frame and lands in
+        // "merged" (green glow) or "stuck" (one shake plus red glow) joins the candidates (classes hang
+        // together once all five columns settle and the FLIP offsets are computed, see fxLater). Neither the
+        // first frame (boardSeen null) nor motion-off hangs one. The column key comes off boardHome's ul id
+        // (bd-list-<key>); when unreadable (older test doubles lack ids) treat it as no column change —
+        // better still than sorry.
+        if (motion && boardSeen !== null && boardSeen[num] && (k === "merged" || k === "stuck") && boardHome[num]) {
+          var wasUl = boardHome[num];
+          var wasKey = wasUl && typeof wasUl.id === "string" && wasUl.id.indexOf("bd-list-") === 0 ? wasUl.id.slice(8) : "";
+          if (wasKey !== "" && wasKey !== k) fxLater.push({ li: li, num: num, merged: k === "merged" });
+        }
       }
     }
   }
@@ -8235,7 +8410,30 @@ function renderBoard(snap) {
   for (var g = 0; g < flips.length; g++) {
     var dx = prev[flips[g].num].left - rects[g].left;
     var dy = prev[flips[g].num].top - rects[g].top;
-    if (dx !== 0 || dy !== 0) boardFly(flips[g].li, dx, dy);
+    if (dx !== 0 || dy !== 0) {
+      boardFly(flips[g].li, dx, dy);
+      flew[flips[g].num] = true;
+    }
+  }
+  // #1347 状态动效（评审打回后的时机）：class 到这里才挂——同一帧还做了滑动的卡加 board-fx-delay，让发光与
+  // 抖动延到滑动落定（400ms，与 FLIP 时长一致）再开始，光不再被滑动吃掉半程；没有滑动的（两列坐标相同等）
+  // 不加延迟。兜底计时器按「延迟 + 光 1.2s + 200ms」给：滑动卡 1800ms、原地 1400ms。class 挂在 li 上，动画
+  // 画在内层 .board-card 与它的伪元素，不碰 li 的 FLIP 内联 transform。
+  // / #1347 state motion (timing after the review bounce): classes hang here — a card that also slides this
+  // frame takes board-fx-delay so the glow and shake start only once the slide lands (400ms, matching the
+  // FLIP duration), the light no longer half-spent inside the slide; without a slide (equal column
+  // coordinates and such) no delay. The fallback timer is given as delay + glow 1.2s + 200ms: 1800ms for a
+  // sliding card, 1400ms in place. The class rides the li while the animation paints the inner .board-card
+  // and its pseudo-element, never the li's FLIP inline transform.
+  for (var fxi = 0; fxi < fxLater.length; fxi++) {
+    var fc = fxLater[fxi];
+    boardClassAdd(fc.li, fc.merged ? "board-just-merged" : "board-just-stuck");
+    var fxWait = 1400;
+    if (flew[fc.num]) {
+      boardClassAdd(fc.li, "board-fx-delay");
+      fxWait = 1800;
+    }
+    boardFx(fc.li, fxWait);
   }
   // #1345：离板淡出：上一帧有、这一帧没有的议题号。motion 开着就放回原列、绝对定位在旧 rect 上淡出（列高
   // 不跳），450ms 后 boardFinish 把节点摘掉；motion 关着时上面的尾部清理已把节点摘走。
@@ -8937,11 +9135,11 @@ function loadBoardCi() {
   }).then(function (data) {
     if (seq !== boardCiSeq || visibleRoute !== "route-board") return;
     boardCiData = data && typeof data === "object" ? data : { failed: true };
-    if (last !== null) renderBoard(last);
+    if (last !== null) renderBoard(last, true);
   }).catch(function () {
     if (seq !== boardCiSeq || visibleRoute !== "route-board") return;
     boardCiData = { failed: true };
-    if (last !== null) renderBoard(last);
+    if (last !== null) renderBoard(last, true);
   });
 }
 // 看板规则卡的数据（#1342，验收标准 1）：进路由拉一次（route() 里调），之后不跟 SSE、不轮询（ADR 0018）——
@@ -9026,12 +9224,12 @@ function slotLogFetch(issue, file) {
       var lines = out.lines.filter(function (l) { return typeof l === "string"; }).slice(-5);
       boardSlotCache[issue] = lines.length === 0 ? { file: file, empty: true } : { file: file, lines: lines };
     }
-    if (last !== null) renderBoard(last);
+    if (last !== null) renderBoard(last, true);
   }).catch(function () {
     boardSlotBusy[issue] = false;
     if (seq !== boardSlotSeq[issue] || boardSlotOpen[issue] !== true || visibleRoute !== "route-board") return;
     boardSlotCache[issue] = { file: file, fail: true };
-    if (last !== null) renderBoard(last);
+    if (last !== null) renderBoard(last, true);
   });
 }
 // 展开格里那份日志的 pre：照缓存画（缓存的 file 对不上按还没拉过、留空等回包重画）；失败 / 空 / 行三态各用
