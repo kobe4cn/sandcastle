@@ -79,11 +79,11 @@ export type CiChecks = "none" | "required" | "all";
 /** startConsole 的 ci 依赖：forge 名与 checks 档由 ui() 从项目配置取，run / now 测试注入（缺省 execRun + 注入 now）。 / startConsole's ci deps: the forge name and checks mode come from the project config via ui(), run / now are injectable for tests (defaults execRun and the injected now). */
 export type CiConfig = { forge: string; checks: CiChecks; run?: CiRun; now?: () => number };
 
-/** GitHub 一条 PR 的检查汇总：排队 / 运行中 / 失败 / 通过计数、最早一个排队中检查已等的秒数（等待未知为 null）和标黄标记（等待超过 10 分钟）。 / One PR's check summary on GitHub: queued / running / failed / passed counts, the seconds the oldest queued check has waited (null when the wait is unknown) and the flag mark (waiting past 10 minutes). */
-export type PrCi = { number: number; branch: string; queued: number; running: number; failed: number; passed: number; oldestQueuedSec: number | null; warn: boolean };
+/** GitHub 一条 PR 的检查汇总：排队 / 运行中 / 失败 / 通过计数、最早一个排队中检查已等的秒数（等待未知为 null）、标黄标记（等待超过 10 分钟），加 +/− 行数（#1305：pr list 带回 additions / deletions，两个都校验过才带、缺一个就不带）。 / One PR's check summary on GitHub: queued / running / failed / passed counts, the seconds the oldest queued check has waited (null when the wait is unknown), the flag mark (waiting past 10 minutes), plus the +/- line counts (#1305: additions / deletions come back from pr list, carried only when both validate, dropped when either is missing). */
+export type PrCi = { number: number; branch: string; queued: number; running: number; failed: number; passed: number; oldestQueuedSec: number | null; warn: boolean; additions?: number; deletions?: number };
 
-/** GitHub 一条 PR 的行：汇总，或这条 PR 查不了 / 状态认不出时的 unknown 带原因（fail-closed，绝不默认算通过）。 / One GitHub PR's row: the summary, or unknown with a reason when this PR can't be queried or its states are unrecognized (fail-closed, never defaulting to a pass). */
-export type PrCiRow = PrCi | { number: number; branch: string; unknown: { reason: string } };
+/** GitHub 一条 PR 的行：汇总，或这条 PR 查不了 / 状态认不出时的 unknown 带原因（fail-closed，绝不默认算通过）；行数与 checks 无关，两种形状都照带。 / One GitHub PR's row: the summary, or unknown with a reason when this PR can't be queried or its states are unrecognized (fail-closed, never defaulting to a pass); the line counts are independent of checks, carried in both shapes. */
+export type PrCiRow = PrCi | { number: number; branch: string; unknown: { reason: string }; additions?: number; deletions?: number };
 
 /** GitLab 的 Runner 半块：列表（parseRunners 的判定加 sandpipe 标签标记），或查询 / 解析失败时的 unknown 带原因。 / GitLab's runners half: the list (parseRunners's verdict plus the sandpipe-tag mark), or unknown with a reason when the query or parse fails. */
 export type CiRunners = { ok: true; runners: (GitlabRunner & { sandpipe: boolean })[] } | { ok: false; reason: string };
@@ -238,23 +238,23 @@ export function ciCache(ttlMs = CI_CACHE_MS): { get(now: number, refresh: boolea
 }
 
 /** GitHub 分支的 gh 调用：列出本仓库开着的 PR——`--search head:sandcastle/` 让 GitHub 服务端先筛分支再按 --limit 截断（否则非 sandcastle 的 PR 一多就把 sandpipe 的挤出前 50 条），本地的前缀与非跨仓库筛选照旧留作兜底；每条 PR 再单独查一次检查。 / The GitHub branch's gh calls: list this repo's open PRs — `--search head:sandcastle/` makes GitHub filter branches server-side before --limit truncates (otherwise enough non-sandcastle PRs would push sandpipe's out of the first 50), with the local prefix and not-cross-repository filter kept as a backstop; then one checks query per PR. */
-const ghPrListArgs = ["pr", "list", "--state", "open", "--search", `head:${BRANCH_PREFIX}`, "--json", "number,headRefName,isCrossRepository", "--limit", String(PR_LIMIT)];
+const ghPrListArgs = ["pr", "list", "--state", "open", "--search", `head:${BRANCH_PREFIX}`, "--json", "number,headRefName,isCrossRepository,additions,deletions", "--limit", String(PR_LIMIT)];
 const ghChecksArgs = (number: number): string[] => ["pr", "checks", String(number), "--json", "name,state,bucket,startedAt"];
 
 /** 没有任何检查（gh 的 stderr 含 no checks reported）：合法的 0 项，四格全 0、等待未知、不标黄。 / No checks at all (gh's stderr carries "no checks reported"): legitimate zeros — all four counts 0, wait unknown, no flag. */
 const emptyPrCi = (number: number, branch: string): PrCi => ({ number, branch, queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false });
 
-/** 一条 PR 的检查汇总（调用 gh pr checks）：调用失败（无检查除外）或状态认不出时这条 PR unknown 带原因。 / One PR's check summary (calls gh pr checks): a failed call (barring "no checks") or unrecognized states marks this PR unknown with a reason. */
-const prRow = (run: CiRun, number: number, branch: string, now: number): PrCiRow => {
+/** 一条 PR 的检查汇总（调用 gh pr checks）：调用失败（无检查除外）或状态认不出时这条 PR unknown 带原因；lines 是 pr list 校验过的 +/− 行数，三种结局照抄（#1305）。 / One PR's check summary (calls gh pr checks): a failed call (barring "no checks") or unrecognized states marks this PR unknown with a reason; lines is the +/- counts pr list already validated, copied into all three outcomes (#1305). */
+const prRow = (run: CiRun, number: number, branch: string, now: number, lines: { additions?: number; deletions?: number } = {}): PrCiRow => {
   const cleanBranch = clipText(sanitizeText(branch), CLIP_BRANCH);
   const res = run("gh", ghChecksArgs(number));
   if (!res.ok) {
-    if (/no checks reported/i.test(res.out)) return emptyPrCi(number, cleanBranch);
-    return { number, branch: cleanBranch, unknown: { reason: cleanReason(t(`查 PR #${number} 的检查失败：${res.out}`, `checking PR #${number} failed: ${res.out}`)) } };
+    if (/no checks reported/i.test(res.out)) return { ...emptyPrCi(number, cleanBranch), ...lines };
+    return { number, branch: cleanBranch, unknown: { reason: cleanReason(t(`查 PR #${number} 的检查失败：${res.out}`, `checking PR #${number} failed: ${res.out}`)) }, ...lines };
   }
   const sum = summarizeChecks(res.out, now);
-  if (!sum.ok) return { number, branch: cleanBranch, unknown: { reason: cleanReason(sum.reason) } };
-  return { number, branch: cleanBranch, queued: sum.queued, running: sum.running, failed: sum.failed, passed: sum.passed, oldestQueuedSec: sum.oldestQueuedSec, warn: sum.warn };
+  if (!sum.ok) return { number, branch: cleanBranch, unknown: { reason: cleanReason(sum.reason) }, ...lines };
+  return { number, branch: cleanBranch, queued: sum.queued, running: sum.running, failed: sum.failed, passed: sum.passed, oldestQueuedSec: sum.oldestQueuedSec, warn: sum.warn, ...lines };
 };
 
 /** GitHub 块：pr list 失败、非 JSON 或形状不对整块 unknown（fail-closed，跟 parseRunners 一个口径）；每个 PR 的检查单独查、单独失败。 / The GitHub block: a failed pr list, non-JSON or a wrong shape makes the whole block unknown (fail-closed, parseRunners's rule); each PR's checks fail on their own. */
@@ -287,7 +287,14 @@ const githubCi = (run: CiRun, now: number): InfraCi => {
     // Only PRs sandpipe opened itself: branch prefix sandcastle/ and not cross-repository; the rest stay out of
     // the list (a filter, not a failure).
     if (r.isCrossRepository || !r.headRefName.startsWith(BRANCH_PREFIX)) continue;
-    prs.push(prRow(run, number, r.headRefName, now));
+    // +/− 行数（#1305）：两个都校验过（非负安全整数）才照抄；缺一个或形状不对就两个都不带——页面画「—」，不算失败。
+    // The +/- counts (#1305): copied through only when both validate (non-negative safe integers); a missing or
+    // malformed one drops both — the page draws "—", no failure.
+    const additions = r.additions;
+    const deletions = r.deletions;
+    const lines =
+      typeof additions === "number" && Number.isSafeInteger(additions) && additions >= 0 && typeof deletions === "number" && Number.isSafeInteger(deletions) && deletions >= 0 ? { additions, deletions } : {};
+    prs.push(prRow(run, number, r.headRefName, now, lines));
   }
   // 回的条数正好等于上限：后面可能还有，告诉页面这不是完整数据（按筛选前的条数判，筛掉的也占名额）。
   // Exactly the limit came back: more may exist, so tell the page this isn't the full picture (judged on the

@@ -241,6 +241,18 @@ describe("boardFor 纯函数", () => {
     expect(b.columns.review[0]).toMatchObject({ leftReason: "等 CI 过了就合", leftPhase: "review" });
   });
 
+  it("评审摘要（#1305）：prOpen 待办的 review.summary 走同一套清洗进卡（上游截过 300，这里再按原因上限截），没有 review 的卡与依赖图 review 卡不带这个字段", () => {
+    const b = board({
+      todo: todoState([todoItem("1001", { kind: "prOpen", pr: { id: "1042" }, review: { summary: `实现与验收说明一致 ${SECRET}` } }), todoItem("1002", { kind: "prOpen", pr: { id: "1043" } })]),
+      deps: depsState([dep(803, { state: "review" })]),
+    });
+    expect(b.columns.review.map((c) => c.issue)).toEqual(["1001", "1002", "803"]);
+    expect(b.columns.review[0].reviewSummary).toBe("实现与验收说明一致 ***");
+    expect(b.columns.review[0].reviewSummary).not.toContain(SECRET);
+    expect("reviewSummary" in b.columns.review[1]).toBe(false);
+    expect("reviewSummary" in b.columns.review[2]).toBe(false);
+  });
+
   it("标题来源优先级：待办 > 队列行 > 依赖图，哪个来源都没有时空串", () => {
     const b = board({
       queue: { ...emptyQueue(), rows: [qrow("401", { title: "队列标题" })] },

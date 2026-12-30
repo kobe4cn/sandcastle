@@ -4,12 +4,14 @@
 // 议题号剥掉 # 后判重（待办 / 交付记录 / 合并记录是不带 # 的裸号，队列行可能带 #）。顶部四个计数
 // （今日合并 / 在做 / 待审 / 卡住）直接取各列长度。
 // 卡片带议题号（剥 # 的裸号，页面自己拼「等 #n」）、标题与类型标签，再按来源带：在跑卡带 phase /
-// startedAt / slotState（交付记录原样，phase 清洗）；待审卡带 pr / prHref（待办项校验过的原样）与留 PR 的
+// startedAt / slotState（交付记录原样，phase 清洗）；待审卡带 pr / prHref（待办项校验过的原样）、留 PR 的
 // 原因（events.jsonl 里该议题最后一条 notify 为 leftForHuman / prAwaitingMerge 的事件的原因与阶段，文件顺序
-// 靠后者算新，没有就不带）；待开工卡带 blockers（kind blockers 的行从 links 里挑 #数字 形式的文本）与
+// 靠后者算新，没有就不带）与评审摘要（#1305：待办项的 review.summary，待办面板清洗截过 300，这里再走一遍
+// 同一顺序）；待开工卡带 blockers（kind blockers 的行从 links 里挑 #数字 形式的文本）与
 // queueReason（QueueRow.reason 原文）；卡住卡带待办项的 stuck 分类标记（待办面板清洗过的对象原样带，不重建）；
 // 已合并卡带 pr 与 mergedAt。
-// 标题、原因、phase、合并 PR 号按固定顺序清洗：sanitizeText → redact → clipText（标题 200、原因 300、
+// 标题、原因、评审摘要、phase、合并 PR 号按固定顺序清洗：sanitizeText → redact → clipText（标题 200、原因与
+// 摘要 300、
 // phase / PR 号 60）——先剥控制字符，脱敏才认得被转义序列劈开的秘密（#1089 评审），截断放最后，截断点上的
 // 秘密不会只剩半段。类型标签原样拷贝依赖图同号议题的 labels——deps-panel 生成时已经按同一顺序清洗并筛过
 // 管线状态类标签（≤3 条，#1302），这里不再动。
@@ -28,13 +30,16 @@
 // (merged today / running / review / stuck) are the column lengths.
 // A card carries the issue number (bare, the page writes "等 #n" itself), the title and the type labels, plus per
 // source: running cards carry phase / startedAt / slotState (verbatim from the delivery record, phase cleaned);
-// review cards carry pr / prHref (verbatim from the validated to-do item) and the left-PR reason (the reason and
+// review cards carry pr / prHref (verbatim from the validated to-do item), the left-PR reason (the reason and
 // phase of that issue's last event in events.jsonl whose notify is leftForHuman / prAwaitingMerge, later file
-// order winning, absent when there is none); to-do cards carry blockers (#-number texts picked from a
+// order winning, absent when there is none) and the review summary (#1305: the to-do item's review.summary,
+// cleaned and clipped at 300 by the to-do panel, run through the same order again here); to-do cards carry
+// blockers (#-number texts picked from a
 // kind-blockers row's links) and queueReason (QueueRow.reason verbatim); stuck cards carry the to-do item's stuck
 // classification mark (the panel-cleaned object verbatim, never rebuilt); merged cards carry pr and mergedAt.
-// Titles, reasons, phase and the merged PR number go through the fixed cleaning order: sanitizeText → redact →
-// clipText (titles 200, reasons 300, phase / PR number 60) — control characters go first so redact recognizes a
+// Titles, reasons, the review summary, phase and the merged PR number go through the fixed cleaning order:
+// sanitizeText → redact → clipText (titles 200, reasons and summaries 300, phase / PR number 60) — control
+// characters go first so redact recognizes a
 // secret split by escape sequences (#1089 review), truncation last so a secret straddling the cut never survives
 // as a half. Type labels are copied verbatim from the same-numbered deps issue's labels — deps-panel already
 // cleans them in that same order and filters the pipeline-state ones (≤3, #1302) when it builds them; untouched
@@ -70,11 +75,12 @@ export type BoardCard = {
   phase?: string;
   startedAt?: string | null;
   slotState?: string | null;
-  /** 待审：PR 号与链接（待办项原样）、留 PR 的原因与阶段（事件清洗后）。 / Review: the PR id and link (verbatim from the to-do item), the left-PR reason and phase (cleaned from the event). */
+  /** 待审：PR 号与链接（待办项原样）、留 PR 的原因与阶段（事件清洗后）、评审摘要（#1305，待办项的 review.summary 再走一遍本模块清洗）。 / Review: the PR id and link (verbatim from the to-do item), the left-PR reason and phase (cleaned from the event), the review summary (#1305, the to-do item's review.summary re-cleaned by this module). */
   pr?: string;
   prHref?: string;
   leftReason?: string;
   leftPhase?: string;
+  reviewSummary?: string;
   /** 待开工：等着的议题号（#数字 文本原样）、没开工的原因原文。 / To-do: the issue numbers waited on (#-number texts verbatim), the no-start reason verbatim. */
   blockers?: string[];
   queueReason?: string;
@@ -193,6 +199,10 @@ export function boardFor(o: {
       title: titleOf(item.issue),
       labels: labelsOf(item.issue),
       ...(item.pr === undefined ? {} : { ...(item.pr.id === undefined ? {} : { pr: item.pr.id }), ...(item.pr.url === undefined ? {} : { prHref: item.pr.url }) }),
+      // 评审摘要（#1305）：待办项的 review.summary 只在 prOpen 项上有，走与标题 / 原因同一套清洗再进卡。
+      // The review summary (#1305): the to-do item's review.summary exists only on prOpen items, re-cleaned by
+      // the same pipeline as titles and reasons before reaching the card.
+      ...(item.review === undefined ? {} : { reviewSummary: clean(item.review.summary, REASON_LIMIT) }),
       ...(left === undefined ? {} : { leftReason: clean(left.reason, REASON_LIMIT), leftPhase: clean(left.phase, PHASE_LIMIT) }),
     });
   }

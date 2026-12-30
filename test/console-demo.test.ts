@@ -211,11 +211,19 @@ describe("控制台演示启动器（#1062）", () => {
     // carrying the mark verbatim) and 1103 (the sandbox error, #1220).
     expect(col("stuck").sort()).toEqual([ISSUE, SANDBOX_ISSUE].sort());
     expect(board.columns.stuck.find((x) => x.issue === ISSUE)?.stuck).toBeDefined();
-    // 待审两张：1001 带着待办项里的 PR 1042（prOpen 压过 ci-waiting 在跑）；959 来自依赖面板的等审行，
+    // 待审两张：1001 带着待办项里的 PR 1042（prOpen 压过 ci-waiting 在跑）、评审摘要（#1304 的待办
+    // review.summary 进卡）与留 PR 原因（#1305 的 prAwaitingMerge 事件）；959 来自依赖面板的等审行，
     // 原因与阶段取 writeTrendFiles 里那条 merge 阶段的 leftForHuman 事件。 / Two review cards: 1001 with the
-    // to-do item's PR 1042 (prOpen beats the ci-waiting running delivery) and 959 from the deps panel's
-    // awaiting-review row, its reason and phase from writeTrendFiles's merge-phase leftForHuman event.
-    expect(board.columns.review.find((x) => x.issue === PR_OPEN_ISSUE)).toMatchObject({ pr: PR_OPEN_PR });
+    // to-do item's PR 1042 (prOpen beats the ci-waiting running delivery), the review summary (#1304's to-do
+    // review.summary reaching the card) and the left-PR reason (#1305's prAwaitingMerge event); 959 from the
+    // deps panel's awaiting-review row, its reason and phase from writeTrendFiles's merge-phase leftForHuman
+    // event.
+    expect(board.columns.review.find((x) => x.issue === PR_OPEN_ISSUE)).toMatchObject({
+      pr: PR_OPEN_PR,
+      reviewSummary: REVIEWED_SUMMARY,
+      leftReason: "autoMerge 关着，留给人合并 / autoMerge off, left to a human merge",
+      leftPhase: "merge",
+    });
     const r959 = board.columns.review.find((x) => x.issue === "959");
     expect(r959?.leftReason).toContain("合并冲突留给人");
     expect(r959?.leftPhase).toBe("merge");
@@ -601,7 +609,9 @@ describe("控制台演示启动器（#1062）", () => {
     expect(ci.kind).toBe("github");
     if (ci.kind !== "github") throw new Error("not github");
     expect(ci.prs.map((p) => p.number)).toEqual([1042, 1043, 1044, 1045, 1048]);
-    expect(ci.prs[0]).toEqual({ number: 1042, branch: "sandcastle/issue-1001", queued: 1, running: 1, failed: 1, passed: 1, oldestQueuedSec: 720, warn: true });
+    // 1042 带 +/− 行数（#1305）：demo pr list 给的 120 / 45 照实带出行。 / 1042 carries the +/- counts (#1305):
+    // the demo pr list's 120 / 45 ride the row verbatim.
+    expect(ci.prs[0]).toEqual({ number: 1042, branch: "sandcastle/issue-1001", queued: 1, running: 1, failed: 1, passed: 1, oldestQueuedSec: 720, warn: true, additions: 120, deletions: 45 });
     expect(ci.prs[1]).toEqual({ number: 1043, branch: "sandcastle/issue-1060", queued: 1, running: 0, failed: 0, passed: 1, oldestQueuedSec: null, warn: false });
     expect(ci.prs[2]).toEqual({ number: 1044, branch: "sandcastle/issue-953", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false });
     expect(ci.prs[3]).toMatchObject({ number: 1045, branch: "sandcastle/issue-1120", unknown: { reason: expect.stringContaining("#1045") } });
