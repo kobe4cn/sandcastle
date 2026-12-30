@@ -31,6 +31,7 @@ export function consoleStyle(): string {
   --action:#DC2626; --warn:#B45309; --running:#2563EB; --ok:#15803D; --idle:#64748B;
   --on-action:#FFFFFF; --focus:#2563EB;
   --chart-1:#2563EB; --chart-2:#0891B2; --chart-3:#7C3AED; --chart-4:#475569; --chart-5:#94A3B8;
+  --type-bug:#DC2626; --type-feature:#2563EB; --type-design:#DB2777; --type-perf:#D97706; --type-other:#64748B;
   --font:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,monospace;
   --r:6px;
@@ -41,6 +42,7 @@ export function consoleStyle(): string {
   --action:#F87171; --warn:#FBBF24; --running:#60A5FA; --ok:#4ADE80; --idle:#94A3B8;
   --on-action:#0B1220; --focus:#60A5FA;
   --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#64748B;
+  --type-bug:#F87171; --type-feature:#60A5FA; --type-design:#F472B6; --type-perf:#FBBF24; --type-other:#94A3B8;
   color-scheme:dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -50,6 +52,7 @@ export function consoleStyle(): string {
     --action:#F87171; --warn:#FBBF24; --running:#60A5FA; --ok:#4ADE80; --idle:#94A3B8;
     --on-action:#0B1220; --focus:#60A5FA;
     --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#64748B;
+    --type-bug:#F87171; --type-feature:#60A5FA; --type-design:#F472B6; --type-perf:#FBBF24; --type-other:#94A3B8;
     color-scheme:dark;
   }
 }
@@ -625,7 +628,15 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    columns and wrapping type tags (see the media-query block below). ---------- */
 .board-stats { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px; margin:0 0 12px; }
 .board-stat { display:flex; flex-direction:column; gap:2px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; min-width:0; }
-.board-stat-n { font-size:20px; font-weight:600; }
+/* #1344：顶部统计放大成大数字并按语义上色——今日合并绿、在做蓝、待审琥珀、卡住红；四档都是当文字用的既有
+   token，两套主题对 --surface 的对比度由对比度测试按 ≥4.5:1 锁住。 / #1344: the top stats grow into large
+   numbers with semantic colors — merged-today green, running blue, review amber, stuck red; all four are
+   existing tokens used as text, and the contrast test locks them ≥4.5:1 against --surface in both themes. */
+.board-stat-n { font-size:28px; font-weight:600; line-height:1.2; }
+.board-stat-merged { color:var(--ok); }
+.board-stat-running { color:var(--running); }
+.board-stat-review { color:var(--warn); }
+.board-stat-stuck { color:var(--action); }
 .board-stat-l { color:var(--muted); font-size:12px; }
 /* 位置条：占用格与空格的状态不只靠颜色——占用格带 surface-2 底，空格虚线边框加 muted（.slot 同款做法）。 /
    The slot bar: occupied vs idle never rides color alone — occupied cells carry the surface-2 fill, idle cells a
@@ -654,20 +665,58 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-scroll { overflow-x:auto; min-width:0; }
 .board-cols { display:grid; grid-template-columns:repeat(5, minmax(200px,1fr)); gap:12px; align-items:start; }
 .board-col { min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; }
-.board-col-h { font-size:13px; margin:0 0 8px; }
+/* #1344：列头一行（彩色圆点 + 列名 + 数量徽章），圆点颜色按列复用语义 token（在做蓝、卡住红、待审琥珀、
+   已合并绿、待开工灰），徽章是 surface-2 底的小圆片、muted 数字；卡住列偏红底、已合并列偏绿底，用 color-mix
+   往 --surface 里混 6% 语义色（不另加 token），卡内文字仍落在卡自己的 --surface 上。 / #1344: the column
+   head is one row (colored dot + column name + count badge), the dots reusing the semantic tokens per column
+   (running blue, stuck red, review amber, merged green, to-do gray), the badge a small surface-2 pill with a
+   muted number; the stuck column tints red and the merged column tints green, mixing 6% of the semantic color
+   into --surface with color-mix (no new tokens), while text inside cards still lands on the card's own
+   --surface. */
+.board-col-head { display:flex; align-items:center; gap:6px; margin:0 0 8px; min-width:0; }
+.board-col-dot { width:8px; height:8px; border-radius:999px; flex:none; }
+.board-col-dot-todo { background:var(--idle); }
+.board-col-dot-running { background:var(--running); }
+.board-col-dot-stuck { background:var(--action); }
+.board-col-dot-review { background:var(--warn); }
+.board-col-dot-merged { background:var(--ok); }
+.board-col-h { font-size:13px; margin:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.board-col-count { flex:none; margin-left:auto; font-size:12px; color:var(--muted); background:var(--surface-2); border-radius:999px; padding:0 7px; line-height:16px; }
+.board-col-stuck { background:color-mix(in srgb, var(--action) 6%, var(--surface)); }
+.board-col-merged { background:color-mix(in srgb, var(--ok) 6%, var(--surface)); }
 .board-empty { margin:0; color:var(--muted); font-size:12px; }
 .board-cards { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
 .board-cards li { min-width:0; }
+/* #1344：宽屏列内卡片区纵向滚动、列高与视口对齐——上限留出页面顶部（顶栏、标题、规则卡、统计、位置条、
+   列头）的大致高度，max() 保证矮视口下至少还有 240px 可看；≤900px 媒体查询里取消限高、列改纵向堆叠。 /
+   #1344: at wide widths a column's card area scrolls vertically and the column height aligns with the viewport —
+   the cap reserves roughly the page top's height (top bar, heading, rules card, stats, slot bar, column head),
+   and max() keeps at least 240px visible on short viewports; the ≤900px media query lifts the cap and stacks
+   the columns. */
+.board-cards { max-height:max(240px, calc(100vh - 420px)); overflow-y:auto; }
 /* #1348 起卡片是两层：外层 div.board-card 出边框、背景、padding 与 hover（只描边不加底，区别于可点行的按钮
    样式），里面的整卡链接 a.board-card-link 继承正文色、去掉下划线，自己排头部 / 标题 / meta；详情 div 是它在
    容器里的兄弟。 / From #1348 a card is two layers: the outer div.board-card carries the border, background, padding
    and hover (outline only, no fill — distinct from the clickable-row button look), and the whole-card link
    a.board-card-link inside inherits the body color, drops the underline and lays out head / title / meta itself;
    the detail div is its sibling inside the container. */
-.board-card { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; min-width:0; }
+/* #1344：卡片升级——12px 圆角、轻阴影（阴影色从 --fg 用 color-mix 调 8% 透明，不写死颜色），hover 只动
+   transform: translateY 微微抬起（不动布局属性）；卡住卡左侧 3px 红边框（--action）。 / #1344: the card
+   upgrade — a 12px radius and a light shadow (the shadow color mixes --fg down to 8% via color-mix, no
+   hardcoded colors), hover lifts the card slightly via transform: translateY alone (no layout properties); a
+   stuck card gains a 3px red left border (--action). 卡片自带 --surface 底（卡住 / 已合并列的偏色底只染列的
+   空白处），深浅两套主题里卡内文字都落在 --surface 上。 / The card carries its own --surface fill (the stuck /
+   merged columns' tint only colors the column's gaps), so card text lands on --surface in both themes. */
+.board-card { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:12px; background:var(--surface); box-shadow:0 1px 3px color-mix(in srgb, var(--fg) 8%, transparent); font-size:13px; min-width:0; }
 .board-card-link { display:flex; flex-direction:column; gap:4px; min-width:0; color:inherit; text-decoration:none; }
-.board-card:hover { border-color:var(--muted); }
-.board-card-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; min-width:0; }
+.board-card:hover { border-color:var(--muted); transform:translateY(-2px); box-shadow:0 2px 6px color-mix(in srgb, var(--fg) 12%, transparent); }
+.board-card-stuck { border-left:3px solid var(--action); }
+/* #1344（评审打回）：卡头本身不换行，左段 .board-card-head-main（议题号 + 标签）占剩余宽度、自己换行，右段
+   .board-type 因此总在第一行右上角。 / #1344 (review bounce): the head itself never wraps; the left
+   .board-card-head-main (issue number + tags) takes the remaining width and wraps on its own, so the right
+   .board-type always sits top-right on the first row. */
+.board-card-head { display:flex; flex-wrap:nowrap; align-items:flex-start; gap:8px; min-width:0; }
+.board-card-head-main { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; flex:1 1 auto; min-width:0; }
 /* #1350：类型标签单行省略号截断（完整名字进悬停 title）——max-width:100% 封顶、overflow:hidden 放开弹性
    项目的自动最小尺寸让它真能缩到容器宽以内；≤900px 媒体查询里放开换行（white-space:normal 让省略号失效，
    预期）。 / #1350: a type tag truncates on one line with an ellipsis (the full name rides the hover title) —
@@ -675,15 +724,69 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    inside its container; the ≤900px media query unwraps again (white-space:normal disables the ellipsis,
    expected). */
 .board-tag { color:var(--muted); font-size:12px; border:1px solid var(--border); border-radius:999px; padding:0 8px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+/* #1344：卡头类型圆点 + 类型名——包在 .board-type 里排卡头最后，margin-left:auto 在 flex 卡头里靠右上角
+   （卡头不换行，标签在左段里换行），flex:none 不被标签挤缩、max-width:60% 让超长类型名在容器里省略；五个 --type-* token 只给圆点当底色（文字一律 --fg /
+   --muted，标签上的 board-type-<类> class 只是样式钩子）；圆点在容器里 align-items:center 居中。 / #1344: the
+   card head's type dot plus type name — wrapped in .board-type placed last in the head, margin-left:auto pins it
+   top-right in the flex head (the head never wraps, tags wrap inside the left part), flex:none keeps tags from
+   squeezing it and max-width:60% lets an overlong type name ellipsize inside it; the five --type-* tokens color the dot's background only (text stays --fg / --muted everywhere;
+   the board-type-<类> class on a tag is just a stylesheet hook); the dot centers via align-items:center. */
+.board-type { display:inline-flex; align-items:center; gap:4px; margin-left:auto; flex:none; max-width:60%; }
+.board-type-dot { width:8px; height:8px; border-radius:999px; flex:none; }
+.board-type-dot.board-type-bug { background:var(--type-bug); }
+.board-type-dot.board-type-feature { background:var(--type-feature); }
+.board-type-dot.board-type-design { background:var(--type-design); }
+.board-type-dot.board-type-perf { background:var(--type-perf); }
+.board-type-dot.board-type-other { background:var(--type-other); }
+.board-type-name { color:var(--muted); font-size:12px; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 /* 卡片标题最多 3 行截断、逐词换行：1024 宽五列每列约 149px，单行省略号只露 5 个汉字、悬停也看不到全文（浏览器验收打回），全文进卡上的悬停 title——中文 ≤20 字、英文 ≤40 字符的常规标题在 1024 / 1440 都完整显示。 /
    The card title clamps to 3 lines and wraps word by word: at 1024 each of the five columns is ~149px and the
    one-line ellipsis showed ~5 Chinese characters with no full text on hover (browser verify bounce); the full text
    rides the card's hover title — a normal title (≤20 Chinese characters, ≤40 latin ones) fits whole at 1024 / 1440. */
-.board-card-title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; }
+.board-card-title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; font-weight:600; }
 /* meta 行（阶段 · 第 n/6 步 · 已跑时长 · PR 号）整句换行不截断：中文 1440 五列下单行省略号会吃掉已用时长（浏览器验收打回）。 /
    The meta line (step · Step n/6 · elapsed · PR) wraps whole, never clipped: a one-line ellipsis ate the elapsed
    time in the Chinese 1440 five-column layout (browser verify bounce). */
 .board-card-meta { color:var(--muted); font-size:12px; white-space:normal; overflow-wrap:anywhere; }
+/* #1344 卡片底部的状态行：默认 muted 小字（在做卡的阶段名落在这），其余按段上色——CI 三档绿 / 红 / 蓝、
+   未知琥珀（照 .board-ci-* 的用色），增绿删红，已合并对勾与时间绿、卡住摘要红；都是当文字用的既有 token，
+   对 --surface 的对比度由对比度测试锁。 / #1344's card-bottom status row: muted small text by default (the
+   running card's phase name lands here), with colored segments — the three CI tiers green / red / blue and
+   unknown amber (the .board-ci-* palette), green adds and red dels, the merged check plus time green and the
+   stuck summary red; all existing tokens used as text, contrast locked by the contrast test. */
+.board-status { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; color:var(--muted); font-size:12px; min-width:0; }
+.board-st-ci-pass { color:var(--ok); }
+.board-st-ci-fail { color:var(--action); }
+.board-st-ci-run { color:var(--running); }
+.board-st-ci-unknown { color:var(--warn); }
+.board-add { color:var(--ok); }
+.board-del { color:var(--action); }
+.board-st-merged { color:var(--ok); }
+.board-st-stuck { color:var(--action); }
+/* 进度条：4px 高、surface-2 底的槽，填充用 --running；宽度变化走 transition 平滑过渡（卡片每 2 秒重建、实际
+   看到的平滑主要来自重建前的过渡帧，属预期），进行中带缓慢流动的条纹——条纹画在 ::after 上、动画只动
+   transform: translateX（45deg 条纹横向一个周期 = 8px / cos45° ≈ 11.32px，位移取整周期才能无缝循环），
+   不动 background-position；prefers-reduced-motion 时按文件头部口径降为瞬时。 / The progress bar: a 4px
+   surface-2 track whose fill takes --running; width changes transition smoothly (cards rebuild every 2 seconds,
+   so what a user actually sees smooth comes from the frames before a rebuild — expected), and while running a
+   slow stripe flow rides along — the stripes live on ::after and the animation only moves transform:
+   translateX (one horizontal period of 45deg stripes = 8px / cos45° ≈ 11.32px; the shift takes the whole period
+   so the loop is seamless), never background-position; under prefers-reduced-motion it drops to instant per the
+   file header's rule. */
+.board-prog { flex:1 1 48px; height:4px; min-width:48px; border-radius:2px; background:var(--surface-2); overflow:hidden; }
+.board-prog-fill { display:block; height:100%; background:var(--running); position:relative; transition:width .4s; }
+.board-prog-fill::after { content:""; position:absolute; top:0; bottom:0; left:-12px; right:-12px; background-image:repeating-linear-gradient(45deg, color-mix(in srgb, var(--surface) 40%, transparent) 0 4px, transparent 4px 8px); animation:board-prog-stripes 1.6s linear infinite; }
+@keyframes board-prog-stripes {
+  from { transform:translateX(0); }
+  to { transform:translateX(11.32px); }
+}
+/* #1344 卡住卡的问题 / 摘录正文：pre-line 保留原文换行（标题、列表这类简单 markdown 结构按原文多行显示），
+   line-clamp 收起为 4 行，逐字符可换行（长 token 不撑破卡）；全文一律进悬停 title（page.ts 侧写，收起按版面、不按码点）。
+   / #1344's stuck-card question / excerpt body: pre-line keeps the original newlines (simple markdown shapes
+   like headings and lists show as-is, multi-line), line-clamp collapses it to 4 lines, and anything wraps per
+   character (a long token never breaks the card); the full text always rides the hover title (page.ts writes it;
+   the clamp goes by layout, not code points). */
+.board-q { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; white-space:pre-line; overflow-wrap:anywhere; }
 /* #1305 待审卡细节：CI 徽标细边框描一圈，五档各复用一个既有颜色令牌（--action / --running / --ok / --muted /
    --warn，明暗两套都过对比度），徽标里一定有文字、不只靠颜色区分档位；外链加粗以别于 meta 行的普通链接。 /
    #1305 review-card details: the CI badge gets a thin border, each of the five tiers reusing one existing colour
@@ -783,6 +886,9 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
      elements, so the skeleton's shimmer stops separately (at -100% the sweep sits outside the row — visually
      static). */
   .sk-row::after { animation:none; }
+  /* #1344 看板进度条的流动条纹同属伪元素动画，* 停不掉、要单独关。 / #1344's board progress stripes are a
+     pseudo-element animation too — * can't stop it, so it turns off separately. */
+  .board-prog-fill::after { animation:none; }
 }
 
 /* ---------- 中间宽度（≤1100px）：顶栏换行，页面主体照旧 / Mid widths (≤1100px): the top bar wraps, the page
@@ -857,6 +963,9 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
      容器宽。 / #1343: an expanded busy slot takes the whole row on narrow screens (the bar is a wrapping flex,
      flex-basis:100% claims one), giving the log pre the container's width. */
   .board-slots .board-slot[open] { flex-basis:100%; }
+  /* #1344：窄屏取消列内卡片区限高——列改纵向堆叠后每列全额展开，页面自然滚。 / #1344: narrow screens lift
+     the card-area height cap — columns stack vertically and each expands in full, the page scrolls naturally. */
+  .board-cards { max-height:none; overflow:visible; }
   /* 工厂页窄屏（#1322）：五合计退两列、卡片退单列（260px 最小宽在 390 宽下只放一列，卡内路径与命令靠
      overflow-wrap:anywhere 逐字符换行，不再撑破）。 / The factory page on narrow screens (#1322): the five
      totals drop to two columns and the cards to a single one (a 260px minimum fits only one column at 390, and

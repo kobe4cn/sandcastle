@@ -401,6 +401,13 @@ describe("控制台场景走通 e2e（#1009）", () => {
       expect(tagRule).toContain("overflow:hidden");
       expect(tagRule).toContain("text-overflow:ellipsis");
       expect(page).toContain('<div class="board-scroll">\n<div class="board-cols">');
+      // #1344：宽屏每列的卡列表自己竖向滚动（封顶视口推导高度、保底 240px），≤900px 窄屏取消封顶照常堆叠——
+      // 取消规则锁在 ≤900px 块里、宽屏规则在块外（口径与上面三条窄屏规则一致）。 / #1344: at wide widths each
+      // column's card list scrolls vertically on its own (capped by a viewport-derived height, floored at
+      // 240px); at ≤900px the cap is lifted and cards stack as usual — the cancel rule stays locked inside the
+      // ≤900px block and the wide rule outside it (same wording as the three narrow rules above).
+      expect(consoleStyle()).toContain(".board-cards { max-height:max(240px, calc(100vh - 420px)); overflow-y:auto; }");
+      expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.board-cards \{ max-height:none; overflow:visible; \}/);
     };
     const root = tempDir();
     writeFreshLease(root);

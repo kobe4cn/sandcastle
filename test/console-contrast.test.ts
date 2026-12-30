@@ -1,14 +1,18 @@
 // 控制台 token 对比度（#1029 深色、#1077 浅色）：从 page-style.ts 源码解析两份深色 token 块和浅色 :root 块，
 // 锁三件事——深色两份完全一致（没有预处理，深色要写两遍）；深色按 §9：非文字 token 对 --surface / --bg
 // ≥ 3:1（WCAG 1.4.11）、文字 token ≥ 4.5:1；浅色文字 token（含表头的 --muted 对 --surface-2）≥ 4.5:1，
-// 而 --border 是纯装饰分隔线（§8/§9 口径），浅色不按非文字 3:1 锁。比值按 WCAG 相对亮度公式算，失败时在
-// 断言消息里写 token 名和比值。
+// 而 --border 是纯装饰分隔线（§8/§9 口径），浅色不按非文字 3:1 锁。#1344 起另有两条：type-* 五个类型圆点
+// 底色进非文字清单；--action / --warn / --running / --ok 四个语义色被看板统计与状态行当文字用，浅深两套都
+// 加按文字 4.5:1 的锁。比值按 WCAG 相对亮度公式算，失败时在断言消息里写 token 名和比值。
 // The console's token contrast (#1029 dark, #1077 light): parse the two dark token blocks and the light :root
 // block out of the page-style.ts source and lock three things — the two dark blocks are identical (no
 // preprocessing, so dark is written twice); dark per §9: non-text tokens ≥ 3:1 against --surface / --bg
 // (WCAG 1.4.11) and text tokens ≥ 4.5:1; light text tokens (including the table header's --muted against
 // --surface-2) ≥ 4.5:1, while --border is a purely decorative separator (§8/§9 wording) so light locks no
-// non-text 3:1. Ratios follow the WCAG relative-luminance formula; assertion messages name the token and the ratio.
+// non-text 3:1. Since #1344 two more locks apply: the five type-* dot backgrounds join the non-text list, and
+// --action / --warn / --running / --ok — used as text by the board counters and status lines — get a text-ratio
+// 4.5:1 lock in both themes. Ratios follow the WCAG relative-luminance formula; assertion messages name the
+// token and the ratio.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -47,9 +51,13 @@ const contrast = (a: string, b: string): number => {
   return (l1 + 0.05) / (l2 + 0.05);
 };
 
-/** §9 的非文字 / 文字 token 清单。 / §9's non-text and text token lists. */
-const NON_TEXT = ["border", "border-strong", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "action", "warn", "running", "ok", "idle", "focus"] as const;
+/** §9 的非文字 / 文字 token 清单。type-* 是 #1344 的看板类型圆点底色（非文字）。 / §9's non-text and text
+    token lists. type-* are #1344's board type-dot backgrounds (non-text). */
+const NON_TEXT = ["border", "border-strong", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "action", "warn", "running", "ok", "idle", "focus", "type-bug", "type-feature", "type-design", "type-perf", "type-other"] as const;
 const TEXT = ["fg", "muted"] as const;
+/** #1344 把这四个语义色同时当文字用（顶部统计数字、CI 与增删行），要按文字 4.5:1 锁。 / #1344 also uses
+    these four semantic colors as text (the top counters, the CI and +/− lines), so they lock at 4.5:1 as text. */
+const SEM_TEXT = ["action", "warn", "running", "ok"] as const;
 
 describe("consoleStyle 深色 token 对比度", () => {
   it("两份深色 token 块完全一致 / the two dark token blocks are identical", () => {
@@ -75,6 +83,22 @@ describe("consoleStyle 深色 token 对比度", () => {
     const surface = manual["surface"];
     const bg = manual["bg"];
     for (const name of TEXT) {
+      const hex = manual[name];
+      expect(hex, `缺 token / missing token: --${name}`).toBeTruthy();
+      expect(contrast(hex, surface), `--${name} ${hex} 对 / vs --surface ${surface}: ${contrast(hex, surface).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(hex, bg), `--${name} ${hex} 对 / vs --bg ${bg}: ${contrast(hex, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  // #1344：统计数字（.board-stat-* 画在页面 --bg 上）与状态行（.board-st-* / .board-add / .board-del 画在
+  // 卡片 --surface 上）把 --action / --warn / --running / --ok 四个语义色当文字用，深色按 §9 的文字口径锁。
+  // #1344: the counters (.board-stat-* on the page's --bg) and status lines (.board-st-* / .board-add /
+  // .board-del on the card's --surface) use --action / --warn / --running / --ok as text, so dark locks them
+  // under §9's text ratio.
+  it("深色语义色当文字时对 --surface 和 --bg 的对比度 ≥ 4.5:1 / dark semantic colors as text contrast ≥ 4.5:1 against --surface and --bg", () => {
+    const surface = manual["surface"];
+    const bg = manual["bg"];
+    for (const name of SEM_TEXT) {
       const hex = manual[name];
       expect(hex, `缺 token / missing token: --${name}`).toBeTruthy();
       expect(contrast(hex, surface), `--${name} ${hex} 对 / vs --surface ${surface}: ${contrast(hex, surface).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
@@ -147,6 +171,21 @@ describe("consoleStyle 浅色 token 对比度", () => {
       contrast(onAction, action),
       `--on-action ${onAction} 对 / vs --action ${action}: ${contrast(onAction, action).toFixed(2)}:1`,
     ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // #1344：浅色统计数字画在页面 --bg 上、状态行画在卡片 --surface 上，四个语义色当文字用，按文字 4.5:1
+  // 锁（最紧的是 --action 对 --bg 4.62:1）。 / #1344: light counters draw on the page's --bg and status lines
+  // on the card's --surface; the four semantic colors act as text here, locked at 4.5:1 (tightest is --action
+  // against --bg at 4.62:1).
+  it("浅色语义色当文字时对 --surface 和 --bg 的对比度 ≥ 4.5:1 / light semantic colors as text contrast ≥ 4.5:1 against --surface and --bg", () => {
+    const surface = light["surface"];
+    const bg = light["bg"];
+    for (const name of SEM_TEXT) {
+      const hex = light[name];
+      expect(hex, `缺 token / missing token: --${name}`).toBeTruthy();
+      expect(contrast(hex, surface), `--${name} ${hex} 对 / vs --surface ${surface}: ${contrast(hex, surface).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(hex, bg), `--${name} ${hex} 对 / vs --bg ${bg}: ${contrast(hex, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   // 表头 / kbd / 输入框浅色的文字底也是 --surface-2（page-style.ts 的 th、kbd、#cmdk-input），#1077
