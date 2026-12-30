@@ -8216,6 +8216,7 @@ describe("startConsole", () => {
     // callbacks neither re-queue nor read the timestamp, so their behavior is unchanged.
     let rafQ: ((ts?: number) => void)[] = [];
     let rafTs = 1000;
+    let rafId = 0;
     const flushRaf = (): void => {
       const q = rafQ.splice(0, rafQ.length);
       for (let i = 0; i < q.length; i++) q[i](rafTs);
@@ -8347,8 +8348,11 @@ describe("startConsole", () => {
         // stub: with reduce true the system's "reduce motion" is on and boardMotion must switch the animation
         // off itself.
         { matchMedia: (q: string) => ({ matches: reduce && q === "(prefers-reduced-motion: reduce)" }) },
-        (fn: () => void): void => {
+        // 照浏览器回非零 id（boardTick 靠 boardTickRaf 非空认「正在滚」）。 / Returns a non-zero id like a
+        // browser does (boardTick reads a non-null boardTickRaf as "rolling").
+        (fn: () => void): number => {
           rafQ.push(fn);
+          return ++rafId;
         },
         setTimeoutFake,
         clearTimeoutFake,
@@ -8757,6 +8761,29 @@ describe("startConsole", () => {
     runClock();
     expect(tli.className).not.toContain("board-just-stuck");
     flushRaf();
+    // ⑪（#1347 三次评审打回，失败路径）：软帧（CI 回包 / 日志展开，同一帧数据）不打断在途的滚动计数——
+    // 目标值没变且正朝它滚时 boardTick 直接返回，不加代次、不取消 rAF、不写终值。 / ⑪ (#1347 third review
+    // bounce, the failing path): a soft frame (CI reply / log expand, same frame data) does not interrupt an
+    // in-flight rolling counter — with the target unchanged and a roll already heading there, boardTick returns
+    // without bumping the generation, cancelling the rAF or writing the terminal value.
+    const sk = mkApi("route-board", false);
+    const skN = (): string => sk.doc.getElementById("bd-n-merged").textContent;
+    sk.api.renderBoard(statSnap({ mergedToday: 1, running: 0, review: 0, stuck: 0 }));
+    expect(skN()).toBe("1");
+    const sk2 = statSnap({ mergedToday: 2, running: 0, review: 0, stuck: 0 });
+    sk.api.renderBoard(sk2);
+    expect(skN()).toBe("1");
+    flushRaf();
+    expect(rafQ).toHaveLength(1);
+    (sk.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(sk2, true);
+    expect(rafQ).toHaveLength(1);
+    expect(skN()).toBe("1");
+    flushRaf();
+    flushRaf();
+    flushRaf();
+    flushRaf();
+    expect(skN()).toBe("2");
+    expect(rafQ).toHaveLength(0);
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径

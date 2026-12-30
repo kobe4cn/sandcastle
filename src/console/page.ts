@@ -8173,6 +8173,11 @@ var boardTickRaf = {};
 function boardTick(el, to, motion) {
   var v = typeof to === "number" && isFinite(to) && to >= 0 ? Math.floor(to) : 0;
   var id = typeof el.id === "string" && el.id !== "" ? el.id : "?";
+  // 软帧（CI 回包 / 日志展开，同一帧数据）目标值没变、正朝它滚着：直接返回，不加代次、不取消 rAF、不写字，
+  // 在途的滚动照常走完。 / A soft frame (CI reply / log expand, same frame data) with the target unchanged and a
+  // roll already heading there: return outright — no generation bump, no rAF cancel, no write — so the
+  // in-flight roll runs to its end.
+  if (motion && boardTickFrom[id] === v && boardTickRaf[id] !== null && boardTickRaf[id] !== undefined) return;
   var gen = (boardTickGen[id] || 0) + 1;
   boardTickGen[id] = gen;
   var write = function (n) {
