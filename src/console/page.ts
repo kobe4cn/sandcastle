@@ -8138,6 +8138,8 @@ function renderBoard(snap) {
   var present = {};
   var nextPool = {};
   var nextHome = {};
+  var lists = [];
+  var flips = [];
   for (var j = 0; j < BD_COL_KEYS.length; j++) {
     var k = BD_COL_KEYS[j];
     document.getElementById("bd-h-" + k).textContent = BD.cols[k];
@@ -8148,7 +8150,15 @@ function renderBoard(snap) {
     empty.textContent = BD.empty[k];
     empty.hidden = cards.length > 0;
     var list = document.getElementById("bd-list-" + k);
-    list.textContent = "";
+    // #1345 验收补修：列不再先清空再挂回——清空会让节点每帧被摘下（MutationObserver 每帧见全部 li 移除再加回），
+    // 也让清空后的强制排版把列内 scrollTop 截到 0。真浏览器就地对齐（insertBefore），只有缺 insertBefore 的旧
+    // 测试替身才退回清空重挂。 / #1345 acceptance fix: a column no longer empties then re-mounts — emptying
+    // detached every node each frame (a MutationObserver saw every li removed and re-added) and let a forced
+    // layout on the emptied column clamp its scrollTop to 0. Real browsers reconcile in place (insertBefore);
+    // only the older test double lacking insertBefore falls back to empty-and-remount.
+    var inPlace = typeof list.insertBefore === "function" && list.children != null;
+    if (!inPlace) list.textContent = "";
+    lists.push({ ul: list, n: cards.length });
     for (var m = 0; m < cards.length; m++) {
       var c = cards[m];
       // #1345：按议题号复用上一帧的同一个 li（跨列也一样——append 已在 DOM 里的节点就是移动），内容照新
@@ -8170,22 +8180,18 @@ function renderBoard(snap) {
       var d = boardDetail(c, k);
       if (d) card.appendChild(d);
       li.appendChild(card);
-      list.appendChild(li);
+      // 已在第 m 位就不动（节点不摘不挂）；否则插到第 m 位前面（跨列也是移动）。 / Already at slot m means
+      // untouched (never detached nor re-mounted); otherwise it inserts before slot m (a move, across columns too).
+      if (!inPlace) list.appendChild(li);
+      else if (list.children[m] !== li) list.insertBefore(li, list.children[m] || null);
       if (num !== "") {
         present[num] = true;
         nextPool[num] = li;
         nextHome[num] = list;
-        // FLIP 的 L-I-P：Last（新位置已经落 DOM）量出新 rect，Invert 按旧 rect 算位移把 transform 摆回
-        // 起点不动，Play 交给 boardFly 的下一帧。只动位置变了的卡（dx、dy 都是 0 就不折腾）。
-        // / FLIP's L-I-P: Last — the new position is in the DOM, so measure the new rect; Invert — compute
-        // the offset from the old rect and park transform there, unmoving; Play — boardFly's next frame
-        // plays it. Only cards whose position changed (both dx and dy are 0) skip the dance.
-        if (motion && prev !== null && prev[num]) {
-          var r2 = li.getBoundingClientRect();
-          var dx = prev[num].left - r2.left;
-          var dy = prev[num].top - r2.top;
-          if (dx !== 0 || dy !== 0) boardFly(li, dx, dy);
-        }
+        // FLIP 的新位置等五列全部落定后再统一量（见循环后），不在挂卡途中读 rect——途中读会强制排版半截列。
+        // / FLIP's new spots get measured together once all five columns settle (after the loop), never
+        // mid-mount — a read there forces a layout of a half-built column.
+        if (motion && prev !== null && prev[num]) flips.push({ li: li, num: num });
         // 进场淡入只给动效开启、且上一帧确实画过看板时的新卡（首帧与「上一帧不可见」都不淡入）。
         // / The enter fade goes only to new cards while motion is on and the last frame really drew the
         // board (neither the first frame nor one after an invisible frame fades in).
@@ -8193,11 +8199,31 @@ function renderBoard(snap) {
       }
     }
   }
+  // #1345：每列第 n 位之后剩下的是本帧不再出现的旧节点（换列的早被 insertBefore 挪走了），摘掉；随后才统一
+  // 量新位置做 FLIP（先写后读，只排版一次）。 / #1345: whatever sits past slot n in each column is an old node
+  // this frame no longer shows (column changers were already moved off by insertBefore), so drop it; only then
+  // read every new spot for the FLIP (all writes before reads, a single layout).
+  for (var q = 0; q < lists.length; q++) {
+    var ul = lists[q].ul;
+    if (ul.children == null) continue;
+    while (ul.children.length > lists[q].n) ul.removeChild(ul.children[ul.children.length - 1]);
+  }
+  // FLIP 的 L-I-P：Last 量新 rect，Invert 按旧 rect 算位移把 transform 摆回起点，Play 交给 boardFly 的下一帧。
+  // 先把所有 rect 读完再写 transform，读写不交错。只动位置变了的卡。 / FLIP's L-I-P: Last reads the new rect,
+  // Invert parks transform at the offset from the old rect, Play rides boardFly's next frame. Every rect is
+  // read before any transform is written, so reads and writes never interleave. Only moved cards animate.
+  var rects = [];
+  for (var f = 0; f < flips.length; f++) rects.push(flips[f].li.getBoundingClientRect());
+  for (var g = 0; g < flips.length; g++) {
+    var dx = prev[flips[g].num].left - rects[g].left;
+    var dy = prev[flips[g].num].top - rects[g].top;
+    if (dx !== 0 || dy !== 0) boardFly(flips[g].li, dx, dy);
+  }
   // #1345：离板淡出：上一帧有、这一帧没有的议题号。motion 开着就放回原列、绝对定位在旧 rect 上淡出（列高
-  // 不跳），450ms 后 boardFinish 把节点摘掉；motion 关着时 list.textContent="" 已把节点摘走。
+  // 不跳），450ms 后 boardFinish 把节点摘掉；motion 关着时上面的尾部清理已把节点摘走。
   // / #1345: the leaving fade: numbers the last frame had and this one hasn't. With motion on the li returns
   // to its old column, absolutely positioned at the old rect while it fades (the column height never jumps),
-  // and boardFinish drops the node after 450ms; with motion off list.textContent="" already detached it.
+  // and boardFinish drops the node after 450ms; with motion off the tail cleanup above already detached it.
   if (motion) {
     for (var num2 in boardPool) {
       if (!Object.prototype.hasOwnProperty.call(boardPool, num2) || present[num2]) continue;

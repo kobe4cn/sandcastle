@@ -7883,6 +7883,12 @@ describe("startConsole", () => {
         return e;
       },
     });
+    // #1345 验收补修的探针：detachLog 记被摘下的 li 议题号；layoutProbe 在每次量 rect（浏览器里会强制排版）
+    // 时回调，用来断言排版那一刻列没有被清空成半截。 / Probes for the #1345 acceptance fix: detachLog records
+    // the issue numbers of detached li; layoutProbe fires on every rect read (a forced layout in a browser),
+    // so the test can assert no column sits half-emptied at that moment.
+    let detachLog: string[] = [];
+    let layoutProbe: (() => void) | null = null;
     class MotionEl {
       kids: MotionEl[] = [];
       id = "";
@@ -7904,7 +7910,10 @@ describe("startConsole", () => {
         return this.#text;
       }
       set textContent(v: string) {
-        for (const k of this.kids) k.parentNode = null;
+        for (const k of this.kids) {
+          if (k.attrs["data-issue"]) detachLog.push(k.attrs["data-issue"]);
+          k.parentNode = null;
+        }
         this.kids = [];
         this.#text = v;
       }
@@ -7913,6 +7922,7 @@ describe("startConsole", () => {
       // semantics — the FLIP cross-column move rides on it).
       appendChild(c: MotionEl): MotionEl {
         if (c.parentNode !== null) {
+          if (c.attrs["data-issue"]) detachLog.push(c.attrs["data-issue"]);
           const i = c.parentNode.kids.indexOf(c);
           if (i >= 0) c.parentNode.kids.splice(i, 1);
         }
@@ -7923,7 +7933,28 @@ describe("startConsole", () => {
       removeChild(c: MotionEl): MotionEl {
         const i = this.kids.indexOf(c);
         if (i >= 0) this.kids.splice(i, 1);
+        if (c.attrs["data-issue"]) detachLog.push(c.attrs["data-issue"]);
         c.parentNode = null;
+        return c;
+      }
+      // #1345 验收补修：children 与 insertBefore（也是移动语义），renderBoard 就地对齐列内顺序靠它；每次把
+      // 已挂着的 li 摘下都记进 detachLog（对应浏览器里 MutationObserver 看到的 removed）。 / #1345 acceptance
+      // fix: children and insertBefore (move semantics too) — renderBoard reconciles the in-column order in
+      // place with them; every detach of a mounted li lands in detachLog (what a browser MutationObserver
+      // would see as removed).
+      get children(): MotionEl[] {
+        return this.kids;
+      }
+      insertBefore(c: MotionEl, ref: MotionEl | null): MotionEl {
+        if (c.parentNode !== null) {
+          if (c.attrs["data-issue"]) detachLog.push(c.attrs["data-issue"]);
+          const i = c.parentNode.kids.indexOf(c);
+          if (i >= 0) c.parentNode.kids.splice(i, 1);
+        }
+        const at = ref === null ? -1 : this.kids.indexOf(ref);
+        if (at < 0) this.kids.push(c);
+        else this.kids.splice(at, 0, c);
+        c.parentNode = this;
         return c;
       }
       addEventListener(type: string, fn: () => void): void {
@@ -7950,6 +7981,7 @@ describe("startConsole", () => {
       // (bd-list-<key>) gives the column, a li reads its parentNode's column plus its own kids index — so
       // FLIP's dx / dy can be asserted exactly.
       getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+        if (layoutProbe !== null) layoutProbe();
         const COLS = ["todo", "running", "stuck", "review", "merged"];
         const colOf = (e: MotionEl | null): number => (e !== null && e.id.indexOf("bd-list-") === 0 ? COLS.indexOf(e.id.slice(8)) : -1);
         const cu = colOf(this);
@@ -8226,6 +8258,41 @@ describe("startConsole", () => {
     expect("transform" in oli258.style).toBe(false);
     expect(oli258.className).toBe("");
     expect(ov.doc.getElementById("bd-list-todo").kids).toHaveLength(1);
+    // ⑤（浏览器验收 1b）：列内滚动位置不跳回顶部。根因是每帧先清空列再逐张挂回、边挂边量 rect——强制排版那
+    // 一刻列只剩半截，scrollTop 被截到 0。现在要求：留在原列原位的 li 一帧下来一次都不被摘下；换列只摘那一张；
+    // 量 rect 的每一刻五列都已是本帧的完整内容。 / ⑤ (browser acceptance 1b): the in-column scroll position
+    // never jumps back to the top. The root cause was emptying each column then re-mounting card by card while
+    // reading rects — at that forced layout the column was half there and scrollTop clamped to 0. Now: a li
+    // staying put in its column is never detached across a frame; a column change detaches just that one; and
+    // at every rect read all five columns already hold this frame's full content.
+    const sc = mkApi("route-board", false);
+    const many = ["11", "12", "13", "14", "15", "16"].map(cd);
+    sc.draw({ todo: many, running: [cd("258")], stuck: [], review: [cd("300")], merged: [] });
+    flushRaf();
+    runClock();
+    const lens = (): number[] => ["todo", "running", "stuck", "review", "merged"].map((k) => sc.doc.getElementById("bd-list-" + k).kids.length);
+    const reads: number[][] = [];
+    detachLog = [];
+    layoutProbe = (): void => {
+      reads.push(lens());
+    };
+    sc.draw({ todo: many, running: [], stuck: [], review: [cd("258"), cd("300")], merged: [] });
+    layoutProbe = null;
+    expect(detachLog).toEqual(["258"]);
+    expect(reads.length).toBeGreaterThan(0);
+    // 每次读数要么是上一帧的完整五列（DOM 更新前量旧位置），要么是本帧的完整五列（全部挂完后量新位置），
+    // 绝不是挂到一半的列。本帧没有离场卡，终态就是 settled。 / Every reading is either the last frame's full
+    // five columns (old spots measured before the DOM update) or this frame's full five (new spots measured
+    // once everything mounted), never a half-mounted column. No card leaves this frame, so the end state is
+    // settled.
+    const before = JSON.stringify([6, 1, 0, 1, 0]);
+    const settled = JSON.stringify([6, 0, 0, 2, 0]);
+    for (const r of reads) expect([before, settled]).toContain(JSON.stringify(r));
+    expect(reads.map((r) => JSON.stringify(r))).toContain(settled);
+    // 内容照常重画、顺序对齐：待审列 #258 插到 #300 前面。 / Content still redraws and the order reconciles:
+    // #258 lands ahead of #300 in review.
+    expect(sc.doc.getElementById("bd-list-review").kids.map((e) => e.attrs["data-issue"])).toEqual(["258", "300"]);
+    expect(sc.doc.getElementById("bd-list-todo").kids.map((e) => e.attrs["data-issue"])).toEqual(["11", "12", "13", "14", "15", "16"]);
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径
