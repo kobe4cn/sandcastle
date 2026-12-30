@@ -1096,6 +1096,46 @@ describe("人工决定路由（#1004）", () => {
     expect((await rawApi(c.port, "/api/factory", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
   });
 
+  it("GET /api/factory：每个项目用它自己 .sandcastle/.env 里的凭据脱敏——两个项目各自的 GH_TOKEN 埋进登记显示名，响应里都不出现，控制台进程自己的 .env 不用含它们（#1321 review）", async () => {
+    const tokenA = "ghp-route-red-aaaa";
+    const tokenB = "ghp-route-red-bbbb";
+    // 两个项目各自的 .sandcastle/.env 放不同的 GH_TOKEN；服务端 root（控制台进程 cwd）自己的 .env 不写这两个值，
+    // 每张卡只能靠该项目自己的 .env 脱敏。 / Two projects each carry a different GH_TOKEN in their own
+    // .sandcastle/.env; the server root's (the console process's cwd) own .env never holds either, so each card can
+    // only be redacted through that project's own .env.
+    const mk = (token: string): string => {
+      const d = tempDir();
+      mkdirSync(join(d, ".sandcastle"), { recursive: true });
+      writeFileSync(join(d, ".sandcastle", CONFIG_FILE), "// 测试项目\n");
+      writeFileSync(join(d, ".sandcastle", ".env"), `GH_TOKEN=${token}\n`);
+      return d;
+    };
+    const a = mk(tokenA);
+    const b = mk(tokenB);
+    // 各自 .env 里的值埋进各自的登记显示名；卡住原因等字段 #1323 接上时走同一条每项目 redactor。
+    // Each project's own .env value planted in its own registry display name; the stuck-reason and other fields
+    // ride the same per-project redactor once #1323 wires them up.
+    const registry = join(tempDir(), "projects.json");
+    writeFileSync(registry, JSON.stringify([{ path: a, name: `甲 ${tokenA}` }, { path: b, name: `乙 ${tokenB}` }]));
+    const c = await started({ root: tempDir(), projectsFile: registry });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/factory", { cookie });
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { projects: { name: string; path: string }[] };
+    expect(out.projects).toHaveLength(2);
+    expect(out.projects[0]).toMatchObject({ name: "甲 ***", path: a });
+    expect(out.projects[1]).toMatchObject({ name: "乙 ***", path: b });
+    // 整串响应里两个 token 都不出现（含逐前缀）。 / Neither token appears anywhere in the whole body (prefixes too).
+    for (const token of [tokenA, tokenB]) {
+      expect(r.body).not.toContain(token);
+      for (let n = 4; n <= token.length; n++) {
+        const p = token.slice(0, n);
+        expect(r.body).not.toContain(p);
+        expect(r.body).not.toContain(JSON.stringify(p).slice(1, -1));
+      }
+    }
+  });
+
   it("GET /api/factory：登记文件坏 → 200 带 error 不抛（fail-closed）；空登记表 → empty:true（#1321 验收标准 1）", async () => {
     const bad = join(tempDir(), "projects.json");
     writeFileSync(bad, "这不是 json");

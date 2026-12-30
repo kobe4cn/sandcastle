@@ -262,7 +262,20 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  * the valued entries as redaction secrets (#236).
  */
 export function sandcastleEnv(): Record<string, string> {
-  const path = sandcastleFile(".env");
+  return sandcastleEnvAt(process.cwd());
+}
+
+/**
+ * sandcastleEnv 的按项目根版本：读 `<cwd>`（传的是项目根）下 sandcastleFile(".env") 解析的那份，键与取值口径
+ * 完全一致（文件里的值优先、空的退宿主机同名变量）。工厂总览（#1321）给每个登记项目建自己的脱敏集合时用它，
+ * 单项目控制台与报告仍走进程 cwd 的 sandcastleEnv()，行为不变。
+ * The per-project-root version of sandcastleEnv: reads the file sandcastleFile(".env") resolves under `<cwd>` (pass
+ * the project root), with the exact same keys and value rules (the file's value first, empty ones falling back to the
+ * same-named host variable). The factory overview (#1321) uses it to build each registered project's own redaction
+ * set; the single-project console and the report keep using the process-cwd sandcastleEnv(), unchanged.
+ */
+export function sandcastleEnvAt(cwd: string): Record<string, string> {
+  const path = sandcastleFile(".env", cwd);
   if (!existsSync(path)) return {};
   const vars = parseEnv(readFileSync(path, "utf8"));
   const resolved: Record<string, string> = {};

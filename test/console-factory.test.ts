@@ -178,7 +178,7 @@ describe("factoryFor 错卡只影响自己", () => {
     expect(f.totals.mergedToday).toBe(1);
   });
 
-  it("项目的 .sandcastle/.env 读不了（是个目录）→ 建不出 redactor，这张卡 broken、数字全 0；factoryFor 不抛，好卡与合计照常", () => {
+  it("项目的 .sandcastle/.env 读不了（是个目录）→ 当作没有额外秘密，卡照常出（不标 broken）、其他卡与合计照常；factoryFor 不抛", () => {
     setConsoleNotifyKeys(["SANDPIPE_NOTIFY_WEBHOOK"]);
     try {
       const good = mkProject();
@@ -191,18 +191,38 @@ describe("factoryFor 错卡只影响自己", () => {
       const f = factoryFor(reg(good, bad), { now: NOW });
       expect(f.empty).toBe(false);
       const b = f.projects[1];
-      expect(b.error).toBe("broken");
+      // 读不出秘密的卡不报错：数字照算（这里没有交付与合并，全 0 是算出来的 0）、控制器照判、路径照带。
+      // A card whose secrets can't be read doesn't error: the numbers are still computed (no deliveries or merges
+      // here, so the zeros are computed ones), the controller is still judged, and the path still rides.
+      expect(b.error).toBeUndefined();
       expect(b.counts).toEqual({ running: 0, mergedToday: 0, review: null, stuck: null });
-      expect(b.revertRate).toBeNull();
-      expect(b.merged30).toBe(0);
-      expect(b.reverted30).toBe(0);
       expect(b.controller).toBe("offline");
       expect(b.path).toBe(bad);
+      // 好卡与合计不受影响。 / The good card and the totals are untouched.
       expect(f.projects[0]).toEqual(alone.projects[0]);
       expect(f.totals).toEqual(alone.totals);
     } finally {
       setConsoleNotifyKeys([]);
     }
+  });
+
+  it("每个项目用它自己 .sandcastle/.env 里的凭据脱敏：GH_TOKEN 埋进各自显示名，两个值都不出现在总览里", () => {
+    const tokenA = "ghp-factory-red-aaaa";
+    const tokenB = "ghp-factory-red-bbbb";
+    const a = mkProject();
+    writeFileSync(join(a, ".sandcastle", ".env"), `GH_TOKEN=${tokenA}\n`);
+    const b = mkProject();
+    writeFileSync(join(b, ".sandcastle", ".env"), `GH_TOKEN=${tokenB}\n`);
+    // 各自 .env 里的值埋进各自的显示名（登记文件里的不可信文本，控制台进程自己的 .env 不含它们）；卡住原因等
+    // 字段 #1323 接上时走同一条每项目 redactor。
+    // Each project's own .env value planted in its own display name (untrusted text from the registry; the console
+    // process's own .env never holds them); the stuck-reason and other fields ride the same per-project redactor
+    // once #1323 wires them up.
+    const f = factoryFor(reg({ path: a, name: `甲 ${tokenA}` }, { path: b, name: `乙 ${tokenB}` }), { now: NOW });
+    expect(cardOf(f, a).name).toBe("甲 ***");
+    expect(cardOf(f, b).name).toBe("乙 ***");
+    expect(JSON.stringify(f)).not.toContain(tokenA);
+    expect(JSON.stringify(f)).not.toContain(tokenB);
   });
 });
 

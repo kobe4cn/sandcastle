@@ -28,7 +28,7 @@ import { readMerges } from "../metrics.ts";
 import { isSandpipeProject, type ProjectEntry } from "../projects.ts";
 import { QUEUE_JSON, readQueueSnapshot } from "../queue-snapshot.ts";
 import { readReverts, revertCounts } from "../reverts.ts";
-import { clipText, consoleRedactor, sanitizeText } from "./redact.ts";
+import { clipText, consoleProjectRedactor, sanitizeText } from "./redact.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { controllerState } from "./snapshot.ts";
 
@@ -68,29 +68,27 @@ export function emptyFactory(now: number): Factory {
 
 /**
  * 一个登记项目折成一张卡。判定顺序：路径非绝对或不存在 → missing；目录下没有 sandpipe 配置 → notProject；
- * .sandcastle/.env 读不了（建不出 redactor）、run.lock 存在但解析不出租约、queue.json 存在但读不出快照、或读的过程中抛错 → broken。名字与路径是不可信
- * 文本：sanitizeText 剥控制字符 → redactP（每个项目自己 .sandcastle/.env 里的通知密钥；凭据键仍按控制台进程自己的 .env，服务端整串 redact 同此）→ clipText，固定顺序。
+ * run.lock 存在但解析不出租约、queue.json 存在但读不出快照、或读的过程中抛错 → broken——.sandcastle/.env 读
+ * 不了不算（#1321 评审决定：当作没有额外秘密，卡照常出）。名字与路径是不可信文本：sanitizeText 剥控制字符 →
+ * redactP（consoleProjectRedactor：该项目自己 .sandcastle/.env 里的通知密钥与凭据键；控制台进程自己的 .env 由
+ * 服务端整串 redact 覆盖）→ clipText，固定顺序。
  * Folds one registered project into one card. Judgment order: a non-absolute or missing path → missing; no
- * sandpipe config under the directory → notProject; an unreadable .sandcastle/.env (no redactor), a run.lock that exists but parses no lease, a queue.json that
- * exists but reads no snapshot, or a throw while reading → broken. The name and path are untrusted text:
- * sanitizeText strips control characters, then redactP (the notify secrets in the project's own .sandcastle/.env; credential keys still follow the console process's own .env, as does the server's whole-body redact), then
- * clipText — the fixed order.
+ * sandpipe config under the directory → notProject; a run.lock that exists but parses no lease, a queue.json that
+ * exists but reads no snapshot, or a throw while reading → broken — an unreadable .sandcastle/.env does not count
+ * (the #1321 review decision: it holds no extra secrets and the card still folds). The name and path are untrusted
+ * text: sanitizeText strips control characters, then redactP (consoleProjectRedactor: the notify and credential
+ * secrets in the project's own .sandcastle/.env; the console process's own .env is covered by the server's whole-body
+ * redact), then clipText — the fixed order.
  */
 function cardFor(entry: ProjectEntry, o: { now: number; maxBytes?: number; deps?: LeaseDeps; localHost: string }): FactoryCard {
   const dir = entry.path;
-  // redactor 读这个项目的 .sandcastle/.env，读不了（是目录、没权限）会抛：放进本卡的兜底，建不出就标 broken，
-  // 名字与路径只走 sanitizeText → clipText（服务端还会整串过一遍控制台 redact），绝不冒出 factoryFor。
-  // The redactor reads the project's .sandcastle/.env, which throws when unreadable (a directory, no permission):
-  // kept inside this card's fallback — when it can't be built the card is broken and the name and path take only
-  // sanitizeText then clipText (the server still runs the whole body through the console redact), never escaping
-  // factoryFor.
-  let redactP: ((s: string) => string) | undefined;
-  try {
-    redactP = consoleRedactor(dir);
-  } catch {
-    redactP = undefined;
-  }
-  const clean = (s: string): string => clipText(redactP === undefined ? sanitizeText(s) : redactP(sanitizeText(s)), CLIP);
+  // redactor 读这个项目的 .sandcastle/.env（通知密钥与凭据键），建集合的任何一步读不了都把额外集合整个当空、
+  // 绝不抛：卡照常出，文本的通用脱敏由服务端整串 redact 兜底，绝不冒出 factoryFor。
+  // The redactor reads the project's own .sandcastle/.env (notify keys and credential keys); any step of the
+  // assembly that can't be read drops the whole extra set and never throws: the card still folds, the text's
+  // generic redaction is covered by the server's whole-body redact, and nothing escapes factoryFor.
+  const redactP = consoleProjectRedactor(dir);
+  const clean = (s: string): string => clipText(redactP(sanitizeText(s)), CLIP);
   const card: FactoryCard = {
     name: clean(entry.name ?? basename(dir)),
     path: clean(dir),
@@ -104,7 +102,6 @@ function cardFor(entry: ProjectEntry, o: { now: number; maxBytes?: number; deps?
   try {
     if (!isAbsolute(dir) || !existsSync(dir)) return { ...card, error: "missing" };
     if (!isSandpipeProject(dir)) return { ...card, error: "notProject" };
-    if (redactP === undefined) return { ...card, error: "broken" };
     // run.lock：存在但解析不出（垃圾、pid 非正整数）是能检测出的损坏；解析得出的留给下面的控制器判定。
     // The run.lock: existing but unparseable (garbage, a non-positive-integer pid) is detectable corruption; a
     // parsed one is left for the controller judgment below.

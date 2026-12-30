@@ -59,20 +59,26 @@ export function knownSecrets(env: Record<string, string>, keys: readonly string[
  * 已知凭据并认全部通知目标的键（#1043）：keys 的每个键经 readNotifyUrl 读值（.sandcastle/.env 优先、退宿主机同名
  * 变量），键名照各自的变量名报、不再都折进 SANDPIPE_NOTIFY_WEBHOOK；env 与 sandcastleEnv() 合并后一起查（同一键
  * 两处读到的值相同，不重复）。keys 由调用方按 notifyEnvKeys(project.notify) 给，读不到项目配置时给
- * ["SANDPIPE_NOTIFY_WEBHOOK"]。root 是读 .sandcastle/.env 的项目根。report（sandpipe report）和控制台脱敏
- * （console/redact.ts）共用这一份组装。
+ * ["SANDPIPE_NOTIFY_WEBHOOK"]。root 是读 .sandcastle/.env 的项目根。env 可选：再并入一份按 root 读出的环境
+ * （工厂总览 #1321 传 sandcastleEnvAt(root)——项目自己的 .sandcastle/.env 凭据键），键名与值一起进查值集合，
+ * 同名键 env 的值优先（控制台进程自己的同名值由服务端整串 redact 兜底）。report（sandpipe report）和控制台
+ * 脱敏（console/redact.ts）共用这一份组装。
  * Known credentials extended to recognize every push target's key (#1043): each key in keys reads its value through
  * readNotifyUrl (.sandcastle/.env first, falling back to the same-named host variable) and reports under its own
  * variable name instead of folding into SANDPIPE_NOTIFY_WEBHOOK; env merges with sandcastleEnv() for the lookup (the
  * same key reads the same value in both places, no duplication). The caller passes keys from
  * notifyEnvKeys(project.notify), or ["SANDPIPE_NOTIFY_WEBHOOK"] when no project config is readable. root is the project
- * root whose .sandcastle/.env is read. Shared by report (sandpipe report) and the console's redaction
+ * root whose .sandcastle/.env is read. env is optional: one more per-root environment merged in (the factory overview
+ * #1321 passes sandcastleEnvAt(root) — the project's own .sandcastle/.env credential keys), its key names and values
+ * joining the lookup, with env's value winning on a shared name (the console process's same-named value is covered by
+ * the server's whole-body redact). Shared by report (sandpipe report) and the console's redaction
  * (console/redact.ts).
  */
-export function knownNotifySecrets(root: string, keys: readonly string[]): Secret[] {
+export function knownNotifySecrets(root: string, keys: readonly string[], env?: Record<string, string>): Secret[] {
   return knownSecrets(
     {
       ...sandcastleEnv(),
+      ...env,
       ...Object.fromEntries(
         keys.flatMap((k): [string, string][] => {
           const v = readNotifyUrl(k, root);
@@ -80,7 +86,7 @@ export function knownNotifySecrets(root: string, keys: readonly string[]): Secre
         }),
       ),
     },
-    [...credentialUniverse(), ...keys],
+    [...credentialUniverse(), ...Object.keys(env ?? {}), ...keys],
   );
 }
 
