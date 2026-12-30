@@ -6129,6 +6129,7 @@ describe("startConsole", () => {
           grab("fcPct"),
           grab("fcOk"),
           grab("fcCard"),
+          grab("fcFail"),
           grab("renderFactory"),
           grab("loadFactory"),
         ].join("\n") +
@@ -6278,6 +6279,43 @@ describe("startConsole", () => {
     api.renderFactory({ totals: "nope" });
     expect(doc.getElementById("fc-fail").hidden).toBe(false);
     expect(doc.getElementById("fc-fail").textContent).toBe("工厂数据加载失败，稍后再试。");
+    // 先画过正常数据再判不过：旧卡片、合计三格与说明块都清掉，不让失败提示和旧数同屏（不画一半）。
+    // / A bad shape after a good render: the old cards, the three totals and the note all clear, so the failure
+    // note never shares the screen with stale numbers (never half-drawn).
+    const staleCheck = (d: typeof doc): void => {
+      expect(d.getElementById("fc-cards").kids).toHaveLength(0);
+      expect(d.getElementById("fc-n-running").textContent).toBe("—");
+      expect(d.getElementById("fc-n-merged").textContent).toBe("—");
+      expect(d.getElementById("fc-n-revert").textContent).toBe("—");
+      expect(d.getElementById("fc-empty").hidden).toBe(true);
+      expect(d.getElementById("fc-fail").hidden).toBe(false);
+      expect(d.getElementById("fc-fail").textContent).toBe("工厂数据加载失败，稍后再试。");
+    };
+    const goodData = {
+      at: "2026-12-30T12:00:00.000Z",
+      empty: false,
+      totals: { running: 2, mergedToday: 3, revertRate: 0.5 },
+      projects: [{ name: "g", path: "/tmp/g", controller: "online", counts: { running: 2, mergedToday: 3, review: null, stuck: null }, stuckCards: null, revertRate: 0.5, merged30: 2, reverted30: 1 }],
+    };
+    api.renderFactory(goodData);
+    expect(doc.getElementById("fc-cards").kids).toHaveLength(1);
+    api.renderFactory({ totals: "nope" });
+    staleCheck(doc);
+    // 说明块显着（空登记）时判不过也要藏掉。 / The note showing (empty registry) hides on a failed check too.
+    api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
+    expect(doc.getElementById("fc-empty").hidden).toBe(false);
+    api.renderFactory(null);
+    staleCheck(doc);
+    // fetch 拒绝也一样：先拉成功画出数据，再拉一次被拒，旧数据清掉。 / A fetch rejection likewise: a first
+    // fetch draws data, a second one is rejected, and the old data clears.
+    const again = mkApi("route-factory");
+    void again.api.loadFactory();
+    await again.resolve(goodData);
+    expect(again.doc.getElementById("fc-cards").kids).toHaveLength(1);
+    expect(again.doc.getElementById("fc-n-running").textContent).toBe("2");
+    void again.api.loadFactory();
+    await again.reject();
+    staleCheck(again.doc);
     // 缺卡数组的 projects、null 数据同样进失败行。 / A projects field missing the array, and a null payload,
     // land in the failure line too.
     api.renderFactory(null);

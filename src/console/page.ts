@@ -6428,11 +6428,24 @@ function fcCard(p) {
   card.appendChild(cmd);
   return card;
 }
+// 整页进失败行（形状判不过与 fetch 失败共用）：清掉上一次画的卡片与合计三格、藏起说明块，只留失败提示——
+// 不让旧数和失败提示同屏被当成新数（不画一半）。待审 / 卡住两格本来就固定画 —，不用动。 / The whole page
+// lands in the failure line (shared by a failed shape check and a failed fetch): the last render's cards and
+// three totals clear and the note hides, leaving only the failure note — stale numbers never share the screen
+// with it to be read as fresh (never half-drawn). The review / stuck cells always draw — and stay untouched.
+function fcFail() {
+  document.getElementById("fc-cards").textContent = "";
+  document.getElementById("fc-n-running").textContent = "—";
+  document.getElementById("fc-n-merged").textContent = "—";
+  document.getElementById("fc-n-revert").textContent = "—";
+  document.getElementById("fc-empty").hidden = true;
+  var f = document.getElementById("fc-fail");
+  f.hidden = false;
+  f.textContent = FC.fail;
+}
 function renderFactory(data) {
   if (!fcOk(data)) {
-    var f = document.getElementById("fc-fail");
-    f.hidden = false;
-    f.textContent = FC.fail;
+    fcFail();
     return;
   }
   document.getElementById("fc-n-running").textContent = fcNum(data.totals.running);
@@ -6467,9 +6480,7 @@ function loadFactory() {
     renderFactory(data);
   }).catch(function () {
     if (seq !== factorySeq || visibleRoute !== "route-factory") return;
-    var f = document.getElementById("fc-fail");
-    f.hidden = false;
-    f.textContent = FC.fail;
+    fcFail();
   });
 }
 // 分段控件的方向键（#1095）：radiogroup 声明了却没配键盘，左右键在三档间循环，焦点跟到新档（roving
