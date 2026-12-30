@@ -419,7 +419,7 @@ describe("控制台演示启动器（#1062）", () => {
     feed(sb, b);
     const liB = byIssue(sb.doc.getElementById("bd-list-merged"), "258") as InstanceType<typeof MotionEl>;
     expect(liB).toBe(liA);
-    expect(liB.className).toBe("board-just-merged");
+    expect(liB.className).toBe("board-just-merged board-fx-delay");
     // 在做列（1 号位，left 1500）→ 已合并列（left 3000）的 FLIP；258 落在 902 后面，top 也差一行。
     // / The FLIP from the running column (slot 1, left 1500) to merged (left 3000); 258 lands behind 902, so
     // the top differs by a row too.
@@ -433,9 +433,10 @@ describe("控制台演示启动器（#1062）", () => {
     expect(sb.doc.getElementById("bd-n-merged").textContent).toBe("2");
     expect(sb.doc.getElementById("bd-n-running").textContent).toBe("0");
     expect(w.rafQ).toHaveLength(0);
-    // 兜底计时器收尾：假 DOM 不会来 animationend，1200ms 计时器摘掉绿光 class。 / The fallback timer
-    // finishes: a fake DOM never fires animationend, so the 1200ms timer strips the glow class.
-    expect(liB.className).toBe("board-just-merged");
+    // 兜底计时器收尾：假 DOM 不会来 animationend，滑动卡的「延迟 400ms + 光 1.2s + 200ms」= 1800ms 计时器
+    // 摘掉绿光与延迟 class。 / The fallback timer finishes: a fake DOM never fires animationend, so the
+    // sliding card's 400ms delay + 1.2s glow + 200ms = 1800ms timer strips the glow and delay classes.
+    expect(liB.className).toBe("board-just-merged board-fx-delay");
     w.runClock();
     expect(liB.className).toBe("");
     expect(w.clock).toHaveLength(0);

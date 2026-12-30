@@ -755,18 +755,29 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-card-stuck { border-left:3px solid var(--action); }
 /* #1347 状态动效：刚合并的卡亮一圈绿光、刚卡住的卡抖一下加红光。class 挂在 li 上，光画在 .board-card 的
    ::after 伪元素上（box-shadow 定格、只动画 opacity——看板动效样式锁只放行 transform / opacity），抖动画在
-   .board-card 本体的 transform 上（不碰 li 的 FLIP 内联 transform）；两个动画同为 .6s 一起结束，
-   animationend 冒泡到 li 收尾（页面脚本还挂了 1200ms 兜底计时器）。 / #1347 state motion: a just-merged card
-   flashes a green ring and a just-stuck one shakes once with a red ring. The class rides the li while the glow
-   paints .board-card's ::after (a frozen box-shadow animated through opacity alone — the board motion style
-   lock only admits transform / opacity), and the shake animates transform on the .board-card body (never the
-   li's FLIP inline transform); both animations last .6s and end together, animationend bubbling to the li to
-   finish (the page script hangs a 1200ms fallback timer too). */
-.board-just-merged .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--ok), 0 0 14px 4px color-mix(in srgb, var(--ok) 75%, transparent); opacity:0; pointer-events:none; animation:board-glow .6s ease-out 1; }
-.board-just-stuck .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--action), 0 0 14px 4px color-mix(in srgb, var(--action) 75%, transparent); opacity:0; pointer-events:none; animation:board-glow .6s ease-out 1; }
+   .board-card 本体的 transform 上（不碰 li 的 FLIP 内联 transform）。光 1.2s（前一半满光再渐隐）、抖动 .6s，
+   抖动的 animationend 先到也不收尾，页面脚本只认 board-glow 的（另挂「延迟 + 1.2s + 200ms」兜底计时器）。
+   / #1347 state motion: a just-merged card flashes a green ring and a just-stuck one shakes once with a red
+   ring. The class rides the li while the glow paints .board-card's ::after (a frozen box-shadow animated
+   through opacity alone — the board motion style lock only admits transform / opacity), and the shake
+   animates transform on the .board-card body (never the li's FLIP inline transform). The glow lasts 1.2s (full
+   through the first half, then fading) and the shake .6s — the shake's animationend arrives first but does not
+   finish; the page script only takes board-glow's (with a delay + 1.2s + 200ms fallback timer of its own). */
+.board-just-merged .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--ok), 0 0 14px 4px color-mix(in srgb, var(--ok) 75%, transparent); opacity:0; pointer-events:none; animation:board-glow 1.2s ease-out 1; }
+.board-just-stuck .board-card::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--action), 0 0 14px 4px color-mix(in srgb, var(--action) 75%, transparent); opacity:0; pointer-events:none; animation:board-glow 1.2s ease-out 1; }
 .board-just-stuck .board-card { animation:board-shake .6s ease-in-out 1; }
+/* #1347 评审打回：同一帧还做 FLIP 滑动的卡，发光与抖动延到滑动落定（400ms，与 FLIP 时长一致）再开始——
+   两个动画与滑动同起的话，卡片约 400ms 落定时光已淡到三分之一，截图里肉眼看不出。必须放在两条基础规则之后：
+   animation 简写会把 animation-delay 归零，同优先级后写的赢。没有滑动的卡不加这个 class，零延迟直接演。
+   / #1347 review bounce: a card that also FLIP-slides this frame starts its glow and shake only once the
+   slide lands (400ms, matching the FLIP duration) — starting together meant the light was already down to a
+   third when the card landed at ~400ms, invisible in screenshots. These rules must sit after the two base
+   ones: the animation shorthand resets animation-delay to zero, and the later rule wins at equal specificity.
+   A card without a slide never gets this class and plays at zero delay. */
+.board-fx-delay .board-card { animation-delay:400ms; }
+.board-fx-delay .board-card::after { animation-delay:400ms; }
 @keyframes board-glow {
-  0%, 40% { opacity:1; }
+  0%, 50% { opacity:1; }
   100% { opacity:0; }
 }
 @keyframes board-shake {
