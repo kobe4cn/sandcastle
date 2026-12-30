@@ -2712,6 +2712,65 @@ describe("一句话派活（#1310）", () => {
     }
   });
 
+  it("gh 失败的 502 只带 stderr 首行：原文与命令行参数不进响应 message 与审计日志（评审意见 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      // 照 execFileSync 的错误形状：message 是「Command failed: 整条命令行」再接 stderr。 / Shaped like an
+      // execFileSync error: the message is "Command failed: <whole command line>" followed by stderr.
+      const forge = githubForge((args) => {
+        throw Object.assign(new Error(`Command failed: gh ${args.join(" ")}\nHTTP 403: Resource not accessible`), { stderr: "HTTP 403: Resource not accessible\n" });
+      });
+      c = await started({ root, manage: manageDeps(forge).deps });
+      const r = await postDispatch(c, LONG_SENTENCE, true);
+      expect(r.status).toBe(502);
+      const message = (JSON.parse(r.body) as { message: string }).message;
+      expect(message).toContain("HTTP 403");
+      expect(message).not.toContain("SENTINEL-MARKER-9Q");
+      expect(message).not.toContain("--body");
+      const last = actionLog(root).at(-1)!;
+      expect(last.ok).toBe(false);
+      expect(last.message).toContain("HTTP 403");
+      expect(last.message).not.toContain("SENTINEL-MARKER-9Q");
+      expect(last.message).not.toContain("--body");
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+    } finally {
+      undo();
+      await c?.close();
+    }
+  });
+
+  it("没有 stderr 时 Command failed / 超时的 message 只留笼统原因，不带命令行（评审意见 1）", async () => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    const servers: Awaited<ReturnType<typeof started>>[] = [];
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const errors = [
+        (args: string[]) => new Error(`Command failed: gh ${args.join(" ")}`),
+        (args: string[]) => new Error(`command timed out (60s): gh ${args.join(" ").slice(0, 200)}`),
+        (args: string[]) => new Error(`命令超时（60 秒）：gh ${args.join(" ").slice(0, 200)}`),
+      ];
+      for (const make of errors) {
+        const forge = githubForge((args) => { throw make(args); });
+        const c = await started({ root, manage: manageDeps(forge).deps });
+        servers.push(c);
+        const r = await postDispatch(c, LONG_SENTENCE, true);
+        expect(r.status).toBe(502);
+        const message = (JSON.parse(r.body) as { message: string }).message;
+        expect(message).not.toContain("--title");
+        expect(message).not.toContain("issue create");
+        expect(actionLog(root).at(-1)!.message).not.toContain("--title");
+      }
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+    } finally {
+      undo();
+      for (const s of servers) await s.close();
+    }
+  });
+
   it("议题已建但重读 only.txt 失败 / 范围解析不出：回 500 并带议题号、请手工加范围（验收标准 2）", async () => {
     const root = tempDir();
     const undo = pointProjectDir(root);

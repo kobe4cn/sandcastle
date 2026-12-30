@@ -26,7 +26,7 @@ import { dirname, join } from "node:path";
 import { safeDelivery } from "../artifacts.ts";
 import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge, IssueState } from "../forge.ts";
-import { onlyTicketNumbers } from "../lifecycle.ts";
+import { errorLine, onlyTicketNumbers } from "../lifecycle.ts";
 import { messages } from "../i18n.ts";
 import { parseOnly, renderOnly, resolveOnlyRoots, writeOnlyAtomic } from "../only-scope.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
@@ -40,6 +40,7 @@ import { appendScope, DISPATCH_MAX, draftIssue } from "./dispatch.ts";
 import { allowedProtected } from "../protected-paths.ts";
 import { isAgentLogin } from "../trust.ts";
 import { t } from "../term.ts";
+import { TIMEOUT_TEXT } from "../shell.ts";
 
 /** 一次性 nonce 的有效期：发出来超过这么久就作废（用过即删与它无关）。 / The one-time nonce's time to live: issued longer ago than this, it is dead (one-time deletion is separate). */
 export const NONCE_TTL_MS = 5 * 60_000;
@@ -662,6 +663,26 @@ const handleScope = (root: string, call: ActionCall, manage: ManageDeps, finish:
  * to sit inside the 500's "Issue #n was created…", and fix is the 409's remedy. The English sentences stay under 200
  * chars — finish's cut caps at 200 and would clip the remedy (browser check).
  */
+/**
+ * 建议题失败的原因（#1326 评审意见 1）：execFileSync 的报错 message 是「Command failed: gh issue create --title … --body
+ * <原文>」，shell.ts 的超时报错也拼着命令行——原文不能进 message / 审计日志，命令行占满 200 字还会把真正的原因截掉。
+ * 有非空 stderr 只取它的第一行非空文本（errorLine，已脱敏）；没有就看 message 首行，以 Command failed: 或超时前缀
+ * 开头只回笼统原因，否则回首行。
+ * Why creating the issue failed (review note 1 on #1326): an execFileSync error message is "Command failed: gh issue
+ * create --title … --body <sentence>", and shell.ts's timeout error carries the command line too — the sentence must
+ * stay out of the message / audit log, and a 200-char-filling command line would cut off the real reason. A non-blank
+ * stderr yields only its first non-empty line (errorLine, redacted); otherwise the message's first line is used, cut
+ * down to a generic reason when it starts with Command failed: or a timeout prefix.
+ */
+const createFailReason = (e: unknown): string => {
+  const stderr = (e as { stderr?: unknown } | null | undefined)?.stderr;
+  if (stderr !== undefined && stderr !== null && String(stderr).trim() !== "") return errorLine(e);
+  const first = (e instanceof Error ? e.message : String(e)).split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+  if (new RegExp(`^(?:Error: )?(?:${TIMEOUT_TEXT})`).test(first)) return t("命令超时", "the command timed out");
+  if (/^(?:Error: )?Command failed:/.test(first)) return t("forge 命令执行失败（没有错误输出）", "the forge command failed (no error output)");
+  return first;
+};
+
 const dispatchScopeWhy = (reason: "env" | "envBroken" | "unparsable"): string => {
   switch (reason) {
     case "env":
@@ -749,7 +770,7 @@ const handleDispatch = (root: string, call: ActionCall, manage: ManageDeps, deps
     }
     n = Number(created);
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const message = createFailReason(e);
     return finish(502, "", false, t(`创建议题失败：${message}`, `Creating the issue failed: ${message}`), text);
   }
   // 建成后重读再追加：范围可能刚被别的进程改过（控制器与控制台写同一个文件），预检的文本不算数。
