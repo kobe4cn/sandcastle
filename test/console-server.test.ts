@@ -6034,13 +6034,27 @@ describe("startConsole", () => {
     );
     expect(boardTransProps.filter((p) => p !== "transform" && p !== "opacity")).toEqual(["width"]);
     const boardKf = [...boardCss.matchAll(/@keyframes ([a-z0-9-]+)/g)].map((m) => m[1]!);
-    expect(boardKf).toEqual(["board-prog-stripes"]);
-    // 斜纹 keyframes 的体按自己的收尾花括号切（后面还有别的规则，不能一路切到 .board-rules）。
-    // / The stripes keyframes' body slices to its own closing brace (other rules follow, so slicing all the
-    // way to .board-rules would overreach).
-    const kfStart = boardCss.indexOf("@keyframes board-prog-stripes");
-    const kfBody = boardCss.slice(kfStart, boardCss.indexOf("\n}", kfStart) + 1);
-    expect([...kfBody.matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["transform", "transform"]);
+    expect(boardKf).toEqual(["board-breathe", "board-prog-stripes"]);
+    // 两只 keyframes 的体按各自的收尾花括号切（后面还有别的规则，不能一路切到 .board-rules）：斜纹只动
+    // transform，#1346 的呼吸光晕只动 opacity / transform。 / Both keyframes' bodies slice to their own closing
+    // braces (other rules follow, so slicing all the way to .board-rules would overreach): the stripes touch
+    // transform only, #1346's breathing glow opacity / transform only.
+    const kfBodyOf = (name: string): string => {
+      const at = boardCss.indexOf("@keyframes " + name);
+      return boardCss.slice(at, boardCss.indexOf("\n}", at) + 1);
+    };
+    expect([...kfBodyOf("board-prog-stripes").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["transform", "transform"]);
+    expect([...kfBodyOf("board-breathe").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["opacity", "transform", "opacity", "transform"]);
+    // #1346：环的颜色全走语义色变量（进度弧 --running、底环 --border、空闲底环压到 --idle），reduced-motion
+    // 块单独点名呼吸光晕（真元素动画，* 规则本就停得掉，点名是给锁一个明确锚点）。 / #1346: the ring's colors
+    // all ride semantic variables (the arc --running, the track --border, an idle track dropping to --idle), and
+    // the reduced-motion block names the breathing glow apart (a real-element animation the * rule already
+    // stops — naming it gives the lock a clear anchor).
+    const ringRule = (name: string) => styleLines.find((l) => l.startsWith(name)) ?? "";
+    expect(ringRule(".board-ring-arc {")).toContain("stroke:var(--running)");
+    expect(ringRule(".board-ring-track {")).toContain("stroke:var(--border)");
+    expect(ringRule(".board-slot-idle .board-ring-track {")).toContain("stroke:var(--idle)");
+    expect(consoleStyle().slice(consoleStyle().indexOf("prefers-reduced-motion"))).toContain(".board-ring-glow { animation:none; }");
   });
 
   it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
@@ -6844,6 +6858,13 @@ describe("startConsole", () => {
         e.tag = tag;
         return e;
       },
+      // #1346：并发位置的圆环走 createElementNS 画 SVG（命名空间参数原样收下）。 / #1346: the parallel
+      // slot's ring draws its SVG through createElementNS (the namespace argument taken as is).
+      createElementNS: (_ns: string, tag: string): FakeEl => {
+        const e = new FakeEl();
+        e.tag = tag;
+        return e;
+      },
     });
     class FakeEl {
       kids: FakeEl[] = [];
@@ -6855,6 +6876,15 @@ describe("startConsole", () => {
       title = "";
       target = "";
       rel = "";
+      // #1346：SVG 圆环的形状全走 setAttribute，假元素要存得住、供断言读回。 / #1346: the SVG ring's shape
+      // rides setAttribute throughout — the fake element must remember it for assertions to read back.
+      attrs: Record<string, string> = {};
+      setAttribute(k: string, v: string): void {
+        this.attrs[k] = v;
+      }
+      getAttribute(k: string): string | undefined {
+        return this.attrs[k];
+      }
       // #1343：<details> 的展开态与 toggle 监听（slotCell 恢复展开、比对展开集合）。 / #1343: the <details>'
       // open state and toggle listeners (slotCell restores the expansion, compares the open set).
       open = false;
@@ -6952,7 +6982,7 @@ describe("startConsole", () => {
       const doc = mkDoc(els);
       const api = new Function(
         "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
-        "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons", "fetch", "fmtShort",
+        "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons", "fetch", "fmtShort", "SVGNS",
         bdKeys +
           "\n" +
           [
@@ -6971,6 +7001,10 @@ describe("startConsole", () => {
             grab("boardDetail"),
             grab("slotLogFetch"),
             grab("slotPre"),
+            // #1346：圆环与其弧长纯函数进沙箱（slotCell 与 renderBoard 的格都画它）。 / #1346: the ring and
+            // its arc-length pure function join the sandbox (slotCell and renderBoard's cells both draw it).
+            grab("boardRingDash"),
+            grab("slotRing"),
             grab("slotCell"),
             // #1345：renderBoard 开头无条件调 boardSettle / boardMotion，且给合法卡写 data-issue 走
             // boardAttr——这三个函数必须进沙箱；boardMeasure / boardFly 等只在动效开启时才求值，本沙箱
@@ -7020,6 +7054,9 @@ describe("startConsole", () => {
         // 一致。 / #1344: merge times ride fmtShort — the sandbox injects a stub: a present instant reads the
         // fixed string and a missing one "—", matching the real function's "invalid reads —" rule.
         (t: unknown): string => (t ? "12/30 08:00" : "—"),
+        // #1346：slotRing 画 SVG 用页面全局 SVGNS，沙箱里作为参数注入同一常量。 / #1346: slotRing draws its
+        // SVG with the page's global SVGNS — the sandbox injects the same constant as a parameter.
+        "http://www.w3.org/2000/svg",
       ) as BoardApi;
       return { doc, api };
     };
@@ -7080,9 +7117,70 @@ describe("startConsole", () => {
     expect(t("bd-h-todo")).toBe("待开工");
     expect(t("bd-e-review")).toBe("没有等你评审的 PR");
     const bar = doc.getElementById("board-slots").kids;
-    expect(bar.map((c) => c.textContent)).toEqual(["#258 门槛", "#301 其他阶段", "空闲"]);
+    // #1346：位置条每格是一个圆环——环里的议题号（空闲格写「空闲」）在 svg 的 text 节点，阶段名在环下的
+    // span.board-ring-phase；进度弧按 step 建（认不出的阶段与空闲格没有弧）。 / #1346: every slot cell is a
+    // ring — the issue number (idle cells read "空闲") sits in the svg's text node and the phase in
+    // span.board-ring-phase under the ring; the progress arc builds by step (an unknown phase and idle have none).
+    const ringSvgOf = (cell: FakeEl): FakeEl => {
+      const disc = cell.kids[0]!.kids[0]!;
+      return disc.kids[disc.kids.length - 1]!;
+    };
+    const ringTextOf = (cell: FakeEl): string => ringSvgOf(cell).kids.filter((k) => k.tag === "text")[0]!.textContent;
+    const ringPhaseOf = (cell: FakeEl): string => (cell.kids[0]!.kids[1] !== undefined ? cell.kids[0]!.kids[1]!.textContent : "");
+    const ringArcsOf = (cell: FakeEl): FakeEl[] => ringSvgOf(cell).kids.filter((k) => k.tag === "circle" && k.attrs["class"] === "board-ring-arc");
+    expect(bar.map(ringTextOf)).toEqual(["#258", "#301", "空闲"]);
+    expect(bar.map(ringPhaseOf)).toEqual(["门槛", "其他阶段", ""]);
+    expect(bar.map((c) => ringArcsOf(c).length)).toEqual([1, 0, 0]);
     expect(bar[0]?.className).toBe("board-slot board-slot-busy");
     expect(bar[2]?.className).toBe("board-slot board-slot-idle");
+    // 忙碌格有光晕层（真元素，reduced-motion 的 * 规则停得掉）、空闲格没有；svg 的 aria-label 拼议题号加
+    // 阶段（空闲格只有「空闲」），role="img"。 / A busy cell carries the glow layer (a real element
+    // reduced-motion's * rule can stop), an idle one none; the svg's aria-label assembles the issue number plus
+    // the phase (idle just "空闲"), with role="img".
+    expect(bar[0]!.kids[0]!.kids[0]!.kids[0]!.className).toBe("board-ring-glow");
+    expect(bar[2]!.kids[0]!.kids[0]!.kids).toHaveLength(1);
+    expect(bar[0]!.kids[0]!.kids[0]!.kids[1]!.attrs["role"]).toBe("img");
+    expect(bar[0]!.kids[0]!.kids[0]!.kids[1]!.attrs["aria-label"]).toBe("#258 门槛");
+    expect(bar[2]!.kids[0]!.kids[0]!.kids[0]!.attrs["aria-label"]).toBe("空闲");
+    // 进度弧的 dasharray 对得上 step=5（gate）：弧长 = 周长 × 5/6，rotate(-90) 让弧从 12 点起画；环里的
+    // 议题号固定 12px；四码点起（#258 在 12px 下约 28px 宽，比 r=15、描边 3 的内径 27 还宽）压到 textLength=24，
+    // 两边各留 1.5px 不碰弧；三码点以内与空闲格原样。 / The arc's dasharray matches step=5 (gate): the arc
+    // length = circumference × 5/6, and rotate(-90) starts it at 12 o'clock; the in-ring issue number sits at a
+    // fixed 12px; from four code points on (#258 runs ~28px wide at 12px, wider than the 27px inner diameter of
+    // r=15 with a 3px stroke) it is squeezed to textLength=24, leaving 1.5px clear of the arc on each side; three
+    // code points or fewer and the idle cell stay as is.
+    const ringC = 2 * Math.PI * 15;
+    expect(ringArcsOf(bar[0]!)[0]!.attrs["stroke-dasharray"]).toBe(ringC * (5 / 6) + " " + (ringC - ringC * (5 / 6)));
+    expect(ringArcsOf(bar[0]!)[0]!.attrs["transform"]).toBe("rotate(-90 18 18)");
+    expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["class"]).toBe("board-ring-text");
+    expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBe("24");
+    expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["lengthAdjust"]).toBe("spacingAndGlyphs");
+    expect(ringSvgOf(bar[2]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBeUndefined();
+    // boardRingDash 边界（#1346）：0..6 的整数照算（6 的 gap 为 0、弧画满一圈），0 没有弧长；不是 0..6 的
+    // 整数（负数、小数、NaN、字符串）一律按 0，大于 6 的整数夹到 6。 / boardRingDash's edges (#1346):
+    // integers in 0..6 compute as is (6's gap is 0, the arc closes the circle) and 0 has no arc length; anything
+    // failing to be an integer in 0..6 (negatives, fractions, NaN, strings) reads as 0, an integer above 6
+    // clamps to 6.
+    const boardRingDash = new Function("return " + grab("boardRingDash"))() as (step: unknown, r: number) => { len: number; gap: number };
+    // 期望值按函数的同一条算式拼（先除后乘的比例式），别用 π 的代数恒等式——浮点上 2πr×3/6 ≠ πr。 /
+    // Expected values ride the function's own formula (the divide-first ratio), never π's algebraic identity —
+    // in floating point 2πr×3/6 ≠ πr.
+    const dashOf = (s: number): { len: number; gap: number } => {
+      const c = 2 * Math.PI * 15;
+      return { len: c * (s / 6), gap: c - c * (s / 6) };
+    };
+    expect(boardRingDash(0, 15)).toEqual(dashOf(0));
+    expect(dashOf(0).len).toBe(0);
+    expect(boardRingDash(3, 15)).toEqual(dashOf(3));
+    expect(boardRingDash(6, 15)).toEqual(dashOf(6));
+    expect(dashOf(6).gap).toBe(0);
+    expect(boardRingDash(7, 15)).toEqual(dashOf(6));
+    expect(boardRingDash(99, 15)).toEqual(dashOf(6));
+    expect(boardRingDash(-1, 15)).toEqual(dashOf(0));
+    expect(boardRingDash(2.5, 15)).toEqual(dashOf(0));
+    expect(boardRingDash(NaN, 15)).toEqual(dashOf(0));
+    expect(boardRingDash("3", 15)).toEqual(dashOf(0));
+    expect(boardRingDash(undefined, 15)).toEqual(dashOf(0));
     // #1348：li 只挂 div.board-card 容器，cardOf 取的是容器里的整卡链接 a.board-card-link（议题号合法才有 href，
     // bad snap 的号码不拼链接，fail-closed）。 / #1348: the li mounts the div.board-card container alone and cardOf
     // takes the whole-card link a.board-card-link inside it (only a valid issue number earns the href, a bad
@@ -7172,6 +7270,27 @@ describe("startConsole", () => {
     // #1304：没带 stuck 字段的卡（依赖图来的）容器里只有整卡链接一段，没有细节块。 / #1304: a card without a
     // stuck field (from the deps graph) keeps the container to the single whole-card link, no detail block.
     expect(doc.getElementById("bd-list-stuck").kids[0]?.kids[0]?.kids).toHaveLength(1);
+    // 快照里的议题号不可信：含 <b> 的原文进 textContent、不拼 HTML（text 节点没有子节点，ADR 0020）；长串
+    // 不降字号（页面字号档最小 12px），textLength 压进环的内径。放在满员快照断言之后，免得这次重画把列清空、
+    // 弄丢上面还要用的卡结构。 / A snapshot's issue numbers are untrusted: raw text carrying <b> lands in
+    // textContent, never spliced into HTML (the text node has no children, ADR 0020); a long run never steps the
+    // font down (the page's smallest type is 12px), textLength compresses it into the ring's inner diameter. It
+    // sits after the full-snapshot assertions so this redraw emptying the columns can't drop the card structure
+    // they still need.
+    api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: 1 },
+      running: [{ issue: "<b>258</b>", phase: "gate", slotState: "working", startedAt: null }],
+      board: { counts: { mergedToday: 0, running: 1, review: 0, stuck: 0 }, columns: { todo: [], running: [], stuck: [], review: [], merged: [] } },
+    });
+    const xssBar = doc.getElementById("board-slots").kids;
+    expect(xssBar.map((c) => c.tag)).toEqual(["span"]);
+    const xssText = ringSvgOf(xssBar[0]!).kids.filter((k) => k.tag === "text")[0]!;
+    expect(xssText.textContent).toBe("#<b>258</b>");
+    expect(xssText.kids).toHaveLength(0);
+    expect(xssText.attrs["class"]).toBe("board-ring-text");
+    expect(xssText.attrs["textLength"]).toBe("24");
+    expect(xssText.attrs["lengthAdjust"]).toBe("spacingAndGlyphs");
     // #1304 验收标准 1：卡住卡带细节块——原因一句（归类，空串落「出错停下」；阶段走泳道名，认不出落「其他阶段」）、
     // 有问题时问题原文（按码点截 120，截断补省略号）、没有时退摘录，最后「到议题上回答」链接（坏议题号不拼）。
     // / Acceptance 1 on #1304: a stuck card carries a detail block — the reason sentence (the category, an empty
@@ -7312,7 +7431,10 @@ describe("startConsole", () => {
     // / Without a readable max the bar draws occupied cells only; a wholly missing snap.board (an older server)
     // reads as an empty board — five columns cleared, every note lit, no throw.
     api.renderBoard({ at: "2026-12-30T07:00:00.000Z", running: [{ issue: "9", phase: "verify", slotState: "working", startedAt: null }] });
-    expect(doc.getElementById("board-slots").kids.map((c) => c.textContent)).toEqual(["#9 验证"]);
+    expect(doc.getElementById("board-slots").kids.map(ringTextOf)).toEqual(["#9"]);
+    expect(ringSvgOf(doc.getElementById("board-slots").kids[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBeUndefined();
+    expect(doc.getElementById("board-slots").kids.map(ringPhaseOf)).toEqual(["验证"]);
+    expect(doc.getElementById("board-slots").kids.map((c) => ringArcsOf(c).length)).toEqual([1]);
     expect(t("bd-n-merged")).toBe("0");
     expect(doc.getElementById("bd-list-todo").kids).toHaveLength(0);
     expect(doc.getElementById("bd-e-todo").hidden).toBe(false);
@@ -7574,10 +7696,10 @@ describe("startConsole", () => {
     const slotApi = mkApi(null, "route-board");
     const sdoc = slotApi.doc;
     const sapi = slotApi.api;
-    // 初始画：带日志名的忙碌格是 details（summary 只有胶囊与提示词、open=false、只有 summary 一段），不带
+    // 初始画：带日志名的忙碌格是 details（summary 只有圆环与提示 span、open=false、只有 summary 一段），不带
     // 日志的忙碌格、坏议题号（isIssueNum 不过，不给展开控件）与空闲格都退回 span；收起的格绝不发请求。
-    // / The initial draw: a busy cell with a log name is a details (the summary carries the capsule and hint
-    // alone, open=false, the summary its only child), while the busy one without a log, a bad issue number
+    // / The initial draw: a busy cell with a log name is a details (the summary carries the ring and the hint
+    // span alone, open=false, the summary its only child), while the busy one without a log, a bad issue number
     // (isIssueNum failing — no expansion control) and the idle cell all fall back to spans; a collapsed cell
     // never sends a request.
     sapi.renderBoard(slotSnap);
@@ -7585,8 +7707,22 @@ describe("startConsole", () => {
     expect(sbar.map((c) => c.tag)).toEqual(["details", "span", "span", "span"]);
     expect(sbar[0]!.open).toBe(false);
     expect(sbar[0]!.kids).toHaveLength(1);
-    expect(sbar[0]!.kids[0]!.textContent).toBe("#258 门槛 · 展开日志");
-    expect(sbar[2]!.textContent).toBe("#12x 门槛");
+    // #1346：summary 里是圆环加提示 span（环里议题号、环下阶段名、提示词单独一只 span，sync / toggle 只改
+    // 它），不再有「#258 门槛 · 展开日志」的整段胶囊文字。 / #1346: the summary holds the ring plus the hint
+    // span (the issue number in the ring, the phase under it, the hint in a span of its own that sync / toggle
+    // rewrite alone), no more whole-capsule "#258 门槛 · 展开日志" text.
+    expect(sbar[0]!.kids[0]!.kids).toHaveLength(2);
+    expect(sbar[0]!.kids[0]!.kids[0]!.className).toBe("board-ring");
+    // details 格的取法与普通格不同：ringSvgOf 认「格 → 第一段环 → 环里第一层圆盘」的两跳，details 里 summary
+    // 夹在中间，所以要传 summary；阶段名在环自己身上（summary 的第二段是提示词 span）。 / A details cell is
+    // reached differently from a plain one: ringSvgOf reads the two hops "cell → ring as first child → the disc
+    // as the ring's first", and with a summary sandwiched into a details one passes the summary; the phase sits
+    // on the ring itself (the summary's second child is the hint span).
+    expect(ringTextOf(sbar[0]!.kids[0]!)).toBe("#258");
+    expect(sbar[0]!.kids[0]!.kids[0]!.kids[1]!.textContent).toBe("门槛");
+    expect(sbar[0]!.kids[0]!.kids[1]!.textContent).toBe("展开日志");
+    expect(ringTextOf(sbar[2]!)).toBe("#12x");
+    expect(ringPhaseOf(sbar[2]!)).toBe("门槛");
     expect(fetchCalls).toHaveLength(0);
     // 展开：summary 换「收起」、补 pre（缓存还空、留白等回包）、立即拉一份，日志名过 encodeURIComponent。
     // / Expanding: the summary swaps to the collapse hint, the pre appends (the cache still empty, blank until
@@ -7598,7 +7734,10 @@ describe("startConsole", () => {
     sbar[0]!.open = true;
     for (const fn of sbar[0]!.listeners.toggle ?? []) fn();
     expect(fetchCalls).toEqual(["/api/log/258?file=" + encodeURIComponent("sandcastle-issue-258-implement 2.log")]);
-    expect(sbar[0]!.kids[0]!.textContent).toBe("#258 门槛 · 收起");
+    expect(sbar[0]!.kids[0]!.kids[1]!.textContent).toBe("收起");
+    // 环没有消失：展开态 summary 里圆环还在。 / The ring never vanished: the expanded summary still carries it.
+    expect(sbar[0]!.kids[0]!.kids[0]!.className).toBe("board-ring");
+    expect(ringTextOf(sbar[0]!.kids[0]!)).toBe("#258");
     expect(sbar[0]!.kids).toHaveLength(2);
     // 节流窗内重画：open 与 pre 恢复（展开态不闪）、不再发请求；拨快 6 秒、回包还在途时重画也不发（busy）。
     // / A redraw within the throttle window: open and the pre restored (the expansion never flashes), no new
@@ -7637,7 +7776,7 @@ describe("startConsole", () => {
     sbar[0]!.open = false;
     for (const fn of sbar[0]!.listeners.toggle ?? []) fn();
     expect(sbar[0]!.kids).toHaveLength(1);
-    expect(sbar[0]!.kids[0]!.textContent).toBe("#258 门槛 · 展开日志");
+    expect(sbar[0]!.kids[0]!.kids[1]!.textContent).toBe("展开日志");
     expect(fetchCalls).toHaveLength(2);
     // 迟到的回包按序号丢弃：不重画（收起态保持）、缓存没被 b 组行覆盖——再展开时 pre 照旧缓存（a 组最后 5
     // 行）画，5 秒节流窗内再展开也不补拉。 / The late response drops on the sequence: no redraw (the collapsed
@@ -7882,6 +8021,14 @@ describe("startConsole", () => {
         e.tag = tag;
         return e;
       },
+      // #1346 的并发位置改成 SVG 进度环，renderBoard 会经 createElementNS 造 svg / circle / text。
+      // / #1346 turns each concurrency slot into an SVG progress ring, so renderBoard builds svg / circle /
+      // text through createElementNS.
+      createElementNS: (_ns: string, tag: string): MotionEl => {
+        const e = new MotionEl();
+        e.tag = tag;
+        return e;
+      },
     });
     // #1345 验收补修的探针：detachLog 记被摘下的 li 议题号；layoutProbe 在每次量 rect（浏览器里会强制排版）
     // 时回调，用来断言排版那一刻列没有被清空成半截。 / Probes for the #1345 acceptance fix: detachLog records
@@ -8072,7 +8219,7 @@ describe("startConsole", () => {
       const api = new Function(
         "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
         "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons", "fetch", "fmtShort",
-        "window", "requestAnimationFrame", "setTimeout", "clearTimeout",
+        "window", "requestAnimationFrame", "setTimeout", "clearTimeout", "SVGNS",
         bdKeys +
           "\n" +
           block +
@@ -8093,6 +8240,11 @@ describe("startConsole", () => {
             grab("boardDetail"),
             grab("slotLogFetch"),
             grab("slotPre"),
+            // #1346 后并发位置由 slotRing 画环，renderBoard 依赖它与 boardRingDash。 / Since #1346 the
+            // concurrency slot draws a ring via slotRing, which renderBoard depends on together with
+            // boardRingDash.
+            grab("boardRingDash"),
+            grab("slotRing"),
             grab("slotCell"),
             grab("renderBoard"),
           ].join("\n") +
@@ -8127,6 +8279,7 @@ describe("startConsole", () => {
         },
         setTimeoutFake,
         clearTimeoutFake,
+        "http://www.w3.org/2000/svg",
       ) as { renderBoard(s: Record<string, unknown>): void };
       return { doc: doc, draw: (c: Record<string, unknown[]>): void => api.renderBoard(snap(c)) };
     };

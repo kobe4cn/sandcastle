@@ -8138,10 +8138,10 @@ function renderBoard(snap) {
     var cell = document.createElement("span");
     if (r) {
       cell.className = "board-slot board-slot-busy";
-      cell.textContent = "#" + r.issue + " " + boardStepName(r.phase);
+      cell.appendChild(slotRing(r, false));
     } else {
       cell.className = "board-slot board-slot-idle";
-      cell.textContent = BD.idle;
+      cell.appendChild(slotRing(r, true));
     }
     bar.appendChild(cell);
   }
@@ -9049,31 +9049,135 @@ function slotPre(issue, file) {
   }
   return pre;
 }
+// 圆环弧长的纯函数（#1346）：周长 2πr，弧长 = 周长 × step/6。step 不是 0..6 的整数（非整数、NaN、字符串、
+// 负数）一律按 0（画不出进度弧），大于 6 的整数夹到 6；比例 c*(s/6) 让 s=0 的 len 与 s=6 的 gap 精确为 0
+// （(c*s)/6 会差一个浮点尾数）。自包含：不碰 DOM、不调 label()，测试把源码抠出去执行。
+// / The ring arc's pure function (#1346): the circumference 2πr, the arc length = circumference × step/6. A step
+// failing to be an integer in 0..6 (non-integers, NaN, strings, negatives) reads as 0 (no progress arc to draw);
+// an integer above 6 clamps to 6; the ratio c*(s/6) keeps len exact 0 at s=0 and gap exact 0 at s=6 ((c*s)/6
+// would be off by one float ulp). Self-contained: no DOM, no label(); tests lift the source out and run it.
+function boardRingDash(step, r) {
+  var c = 2 * Math.PI * r;
+  var s = 0;
+  if (typeof step === "number" && step >= 0 && step === Math.floor(step)) s = Math.min(step, 6);
+  return { len: c * (s / 6), gap: c - c * (s / 6) };
+}
+// 并发位置的圆环（#1346）：span.board-ring 里装一层 span.board-ring-disc（忙碌格先放真实的光晕层
+// span.board-ring-glow——伪元素动画 reduced-motion 的 * 规则停不掉，真元素才停得掉——再放 36×36 的内联 SVG）
+// 与环下阶段名 span.board-ring-phase。SVG 两个 circle：底环 .board-ring-track 与进度弧 .board-ring-arc，颜色
+// 全走语义色变量；弧长由 boardRingDash 给出，step 为 0（认不出的阶段）不建弧，rotate(-90) 让弧从 12 点起画。
+// 环里的议题号（或空闲文案）与环下阶段名只用 textContent（ADR 0020，快照内容不可信），svg 带 role="img" 与
+// aria-label（拼已有文案，不新增句子）；长议题号不降字号（页面字号档最小 12px），textLength 压进环的内径。
+// / A parallel slot's ring (#1346): span.board-ring holds a span.board-ring-disc (a busy cell puts the real glow
+// layer span.board-ring-glow first — a pseudo-element's animation survives reduced-motion's * rule, a real
+// element's does not — then the 36×36 inline SVG) plus the phase span.board-ring-phase under the ring. The SVG
+// carries two circles: the track .board-ring-track and the progress arc .board-ring-arc, colors all from the
+// semantic variables; the arc length comes from boardRingDash, no arc at step 0 (an unrecognized phase), and
+// rotate(-90) starts the arc at 12 o'clock. The issue number (or the idle wording) inside the ring and the phase
+// under it ride textContent only (ADR 0020 — snapshot content is untrusted), the svg carries role="img" plus an
+// aria-label (assembled from existing copy, no new sentences); long issue numbers never step the font down (the
+// page's smallest type is 12px), textLength compresses them into the ring's inner diameter.
+function slotRing(r, idle) {
+  var ring = document.createElement("span");
+  ring.className = "board-ring";
+  var disc = document.createElement("span");
+  disc.className = "board-ring-disc";
+  var phase = idle ? BD.idle : boardStepName(r.phase);
+  var inRing = idle ? BD.idle : "#" + String(r.issue);
+  if (!idle) {
+    var glow = document.createElement("span");
+    glow.className = "board-ring-glow";
+    disc.appendChild(glow);
+  }
+  var svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("viewBox", "0 0 36 36");
+  svg.setAttribute("width", "36");
+  svg.setAttribute("height", "36");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", idle ? BD.idle : "#" + String(r.issue) + " " + phase);
+  var track = document.createElementNS(SVGNS, "circle");
+  track.setAttribute("class", "board-ring-track");
+  track.setAttribute("cx", "18");
+  track.setAttribute("cy", "18");
+  track.setAttribute("r", "15");
+  track.setAttribute("stroke-width", "3");
+  track.setAttribute("fill", "none");
+  svg.appendChild(track);
+  var step = idle ? 0 : boardStep(r.phase);
+  if (step > 0) {
+    var dash = boardRingDash(step, 15);
+    var arc = document.createElementNS(SVGNS, "circle");
+    arc.setAttribute("class", "board-ring-arc");
+    arc.setAttribute("cx", "18");
+    arc.setAttribute("cy", "18");
+    arc.setAttribute("r", "15");
+    arc.setAttribute("stroke-width", "3");
+    arc.setAttribute("fill", "none");
+    arc.setAttribute("stroke-dasharray", dash.len + " " + dash.gap);
+    arc.setAttribute("transform", "rotate(-90 18 18)");
+    svg.appendChild(arc);
+  }
+  var txt = document.createElementNS(SVGNS, "text");
+  txt.setAttribute("x", "18");
+  txt.setAttribute("y", "22");
+  txt.setAttribute("text-anchor", "middle");
+  txt.setAttribute("class", "board-ring-text");
+  txt.textContent = inRing;
+  // 长议题号不降字号（页面字号档最小 12px，#1030 的整页守卫），textLength 把整串压进环的内径
+  // （spacingAndGlyphs 整体压缩，字距不散架）。四个字符起就压：「#258」在 12px / 600 下约 28px 宽，已经比
+  // r=15、描边 3 的内径 27px 宽，压到 24 两边各留 1.5px 不碰弧；三个字符以内与「空闲」放得下、原样。
+  // / A long issue number never steps the font down (the page's smallest type is 12px, #1030's whole-page
+  // guard); textLength compresses the run into the ring's inner diameter (spacingAndGlyphs squeezes it whole,
+  // the letter spacing never falls apart). The squeeze starts at four characters: "#258" at 12px / 600 runs
+  // ~28px wide, already wider than the 27px inner diameter of r=15 with a 3px stroke, so 24 leaves 1.5px clear
+  // of the arc on each side; three characters or fewer and the idle wording fit and stay as is.
+  if (inRing.length > 3) {
+    txt.setAttribute("textLength", "24");
+    txt.setAttribute("lengthAdjust", "spacingAndGlyphs");
+  }
+  svg.appendChild(txt);
+  disc.appendChild(svg);
+  ring.appendChild(disc);
+  if (!idle) {
+    var ph = document.createElement("span");
+    ph.className = "board-ring-phase";
+    ph.textContent = phase;
+    ring.appendChild(ph);
+  }
+  return ring;
+}
 // 一个忙碌位置的格：带合法议题号与日志名时是 <details>（空闲格与不带日志的忙碌格仍由 renderBoard 画 span）。
-// summary 是胶囊文字加展开 / 收起提示词；toggle 处理器先比对展开集合——代码设 open（重画、恢复）也会异步
-// 触发 toggle，不比对就每帧重拉。展开：写集合、补 pre、立即拉一份（节流 / 在途守卫在 slotLogFetch 入口）；
-// 收起：写集合、序号 +1（迟到的回包丢弃）、清在途、把 pre 从这格上摘掉。议题号不合法不给展开控件
-// （fail-closed，也挡住 __proto__ 之类对象键）。
+// summary 是圆环（slotRing）加展开 / 收起提示 span；toggle 处理器先比对展开集合——代码设 open（重画、恢复）
+// 也会异步触发 toggle，不比对就每帧重拉。展开：写集合、补 pre、立即拉一份（节流 / 在途守卫在 slotLogFetch
+// 入口）；收起：写集合、序号 +1（迟到的回包丢弃）、清在途、把 pre 从这格上摘掉。sync / toggle 只改提示 span
+// 的 textContent，绝不能整段清空 summary（那会把 SVG 一起清掉）。议题号不合法不给展开控件（fail-closed，
+// 也挡住 __proto__ 之类对象键）。
 // One busy slot's cell: with a valid issue number and log name it is a <details> (idle cells and busy ones
-// without a log still draw as spans in renderBoard). The summary is the capsule text plus the expand / collapse
-// hint; the toggle handler compares the open set first — a programmatic open (a redraw, a restore) also fires
-// toggle asynchronously, and without the comparison every frame would refetch. Expanding: write the set, append
-// the pre, fetch once right away (the throttle / in-flight guards live at slotLogFetch's entrance); collapsing:
-// write the set, bump the sequence (late responses dropped), clear in-flight, unmount the pre from this cell. A
-// number failing isIssueNum earns no expansion control (fail-closed, and it blocks __proto__-style keys too).
+// without a log still draw as spans in renderBoard). The summary is the ring (slotRing) plus an expand / collapse
+// hint span; the toggle handler compares the open set first — a programmatic open (a redraw, a restore) also
+// fires toggle asynchronously, and without the comparison every frame would refetch. Expanding: write the set,
+// append the pre, fetch once right away (the throttle / in-flight guards live at slotLogFetch's entrance);
+// collapsing: write the set, bump the sequence (late responses dropped), clear in-flight, unmount the pre from
+// this cell. sync / toggle rewrite the hint span's textContent only and never clear the whole summary (that
+// would wipe the SVG with it). A number failing isIssueNum earns no expansion control (fail-closed, and it
+// blocks __proto__-style keys too).
 function slotCell(r) {
   var issue = String(r.issue);
   var file = r.sessionLog;
   var cell = document.createElement("details");
   cell.className = "board-slot board-slot-busy";
   var sum = document.createElement("summary");
+  sum.appendChild(slotRing(r, false));
+  var hint = document.createElement("span");
+  hint.className = "board-slot-hint";
+  sum.appendChild(hint);
   cell.appendChild(sum);
   var pre = null;
-  // 展开集合是唯一事实：summary 文案与 open 都照它写。 / The open set is the single source of truth: the
-  // summary copy and open both write from it.
+  // 展开集合是唯一事实：提示词与 open 都照它写。 / The open set is the single source of truth: the hint copy
+  // and open both write from it.
   var sync = function () {
     var open = boardSlotOpen[issue] === true;
-    sum.textContent = "#" + issue + " " + boardStepName(r.phase) + " · " + (open ? BD.slot.collapse : BD.slot.expand);
+    hint.textContent = open ? BD.slot.collapse : BD.slot.expand;
     cell.open = open;
   };
   sync();
@@ -9085,7 +9189,7 @@ function slotCell(r) {
     var now = cell.open === true;
     if ((boardSlotOpen[issue] === true) === now) return;
     boardSlotOpen[issue] = now;
-    sum.textContent = "#" + issue + " " + boardStepName(r.phase) + " · " + (now ? BD.slot.collapse : BD.slot.expand);
+    hint.textContent = now ? BD.slot.collapse : BD.slot.expand;
     if (now) {
       pre = slotPre(issue, file);
       cell.appendChild(pre);
