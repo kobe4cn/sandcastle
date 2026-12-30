@@ -172,6 +172,10 @@ _Avoid_: 任务列表、TODO
 在本机查看和操作流水线状态的界面（`sandpipe ui`）。它不保存任何状态，以本地运行记录和平台为准；页面上的操作只是现有命令（取消、重试、恢复、清除限额等）的另一个入口。和 `sandpipe report` 不同：report 生成可以存档、转发的静态快照，控制台是实时的。
 _Avoid_: 仪表盘、dashboard、看板
 
+**工厂总览**:
+跨项目的一层视图（父议题 #1309）：把本机登记的多个 sandpipe 项目放在一起看。登记文件 `~/.config/sandpipe/projects.json`（设了 `XDG_CONFIG_HOME` 就在那下面）记每项的绝对路径和可选显示名，由 `sandpipe projects add|remove|list` 维护；「sandpipe 项目」指目录下有 `.sandcastle/sandcastle.config.ts` 的项目。总览页面挂在控制台里。
+_Avoid_: 全局视图、多项目面板
+
 **槽位状态（slotState）**:
 控制器写给交付状态快照（`.sandcastle/logs/deliveries/<议题>.json`）的占用口径字段（#1155 评审决定）：`working` 会话或门槛正在跑、`gate-queued` 排在门槛队里（**占槽位**）、`ci-waiting` PR 已开、在等 forge 检查（不占）。控制台的「运行中」计数与执行槽位占用只数 working + gate-queued；状态文件没写这个字段的旧快照一律照占槽位算，控制台只读、不做任何推断（不凭日志 mtime 猜）。控制器在开工 / 排门槛 / 门槛开跑 / 开 PR / CI 过了这几个点落盘（`src/delivery-state.ts` 的 `markSlotState`）。
 _Avoid_: 槽位推断、运行状态猜测

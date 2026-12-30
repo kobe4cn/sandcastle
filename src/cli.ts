@@ -48,6 +48,10 @@ const help = () =>
   sandpipe ui [--port <端口>]  本机控制台（ADR 0018）：起一个只监听 127.0.0.1 的网页，浏览器打开打印出来的链接
                       （带 token，换成 cookie 后一直有效到 Ctrl-C），看控制进程在线 / 离线 / 在其他机器，
                       SSE 每 2 秒刷新；页面上的文本都过脱敏
+  sandpipe projects add <路径> [--name <显示名>] | remove <路径> | list  维护本机项目登记文件（~/.config/sandpipe/projects.json，设了 XDG_CONFIG_HOME
+                      就在那下面；工厂总览的数据源）：add 把相对路径转成绝对路径后登记，要求目录存在且是 sandpipe 项目
+                      （有 .sandcastle/sandcastle.config.ts），重复登记报错；remove 按绝对路径移除；list 列出显示名与路径，
+                      目录已不存在的标出；登记文件损坏或结构不对时报错退出码 1，不覆盖原文件
   sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不新建议题（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
   sandpipe promote <分支>  为集成分支对 baseBranch 开 PR（只开不合并，交给人审核）：正文列出分支上合入的议题和相对
                       baseBranch 的提交数；同一分支已有 open PR 时只更新正文；分支不存在、相对 baseBranch 没有新
@@ -121,6 +125,11 @@ const help = () =>
                       printed link (carries the token, swapped for a cookie that lasts until Ctrl-C) to watch the
                       control process's online / offline / on-another-machine state, refreshed by SSE every 2
                       seconds; everything shown on the page goes through redaction
+  sandpipe projects add <path> [--name <display name>] | remove <path> | list  maintain the local project registry (~/.config/sandpipe/projects.json, or under
+                      XDG_CONFIG_HOME when set; the factory overview's data source): add resolves relative paths to absolute ones before
+                      registering and requires an existing sandpipe project (the directory has .sandcastle/sandcastle.config.ts), erroring on a
+                      duplicate; remove drops it by absolute path; list shows display names and paths, flagging directories that no longer
+                      exist; a corrupt or malformed registry errors out with exit code 1 and is never overwritten
   sandpipe baseline    run the full gate once against origin/main in a sandbox, report only (when onboarding, see docs/onboarding-checklist.md)
   sandpipe promote <branch>  open a PR from an integration branch to baseBranch (opened only, never merged; for a human
                       to review): the body lists the tickets merged into the branch and the commits ahead of baseBranch;
@@ -208,6 +217,12 @@ try {
   // limits (#634) takes the same path: view / manually clear limits.json's limit records, no forge, no main.ts;
   // a control process waiting on a limit rereads that file every round, so after a clear it resumes without a restart.
   else if (cmd === "limits") (await import("./limits-cmd.ts")).limits(rest);
+  // projects（#1318，工厂总览一）：本机项目登记文件（~/.config/sandpipe/projects.json）的增删查，不连 forge、
+  // 不加载 main.ts；登记文件是工厂总览的数据源，数据层（#1321）与页面入口（#1322）复用 projects.ts 的导出。
+  // projects (#1318, factory overview 1): add / remove / list over the local project registry
+  // (~/.config/sandpipe/projects.json), no forge and no main.ts; the registry feeds the factory overview, whose data
+  // layer (#1321) and page entry (#1322) reuse projects.ts's exports.
+  else if (cmd === "projects") await (await import("./projects.ts")).projects(rest);
   else if (cmd === "gc") await (await import("./gc.ts")).gc(rest);
   // preview（S11d #285）：动态 import，不加载 main.ts；读项目配置的 preview、起预览网关容器，不连 forge。
   // preview (S11d #285): dynamically imported, never loading main.ts; reads the project's preview config and starts a preview gateway container, contacting no forge.
