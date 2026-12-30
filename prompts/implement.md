@@ -16,6 +16,8 @@
 
 {{P_OVERVIEW}}
 
+{{LESSONS}}
+
 # CONTEXT BUDGET
 
 这次会话要在 ~{{BUDGET_TOTAL}} token 内完成。

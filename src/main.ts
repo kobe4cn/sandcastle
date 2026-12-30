@@ -121,6 +121,7 @@ import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, retryGitSetup, withGitSetupR
 import { completeReason, completedDespiteLoss, completionTracker, sessionCompleteLine, settledByAgent, trackAgent } from "./session-complete.ts";
 import { LEASE_HEARTBEAT_MS, leaseOwner, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
 import { lessonKey, recordLesson, type LessonObservationInput } from "./lessons.ts";
+import { lessonsPrompt } from "./lessons-prompt.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
@@ -3274,6 +3275,9 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
         // Budget placeholders (#826): implement is the only phase passing them; a default profile renders as 150k / 120k. Prompts render into the temp dir at startup, so an old process keeps its own copy.
         BUDGET_TOTAL: budgetK(p.budget.total),
         BUDGET_SOFT: budgetK(p.budget.soft),
+        // 项目经验规则（#1329）：每次开会话现读 lessons.md，root 传项目根，空文件时模板里这一段为空。
+        // Project lessons (#1329): lessons.md is read fresh at each session; root is the project root, and an empty file leaves the section empty.
+        LESSONS: lessonsPrompt(process.cwd()),
       },
     }), { handoff }).catch((e: unknown) => {
       if (project.customSandbox || !completedDespiteLoss(e, tracker.seen())) throw e;
@@ -3339,7 +3343,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
         completionSignal: [VERIFIED],
         agent,
         promptFile: PROMPTS.verify,
-        promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch, BASE: targetRef(issue) },
+        promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch, BASE: targetRef(issue), LESSONS: lessonsPrompt(process.cwd()) },
       }));
       const outputs = await outputsDir(sandbox);
       let result: string | undefined;
@@ -3399,7 +3403,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
       idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
       agent,
       promptFile: PROMPTS.review,
-      promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: targetRef(issue), ROUND: round, REVISE_MAX, TICKET_CONTEXT: ticketCtx },
+      promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: targetRef(issue), ROUND: round, REVISE_MAX, TICKET_CONTEXT: ticketCtx, LESSONS: lessonsPrompt(process.cwd()) },
     }));
     await postDecided(issue.id, result.stdout);
     return result;
