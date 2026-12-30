@@ -57,6 +57,52 @@ const TITLE_LIMIT = 200;
 /** 五态白名单：forge 返回的 state 不在里面的按畸形数据处理（fail-closed）。 / The five-state whitelist: a state outside it from the forge is malformed data (fail-closed). */
 const STATES: readonly DepsState4[] = ["action", "review", "running", "blocked", "queued"];
 
+/** 类型标签截断上限（#1302）：单个标签按码点截。 / The type-label cap (#1302): each label clipped by code point. */
+const LABEL_LIMIT = 40;
+/** 类型标签条数上限（#1302）：看板卡上最多 3 条。 / The type-label count cap (#1302): at most 3 on a board card. */
+const TYPE_LABEL_MAX = 3;
+/** 不算类型标签的固定词汇（#1302）：triage 五-role 词汇里不在项目配置里的几条（needs- 前缀另行筛）。 / Fixed vocabulary that never counts as a type label (#1302): the triage vocabulary entries outside the project config (a needs- prefix filters separately). */
+const NON_TYPE_LABELS: readonly string[] = ["ready-for-agent", "ready-for-human", "wontfix"];
+/** 不算类型标签的前缀（#1302）：triage 的 needs-、本系统的 sandcastle: 与沙箱分支的 branch:。 / Prefixes that never count as a type label (#1302): the triage needs-, this system's sandcastle: and the sandbox branch's branch:. */
+const NON_TYPE_PREFIXES: readonly string[] = ["needs-", "sandcastle:", "branch:"];
+
+/**
+ * 一条标签清洗、去重、截条数（#1302）：按固定顺序 sanitizeText → redact → clipText（先剥控制字符、脱敏次之、
+ * 截断最后），洗成空串或重复的丢掉，最多 TYPE_LABEL_MAX 条。
+ * Cleans one label, dedups, caps the count (#1302): the fixed order sanitizeText → redact → clipText (control
+ * characters first, redaction next, truncation last), empties and duplicates dropped, at most TYPE_LABEL_MAX kept.
+ */
+const capLabels = (labels: string[], redact: (s: string) => string): string[] => {
+  const out: string[] = [];
+  for (const l of labels) {
+    const c = clipText(redact(sanitizeText(l)), LABEL_LIMIT);
+    if (c === "" || out.includes(c)) continue;
+    out.push(c);
+    if (out.length >= TYPE_LABEL_MAX) break;
+  }
+  return out;
+};
+
+/**
+ * forge 议题的标签筛出类型标签（#1302）：项目配置的 19 个标签值、triage 固定词汇、needs- / sandcastle: /
+ * branch: 前缀都不算类型标签（它们是管线状态或分流标记），剩下按原顺序去重、最多 3 条——清洗交给 refresh
+ * 的 capLabels（forge 返回先按原文筛，进 state 前统一清洗）。
+ * Picks the type labels out of a forge issue's labels (#1302): the project config's 19 label values, the triage
+ * vocabulary, and the needs- / sandcastle: / branch: prefixes never count (they are pipeline states or triage
+ * markers); the rest dedup in order, at most 3 — cleaning goes to refresh's capLabels (the forge return filters
+ * on the raw text, the state cleans uniformly before anything lands).
+ */
+const typeLabelsOf = (raw: string[], configured: Labels): string[] => {
+  const banned = new Set<string>([...Object.values(configured), ...NON_TYPE_LABELS]);
+  const out: string[] = [];
+  for (const l of raw) {
+    if (banned.has(l) || NON_TYPE_PREFIXES.some((p) => l.startsWith(p))) continue;
+    if (!out.includes(l)) out.push(l);
+    if (out.length >= TYPE_LABEL_MAX) break;
+  }
+  return out;
+};
+
 /**
  * 校验 gather 的返回（fail-closed）：必须是数组，议题号、blocker 和 parent 都得是正整数，否则抛错——forge
  * 返回的畸形数据不能当成「放行」进快照。
@@ -80,6 +126,12 @@ const validIssues = (raw: unknown): DepsIssue[] => {
       state: i.state as DepsState4,
       blockers: i.blockers.map(pos),
       ...(parent === undefined ? {} : { parent: pos(parent) }),
+      // labels 校验不过整键丢掉、不算畸形数据（#1302）：标签是看板卡的装饰信息，一条脏标签不该让整图报
+      // 「拉取失败」；是字符串列表才带出去，由 refresh 清洗。
+      // Invalid labels drop the whole key instead of counting as malformed data (#1302): labels decorate a board
+      // card, one dirty label must not fail the whole graph's pull; only a string list rides out, cleaned by
+      // refresh.
+      ...(Array.isArray(i.labels) && i.labels.length > 0 && i.labels.every((l) => typeof l === "string") ? { labels: i.labels } : {}),
     };
   });
 };
@@ -109,7 +161,7 @@ export function depsPanel(o: {
       // Titles are cleaned in the fixed order: strip control characters first so redact can match a secret with
       // controls inside, then clip by code point (#1086, #1089 review), and the layouts consume those same cleaned
       // rows, so node titles never bypass redaction.
-      const issues = validIssues(o.gather()).map((i) => ({ ...i, title: clipText(o.redact(sanitizeText(i.title)), TITLE_LIMIT) }));
+      const issues = validIssues(o.gather()).map((i) => ({ ...i, title: clipText(o.redact(sanitizeText(i.title)), TITLE_LIMIT), ...(i.labels === undefined ? {} : { labels: capLabels(i.labels, o.redact) }) }));
       // views[0] 是整图；对整图 parents 里的每个父议题再排一份子图（页面下拉切换时直接取，不在浏览器里重算）。
       // views[0] is the whole graph; each parent in its parents gets one subgraph view (taken directly on the page's
       // dropdown switch, never recomputed in the browser).
@@ -150,7 +202,11 @@ const toDepsIssue = (i: ForgeIssue, labels: Labels, numbers: Set<number>): DepsI
   if (i.labels.includes(labels.stuck) || i.labels.includes(labels.readyForHuman)) state = "action";
   else if (i.labels.includes(labels.prOpen)) state = "review";
   else if (blockers.some((b) => numbers.has(b))) state = "blocked";
-  return { number: i.number, title: i.title, state, blockers, ...(parent === undefined ? {} : { parent }) };
+  // 类型标签（#1302）：管线状态类筛掉后最多 3 条，进快照给看板卡当装饰；一条都不剩不带键。
+  // Type labels (#1302): at most 3 after the pipeline-state ones are filtered, riding into the snapshot to
+  // decorate a board card; the key is omitted when none survive.
+  const typeLabels = typeLabelsOf(i.labels, labels);
+  return { number: i.number, title: i.title, state, blockers, ...(parent === undefined ? {} : { parent }), ...(typeLabels.length === 0 ? {} : { labels: typeLabels }) };
 };
 
 /**

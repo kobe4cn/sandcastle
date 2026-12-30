@@ -20,6 +20,7 @@ import { startConsole } from "../src/console/server.ts";
 import type { ManageDeps } from "../src/console/actions.ts";
 import type { TodoState } from "../src/console/todo-panel.ts";
 import type { DepsState } from "../src/console/deps-panel.ts";
+import type { Board } from "../src/console/board.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import type { CiConfig, InfraCi } from "../src/console/infra-ci.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
@@ -102,7 +103,7 @@ const nonceOf = async (c: { port: number }, cookie: string): Promise<string> => 
 const postForm = (c: { port: number }, cookie: string, path: string, nonce: string, body: string): Promise<{ status: number | undefined; body: string }> =>
   rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, body, contentType: "application/x-www-form-urlencoded" });
 
-type Snap = ConsoleSnapshot & { todo?: TodoState; deps?: DepsState };
+type Snap = ConsoleSnapshot & { todo?: TodoState; deps?: DepsState; board?: Board };
 
 /** 新开一条 /events 读首帧快照（SSE 间隔是常量，不能在同一连接上等第二帧），读完 cancel。 / Opens a NEW /events connection and reads the first frame's snapshot (the SSE interval is a constant — never wait for a second frame on the same connection), then cancels. */
 const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> => {
@@ -184,6 +185,54 @@ describe("控制台演示启动器（#1062）", () => {
     const gate = (JSON.parse(r.body) as { lanes: { lane: string; segments: unknown[]; count: number }[] }).lanes.find((l) => l.lane === "gate");
     expect(gate?.count).toBe(2);
     expect(gate?.segments).toHaveLength(2);
+    todo.close();
+  });
+
+  // —— #1302 看板：演示快照的 board 字段五列都有卡，计数各等于对应列长。归类的冲突都摆了真实的样子：953
+  // 既在待办卡住又在队列已调度 → 只进「卡住」；1001 既开着 PR 又有在跑交付（ci-waiting）→ 只进「待审」；
+  // 已合并取 902 的跟进 PR（2 小时前，24h 内）——903 恰好合并在 24 小时边界上，服务时钟晚于落盘时刻必然
+  // 出界，只当「边界内侧有卡」的陪衬。留 PR 的原因取 959 那条 12 小时前的 leftForHuman 事件。
+  // —— The board (#1302): the demo snapshot's board field has a card in all five columns, the counters each
+  // equal the matching column's length. The classification conflicts are staged for real: 953 is both a stuck
+  // to-do and a scheduled queue row → stuck only; 1001 has both an open PR and a ci-waiting running delivery →
+  // review only; merged takes 902's follow-up PR (2 hours back, inside 24h) — 903 merged exactly on the 24-hour
+  // boundary and the server clock runs later than the seeded instant, so it always falls out, only framing the
+  // boundary-inside card. The left-the-PR reason comes from 959's 12-hour-old leftForHuman event.
+  it("演示快照带看板（#1302）：五列各有卡、计数与列长一致、冲突归类照优先级、待审卡带留 PR 的原因", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    const board = snap.board!;
+    const col = (k: keyof Board["columns"]): string[] => board.columns[k].map((x) => x.issue);
+    // 卡住：953（待办卡住项，卡住标记原样带上）与 1103（沙箱出错，#1220）。 / Stuck: 953 (a stuck to-do item
+    // carrying the mark verbatim) and 1103 (the sandbox error, #1220).
+    expect(col("stuck").sort()).toEqual([ISSUE, SANDBOX_ISSUE].sort());
+    expect(board.columns.stuck.find((x) => x.issue === ISSUE)?.stuck).toBeDefined();
+    // 待审两张：1001 带着待办项里的 PR 1042（prOpen 压过 ci-waiting 在跑）；959 来自依赖面板的等审行，
+    // 原因与阶段取 writeTrendFiles 里那条 merge 阶段的 leftForHuman 事件。 / Two review cards: 1001 with the
+    // to-do item's PR 1042 (prOpen beats the ci-waiting running delivery) and 959 from the deps panel's
+    // awaiting-review row, its reason and phase from writeTrendFiles's merge-phase leftForHuman event.
+    expect(board.columns.review.find((x) => x.issue === PR_OPEN_ISSUE)).toMatchObject({ pr: PR_OPEN_PR });
+    const r959 = board.columns.review.find((x) => x.issue === "959");
+    expect(r959?.leftReason).toContain("合并冲突留给人");
+    expect(r959?.leftPhase).toBe("merge");
+    // 在做：258（门槛里干活、占一个槽位）。 / Running: 258 (working inside the gate, holding one slot).
+    expect(board.columns.running.find((x) => x.issue === "258")).toMatchObject({ phase: "gate", slotState: "working" });
+    // 待开工：队列的 scheduled / skipped 行按队列面板的行序（953 被卡住列认领走、258 的 running 行不进这列）；
+    // 1101 的 blockers 是渲染原因里的议题号，1102 的原因照队列面板渲染出的原句。 / To-do: the queue's
+    // scheduled / skipped rows in queue-panel order (953 claimed by stuck; 258's running row never joins);
+    // 1101's blockers are the issue numbers inside the rendered reason, 1102's reason the queue panel's rendered
+    // wording.
+    expect(col("todo")).toEqual(["1009", "1120", "1101", "1102"]);
+    expect(board.columns.todo.find((x) => x.issue === "1101")).toMatchObject({ blockers: ["#1100"] });
+    expect(board.columns.todo.find((x) => x.issue === "1102")?.queueReason).toBe("和正在做的 #258 都改 src/queue.ts");
+    // 已合并：902 的跟进 PR 1202（2 小时前）。 / Merged: 902's follow-up PR 1202 (2 hours back).
+    expect(col("merged")).toEqual(["902"]);
+    expect(board.columns.merged[0]).toMatchObject({ pr: "1202" });
+    expect(board.counts).toEqual({ mergedToday: 1, running: 1, review: 2, stuck: 2 });
     todo.close();
   });
 
@@ -360,7 +409,10 @@ describe("控制台演示启动器（#1062）", () => {
     type T = { cards: { key: string; value: number | null; prev: number | null; better: boolean | null }[]; daily: { merged: number; failures: number }[]; failures: Record<string, number>[] };
     const t = JSON.parse(r.body) as T;
     const card = (k: string) => t.cards.find((x) => x.key === k);
-    expect(card("merged")).toMatchObject({ value: 3, prev: 2, better: true });
+    // 902 的跟进 PR 二次合并（#1302）让当前窗合并到 4；分母按议题去重，首次过门槛率仍是 2/3。
+    // / 902's follow-up PR merging again (#1302) brings the current window's merges to 4; the first-pass rate
+    // stays 2/3 with its by-issue denominator.
+    expect(card("merged")).toMatchObject({ value: 4, prev: 2, better: true });
     expect(card("cycle")).toMatchObject({ value: 5 * 3_600_000, prev: 11 * 3_600_000, better: true });
     // 901 的交付重试了两次、第一次挂过 gate：按交付去重只算一次不通过，2/3。 / 901's delivery retried twice with a gate failure on the first: deduped by delivery it fails once, 2/3.
     expect(card("firstPass")?.value).toBeCloseTo(2 / 3);
@@ -376,7 +428,7 @@ describe("控制台演示启动器（#1062）", () => {
     // / Two in other: 953's stuck and 959's merge failure left to a human (#1156 review: a non-policy rebase /
     // merge failure still counts).
     expect({ gate: sum("gate"), review: sum("review"), limit: sum("limit"), transient: sum("transient"), other: sum("other") }).toEqual({ gate: 1, review: 1, limit: 1, transient: 1, other: 2 });
-    expect(t.daily.reduce((n, d) => n + d.merged, 0)).toBe(3);
+    expect(t.daily.reduce((n, d) => n + d.merged, 0)).toBe(4);
     todo.close();
   });
 

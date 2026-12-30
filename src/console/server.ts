@@ -42,6 +42,8 @@ import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
 import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraEnv } from "./infra-env.ts";
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
 import { isStaleRecord, runningDeliveries, stripOwner } from "./run-panel.ts";
+import { boardFor } from "./board.ts";
+import { readMerges } from "../metrics.ts";
 import { ciWaitingOf } from "./infra-slots.ts";
 import type { Podman } from "../sandbox/services.ts";
 import { leaseValid, readLease } from "../lease.ts";
@@ -157,7 +159,8 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
 /**
  * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。todo 传待办面板（ui 建，测试传假的）时快照带上
  * 它的缓存 state——只读缓存，绝不在这里碰平台；deps 同款带依赖面板的缓存（#1066）；不传时不带对应键，行为和
- * 原来一样。now 只注入 nonce 表的时钟（测试验过期用）。
+ * 原来一样。now 只注入 nonce 表的时钟（测试验过期用）。快照另带 board 字段（#1302）：boardFor 把在跑交付、
+ * 队列面板、待办 / 依赖图缓存、merges.jsonl 与 events.jsonl 归成五列看板（见 board.ts），随快照每 2 秒下发。
  * decide（#1004，ui 建好交进来，测试传假的）接上人工决定：POST /api/decide/:issue 过
  * handleAction 的三道门后发决定评论、摘 stuck / ready-for-human，GET /api/stuck/:issue 返回卡住原因与选项；
  * #1057 起同一份依赖（改名 manage）再接 POST /api/issue-pause/:issue（摘 picked 标签，表单 cancel=1 时按
@@ -176,7 +179,9 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * by ui, a fake in tests) — the snapshot carries its cached state, cache reads only, the platform is never touched
  * here; deps does the same for the deps panel's cache (#1066); without either the snapshot has no matching key and
  * behaves exactly as before. now only injects the nonce table's clock
- * (tests checking expiry). decide (#1004, built by ui, a fake in tests) wires the manual decision: POST
+ * (tests checking expiry). The snapshot also carries a board field (#1302): boardFor folds the running deliveries,
+ * the queue panel, the to-do / deps caches, merges.jsonl and events.jsonl into a five-column board (see board.ts),
+ * pushed with the snapshot every 2 seconds. decide (#1004, built by ui, a fake in tests) wires the manual decision: POST
  * /api/decide/:issue posts the decision comment and removes stuck / ready-for-human past handleAction's three gates,
  * GET /api/stuck/:issue answers the stuck reason and options; since #1057 the same deps (renamed manage) also wire
  * POST /api/issue-pause/:issue (removes the picked label; with the form's cancel=1 it cancels running deliveries by
@@ -231,9 +236,36 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // deps.state() 一帧只调一次（#1184 之二）：同一个缓存对象既进快照的队列判定（depsState），也原样进 deps 字段，
   // 两处看到的数据严格一致。 / deps.state() runs once per frame (#1184's part two): the same cached object feeds
   // both the snapshot's queue judgment (depsState) and the deps field verbatim, so both see exactly the same data.
+  // 看板（#1302）：boardFor 吃这一帧已读好的数据——快照的在跑交付与队列面板（含交叉核对结果）、待办与依赖图
+  // 的缓存 state——加 merges.jsonl 与 events.jsonl（两个读取自己兜底坏文件、不抛），归成五列随快照下发；
+  // board 内部已按固定顺序清洗过标题 / 原因，整串 JSON 再过一次 redact（页面拿到的每条字符串都脱过敏）。
+  // 时刻用 o.now（测试注入）与快照同一只钟。 / The board (#1302): boardFor eats the data this frame has already
+  // read — the snapshot's running deliveries and queue panel (cross-check results included), the to-do and deps
+  // panel's cached states — plus merges.jsonl and events.jsonl (both readers absorb broken files themselves,
+  // never throwing), folding them into five columns that ride out with the snapshot; the board cleans titles /
+  // reasons in the fixed order internally, and the whole JSON string passes one more redact (every string the page
+  // gets is redacted). The instant uses o.now (injected in tests), the same clock as the snapshot.
   const line = (): string => {
     const deps = o.deps?.state();
-    return redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null, o.pollIntervalMs ?? null, deps), ...(o.todo ? { todo: o.todo.state() } : {}), ...(o.deps ? { deps } : {}) }));
+    const snap = consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null, o.pollIntervalMs ?? null, deps);
+    const todo = o.todo?.state();
+    return redact(
+      JSON.stringify({
+        ...snap,
+        board: boardFor({
+          running: snap.running,
+          queue: snap.queue,
+          ...(todo === undefined ? {} : { todo }),
+          ...(deps === undefined ? {} : { deps }),
+          merges: readMerges(o.root, MAX_BYTES),
+          events: readEvents(o.root, MAX_BYTES),
+          now: o.now?.() ?? Date.now(),
+          redact,
+        }),
+        ...(todo === undefined ? {} : { todo }),
+        ...(deps === undefined ? {} : { deps }),
+      }),
+    );
   };
   const clients = new Set<Client>();
   // 写操作成功后立刻给每个 SSE 连接补一帧（#1241）：页面随这一帧立即重画对应面板，不用等下一个 2 秒间隔。
