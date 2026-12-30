@@ -348,17 +348,20 @@ describe("控制台演示启动器（#1062）", () => {
     expect(board.counts.review).toBe(board.columns.review.length);
     expect(board.counts.stuck).toBe(board.columns.stuck.length);
     expect(board.counts).toEqual({ mergedToday: 1, running: 1, review: 2, stuck: 2 });
-    // 页面区块只读：看板区块整段（到下一区块为止）没有按钮、没有 data-action、没有表单；整卡链接是过
-    // isIssueNum 守卫的 #/issue/<n>，点进去就是议题详情。 / The section is read-only: the whole board slice (up
-    // to the next section) carries no button, no data-action and no form; the whole-card link is the
-    // isIssueNum-guarded #/issue/<n>, clicking through to the issue page.
+    // 看板区块的静态 HTML 里没有操作标记（#1332 起教训区块住在规则卡里，它的四个操作也全由 renderLessons
+    // 生成）：整段（到下一区块为止）没有按钮、没有 data-action、没有表单；整卡链接是过 isIssueNum 守卫的
+    // #/issue/<n>，点进去就是议题详情。 / The board slice's static HTML carries no action marks (the lessons
+    // section lives in the rules card since #1332, and its four actions are all built by renderLessons): the
+    // whole slice (up to the next section) carries no button, no data-action and no form; the whole-card link is
+    // the isIssueNum-guarded #/issue/<n>, clicking through to the issue page.
     const page = (await rawApi(c.port, "/", { cookie })).body;
     const section = page.slice(page.indexOf('<section data-route="board" id="route-board" hidden>'), page.indexOf('<section data-route="trends" id="route-trends" hidden>'));
     expect(section.length).toBeGreaterThan(0);
     expect(section).not.toContain("<button");
     expect(section).not.toContain("data-action");
     expect(section).not.toContain("<form");
-    // 规则卡（#1342）在区块里、照旧只读。 / The rules card (#1342) sits in the section, read-only as ever.
+    // 规则卡（#1342）在区块里，放行规则照旧只读（教训两组 #1332 起住在里面）。 / The rules card (#1342) sits in
+    // the section, its merge rules read-only as ever (the lessons groups have lived inside since #1332).
     expect(section).toContain('id="board-rules"');
     expect(page).toContain('if (isIssueNum(c.issue)) a.href = "#/issue/" + c.issue;');
     todo.close();

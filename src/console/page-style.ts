@@ -704,19 +704,19 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-rules-fail { margin:4px 0 0; color:var(--warn); font-size:12px; }
 .board-rules-note { margin:8px 0 0; color:var(--muted); font-size:12px; }
 
-/* ---------- #1331 项目经验规则区块（看板列区下方的一张卡）：两组列表竖排、行是描边卡（照 .board-card 的
-   做法）；规则文本逐字符可换行并保留换行（手写的多行规则按原样显示，长行不撑破卡片）；meta 与空态 muted；
-   超长与读失败提示用 warn 色；操作钮一行排不下就换行（不挤压、不溢出）。 / The #1331 project-lessons section
-   (a card of its own under the board columns): the two groups' lists stack and a row is an outlined card (the
-   .board-card approach); rule text wraps per character and keeps newlines (a hand-written multi-line rule shows
-   as written and a long line never bursts its card); meta and empty states are muted; the over-limit /
-   read-failure notes take the warn colour; a row's action buttons wrap when one line runs out (never squeezed
-   or overflowing). ---------- */
-/* 区块卡自身的内边距与上间距：卡里没有 .card-head / .card-body，内边距直接给到卡上（照它们的 12px 16px）；
-   看板路由是普通块容器没有 gap，上外边距 16px 对齐 .stack 的卡间距。 / The section card's own padding and top
-   spacing: it has no .card-head / .card-body, so the padding sits on the card itself (their 12px 16px); the
-   board route is a plain block with no gap, so a 16px top margin matches .stack's card spacing. */
-#lessons { padding:12px 16px; margin-top:16px; }
+/* ---------- #1331 项目经验规则区块（#1332 起住在看板规则卡里，放在放行规则下面）：两组列表竖排、行是描边卡
+   （照 .board-card 的做法）；规则文本逐字符可换行并保留换行（手写的多行规则按原样显示，长行不撑破卡片）；
+   meta 与空态 muted；超长与读失败提示用 warn 色；操作钮一行排不下就换行（不挤压、不溢出）。
+   / The #1331 project-lessons section (living inside the board rules card since #1332, under the merge rules):
+   the two groups' lists stack and a row is an outlined card (the .board-card approach); rule text wraps per
+   character and keeps newlines (a hand-written multi-line rule shows as written and a long line never bursts its
+   card); meta and empty states are muted; the over-limit / read-failure notes take the warn colour; a row's
+   action buttons wrap when one line runs out (never squeezed or overflowing). ---------- */
+/* 子容器与放行规则那段之间一条分隔线：规则卡已有内边距（.board-rules 的 10px 12px），子容器不再叠一层
+   内边距，只给上间距加一条上分隔线把两组和放行规则分开。 / A separator between the sub-container and the merge
+   rules: the rules card already has padding (.board-rules' 10px 12px) and the sub-container stacks none on top,
+   just a top margin plus a top border line parting the two groups from the merge rules. */
+.board-rules-lessons { margin-top:12px; padding-top:10px; border-top:1px solid var(--border); }
 .lx-list { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
 .lx-item { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; min-width:0; }
 .lx-text { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }

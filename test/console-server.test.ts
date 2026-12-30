@@ -5801,10 +5801,11 @@ describe("startConsole", () => {
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
-    // 规则卡（#1342，父票 #1307）：页顶只读卡，列表、失败提示与说明小字由 renderRules 画，静态 HTML 只有
-    // 空壳；#1332 会把项目经验规则挂进这个容器，section 的 id 锁死。 / The rules card (#1342, parent #1307):
-    // a read-only card at the top, the list, the failure note and the small print drawn by renderRules — the
-    // static HTML is only the shell; #1332 moves the lessons section into this container, the section id is
+    // 规则卡（#1342，父票 #1307）：页顶卡、放行规则只读，列表、失败提示与说明小字由 renderRules 画，静态
+    // HTML 只有空壳；#1332 已把项目经验规则挂进这个容器（bd-rules-note 之后的子容器），section 的 id 锁死。
+    // / The rules card (#1342, parent #1307): a card at the top whose merge-rules part is read-only, the list,
+    // the failure note and the small print drawn by renderRules — the static HTML is only the shell; #1332 has
+    // moved the lessons section into this container (the sub-container after bd-rules-note), the section id is
     // locked.
     expect(page).toContain('<section class="board-rules" id="board-rules">');
     expect(page).toContain('id="bd-rules-title"');
@@ -5963,16 +5964,30 @@ describe("startConsole", () => {
     }
   });
 
-  it("项目经验规则区块骨架（#1331）：#lessons 区块在列区之后、lx-* 中文文案齐全、修改后采纳弹窗与 500 上限、renderBoard 末尾调 renderLessons、静态区块没有按钮、lessonPost 带表单头与 id 校验", () => {
+  it("项目经验规则区块骨架（#1331，#1332 起住在规则卡里）：lx-* 节点在规则卡切片 bd-rules-note 之后、独立卡不再出现、lx-* 中文文案齐全、修改后采纳弹窗与 500 上限、renderBoard 末尾调 renderLessons、静态区块没有操作标记、lessonPost 带表单头与 id 校验", () => {
     const page = consolePage();
     const style = consoleStyle().split("\n");
-    // 区块在 .board-scroll 的 </div> 之后、看板路由区块之内（列区下方的一张独立卡）；骨架切片（看板 → 趋势）
-    // 里照旧没有静态 <button——四个操作按钮全由 renderLessons 生成。 / The section sits after .board-scroll's
-    // closing div, inside the board route (a card of its own under the columns); the skeleton slice (board →
-    // trends) still carries no static <button — all four action buttons are built by renderLessons.
+    // 区块住在看板规则卡（#1342）的 section#board-rules 里（#1332 挪入，#1331 原是列区下方的一张独立卡），
+    // 在 bd-rules-note 之后的 board-rules-lessons 子容器；骨架切片（看板 → 趋势）里不再有独立的 lessons
+    // 卡、照旧没有静态操作标记——四个操作全由 renderLessons 生成。 / The section lives in the board rules
+    // card's section#board-rules (#1332 moved it there; #1331 originally had it as a card of its own under the
+    // columns), in the board-rules-lessons sub-container after bd-rules-note; the skeleton slice (board →
+    // trends) no longer carries a standalone lessons card and still carries no static action marks — all four
+    // actions are built by renderLessons.
     const board = page.slice(page.indexOf('<section data-route="board" id="route-board" hidden>'), page.indexOf('<section data-route="trends" id="route-trends" hidden>'));
     expect(board.length).toBeGreaterThan(0);
-    expect(board).toContain('<section id="lessons" class="card">');
+    expect(board).not.toContain('<section id="lessons"');
+    const rulesCard = board.slice(board.indexOf('<section class="board-rules" id="board-rules">'), board.indexOf("</section>", board.indexOf('<section class="board-rules" id="board-rules">')));
+    expect(rulesCard.length).toBeGreaterThan(0);
+    for (const id of ["bd-rules-note", "lx-heading", "lx-over", "lx-error", "lx-cand-list", "lx-cand-empty", "lx-rule-list", "lx-rule-empty"]) {
+      expect(rulesCard, id).toContain(`id="${id}"`);
+    }
+    // 先放行规则（bd-rules-note）、后两组（lx-heading 起），卡标题从 h2 降成 h3 免得抢 h2#bd-rules-title 的层级。
+    // / Merge rules first (bd-rules-note), the two groups after (from lx-heading), and the card heading drops
+    // from h2 to h3 so it never competes with h2#bd-rules-title.
+    expect(rulesCard.indexOf('id="bd-rules-note"')).toBeLessThan(rulesCard.indexOf('id="lx-heading"'));
+    expect(rulesCard).toContain('<div class="board-rules-lessons">');
+    expect(rulesCard).toContain('<h3 id="lx-heading"></h3>');
     expect(board).not.toContain("<button");
     expect(board).not.toContain("opButton");
     for (const id of ["lx-heading", "lx-over", "lx-error", "lx-cand-list", "lx-cand-empty", "lx-rule-list", "lx-rule-empty"]) {
@@ -6040,7 +6055,7 @@ describe("startConsole", () => {
     const lessonPost = page.slice(page.indexOf("function lessonPost("), page.indexOf("\n}", page.indexOf("function lessonPost(")));
     expect(lessonPost).toContain('headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }');
     expect(lessonPost).toContain("body: body");
-    expect(lessonPost).toContain('closest("section.card")');
+    expect(lessonPost).toContain('closest("section.card, section.board-rules")');
     const renderLessons = page.slice(page.indexOf("function renderLessons(snap)"), page.indexOf("\n}", page.indexOf("function renderLessons(snap)")));
     expect(renderLessons).toContain('box.error === "corrupt"');
     expect(renderLessons).toContain('box.error === "unreadable"');
@@ -6063,11 +6078,13 @@ describe("startConsole", () => {
     expect(rule(".lx-list {")).toContain("flex-direction:column");
     expect(rule(".lx-note {")).toContain("var(--warn)");
     expect(rule(".lx-ops {")).toContain("flex-wrap:wrap");
-    // 区块卡没有 .card-head / .card-body，内边距直接给到卡上，并和上面的列区隔开 16px（#1331 验收：标题贴边框、
-    // 卡贴着列区）。 / The section card has no .card-head / .card-body, so it carries its own padding and sits 16px
-    // below the columns (#1331's browser check: heading against the border, card touching the columns).
-    expect(rule("#lessons {")).toContain("padding:12px 16px");
-    expect(rule("#lessons {")).toContain("margin-top:16px");
+    // 子容器在规则卡里：卡已有内边距（.board-rules），子容器不叠内边距，只拿上间距和一条上分隔线把两组和
+    // 放行规则分开。 / The sub-container sits inside the rules card: the card already has padding (.board-rules),
+    // so the sub-container stacks none of its own — just a top margin and one top border line parting the two
+    // groups from the merge rules.
+    expect(rule(".board-rules-lessons {")).toContain("margin-top:12px");
+    expect(rule(".board-rules-lessons {")).toContain("padding-top:10px");
+    expect(rule(".board-rules-lessons {")).toContain("border-top:1px solid var(--border)");
   });
 
   it("项目经验规则区块英文文案（#1331）：标题、两组、按钮与提示都是英文", () => {
