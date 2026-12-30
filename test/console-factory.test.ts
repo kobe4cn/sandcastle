@@ -17,6 +17,7 @@ import { MERGES_FILE } from "../src/metrics.ts";
 import { QUEUE_JSON } from "../src/queue-snapshot.ts";
 import { writeRevertsFile, type RevertRecord } from "../src/reverts.ts";
 import { runLockPath } from "../src/lifecycle.ts";
+import { setConsoleNotifyKeys } from "../src/console/redact.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -175,6 +176,33 @@ describe("factoryFor 错卡只影响自己", () => {
     const f = factoryFor(reg(withNoQueue), { now: NOW });
     expect(cardOf(f, withNoQueue).error).toBeUndefined();
     expect(f.totals.mergedToday).toBe(1);
+  });
+
+  it("项目的 .sandcastle/.env 读不了（是个目录）→ 建不出 redactor，这张卡 broken、数字全 0；factoryFor 不抛，好卡与合计照常", () => {
+    setConsoleNotifyKeys(["SANDPIPE_NOTIFY_WEBHOOK"]);
+    try {
+      const good = mkProject();
+      seedRunning(good, "300");
+      seedMerges(good, [{ issue: "901", pr: "1101", at: new Date(NOW - HOUR).toISOString() }]);
+      const bad = mkProject();
+      // .env 是目录：readFileSync 抛 EISDIR。 / .env is a directory: readFileSync throws EISDIR.
+      mkdirSync(join(bad, ".sandcastle", ".env"));
+      const alone = factoryFor(reg(good), { now: NOW });
+      const f = factoryFor(reg(good, bad), { now: NOW });
+      expect(f.empty).toBe(false);
+      const b = f.projects[1];
+      expect(b.error).toBe("broken");
+      expect(b.counts).toEqual({ running: 0, mergedToday: 0, review: null, stuck: null });
+      expect(b.revertRate).toBeNull();
+      expect(b.merged30).toBe(0);
+      expect(b.reverted30).toBe(0);
+      expect(b.controller).toBe("offline");
+      expect(b.path).toBe(bad);
+      expect(f.projects[0]).toEqual(alone.projects[0]);
+      expect(f.totals).toEqual(alone.totals);
+    } finally {
+      setConsoleNotifyKeys([]);
+    }
   });
 });
 

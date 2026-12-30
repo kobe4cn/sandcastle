@@ -67,18 +67,29 @@ export function emptyFactory(now: number): Factory {
 
 /**
  * 一个登记项目折成一张卡。判定顺序：路径非绝对或不存在 → missing；目录下没有 sandpipe 配置 → notProject；
- * run.lock 存在但解析不出租约、queue.json 存在但读不出快照、或读的过程中抛错 → broken。名字与路径是不可信
+ * .sandcastle/.env 读不了（建不出 redactor）、run.lock 存在但解析不出租约、queue.json 存在但读不出快照、或读的过程中抛错 → broken。名字与路径是不可信
  * 文本：sanitizeText 剥控制字符 → redactP（每个项目自己的 .sandcastle/.env 秘密）→ clipText，固定顺序。
  * Folds one registered project into one card. Judgment order: a non-absolute or missing path → missing; no
- * sandpipe config under the directory → notProject; a run.lock that exists but parses no lease, a queue.json that
+ * sandpipe config under the directory → notProject; an unreadable .sandcastle/.env (no redactor), a run.lock that exists but parses no lease, a queue.json that
  * exists but reads no snapshot, or a throw while reading → broken. The name and path are untrusted text:
  * sanitizeText strips control characters, then redactP (the project's own .sandcastle/.env secrets), then
  * clipText — the fixed order.
  */
 function cardFor(entry: ProjectEntry, o: { now: number; maxBytes?: number; deps?: LeaseDeps; localHost: string }): FactoryCard {
   const dir = entry.path;
-  const redactP = consoleRedactor(dir);
-  const clean = (s: string): string => clipText(redactP(sanitizeText(s)), CLIP);
+  // redactor 读这个项目的 .sandcastle/.env，读不了（是目录、没权限）会抛：放进本卡的兜底，建不出就标 broken，
+  // 名字与路径只走 sanitizeText → clipText（服务端还会整串过一遍控制台 redact），绝不冒出 factoryFor。
+  // The redactor reads the project's .sandcastle/.env, which throws when unreadable (a directory, no permission):
+  // kept inside this card's fallback — when it can't be built the card is broken and the name and path take only
+  // sanitizeText then clipText (the server still runs the whole body through the console redact), never escaping
+  // factoryFor.
+  let redactP: ((s: string) => string) | undefined;
+  try {
+    redactP = consoleRedactor(dir);
+  } catch {
+    redactP = undefined;
+  }
+  const clean = (s: string): string => clipText(redactP === undefined ? sanitizeText(s) : redactP(sanitizeText(s)), CLIP);
   const card: FactoryCard = {
     name: clean(entry.name ?? basename(dir)),
     path: clean(dir),
@@ -92,6 +103,7 @@ function cardFor(entry: ProjectEntry, o: { now: number; maxBytes?: number; deps?
   try {
     if (!isAbsolute(dir) || !existsSync(dir)) return { ...card, error: "missing" };
     if (!isSandpipeProject(dir)) return { ...card, error: "notProject" };
+    if (redactP === undefined) return { ...card, error: "broken" };
     // run.lock：存在但解析不出（垃圾、pid 非正整数）是能检测出的损坏；解析得出的留给下面的控制器判定。
     // The run.lock: existing but unparseable (garbage, a non-positive-integer pid) is detectable corruption; a
     // parsed one is left for the controller judgment below.
