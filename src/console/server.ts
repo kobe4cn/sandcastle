@@ -7,8 +7,10 @@
 // DNS rebinding，不符合 403。写操作还要过 actions.ts 的 Origin 与一次性 nonce 两道门，GET 永远不写文件。
 // #1004 起另有 /api/stuck/:issue 读路由（弹窗取卡住原因与选项，凭 cookie）和 /api/decide/:issue 写路由
 // （表单提交人工决定），#1057 起再有 /api/issue-pause|issue-unpause/:issue 写路由（暂停 / 恢复议题，同一套
-// 表单与防护），写路由的请求体限长 4 KB、超限回 413 并断开；#1125 起另有 /api/infra/ci 读路由（运行环境页的
-// CI 块，按需现算、服务端缓存 60 秒、?refresh=1 重拉）。
+// 表单与防护），写路由的请求体限长 8 KB（#1326 把 4 提到 8：派活的正文带草稿议题全文）、超限回 413 并断开；
+// #1125 起另有 /api/infra/ci 读路由（运行环境页的
+// CI 块，按需现算、服务端缓存 60 秒、?refresh=1 重拉）；#1326 起再有 /api/dispatch 写路由（一句话派活，
+// SSE 帧带 dispatch 开关，本机监听或 console.dispatchOnRemote 开启时才启用）。
 // --port 指定的端口被占用时打一句提示、退出码 1。GET /events 是 SSE：连上推一次，之后每 2 秒推一次快照
 // （先 JSON 序列化再整串过脱敏），连接断开清掉自己的定时器，close() 结束全部连接。
 // The console server (sandpipe ui, ADR 0018): its own process, bound to 127.0.0.1 only, node:http with no extra
@@ -22,9 +24,11 @@
 // still has to pass actions.ts's Origin and one-time-nonce gates; GET never writes files. #1004 adds the
 // /api/stuck/:issue read route (the popup's stuck reason and options, riding on the cookie) and the /api/decide/:issue
 // write route (a manual decision submitted as a form); #1057 adds the /api/issue-pause|issue-unpause/:issue write
-// routes (pause / resume an issue, same form and guards); write-route bodies are capped at 4 KB — over it, 413 and
+// routes (pause / resume an issue, same form and guards); write-route bodies are capped at 8 KB (raised from 4 by
+// #1326 — a dispatch's body carries the full draft issue) — over it, 413 and
 // cut; #1125 adds the /api/infra/ci read route (the infra page's CI block, computed fresh on demand and cached
-// server-side for 60 seconds, ?refresh=1 re-pulls).
+// server-side for 60 seconds, ?refresh=1 re-pulls); #1326 adds the /api/dispatch write route (one-line dispatch,
+// whose switch rides every SSE frame as dispatch, enabled on a loopback listen or with console.dispatchOnRemote on).
 // A --port already taken answers with one line and exit code 1. GET /events is SSE: one push on connect, then one
 // every 2 seconds (JSON-serialized, then the whole string through redaction), each connection clearing its own timer
 // on disconnect, and close() ends them all.
@@ -36,6 +40,7 @@ import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, resolveAl
 import { latestStuck, stuckLogins, stuckPhase } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
+import { dispatchEnabled } from "./dispatch.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
@@ -70,8 +75,8 @@ import { flagValue } from "../cli-args.ts";
 
 /** SSE 推送间隔。 / The SSE push interval. */
 const SSE_INTERVAL_MS = 2_000;
-/** 写路由请求体的限长（#1004）：decide 与暂停 / 恢复的表单很小，超过就算滥用，回 413 并断开。 / The write-route body cap (#1004): decide's and pause / resume's forms are tiny, anything over it is abuse — 413 and cut. */
-const BODY_LIMIT_BYTES = 4096;
+/** 写路由请求体的限长（#1004，#1326 从 4 KB 提到 8 KB：派活的 body 带草稿议题全文，4 KB 会把正常的一句话拒在门外）：超过就算滥用，回 413 并断开。 / The write-route body cap (#1004, raised from 4 KB to 8 KB by #1326 — a dispatch's body carries the full draft issue, and 4 KB would shut out a normal sentence): anything over it is abuse — 413 and cut. */
+const BODY_LIMIT_BYTES = 8192;
 /** 会话 cookie 名（预览网关的是 sandpipe_preview，这里分开避免互相盖）。 / The session cookie's name (the preview gateway uses sandpipe_preview; separate so they never overwrite each other). */
 const COOKIE = "sandpipe_ui";
 /** /api/infra 的缓存时长（#1121）：打开 #/infra 才按需调用，podman 一轮要起好几个进程，10 秒内的请求回同一份。 / The /api/infra cache duration (#1121): fetched on demand only while #/infra is open, and one podman round spawns several processes, so requests within 10 seconds share one answer. */
@@ -170,13 +175,19 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * runningDeliveries 查到的交付 id 取消在跑交付）与 POST /api/issue-unpause/:issue（加回 picked 标签）——
  * 没传时这些路由回 503。GET /api/settings 的响应并进 notify 只读行（#1060，notifySettings 只给变量名与布尔；
  * notify 没传时是空数组）。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
- * nonce 表放在这里的闭包里；decide 与暂停 / 恢复的请求体限长 4 KB、要表单类型，其余写路由照旧丢弃）；GET /api/nonce 只发
+ * nonce 表放在这里的闭包里；decide、暂停 / 恢复、scope 与 dispatch 的请求体限长 8 KB、要表单类型，其余写路由
+ * 照旧丢弃）；GET /api/nonce 只发
  * nonce、不写文件。#1121 起另有可选 infra { backend, podman }：GET /api/infra 按需回运行环境页的沙箱与服务
  * （backend 由 ui() 从项目配置判一次、podman 用异步执行器；回答在闭包里缓存 10 秒，now 拨这个钟），不传时
  * backend 视为「未知」。#1125 起另有可选 ci（CiConfig）：GET /api/infra/ci 按需回运行环境页的 CI 块（collectCi
  * 同步调 gh / glab，闭包里缓存 60 秒、?refresh=1 重拉），没传时整块回 unknown——fail-closed，不装成正常。
  * #1321 起另有可选 projectsFile（本机项目登记文件路径，缺省 projectsFile(process.env)）：GET /api/factory
  * 按需回工厂总览，请求时逐个项目现算（factory.ts 只读本机文件，不跑 git、不访问网络、不进 SSE）。
+ * #1326 起另有可选 dispatchOnRemote（console.dispatchOnRemote）、dispatchHost（只给测试注入的假监听地址）与
+ * onlyEnv（范围环境变量，缺省 process.env.SANDCASTLE_ONLY）：
+ * 启用判定是 dispatchEnabled(dispatchHost ?? host, dispatchOnRemote)（console/dispatch.ts），同一个结果既进每帧
+ * SSE 的 dispatch 键、也进 handleAction 的 deps.dispatch（POST /api/dispatch 的第三道门，关着回 403）；
+ * 两处同源，不会出现帧说开、接口说关。
  * 返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
  * （测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、
  * 清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
@@ -194,7 +205,8 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * those routes answer 503. GET /api/settings's response merges in the read-only notify rows (#1060,
  * notifySettings handing over variable names and booleans only; an empty array when notify is absent). POST /api/* writes
  * go to actions.ts's handleAction (the Origin and one-time-nonce gates live there, the nonce table in this closure;
- * decide's and pause / resume's bodies are capped at 4 KB and must be a form, other write routes still drain and
+ * decide's, pause / resume's, scope's and dispatch's bodies are capped at 8 KB and must be a form, other write routes
+ * still drain and
  * drop it); GET /api/nonce
  * issues a nonce and writes nothing. #1121 adds the optional infra { backend, podman }: GET /api/infra answers
  * the infra page's sandboxes and services on demand (the backend judged once by ui() from the project config,
@@ -205,13 +217,18 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * looking normal. #1321 adds the optional projectsFile (the local project registry's path, defaulting to
  * projectsFile(process.env)): GET /api/factory answers the factory overview on demand, computed fresh per
  * request project by project (factory.ts only reads local files — no git, no network, never in the SSE).
+ * #1326 adds the optional dispatchOnRemote (console.dispatchOnRemote), dispatchHost (a fake listen address,
+ * tests only) and onlyEnv (the scope's variable, defaulting to process.env.SANDCASTLE_ONLY): the enabled verdict
+ * is dispatchEnabled(dispatchHost ?? host, dispatchOnRemote)
+ * (console/dispatch.ts), one result feeding both every frame's dispatch key and handleAction's deps.dispatch
+ * (POST /api/dispatch's third gate, 403 while off) — one source, so the frame and the endpoint can never disagree.
  * Returns the link printed for the user (the token shows up only
  * there), the
  * address and port actually bound, the live SSE count (tests watch it to check disconnect cleanup) and close();
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -234,6 +251,22 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // The queue panel's issue-URL prefix is computed once at startup (parsing the local git remote, never the
   // platform); git must not run every 2 seconds.
   const webBase = repoWebBase(o.root);
+  // host / port 在 listen 之后才知道实际值（--port 0 或不传时随机分配）；line() 与 serveAction 的闭包只在
+  // listen 之后才会被调用（SSE 推帧、写请求都晚于 listen），这里先声明、listen 后赋值——#1326 的 dispatch
+  // 启用判定与 actions.ts 的 Origin 门用的就是它们。
+  // host / port only hold their real values after listen (a random one with --port 0 or nothing); the line() and
+  // serveAction closures only ever run after listen (SSE pushes and write requests both come later) — declared
+  // here, assigned after listen, and used by both #1326's dispatch verdict and actions.ts's Origin gate.
+  let host = "127.0.0.1";
+  let port = 0;
+  // 一句话派活的启用判定（#1326，console/dispatch.ts 的 dispatchEnabled）：本机监听就算启用，否则看
+  // console.dispatchOnRemote。dispatchHost 只给测试注入假监听地址（真实流程不传，用的就是绑到的 host）。
+  // 同一个结果既进每帧 SSE 的 dispatch 键、也进 handleAction 的 deps.dispatch，两处永远一致。
+  // One-line dispatch's enabled verdict (#1326, dispatchEnabled in console/dispatch.ts): a loopback listen counts
+  // as enabled, otherwise console.dispatchOnRemote decides. dispatchHost injects a fake listen address for tests
+  // only (the real run never passes it, so the bound host is used). One result feeds both every frame's dispatch
+  // key and handleAction's deps.dispatch — always in agreement.
+  const dispatchOn = (): boolean => dispatchEnabled(o.dispatchHost ?? host, o.dispatchOnRemote);
   // maxParallel 透传给快照（状态条「运行中 N / max」用；没传 = 读不到项目配置，页面显示 —）。
   // pollIntervalMs 也透传（队列快照的过期阈值 = 2 个调度周期，#1183；没传 = 读不到项目配置，按兜底周期 20
   // 分钟算）。
@@ -272,6 +305,12 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }),
         ...(todo === undefined ? {} : { todo }),
         ...(deps === undefined ? {} : { deps }),
+        // 一句话派活的开关（#1326）：页面据此显示或隐藏派活入口；manage 没接上时接口回 503，一并算关——
+        // 与写接口的判定同源（dispatchOn），页面看到的和接口给的永远一致。
+        // One-line dispatch's switch (#1326): the page shows or hides the dispatch entry by it; with manage
+        // unwired the endpoint answers 503, so that counts as off too — one source (dispatchOn) with the write
+        // endpoint's verdict, what the page sees always matching what the endpoint gives.
+        dispatch: o.manage !== undefined && dispatchOn(),
       }),
     );
   };
@@ -312,12 +351,12 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       clients.delete(client);
     });
   };
-  // 一个写操作请求（#1004）：decide、issue-pause / issue-unpause（#1057）与 scope（#1058，设置页保存）要求表单
-  // 类型并限长读体（超 4 KB 回 413 并断开，不继续收），其余写路由照旧丢弃请求体；读完交给 handleAction
-  //（Origin + nonce 两道门在那边）。结果函数抛错回 500，不泄堆栈。
-  // One write-action request (#1004): decide, issue-pause / issue-unpause (#1057) and scope (#1058, the settings
-  // page's save) demand the form content type
-  // and a bounded body read (over 4 KB answers 413 and cuts the connection instead of keeping it), other write
+  // 一个写操作请求（#1004）：decide、issue-pause / issue-unpause（#1057）、scope（#1058，设置页保存）与
+  // dispatch（#1326，一句话派活）要求表单类型并限长读体（超 8 KB 回 413 并断开，不继续收），其余写路由照旧
+  // 丢弃请求体；读完交给 handleAction（Origin + nonce 两道门在那边）。结果函数抛错回 500，不泄堆栈。
+  // One write-action request (#1004): decide, issue-pause / issue-unpause (#1057), scope (#1058, the settings
+  // page's save) and dispatch (#1326, one-line dispatch) demand the form content type
+  // and a bounded body read (over 8 KB answers 413 and cuts the connection instead of keeping it), other write
   // routes still drain and drop the body; the read string goes to handleAction (the Origin + nonce gates live
   // there). A throwing result function answers 500 with no stack leaked.
   const serveAction = async (req: IncomingMessage, res: ServerResponse, action: ActionName, rawTarget?: string): Promise<void> => {
@@ -327,27 +366,33 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       // body stops being received.
       res.on("finish", () => req.destroy());
     };
-    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope" || action === "allow-protected";
+    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope" || action === "allow-protected" || action === "dispatch";
     if (formAction && !(headerOne(req.headers["content-type"]) ?? "").startsWith("application/x-www-form-urlencoded")) {
       cutAfterAnswer();
-      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复、放行与设置页保存只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume, allow and the settings-page save only take a form (application/x-www-form-urlencoded)"));
+      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复、放行、设置页保存与派活只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume, allow, the settings-page save and dispatch only take a form (application/x-www-form-urlencoded)"));
       return;
     }
     const form = await readBody(req, BODY_LIMIT_BYTES);
     if (form === null) {
       cutAfterAnswer();
-      deny(res, 413, t("sandpipe ui：请求体超过 4 KB，已拒收", "sandpipe ui: the request body exceeds 4 KB and was refused"));
+      deny(res, 413, t("sandpipe ui：请求体超过 8 KB，已拒收", "sandpipe ui: the request body exceeds 8 KB and was refused"));
       return;
     }
     const out = await handleAction(
       o.root,
       { action, rawTarget, origin: headerOne(req.headers.origin), nonce: headerOne(req.headers["x-sandpipe-nonce"]), form: formAction ? form : undefined },
-      { nonces, port, manage: o.manage },
+      // onlyEnv 照 settingsSnapshot 同源（process.env.SANDCASTLE_ONLY，#1058 的口径；onlyEnv 注入给测试换值）：
+      // dispatch 的范围预检用。
+      // onlyEnv shares settingsSnapshot's source (process.env.SANDCASTLE_ONLY, #1058's reading; the onlyEnv
+      // injection swaps it in tests): dispatch's scope pre-check uses it.
+      { nonces, port, manage: o.manage, dispatch: dispatchOn(), onlyEnv: o.onlyEnv ?? process.env.SANDCASTLE_ONLY },
     );
     // 写成功就先补帧再回响应（#1241）：页面收到帧立即重画对应面板；失败的写不推，页面留在原状态。
+    // 预览不推（#1326）：push:false 的结果（dispatch 预览）没改任何状态，推帧反而打草惊蛇。
     // / A successful write pushes the frame ahead of the response (#1241): the page redraws the panel on
-    // receipt; a failed write pushes nothing and the page keeps its state.
-    if (out.body.ok) pushAll();
+    // receipt; a failed write pushes nothing and the page keeps its state. Previews never push (#1326): a
+    // push:false result (a dispatch preview) changed no state, and a frame would only stir the pot.
+    if (out.body.ok && out.push !== false) pushAll();
     res.writeHead(out.status, { "content-type": "application/json; charset=utf-8" });
     res.end(`${JSON.stringify(out.body)}\n`);
   };
@@ -869,9 +914,12 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     server.listen(o.port ?? 0, "127.0.0.1", resolve);
   });
   const address = server.address();
-  // host 取实际绑到的地址：测试锁「只绑 127.0.0.1」读的就是它，url 也由它拼。 / host is the address actually bound: the test locking "binds 127.0.0.1 only" reads it, and the url is built from it.
-  const host = typeof address === "object" && address ? address.address : "127.0.0.1";
-  const port = typeof address === "object" && address ? address.port : (o.port ?? 0);
+  // host 取实际绑到的地址：测试锁「只绑 127.0.0.1」读的就是它，url 也由它拼；listen 之后赋值给闭包里声明的
+  // host / port（#1326 的 dispatch 判定由此生效）。 / host is the address actually bound: the test locking "binds
+  // 127.0.0.1 only" reads it, and the url is built from it; after listen it lands in the closure-declared host /
+  // port (#1326's dispatch verdict takes effect from here).
+  host = typeof address === "object" && address ? address.address : "127.0.0.1";
+  port = typeof address === "object" && address ? address.port : (o.port ?? 0);
   const close = async (): Promise<void> => {
     // 面板的定时器一并清掉（SIGINT / 测试收尾走这里）。 / The panel's timer is cleared here too (SIGINT / test teardown).
     o.todo?.close();
@@ -1143,6 +1191,8 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // own cwd and timeout, the clock startConsole's); with the project unreadable ci stays absent and the endpoint
   // answers the whole block unknown.
   let ci: CiConfig | undefined;
+  // 一句话派活的远程开关（#1326）：见下面 try 块。 / One-line dispatch's remote switch (#1326): see the try below.
+  let dispatchOnRemote: boolean | undefined;
   try {
     const project = await loadOnce();
     maxParallel = project.maxParallel ?? null;
@@ -1153,6 +1203,12 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     notify = project.notify.targets;
     infra = { backend: backendOf(project), podman: podmanTimed };
     ci = { forge: project.forge.name, checks: project.mergeRequires.checks };
+    // 一句话派活的远程开关（#1326）：项目配置的 console.dispatchOnRemote，启动时定死（配置不会中途换）；
+    // 读不到项目时保持 undefined，startConsole 按关（false）算——fail-closed。
+    // One-line dispatch's remote switch (#1326): the project config's console.dispatchOnRemote, fixed at startup
+    // (the config doesn't swap mid-run); it stays undefined when the project is unreadable, and startConsole
+    // counts that as off (false) — fail-closed.
+    dispatchOnRemote = project.console.dispatchOnRemote;
     manage = {
       forge: redactingForge(project.forge, consoleRedactor(root)),
       labels: project.labels,
@@ -1166,13 +1222,13 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     };
   } catch {
     // 配置读不到或身份取不到：maxParallel 保持 null、pollIntervalMs 保持 undefined（阈值按兜底周期算）、manage
-    // 缺省（这些路由回 503），服务照常起。
+    // 缺省（这些路由回 503）、dispatchOnRemote 保持 undefined（派活按关算，#1326），服务照常起。
     // Config unreadable or the identity unreadable: maxParallel stays null, pollIntervalMs stays undefined (the
-    // threshold works off the fallback period), manage stays absent (those routes answer 503), the server still
-    // starts.
+    // threshold works off the fallback period), manage stays absent (those routes answer 503), dispatchOnRemote
+    // stays undefined (dispatch counts as off, #1326), the server still starts.
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, pollIntervalMs, manage, notify, infra, ci });
+    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, pollIntervalMs, manage, notify, infra, ci, dispatchOnRemote });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.

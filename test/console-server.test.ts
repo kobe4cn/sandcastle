@@ -1,10 +1,13 @@
 // 控制台服务：只绑 127.0.0.1（锁实际绑定地址，不只看 url 字符串）、无 token / 错 token 一律 401（含 /events）、
 // ?token= 换 HttpOnly cookie 后 302、cookie 放行、Host 头不对 403、/events 推得出第一条整串脱敏的快照、
-// --port 被占用打一句提示退出码 1、SSE 断开把连接移除（定时器跟着清掉）。
+// --port 被占用打一句提示退出码 1、SSE 断开把连接移除（定时器跟着清掉）；#1326 起 SSE 帧带 dispatch 开关
+// （接上 manage 且本机监听、或显式开了 console.dispatchOnRemote 才算启用）。
 // The console server: binds 127.0.0.1 only (locked against the address actually bound, not the url string), no token
 // / a wrong token always 401 (incl. /events), ?token= swapped for a HttpOnly cookie with a 302, the cookie letting
 // requests through, a wrong Host header 403, /events delivering a first fully redacted snapshot, a taken --port
-// answered with one line and exit code 1, and a disconnected SSE client removed (its timer cleared with it).
+// answered with one line and exit code 1, and a disconnected SSE client removed (its timer cleared with it); since
+// #1326 the SSE frame carries a dispatch switch (on only with manage wired and a loopback listen, or an explicit
+// console.dispatchOnRemote).
 import { request } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
@@ -12,6 +15,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { consolePage } from "../src/console/page.ts";
 import { consoleStyle } from "../src/console/page-style.ts";
+import type { ManageDeps } from "../src/console/actions.ts";
 import { startConsole } from "../src/console/server.ts";
 import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
@@ -5628,6 +5632,26 @@ describe("startConsole", () => {
     const plain = await started();
     const plainChunk = await firstChunk(await fetch(`http://127.0.0.1:${plain.port}/events`, { headers: { cookie: await cookieFor(plain) } }));
     expect("deps" in (JSON.parse(plainChunk.slice("data: ".length)) as Record<string, unknown>)).toBe(false);
+  });
+
+  it("SSE 帧带 dispatch 开关（#1326 验收标准 3）：接上 manage 且本机监听为 true、注入非本机 dispatchHost 为 false、非本机但开了 dispatchOnRemote 为 true、manage 没接上为 false", async () => {
+    // manage 只要形状在：帧路径从不调 forge。 / manage only needs its shape: the frame path never calls the forge.
+    const manage = { forge: {}, labels: { stuck: "sandcastle:stuck", readyForHuman: "ready-for-human", picked: "Sandcastle", allowProtected: "sandcastle:allow-protected", readyForAgent: "ready-for-agent" }, viewer: "host", agentLogin: "agent", refresh: () => {} } as unknown as ManageDeps;
+    const flagOf = async (o: { manage?: ManageDeps; dispatchHost?: string; dispatchOnRemote?: boolean }): Promise<boolean | undefined> => {
+      const c = await startConsole({ root: tempDir(), port: 0, ...o });
+      servers.push(c);
+      const chunk = await firstChunk(await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie: await cookieFor(c) } }));
+      await c.close();
+      return (JSON.parse(chunk.slice("data: ".length)) as { dispatch?: boolean }).dispatch;
+    };
+    // 本机监听即启用（默认绑 127.0.0.1）。 / A loopback listen enables it (the default bind is 127.0.0.1).
+    expect(await flagOf({ manage })).toBe(true);
+    // 非本机地址（测试注入假 host）默认关。 / A non-loopback address (a fake host injected for tests) is off by default.
+    expect(await flagOf({ manage, dispatchHost: "0.0.0.0" })).toBe(false);
+    // 非本机但显式开了 console.dispatchOnRemote 算启用。 / Non-loopback with console.dispatchOnRemote on counts as enabled.
+    expect(await flagOf({ manage, dispatchHost: "0.0.0.0", dispatchOnRemote: true })).toBe(true);
+    // manage 没接上：接口回 503，帧一并算关，页面不摆输入框。 / manage unwired: the endpoint answers 503, the frame counts it off, the page shows no input.
+    expect(await flagOf({})).toBe(false);
   });
 
   it("快照带 board（#1302 验收标准 2）：五列归类随 SSE 首帧下发，标题按固定顺序清洗，四个计数与列长一致，deps 议题行的类型标签照带", async () => {
