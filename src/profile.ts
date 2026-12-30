@@ -408,6 +408,15 @@ export interface ProjectProfile {
   notify?: { env?: string; digestAt?: string | false; dedupeMinutes?: number; remindStuckHours?: number; remindPrHours?: number; remindEveryHours?: number; targets?: NotifyTarget[] };
 
   /**
+   * 控制台的可选配置（#1325）：dispatchOnRemote 允许一句话派活在控制台没有绑本机地址时使用，默认 false——
+   * 控制台现在仍只绑 127.0.0.1（ADR 0018），开关只是防御性的，接线见 #1326。
+   * The console's optional config (#1325): dispatchOnRemote lets one-line dispatch work when the console is not
+   * bound to a loopback address, false by default — the console still binds 127.0.0.1 only (ADR 0018), so the
+   * switch is defensive; the wiring lands with #1326.
+   */
+  console?: { dispatchOnRemote?: boolean };
+
+  /**
    * agent 的 GitHub 凭据（可选，#185 / #188）：宿主机用 GitHub App 的私钥签只限当前仓库的安装 token，
    * 按会话交给沙箱里的 agent（agentFor 的 stdin 凭据行），替代 .sandcastle/.env 里的 GH_TOKEN（配置后容器 env 里的
    * GH_TOKEN 清空，.env 里残留的旧值进不了会话）。私钥留在宿主机（ADR 0004）：privateKeyPath 只在宿主机上读，
@@ -581,6 +590,8 @@ export type Project = Required<
   trustedAuthors: string[];
   /** 主动通知解析后带出：env 的变量名、digestAt（每日待办汇总时间，#699；false 关闭，默认 "09:00" 本地时间）、四个通知阈值（#1011，不写用默认 60 / 4 / 2 / 24）、targets（多目标推送，#1013：没写时由 env 合成一个 minLevel info 的 generic 目标，写了时逐项校验、minLevel 缺省补 "remind"）。 / Proactive notifications carried over: env's variable name, digestAt (daily digest time, #699; false disables, default "09:00" local time), the four notification thresholds (#1011, defaulting to 60 / 4 / 2 / 24 when unset), and targets (multi-target push, #1013: one minLevel-info generic target synthesized from env when unset; when set, each entry validated and minLevel defaulting to "remind"). */
   notify: { env: string; digestAt: string | false; targets: ResolvedNotifyTarget[] } & NotifyThresholds;
+  /** console 配置校验后带出：dispatchOnRemote 不写为 false（#1325）。 / console once validated: dispatchOnRemote defaults to false (#1325). */
+  console: { dispatchOnRemote: boolean };
   /** agentApp 解析后保持可选（privateKeyPath 已展开 ~）；agentLogin = agentLogin ?? agentApp.botLogin，转小写。 / agentApp stays optional once resolved (~ expanded in privateKeyPath); agentLogin = agentLogin ?? agentApp.botLogin, lowercased. */
   agentApp?: ProjectProfile["agentApp"];
   agentLogin?: string;
@@ -673,6 +684,30 @@ export function resolveNotifyThreshold(raw: number | undefined, field: string, f
     throw new Error(`${CONFIG_FILE}${t("：", ": ")}${t(`${field} 要是正数`, `${field} must be a positive number`)}`);
   }
   return raw;
+}
+
+/**
+ * 校验并解析 console 配置（#1325，一句话派活的开关）：不写（或写成空对象）时 dispatchOnRemote 为 false；console
+ * 写了必须是普通对象、dispatchOnRemote 写了必须是布尔值，否则启动报配置错误。对象形状判断照 resolveArtifacts，
+ * 抛错写法照 resolveNotifyThreshold。默认 false 是有意的：控制台现在仍只绑 127.0.0.1（ADR 0018），非本机监听
+ * 要显式开启才允许派活。
+ * Validates and resolves the console config (#1325, the one-line dispatch switch): unset (or an empty object)
+ * resolves dispatchOnRemote to false; a set console must be a plain object and a set dispatchOnRemote must be a
+ * boolean, anything else fails at startup as a config error. The object-shape check follows resolveArtifacts and the
+ * throw follows resolveNotifyThreshold. The false default is deliberate: the console still binds 127.0.0.1 only
+ * (ADR 0018), so a non-loopback listen needs the explicit opt-in before dispatch is allowed.
+ */
+export function resolveConsoleConfig(raw: unknown): { dispatchOnRemote: boolean } {
+  if (raw === undefined) return { dispatchOnRemote: false };
+  const bad = (message: string): never => {
+    throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad(t("console 要是对象", "console must be an object"));
+  const { dispatchOnRemote } = raw as Record<string, unknown>;
+  if (dispatchOnRemote !== undefined && typeof dispatchOnRemote !== "boolean") {
+    bad(t("console.dispatchOnRemote 要是布尔值", "console.dispatchOnRemote must be a boolean"));
+  }
+  return { dispatchOnRemote: dispatchOnRemote === true };
 }
 
 /**
@@ -969,6 +1004,7 @@ export function resolveProject(p: ProjectProfile): Project {
       remindPrHours: resolveNotifyThreshold(p.notify?.remindPrHours, "notify.remindPrHours", DEFAULT_NOTIFY_THRESHOLDS.remindPrHours),
       remindEveryHours: resolveNotifyThreshold(p.notify?.remindEveryHours, "notify.remindEveryHours", DEFAULT_NOTIFY_THRESHOLDS.remindEveryHours),
     },
+    console: resolveConsoleConfig(p.console),
     agentApp: resolveAgentApp(p.agentApp),
     agentLogin: (p.agentLogin ?? p.agentApp?.botLogin)?.toLowerCase(),
     artifacts: resolveArtifacts(p.artifacts),
