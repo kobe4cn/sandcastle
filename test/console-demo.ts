@@ -40,7 +40,7 @@ import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.t
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import type { ResolvedNotifyTarget } from "../src/notify-targets.ts";
-import { DEFAULT_LABELS } from "../src/profile.ts";
+import { CONFIG_FILE, DEFAULT_LABELS } from "../src/profile.ts";
 import { prLink } from "../src/leave-action.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
@@ -684,6 +684,51 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
 };
 
 /**
+ * 在演示 root 里种工厂页的多项目夹具（#1322）：演示 root 自己当项目 A（在跑交付与趋势夹具的合并记录 +
+ * seedConsoleDemo 的新鲜租约 → 在跑 / 在线），B、C 建在 base 里随临时 root 一起清理——B 只有合并与回滚记录
+ * （无租约 → 离线），C 的 run.lock 写垃圾 → broken（状态文件损坏卡）；登记文件写进
+ * base/.sandcastle/factory-projects.json，调用方把它显式传给 startConsole 的 projectsFile，绝不读宿主机
+ * 真实的 ~/.config/sandpipe/projects.json。返回登记文件路径。
+ * / Seeds the factory page's multi-project fixtures (#1322) inside the demo root: the demo root itself is project
+ * A (running deliveries plus the trend fixtures' merge records and seedConsoleDemo's fresh lease → running /
+ * online), while B and C are created inside base and cleaned up with the temp root — B carries only merge and
+ * revert records (no lease → offline), C's run.lock holds garbage → broken (the broken-state-files card); the
+ * registry lands at base/.sandcastle/factory-projects.json and the caller passes it to startConsole's
+ * projectsFile explicitly, never the host's real ~/.config/sandpipe/projects.json. Returns the registry's path.
+ */
+export const seedFactoryDemo = (base: string): string => {
+  const agoIso = (h: number): string => new Date(Date.now() - h * HOUR_MS).toISOString();
+  // A 就是演示根目录：seedConsoleDemo 不写 sandpipe 配置，这里补一份让它算项目（在跑、租约、合并 / 回滚
+  // 都由 seedConsoleDemo 落盘）。 / A is the demo root itself: seedConsoleDemo writes no sandpipe config, so
+  // one is added here to make it count as a project (the running deliveries, the lease and the merges /
+  // reverts all land via seedConsoleDemo).
+  mkdirSync(join(base, ".sandcastle"), { recursive: true });
+  writeFileSync(join(base, ".sandcastle", CONFIG_FILE), "// 工厂演示项目 A\n");
+  // B（demo-b）：两条合并（3h、72h 前，30 天窗内都在）与一条回滚（回滚掉 3h 前那条）——今日合并 1、
+  // 30 天 2/1、回滚率 0.5；没有租约与在跑交付 → 未在跑。 / B (demo-b): two merges (3h and 72h back, both inside
+  // the 30-day window) and one revert (of the 3h one) — merged today 1, 30-day 2/1, revert rate 0.5; no lease
+  // and no running deliveries → not running.
+  const b = join(base, "factory-demo-b");
+  mkdirSync(join(b, ".sandcastle", "logs"), { recursive: true });
+  writeFileSync(join(b, ".sandcastle", CONFIG_FILE), "// 工厂演示项目 B\n");
+  writeFileSync(join(b, MERGES_FILE), `${JSON.stringify({ issue: "800", pr: "1080", at: agoIso(3) })}\n${JSON.stringify({ issue: "801", pr: "1081", at: agoIso(72) })}\n`);
+  writeJsonAtomic(join(b, REVERTS_FILE), [{ pr: "1080", at: agoIso(2), sha: "b".repeat(40) }]);
+  // C（demo-c）：run.lock 写垃圾 → broken 卡（其他项目不受影响）。 / C (demo-c): garbage in run.lock → a broken
+  // card (no other project affected).
+  const c = join(base, "factory-demo-c");
+  // run.lock 在 .sandcastle/logs/ 下，目录也要有（只建 .sandcastle 会 ENOENT）。 / run.lock sits under
+  // .sandcastle/logs/, so that directory has to exist too (only mkdir .sandcastle would ENOENT).
+  mkdirSync(join(c, ".sandcastle", "logs"), { recursive: true });
+  writeFileSync(join(c, ".sandcastle", CONFIG_FILE), "// 工厂演示项目 C\n");
+  writeFileSync(runLockPath(c), "不是 JSON 的垃圾 / garbage, not JSON");
+  // 登记表：A 不带名字（显示目录名）、B、C 带名字。 / The registry: A carries no name (the directory name
+  // shows), B and C carry names.
+  const registry = join(base, ".sandcastle", "factory-projects.json");
+  writeFileSync(registry, `${JSON.stringify([{ path: base }, { path: b, name: "demo-b" }, { path: c, name: "demo-c" }])}\n`);
+  return registry;
+};
+
+/**
  * 演示的一套进程内依赖：echo 开的假 forge + 待办面板（构造后先手动 refresh 一次）+ 人工决定依赖（照 ui() 的
  * 组装：viewer 是宿主登录名、agentLogin 是 agent 登录名、refresh 接面板）。调用方负责 seedConsoleDemo 和
  * startConsole，负责 close 面板与服务。 / One set of in-process demo deps: the echoing fake forge, the to-do panel
@@ -990,6 +1035,10 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // 夹具全部写进临时 root，不碰仓库自己的 .sandcastle。 / All fixtures go into the temp root, never the repo's own .sandcastle.
   const root = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-"));
   seedConsoleDemo(root, { stale: args.includes("--stale") });
+  // 工厂页的多项目登记（#1322）：显式传给 startConsole 的 projectsFile，不碰 XDG_CONFIG_HOME。 / The factory
+  // page's multi-project registry (#1322): passed to startConsole's projectsFile explicitly, XDG_CONFIG_HOME
+  // untouched.
+  const factoryRegistry = seedFactoryDemo(root);
   const { todo, manage } = demoDeps(root);
   // 「沙箱与服务」（#1121）的假 podman：两个沙箱容器（一个挂议题 953 的 worktree、一个只挂仓库内目录，
   // 议题列写「非议题沙箱」）加三个共享服务——postgres 没配健康检查（演示「未配置健康检查」）、redis 健康
@@ -1027,7 +1076,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // --gh-fail（#1230 评审）：待办 / 依赖拉取失败、头一条卡住行没有 waitedMs。 / --gh-fail (#1230's review): the
   // to-do / deps pulls fail and the first stuck row has no waitedMs.
   const panels = args.includes("--gh-fail") ? failDemoPulls({ todo, deps: demoDepsPanel() }) : { todo, deps: demoDepsPanel() };
-  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root) });
+  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root), projectsFile: factoryRegistry });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);

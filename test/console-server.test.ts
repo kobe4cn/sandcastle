@@ -527,10 +527,10 @@ describe("startConsole", () => {
     expect(free.textContent).toBe("清除全部");
   });
 
-  it("外壳骨架：左导航七项、主区七个路由区块、状态条五项和主题按钮（#1005 验收标准 1、3，#1303 加看板）", () => {
+  it("外壳骨架：左导航八项、主区八个路由区块、状态条五项和主题按钮（#1005 验收标准 1、3，#1303 加看板，#1322 加工厂）", () => {
     const page = consolePage();
-    // 导航七个入口和主区七个区块一一对应。 / Seven nav entries map one-to-one onto seven main-area sections.
-    for (const r of ["overview", "issues", "deps", "board", "trends", "infra", "settings"]) {
+    // 导航八个入口和主区八个区块一一对应。 / Eight nav entries map one-to-one onto eight main-area sections.
+    for (const r of ["overview", "issues", "deps", "board", "trends", "factory", "infra", "settings"]) {
       expect(page).toContain(`<a href="#/${r}" data-route="${r}">`);
       expect(page).toContain(`id="route-${r}"`);
     }
@@ -550,9 +550,9 @@ describe("startConsole", () => {
     expect(page).toContain("sandpipe-theme");
     expect(page).toContain("sseState(true)");
     expect(page).toContain("sseState(false)");
-    // 总览默认显示，其余六页先藏起来。 / The overview shows by default; the other six pages start hidden.
+    // 总览默认显示，其余七页先藏起来。 / The overview shows by default; the other seven pages start hidden.
     expect(page).toContain('<section data-route="overview" id="route-overview">');
-    for (const r of ["issues", "deps", "board", "trends", "infra", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
+    for (const r of ["issues", "deps", "board", "trends", "factory", "infra", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
   });
 
   it("运行环境页「沙箱与服务」卡片（#1121）：两张表 + 状态行加空状态的骨架、if-env-* 隐藏文案中英齐、进路由才按需拉 /api/infra（seq + 可见路由双守卫），新脚本不碰 innerHTML", () => {
@@ -3204,9 +3204,9 @@ describe("startConsole", () => {
     expect(page).toContain("主题：深");
   });
 
-  it("中文文案：导航、状态条和限额状态（#1005 验收标准 2，#1303 加看板）", () => {
+  it("中文文案：导航、状态条和限额状态（#1005 验收标准 2，#1303 加看板，#1322 加工厂）", () => {
     const page = consolePage();
-    for (const w of ["总览", "议题", "依赖图", "看板", "趋势", "设置"]) expect(page).toContain(`>${w}</a>`);
+    for (const w of ["总览", "议题", "依赖图", "看板", "趋势", "工厂", "设置"]) expect(page).toContain(`>${w}</a>`);
     expect(page).toContain("运行中");
     expect(page).toContain("无限额");
     expect(page).toContain("限额中");
@@ -3221,7 +3221,7 @@ describe("startConsole", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
       const page = consolePage();
-      for (const w of ["Overview", "Issues", "Dependencies", "Board", "Trends", "Settings"]) expect(page).toContain(`>${w}</a>`);
+      for (const w of ["Overview", "Issues", "Dependencies", "Board", "Trends", "Factory", "Settings"]) expect(page).toContain(`>${w}</a>`);
       expect(page).toContain("No limit");
       expect(page).toContain("Limited");
       expect(page).toContain("lifts at");
@@ -3253,13 +3253,13 @@ describe("startConsole", () => {
     expect(page).toContain('e.key === "Escape" || inTextTarget(tgt)');
     expect(page).toContain('tgt.closest("dialog")');
     expect(page).toContain('tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!(tg && tg.isContentEditable)');
-    // g 等第二键；七个跳页映射（无原型对象，防 __proto__ 这类键）。 / g waits for its second key; the seven jump
+    // g 等第二键；八个跳页映射（无原型对象，防 __proto__ 这类键）。 / g waits for its second key; the eight jump
     // entries (a prototype-less object, keeping __proto__-like keys out).
     expect(page).toContain("var pendingG = false;");
     // 带 Ctrl / ⌘ / Alt 的组合键（如 Ctrl+J 下载、Alt+G）不进单键分支，并取消挂着的 g。 / Combos with Ctrl /
     // ⌘ / Alt (e.g. Ctrl+J downloads, Alt+G) skip the single-key branch and cancel a pending g.
     expect(page).toContain("if (e.ctrlKey || e.metaKey || e.altKey) {\n    pendingG = false;\n    return;\n  }");
-    for (const [k, r] of [["o", "overview"], ["i", "issues"], ["d", "deps"], ["b", "board"], ["t", "trends"], ["e", "infra"], ["s", "settings"]] as const) {
+    for (const [k, r] of [["o", "overview"], ["i", "issues"], ["d", "deps"], ["b", "board"], ["t", "trends"], ["f", "factory"], ["e", "infra"], ["s", "settings"]] as const) {
       expect(page).toContain(`GOTO.${k} = "${r}"`);
     }
     // j / k 在当前可见路由的行间移动；行靠 tabindex=0 进来，Enter 执行主动作。 / j / k move across the visible
@@ -5718,7 +5718,10 @@ describe("startConsole", () => {
     expect(page).toContain('<a href="#/issues" data-route="issues"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>议题</a>');
     expect(page).toContain('<a href="#/board" data-route="board"><svg class="i" aria-hidden="true"><use href="#i-board"/></svg>看板</a>');
     expect(page).toContain('id="i-board"');
-    expect(page).toContain('var ROUTES = ["overview", "issues", "deps", "board", "trends", "infra", "settings"];');
+    // 工厂页（#1322）进 ROUTES 后这里的数组带 factory（完整的八项锁在工厂页骨架用例）。 / With the factory page
+    // (#1322) in ROUTES the array here carries factory too (the full eight-item lock lives in the factory
+    // skeleton case).
+    expect(page).toContain('var ROUTES = ["overview", "issues", "deps", "board", "trends", "factory", "infra", "settings"];');
     // 路由区块带顶部四统计、并发位置条与五列容器；列序固定 待开工 / 在做 / 卡住 / 待审 / 已合并。 / The route
     // section carries the top four counters, the parallel slot bar and the five column containers; the column
     // order is fixed: to do / in progress / stuck / in review / merged.
@@ -5814,8 +5817,8 @@ describe("startConsole", () => {
     expect(renderBoardSrc).toContain("li.appendChild(card);");
     expect(renderBoardSrc).not.toContain("li.appendChild(d);");
     // 帮助弹窗里 g 的第二键加 b，句子带看板。 / The help dialog's g second keys gain b, the sentence names board.
-    expect(page).toContain('<kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd>');
-    expect(page).toContain("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 运行环境 / 设置");
+    expect(page).toContain('<kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>f</kbd> <kbd>e</kbd> <kbd>s</kbd>');
+    expect(page).toContain("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 工厂 / 运行环境 / 设置");
     // 浏览器验收打回：卡片 meta 行（阶段 · 第 n/6 步 · 已跑时长 · PR 号）在中文 1440 宽五列下被单行省略号截掉已用
     // 时长，改成整句换行、不截断。 / Browser verify bounce: the card meta line (step · Step n/6 · elapsed · PR) lost
     // its elapsed time to a one-line ellipsis in the Chinese 1440 five-column layout; it now wraps whole, never clipped.
@@ -5911,10 +5914,378 @@ describe("startConsole", () => {
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
-      expect(page).toContain("After g a second key jumps: overview / issues / deps / board / trends / infra / settings");
+      expect(page).toContain("After g a second key jumps: overview / issues / deps / board / trends / factory / infra / settings");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
+  });
+
+  it("工厂页骨架（#1322）：导航第八项、路由区块、五个合计格、fc-* 中文文案齐全、区块只读没有按钮、g f 跳页进帮助、进路由按需拉取", () => {
+    const page = consolePage();
+    // 导航项在趋势与运行环境之间（顺序数组三处锁：nav 本体、ROUTES、e2e 的导航用例）。 / The nav entry sits
+    // between trends and infra (three order locks: the nav itself, ROUTES, and the e2e nav case).
+    expect(page).toContain('<a href="#/trends" data-route="trends"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg>趋势</a>');
+    expect(page).toContain('<a href="#/factory" data-route="factory"><svg class="i" aria-hidden="true"><use href="#i-factory"/></svg>工厂</a>');
+    expect(page).toContain('id="i-factory"');
+    expect(page).toContain('var ROUTES = ["overview", "issues", "deps", "board", "trends", "factory", "infra", "settings"];');
+    // 路由区块：合计五格（前三个有 id 由 renderFactory 填；待审 / 卡住两格数据来源待拍板 #1323，固定画 —）、
+    // 加载失败行、卡片容器与空登记 / 登记读不了的说明。 / The route section: five totals cells (the first three
+    // carry ids for renderFactory to fill; the review / stuck cells' data source awaits a decision on #1323 and
+    // always draws —), the load-failure line, the card container and the empty / unreadable registry note.
+    expect(page).toContain('<section data-route="factory" id="route-factory" hidden>');
+    for (const id of ["fc-n-running", "fc-n-merged", "fc-n-revert", "fc-fail", "fc-cards", "fc-empty", "fc-empty-title", "fc-empty-why"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    // 隐藏文案 span：五个计数名（卡上格子用，合计行由服务端语言直接内联）、控制器三态、三种错误说明、启动
+    // 命令、空登记引导与登记文件读不了、加载失败。 / The hidden copy spans: the five count names (the cards'
+    // cells; the totals row inlines the server language directly), the controller's three states, the three error
+    // notes, the launch command, the empty-registry guide, the unreadable registry and the load failure.
+    for (const [id, zh] of [
+      ["fc-c-running", "在做"],
+      ["fc-c-merged", "今日合并"],
+      ["fc-c-review", "待审"],
+      ["fc-c-stuck", "卡住"],
+      ["fc-c-revert", "回滚率 30 天"],
+      ["fc-on", "在跑"],
+      ["fc-off", "未在跑"],
+      ["fc-other", "在别的机器"],
+      ["fc-err-missing", "路径不存在"],
+      ["fc-err-notProject", "不是 sandpipe 项目"],
+      ["fc-err-broken", "状态文件损坏"],
+      ["fc-cmd", "cd {p} &amp;&amp; sandpipe ui"],
+      ["fc-empty-guide", "还没登记项目：运行 sandpipe projects add &lt;路径&gt;"],
+      ["fc-regfail", "登记文件读不出来"],
+      ["fc-fail", "工厂数据加载失败，稍后再试。"],
+    ] as const) {
+      expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
+    }
+    // 待审 / 卡住两格固定画 —：合计行里恰有两个 >—</span> 的数字格。 / The review / stuck cells always draw
+    // —: exactly two >—</span> number cells in the totals row.
+    const factorySection = page.slice(page.indexOf('<section data-route="factory" id="route-factory" hidden>'), page.indexOf('<section data-route="infra" id="route-infra" hidden>'));
+    expect(factorySection.length).toBeGreaterThan(0);
+    expect(factorySection.match(/<span class="fc-stat-n">—<\/span>/g)).toHaveLength(2);
+    // 区块整段只读：没有任何按钮，也没有 data-action（ADR 0018 只画不判、ADR 0020 区块里不放操作）。
+    // / The whole section is read-only: not a single button and no data-action (ADR 0018 draws, never judges;
+    // ADR 0020 keeps actions out of sections).
+    expect(factorySection).not.toContain("<button");
+    expect(factorySection).not.toContain("data-action");
+    // 进工厂路由按需拉一次（照趋势 / 运行环境页），守卫用递增序号 + 可见路由双判。 / Entering the factory route
+    // fetches once on demand (like the trends / infra pages), guarded by the rising sequence plus the visible route.
+    expect(page).toContain('if (key === "factory") loadFactory();');
+    expect(page).toContain('if (seq !== factorySeq || visibleRoute !== "route-factory") return;');
+    // 帮助弹窗里 g 的第二键带 f，句子带工厂（七项的旧锁已在看板骨架用例里同步）。 / The help dialog's g second
+    // keys carry f and the sentence names factory (the seven-item old locks are synced in the board skeleton case).
+    expect(page).toContain('<kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>f</kbd> <kbd>e</kbd> <kbd>s</kbd>');
+    expect(page).toContain("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 工厂 / 运行环境 / 设置");
+    // 样式：合计行五列、卡片网格自适应最小 260px、路径与命令逐字符可换行；≤900px 合计退两列、卡片单列。
+    // / Styles: the totals row five columns, the card grid auto-fill at a 260px minimum, paths and commands
+    // breaking anywhere; at ≤900px the totals drop to two columns and the cards to a single one.
+    const styleLines = consoleStyle().split("\n");
+    const rule = (name: string) => styleLines.find((l) => l.startsWith(name)) ?? "";
+    expect(rule(".fc-stats {")).toContain("repeat(5, minmax(0,1fr))");
+    expect(rule(".fc-cards {")).toContain("repeat(auto-fill, minmax(260px, 1fr))");
+    expect(rule(".fc-card {")).toContain("border:1px solid");
+    expect(rule(".fc-card-path {")).toContain("overflow-wrap:anywhere");
+    expect(rule(".fc-card-cmd {")).toContain("overflow-wrap:anywhere");
+    expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.fc-stats \{ grid-template-columns:repeat\(2, minmax\(0,1fr\)\); \}/);
+    expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.fc-cards \{ grid-template-columns:1fr; \}/);
+  });
+
+  it("工厂页英文文案（#1322）：计数名、控制器三态、三种错误说明与空登记引导都是英文", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      for (const [id, en] of [
+        ["fc-c-running", "In progress"],
+        ["fc-c-merged", "Merged today"],
+        ["fc-c-review", "In review"],
+        ["fc-c-stuck", "Stuck"],
+        ["fc-c-revert", "Revert rate (30d)"],
+        ["fc-on", "Running"],
+        ["fc-off", "Not running"],
+        ["fc-other", "On another host"],
+        ["fc-err-missing", "Path not found"],
+        ["fc-err-notProject", "Not a sandpipe project"],
+        ["fc-err-broken", "State files broken"],
+        ["fc-cmd", "cd {p} &amp;&amp; sandpipe ui"],
+        ["fc-empty-guide", "No projects registered yet: run sandpipe projects add &lt;path&gt;"],
+        ["fc-regfail", "Can&#39;t read the project registry"],
+        ["fc-fail", "Factory data failed to load; try again later."],
+      ] as const) {
+        expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
+      }
+      // 合计行的待审 / 卡住标签内联英文，标题（悬停）说明数据来源待拍板。 / The totals row's review / stuck
+      // labels inline English, the hover title naming the awaited data source.
+      expect(page).toContain('title="In review&#39;s data source awaits a decision (#1323)"');
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("工厂页渲染（#1322）：fcNum / fcPct 的 null 与非有限数回 —、renderFactory 照 /api/factory 画合计与卡片、错误卡只画错误说明、空登记与登记读不了进说明、bad shape 与拉取失败进失败行、守卫丢弃离开页面后的响应", async () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    class FcEl {
+      kids: FcEl[] = [];
+      tag = "";
+      #text = "";
+      className = "";
+      hidden = false;
+      attrs: Record<string, string> = {};
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.#text = v;
+      }
+      appendChild(c: FcEl): void {
+        this.kids.push(c);
+      }
+      setAttribute(k: string, v: string): void {
+        if (k === "class") this.className = v;
+        else this.attrs[k] = v;
+      }
+      getAttribute(k: string): string | null {
+        return k === "class" ? this.className : this.attrs[k] ?? null;
+      }
+    }
+    const mkDoc = (els: Map<string, FcEl>) => ({
+      getElementById: (id: string): FcEl => {
+        let e = els.get(id);
+        if (!e) {
+          e = new FcEl();
+          els.set(id, e);
+        }
+        return e;
+      },
+      createElement: (tag: string): FcEl => {
+        const e = new FcEl();
+        e.tag = tag;
+        return e;
+      },
+      createElementNS: (_ns: string, tag: string): FcEl => {
+        const e = new FcEl();
+        e.tag = tag;
+        return e;
+      },
+    });
+    const FC = {
+      c: { running: "在做", merged: "今日合并", review: "待审", stuck: "卡住", revert: "回滚率 30 天" },
+      on: "在跑",
+      off: "未在跑",
+      other: "在别的机器",
+      err: { missing: "路径不存在", notProject: "不是 sandpipe 项目", broken: "状态文件损坏" },
+      cmd: "cd {p} && sandpipe ui",
+      emptyGuide: "还没登记项目：运行 sandpipe projects add <路径>",
+      regfail: "登记文件读不出来",
+      fail: "工厂数据加载失败，稍后再试。",
+    };
+    const CTRL = {
+      online: { icon: "i-ok", cls: "t-ok" },
+      offline: { icon: "i-action", cls: "t-action" },
+      otherHost: { icon: "i-warn", cls: "t-warn" },
+    };
+    const icon = (name: string): FcEl => {
+      const svg = new FcEl();
+      svg.tag = "svg";
+      svg.setAttribute("class", "i");
+      svg.setAttribute("aria-hidden", "true");
+      const use = new FcEl();
+      use.tag = "use";
+      use.setAttribute("href", "#" + name);
+      svg.appendChild(use);
+      return svg;
+    };
+    type FcApi = {
+      fcNum(v: unknown): string;
+      fcPct(v: unknown): string;
+      renderFactory(data: unknown): void;
+      loadFactory(): void;
+    };
+    const mkApi = (route: string): { doc: ReturnType<typeof mkDoc>; api: FcApi; resolve: (data: unknown) => Promise<void>; reject: () => Promise<void> } => {
+      const els: Map<string, FcEl> = new Map();
+      const doc = mkDoc(els);
+      let resolveFetch: ((d: unknown) => void) | null = null;
+      let rejectFetch: (() => void) | null = null;
+      const fetchStub = (): Promise<unknown> =>
+        new Promise((resolve, reject) => {
+          resolveFetch = (d: unknown) => resolve({ ok: true, json: () => Promise.resolve(d) });
+          rejectFetch = () => reject(new Error("fetch failed"));
+        });
+      const api = new Function(
+        "document", "FC", "CTRL", "icon", "visibleRoute", "factorySeq", "fetch",
+        [
+          grab("fcNum"),
+          grab("fcPct"),
+          grab("fcOk"),
+          grab("fcCard"),
+          grab("renderFactory"),
+          grab("loadFactory"),
+        ].join("\n") +
+          "\nreturn { fcNum: fcNum, fcPct: fcPct, renderFactory: renderFactory, loadFactory: loadFactory };",
+      )(doc, FC, CTRL, icon, route, 0, fetchStub) as FcApi;
+      const flush = async (): Promise<void> => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      };
+      return {
+        doc,
+        api,
+        resolve: async (data: unknown): Promise<void> => {
+          resolveFetch!(data);
+          await flush();
+        },
+        reject: async (): Promise<void> => {
+          rejectFetch!();
+          await flush();
+        },
+      };
+    };
+    // 数字与比率：null / 非有限数回 —，0 是合法值写 0；比率四舍五入到百分比。 / Numbers and rates: null and
+    // non-finite read —, 0 is a legal value and writes 0; rates round to a percentage.
+    const numApi = mkApi("route-factory");
+    expect(numApi.api.fcNum(null)).toBe("—");
+    expect(numApi.api.fcNum(0)).toBe("0");
+    expect(numApi.api.fcNum(3)).toBe("3");
+    expect(numApi.api.fcNum(Number.NaN)).toBe("—");
+    expect(numApi.api.fcNum(Number.POSITIVE_INFINITY)).toBe("—");
+    expect(numApi.api.fcNum("5")).toBe("—");
+    expect(numApi.api.fcNum(undefined)).toBe("—");
+    expect(numApi.api.fcPct(null)).toBe("—");
+    expect(numApi.api.fcPct(0)).toBe("0%");
+    expect(numApi.api.fcPct(0.1452)).toBe("15%");
+    expect(numApi.api.fcPct(1)).toBe("100%");
+    expect(numApi.api.fcPct(Number.NaN)).toBe("—");
+    expect(numApi.api.fcPct("10%")).toBe("—");
+    const doc = numApi.doc;
+    const api = numApi.api;
+    // 满数据的工厂：合计三格照 totals（回滚率四舍五入到百分比），三张卡——A 在跑带四数与比率、B 零数字
+    // （revertRate null 画 —）、C 错误卡只画错误说明（没有计数格与启动命令）。 / A full factory: the three
+    // totals ride totals (the rate rounded to a percentage), three cards — A running with its four numbers and
+    // rate, B all zeros (a null revertRate draws —), C the error card drawing only its error note (no count
+    // cells, no launch command).
+    api.renderFactory({
+      at: "2026-12-30T12:00:00.000Z",
+      empty: false,
+      totals: { running: 2, mergedToday: 3, revertRate: 0.1452 },
+      projects: [
+        { name: "demo-a", path: "/tmp/a", controller: "online", counts: { running: 2, mergedToday: 3, review: null, stuck: null }, stuckCards: null, revertRate: 0.25, merged30: 4, reverted30: 1 },
+        { name: "demo-b", path: "/tmp/b", controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 },
+        { name: "demo-c", path: "/tmp/c", error: "broken", controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 },
+      ],
+    });
+    const t = (id: string): string => doc.getElementById(id).textContent;
+    expect(t("fc-n-running")).toBe("2");
+    expect(t("fc-n-merged")).toBe("3");
+    expect(t("fc-n-revert")).toBe("15%");
+    expect(doc.getElementById("fc-empty").hidden).toBe(true);
+    expect(doc.getElementById("fc-fail").hidden).toBe(true);
+    const cards = doc.getElementById("fc-cards").kids;
+    expect(cards).toHaveLength(3);
+    const cellN = (card: FcEl, i: number): string => card.kids.find((k) => k.className === "fc-grid")!.kids[i].kids[0].textContent;
+    const cellL = (card: FcEl, i: number): string => card.kids.find((k) => k.className === "fc-grid")!.kids[i].kids[1].textContent;
+    expect(cards[0]!.className).toBe("fc-card");
+    expect(cards[0]!.kids[0].textContent).toBe("demo-a");
+    expect(cards[0]!.kids[1].textContent).toBe("/tmp/a");
+    // 控制器徽标：图标（use 的 href）+ 文字，两重编码都齐。 / The controller badge: icon (the use's href) plus
+    // text, both encoding legs present.
+    const badge = cards[0]!.kids[2];
+    expect(badge.className).toContain("fc-ctl");
+    expect(badge.className).toContain("t-ok");
+    expect(badge.kids[0].tag).toBe("svg");
+    expect(badge.kids[0].kids[0].getAttribute("href")).toBe("#i-ok");
+    expect(badge.kids[1].textContent).toBe("在跑");
+    expect(cellN(cards[0]!, 0)).toBe("2");
+    expect(cellL(cards[0]!, 0)).toBe("在做");
+    expect(cellN(cards[0]!, 1)).toBe("3");
+    expect(cellL(cards[0]!, 1)).toBe("今日合并");
+    expect(cellN(cards[0]!, 2)).toBe("—");
+    expect(cellL(cards[0]!, 2)).toBe("待审");
+    expect(cellN(cards[0]!, 3)).toBe("—");
+    expect(cellN(cards[0]!, 4)).toBe("25%");
+    expect(cellL(cards[0]!, 4)).toBe("回滚率 30 天");
+    // B：offline 徽标（t-action）、revertRate null 画 —、命令行用卡上的路径拼。 / B: the offline badge
+    // (t-action), a null revertRate drawing —, the command line built from the card's path.
+    expect(cards[1]!.kids[2].className).toContain("t-action");
+    expect(cellN(cards[1]!, 4)).toBe("—");
+    const cmdOf = (card: FcEl): FcEl => card.kids.find((k) => k.className === "fc-card-cmd")!;
+    expect(cmdOf(cards[1]!).textContent).toBe("cd /tmp/b && sandpipe ui");
+    // C：错误卡带 fc-card-err 修饰类、只画错误说明——没有控制器徽标、计数格与命令。 / C: the error card with
+    // the fc-card-err modifier draws only its error note — no controller badge, count cells or command.
+    expect(cards[2]!.className).toBe("fc-card fc-card-err");
+    expect(cards[2]!.kids.some((k) => k.className === "fc-grid")).toBe(false);
+    expect(cards[2]!.kids.some((k) => k.className === "fc-card-cmd")).toBe(false);
+    expect(cards[2]!.kids.some((k) => k.className === "fc-ctl")).toBe(false);
+    expect(cards[2]!.kids.map((k) => k.textContent)).toEqual(["demo-c", "/tmp/c", "状态文件损坏"]);
+    // 错误码映射：missing / notProject 各回各的说明，认不出的码原样写（服务端文本，textContent 兜住）。
+    // / The error-code mapping: missing and notProject each read their own note, an unknown code written raw
+    // (server text, held by textContent).
+    api.renderFactory({
+      at: "2026-12-30T12:00:00.000Z",
+      empty: false,
+      totals: { running: 0, mergedToday: 0, revertRate: null },
+      projects: [
+        { name: "m", path: "/tmp/m", error: "missing", controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 },
+        { name: "n", path: "/tmp/n", error: "notProject", controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 },
+        { name: "u", path: "/tmp/u", error: "mystery", controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 },
+      ],
+    });
+    const cards2 = doc.getElementById("fc-cards").kids;
+    expect(cards2[0]!.kids[2].textContent).toBe("路径不存在");
+    expect(cards2[1]!.kids[2].textContent).toBe("不是 sandpipe 项目");
+    expect(cards2[2]!.kids[2].textContent).toBe("mystery");
+    // 空登记：说明块显出来，标题是整句引导。 / An empty registry: the note shows with the guide sentence as its title.
+    api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
+    expect(doc.getElementById("fc-empty").hidden).toBe(false);
+    expect(doc.getElementById("fc-empty-title").textContent).toBe("还没登记项目：运行 sandpipe projects add <路径>");
+    expect(doc.getElementById("fc-empty-why").textContent).toBe("");
+    expect(doc.getElementById("fc-cards").kids).toHaveLength(0);
+    // 登记文件本身读不了：标题换说明、原因行是服务端给的可打印错误（textContent）。 / The registry file itself
+    // unreadable: the title swaps to the note, the reason line is the server's printable error (textContent).
+    api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: false, error: "EACCES: /x/y/projects.json", totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
+    expect(doc.getElementById("fc-empty").hidden).toBe(false);
+    expect(doc.getElementById("fc-empty-title").textContent).toBe("登记文件读不出来");
+    expect(doc.getElementById("fc-empty-why").textContent).toBe("EACCES: /x/y/projects.json");
+    // bad shape：整页进失败行，不给画一半。 / A bad shape: the whole page lands in the failure line, never half-drawn.
+    api.renderFactory({ totals: "nope" });
+    expect(doc.getElementById("fc-fail").hidden).toBe(false);
+    expect(doc.getElementById("fc-fail").textContent).toBe("工厂数据加载失败，稍后再试。");
+    // 缺卡数组的 projects、null 数据同样进失败行。 / A projects field missing the array, and a null payload,
+    // land in the failure line too.
+    api.renderFactory(null);
+    expect(doc.getElementById("fc-fail").hidden).toBe(false);
+    // loadFactory：守卫画对路由，离开页面后的响应不画；fetch 失败进失败行、不抛。 / loadFactory: the guard
+    // draws on the right route, a response after leaving the page doesn't draw, and a fetch failure lands in
+    // the failure line without throwing.
+    const live = mkApi("route-factory");
+    const waiting = mkApi("route-factory");
+    void waiting.api.loadFactory();
+    void live.api.loadFactory();
+    // 路由已离开：响应到了也不画。 / The route already left: the response arrives but draws nothing.
+    const gone = mkApi("route-board");
+    void gone.api.loadFactory();
+    await gone.resolve({ at: "2026-12-30T12:00:00.000Z", empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
+    expect(gone.doc.getElementById("fc-empty").hidden).toBe(true);
+    expect(gone.doc.getElementById("fc-cards").kids).toHaveLength(0);
+    await live.resolve({
+      at: "2026-12-30T12:00:00.000Z",
+      empty: false,
+      totals: { running: 1, mergedToday: 0, revertRate: null },
+      projects: [{ name: "p", path: "/tmp/p", controller: "offline", counts: { running: 1, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 }],
+    });
+    expect(live.doc.getElementById("fc-n-running").textContent).toBe("1");
+    expect(live.doc.getElementById("fc-cards").kids).toHaveLength(1);
+    // fetch 拒绝：失败行显出来、不抛出。 / A fetch rejection: the failure line shows and nothing throws.
+    await waiting.reject();
+    expect(waiting.doc.getElementById("fc-fail").hidden).toBe(false);
+    expect(waiting.doc.getElementById("fc-fail").textContent).toBe("工厂数据加载失败，稍后再试。");
+    // 成功后再拉：失败行被清掉。 / A later success clears the failure line.
+    await live.resolve({ at: "2026-12-30T12:00:00.000Z", empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
+    expect(live.doc.getElementById("fc-fail").hidden).toBe(true);
   });
 
   it("看板页渲染（#1303）：boardStep 六步映射认不出回 0、renderBoard 照服务端 board 画统计与五列、位置条只认非等 CI 的占用格、bad snap 当全空看板", () => {

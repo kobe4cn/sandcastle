@@ -82,6 +82,7 @@ try {
 <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 7v10M16 7v6"/></symbol>
 <symbol id="i-graph" viewBox="0 0 24 24"><rect x="2.5" y="4" width="6" height="5" rx="1"/><rect x="15.5" y="4" width="6" height="5" rx="1"/><rect x="15.5" y="15" width="6" height="5" rx="1"/><path d="M8.5 6.5h7M12 6.5v11h3.5"/></symbol>
 <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 6-7"/></symbol>
+<symbol id="i-factory" viewBox="0 0 24 24"><path d="M3 21V10l5 3v-3l5 3v-3l5 3V21z"/><path d="M8 10V4h4v8"/><path d="M6.5 17h.01M11.5 17h.01M16 17h.01"/></symbol>
 <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
 <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16 10"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
@@ -122,6 +123,7 @@ try {
 <a href="#/deps" data-route="deps"><svg class="i" aria-hidden="true"><use href="#i-graph"/></svg>${label("依赖图", "Dependencies")}</a>
 <a href="#/board" data-route="board"><svg class="i" aria-hidden="true"><use href="#i-board"/></svg>${label("看板", "Board")}</a>
 <a href="#/trends" data-route="trends"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg>${label("趋势", "Trends")}</a>
+<a href="#/factory" data-route="factory"><svg class="i" aria-hidden="true"><use href="#i-factory"/></svg>${label("工厂", "Factory")}</a>
 <a href="#/infra" data-route="infra"><svg class="i" aria-hidden="true"><use href="#i-running"/></svg>${label("运行环境", "Infrastructure")}</a>
 <a href="#/settings" data-route="settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>${label("设置", "Settings")}</a>
 </nav>
@@ -387,6 +389,32 @@ an aria-label and their own data table. -->
 <p id="tr-empty-why"></p>
 </div>
 </section>
+<section data-route="factory" id="route-factory" hidden>
+<h1>${label("工厂", "Factory")}</h1>
+<!-- 工厂页（#1322，§5）的骨架：五个合计格（在做、今日合并、回滚率 30 天 + 待审、卡住两个留占位）——
+待审 / 卡住的数据源还等人决定（#1323），现在只画 — 占位并带 title 说明；卡片列表（每个登记项目一张卡，
+渲染与判定全在数据层 factoryFor，#1321，本页只画）；失败行（拉取失败时显示）；空登记的引导块（默认隐藏）。
+数据由 loadFactory 拉 /api/factory 后填。 / The factory page's (#1322, §5) skeleton: five totals cells (in
+flight, merged today, 30-day revert rate plus in-review and stuck placeholders) — the review / stuck data
+sources await a decision (#1323), so they draw — placeholders with title notes for now; the card list (one
+card per registered project; all rendering and judging happens in the data layer factoryFor, #1321, and this
+page only draws); the failure line (shown when the fetch fails); and the empty-registry guide (hidden by
+default). loadFactory fills it from /api/factory. -->
+<div class="fc-stats">
+<span class="fc-stat"><span class="fc-stat-n" id="fc-n-running">—</span><span class="fc-stat-l">${label("在做", "In flight")}</span></span>
+<span class="fc-stat"><span class="fc-stat-n" id="fc-n-merged">—</span><span class="fc-stat-l">${label("今日合并", "Merged today")}</span></span>
+<span class="fc-stat"><span class="fc-stat-n" id="fc-n-revert">—</span><span class="fc-stat-l">${label("回滚率 30 天", "Revert rate 30d")}</span></span>
+<span class="fc-stat"><span class="fc-stat-n">—</span><span class="fc-stat-l" title="${label("待审的数据源还等人决定（#1323）", "In review's data source awaits a decision (#1323)")}" aria-label="${label("待审的数据源还等人决定（#1323）", "In review's data source awaits a decision (#1323)")}" tabindex="0">${label("待审", "In review")}<span class="kpi-help" aria-hidden="true">?</span></span></span>
+<span class="fc-stat"><span class="fc-stat-n">—</span><span class="fc-stat-l" title="${label("卡住的数据源还等人决定（#1323）", "Stuck's data source awaits a decision (#1323)")}" aria-label="${label("卡住的数据源还等人决定（#1323）", "Stuck's data source awaits a decision (#1323)")}" tabindex="0">${label("卡住", "Stuck")}<span class="kpi-help" aria-hidden="true">?</span></span></span>
+</div>
+<p class="lease t-warn" id="fc-fail" hidden></p>
+<div class="fc-cards" id="fc-cards"></div>
+<div class="empty" id="fc-empty" hidden>
+<svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
+<b id="fc-empty-title"></b>
+<p id="fc-empty-why"></p>
+</div>
+</section>
 <section data-route="infra" id="route-infra" hidden>
 <h1>${label("运行环境", "Infrastructure")}</h1>
 <!-- 运行环境页（#1113）第一块「执行槽位」的骨架：格子数按 maxParallel 画、在跑的交付占格，格子本体由
@@ -598,6 +626,24 @@ judged from the prHref path shape), and the review-summary / left-PR prefixes. -
 <span id="bd-left" hidden>${label("留 PR：", "Left PR: ")}</span>
 <!-- #1349：autoMergeOff 原因码的映射文案，按终端语言定好藏在页面里，boardLeftText 按码取。 / #1349: the autoMergeOff code's mapped text, decided in the terminal language and hidden in the page for boardLeftText to pick by the code. -->
 <span id="bd-left-automerge" hidden>${label("autoMerge 关着，留给人合并", "autoMerge off, left to a human merge")}</span>
+<!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记引导与登记文件读不了、加载失败。
+/ The factory page's (#1322) copy: the five count names on the cards, the controller's three states, the three error
+notes, the launch command, the empty-registry guide, the unreadable registry and the load failure. -->
+<span id="fc-c-running" hidden>${label("在做", "In progress")}</span>
+<span id="fc-c-merged" hidden>${label("今日合并", "Merged today")}</span>
+<span id="fc-c-review" hidden>${label("待审", "In review")}</span>
+<span id="fc-c-stuck" hidden>${label("卡住", "Stuck")}</span>
+<span id="fc-c-revert" hidden>${label("回滚率 30 天", "Revert rate (30d)")}</span>
+<span id="fc-on" hidden>${label("在跑", "Running")}</span>
+<span id="fc-off" hidden>${label("未在跑", "Not running")}</span>
+<span id="fc-other" hidden>${label("在别的机器", "On another host")}</span>
+<span id="fc-err-missing" hidden>${label("路径不存在", "Path not found")}</span>
+<span id="fc-err-notProject" hidden>${label("不是 sandpipe 项目", "Not a sandpipe project")}</span>
+<span id="fc-err-broken" hidden>${label("状态文件损坏", "State files broken")}</span>
+<span id="fc-cmd" hidden>${label("cd {p} && sandpipe ui", "cd {p} && sandpipe ui")}</span>
+<span id="fc-empty-guide" hidden>${label("还没登记项目：运行 sandpipe projects add <路径>", "No projects registered yet: run sandpipe projects add <path>")}</span>
+<span id="fc-regfail" hidden>${label("登记文件读不出来", "Can't read the project registry")}</span>
+<span id="fc-fail" hidden>${label("工厂数据加载失败，稍后再试。", "Factory data failed to load; try again later.")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
 <span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
 <span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
@@ -977,7 +1023,7 @@ tables' headers. -->
 <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd></td><td>${label("命令面板", "Command palette")}</td></tr>
 <tr><td><kbd>j</kbd> <kbd>k</kbd></td><td>${label("在当前页的列表里移动焦点", "Move focus within the current page's lists")}</td></tr>
 <tr><td><kbd>Enter</kbd></td><td>${label("执行所在行的主动作（或打开链接）", "Run the focused row's primary action (or open its link)")}</td></tr>
-<tr><td><kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd></td><td>${label("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 运行环境 / 设置", "After g a second key jumps: overview / issues / deps / board / trends / infra / settings")}</td></tr>
+<tr><td><kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>f</kbd> <kbd>e</kbd> <kbd>s</kbd></td><td>${label("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 工厂 / 运行环境 / 设置", "After g a second key jumps: overview / issues / deps / board / trends / factory / infra / settings")}</td></tr>
 <tr><td><kbd>?</kbd></td><td>${label("快捷键帮助", "This help")}</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>${label("关闭弹窗，焦点回到触发元素", "Close the dialog; focus returns to the trigger")}</td></tr>
 </tbody></table>
@@ -1171,7 +1217,7 @@ var CTRL = {
   offline: { icon: "i-action", cls: "t-action" },
   otherHost: { icon: "i-warn", cls: "t-warn" }
 };
-var ROUTES = ["overview", "issues", "deps", "board", "trends", "infra", "settings"];
+var ROUTES = ["overview", "issues", "deps", "board", "trends", "factory", "infra", "settings"];
 // 时长单位与横幅文案（服务端 t() 定好）；d 供时间线刻度标「天」。 / Duration units and the banner copy
 // (decided server-side by t()); d feeds the timeline's "day" tick labels.
 var UNITS = {
@@ -1315,6 +1361,23 @@ var BD = {
   reviewSum: label("bd-review-sum"),
   left: label("bd-left"),
   leftAutoMerge: label("bd-left-automerge")
+};
+// 工厂页（#1322）的文案包：五个计数名（卡的格子用）、控制器三态、三种错误说明（err 用无原型对象——错误码
+// 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、空登记引导与登记文件读不了、加载失败。
+// / The factory page's (#1322) copy bundle: the five count names (the cards' cells), the controller's three
+// states, the three error notes (err is a prototype-less object — the code comes from the server's response, and
+// __proto__ / constructor-like keys must not read inherited values), the launch command, the empty-registry
+// guide, the unreadable registry and the load failure.
+var FC = {
+  c: { running: label("fc-c-running"), merged: label("fc-c-merged"), review: label("fc-c-review"), stuck: label("fc-c-stuck"), revert: label("fc-c-revert") },
+  on: label("fc-on"),
+  off: label("fc-off"),
+  other: label("fc-other"),
+  err: Object.assign(Object.create(null), { missing: label("fc-err-missing"), notProject: label("fc-err-notProject"), broken: label("fc-err-broken") }),
+  cmd: label("fc-cmd"),
+  emptyGuide: label("fc-empty-guide"),
+  regfail: label("fc-regfail"),
+  fail: label("fc-fail")
 };
 // 看板五列的页面顺序（待开工 → 已合并），键名照快照 board.columns。 / The board's five columns in page order
 // (to do → merged), the keys matching the snapshot's board.columns.
@@ -5705,6 +5768,9 @@ document.getElementById("deps-filter").onchange = function () {
 // touch --action / --warn).
 var trendsDays = 30;
 var trendsSeq = 0;
+// 工厂页（#1322）的拉取序号：离开 #/factory 后到的响应凭它丢弃。 / The factory page's (#1322) fetch sequence:
+// a response arriving after leaving #/factory is dropped by it.
+var factorySeq = 0;
 var TR = null;
 function trLabels() {
   if (TR === null) {
@@ -6255,6 +6321,146 @@ function loadTrends(days) {
     trBusy(false);
   });
 }
+// 工厂页（#1322，§5）：进 #/factory 拉一次 GET /api/factory（数据层 factoryFor 在服务端算好，#1321，本页只画
+// 不判，ADR 0018 / 0020）。null 与非有限数画 —（0 是合法值画 0）；比率四舍五入到百分比；错误卡只画错误说明；
+// 待审 / 卡住两格的数据源还等人决定（#1323），跟着 counts 里的 null 画 —。递增序号 + 可见路由双守卫：离开
+// #/factory 后到的响应不画，fetch 失败进失败行、不抛。 / The factory page (#1322, §5): entering #/factory
+// fetches GET /api/factory once (the data layer factoryFor computes it server-side, #1321, and this page only
+// draws, never judges — ADR 0018 / 0020). null and non-finite draw — (0 is a legal value drawing 0); rates
+// round to a percentage; an error card draws only its error note; the in-review / stuck cells' data source
+// awaits a decision (#1323), so they ride the nulls in counts. A rising sequence plus the visible-route guard:
+// a response arriving after leaving #/factory never draws, and a fetch failure lands in the failure line
+// without throwing.
+function fcNum(v) {
+  return typeof v === "number" && Number.isFinite(v) ? String(v) : "—";
+}
+function fcPct(v) {
+  return typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) + "%" : "—";
+}
+function fcOk(d) {
+  // 形状判不过就整页进失败行，不给画一半：totals 三格（running / mergedToday 必须是有限数，revertRate 还可以
+  // 是 null）加 projects 数组，每张卡至少要有字符串 name / path。 / A shape that fails goes into the failure
+  // line wholesale, never half-drawn: the three totals cells (running / mergedToday must be finite numbers,
+  // revertRate may also be null) plus the projects array, and every card at least a string name / path.
+  if (!d || typeof d !== "object" || Array.isArray(d)) return false;
+  if (!d.totals || typeof d.totals !== "object" || Array.isArray(d.totals)) return false;
+  if (!Array.isArray(d.projects)) return false;
+  var num = function (v) {
+    return typeof v === "number" && Number.isFinite(v);
+  };
+  if (!num(d.totals.running) || !num(d.totals.mergedToday)) return false;
+  if (!num(d.totals.revertRate) && d.totals.revertRate !== null) return false;
+  var i;
+  for (i = 0; i < d.projects.length; i++) {
+    var p = d.projects[i];
+    if (!p || typeof p !== "object" || typeof p.name !== "string" || typeof p.path !== "string") return false;
+  }
+  return true;
+}
+function fcCard(p) {
+  var card = document.createElement("div");
+  card.className = p.error ? "fc-card fc-card-err" : "fc-card";
+  var nm = document.createElement("b");
+  nm.className = "fc-card-name";
+  nm.textContent = p.name;
+  card.appendChild(nm);
+  var ph = document.createElement("span");
+  ph.className = "fc-card-path";
+  ph.textContent = p.path;
+  card.appendChild(ph);
+  if (p.error) {
+    // 错误卡：只画错误说明（认识的码走隐藏 span 的映射，认不出的原样写——服务端文本，textContent 兜住）。
+    // / An error card draws only its error note (a known code rides the hidden spans' mapping, an unknown
+    // one written raw — server text, held by textContent).
+    var en = document.createElement("span");
+    en.className = "fc-card-errnote";
+    en.textContent = FC.err[p.error] || String(p.error);
+    card.appendChild(en);
+    return card;
+  }
+  var online = p.controller === "online";
+  var other = p.controller === "otherHost";
+  // 认不出的控制器状态退回「未在跑」（关着比开着保守）。 / An unknown controller state falls back to "not
+  // running" (off is the conservative read).
+  var ctl = online ? CTRL.online : other ? CTRL.otherHost : CTRL.offline;
+  var badge = document.createElement("span");
+  badge.className = "fc-ctl " + ctl.cls;
+  badge.appendChild(icon(ctl.icon));
+  var bt = document.createElement("span");
+  bt.textContent = online ? FC.on : other ? FC.other : FC.off;
+  badge.appendChild(bt);
+  card.appendChild(badge);
+  var grid = document.createElement("div");
+  grid.className = "fc-grid";
+  var cell = function (n, l) {
+    var c = document.createElement("span");
+    c.className = "fc-cell";
+    var nEl = document.createElement("span");
+    nEl.className = "fc-cell-n";
+    nEl.textContent = n;
+    var lEl = document.createElement("span");
+    lEl.className = "fc-cell-l";
+    lEl.textContent = l;
+    c.appendChild(nEl);
+    c.appendChild(lEl);
+    return c;
+  };
+  grid.appendChild(cell(fcNum(p.counts && p.counts.running), FC.c.running));
+  grid.appendChild(cell(fcNum(p.counts && p.counts.mergedToday), FC.c.merged));
+  grid.appendChild(cell(fcNum(p.counts && p.counts.review), FC.c.review));
+  grid.appendChild(cell(fcNum(p.counts && p.counts.stuck), FC.c.stuck));
+  grid.appendChild(cell(fcPct(p.revertRate), FC.c.revert));
+  card.appendChild(grid);
+  var cmd = document.createElement("code");
+  cmd.className = "fc-card-cmd";
+  cmd.textContent = FC.cmd.split("{p}").join(p.path);
+  card.appendChild(cmd);
+  return card;
+}
+function renderFactory(data) {
+  if (!fcOk(data)) {
+    var f = document.getElementById("fc-fail");
+    f.hidden = false;
+    f.textContent = FC.fail;
+    return;
+  }
+  document.getElementById("fc-n-running").textContent = fcNum(data.totals.running);
+  document.getElementById("fc-n-merged").textContent = fcNum(data.totals.mergedToday);
+  document.getElementById("fc-n-revert").textContent = fcPct(data.totals.revertRate);
+  var wrap = document.getElementById("fc-cards");
+  wrap.textContent = "";
+  var i;
+  for (i = 0; i < data.projects.length; i++) wrap.appendChild(fcCard(data.projects[i]));
+  // 空登记与登记文件读不了共用说明块：标题换文案，原因行放服务端给的可打印错误（textContent）。
+  // / An empty registry and an unreadable registry share the note block: the title swaps copy and the reason
+  // line holds the server's printable error (textContent).
+  var empty = document.getElementById("fc-empty");
+  empty.hidden = !(data.empty || data.error);
+  document.getElementById("fc-empty-title").textContent = data.error ? FC.regfail : FC.emptyGuide;
+  document.getElementById("fc-empty-why").textContent = data.error ? String(data.error) : "";
+  document.getElementById("fc-fail").hidden = true;
+}
+function loadFactory() {
+  // 先清失败行与说明块（gone 响应被守卫丢弃时页面也停在干净状态）；序号在 fetch 前递增。 / The failure line
+  // and the note clear first (a response the guard drops still leaves a clean page); the sequence rises before
+  // the fetch.
+  var seq = ++factorySeq;
+  document.getElementById("fc-fail").hidden = true;
+  document.getElementById("fc-empty").hidden = true;
+  fetch("/api/factory").then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (data) {
+    if (seq !== factorySeq || visibleRoute !== "route-factory") return;
+    // 形状判不过（含 null——HTTP 非 200 也归到这）由 renderFactory 整页进失败行。 / A shape that fails the
+    // check (including null — a non-200 lands here too) goes into the failure line wholesale via renderFactory.
+    renderFactory(data);
+  }).catch(function () {
+    if (seq !== factorySeq || visibleRoute !== "route-factory") return;
+    var f = document.getElementById("fc-fail");
+    f.hidden = false;
+    f.textContent = FC.fail;
+  });
+}
 // 分段控件的方向键（#1095）：radiogroup 声明了却没配键盘，左右键在三档间循环，焦点跟到新档（roving
 // tabindex，非选中档 tabindex=-1）并按新档重拉；其余键不拦。 / The segmented control's arrow keys (#1095):
 // the radiogroup was declared without any keyboard support — left / right cycle across the three ranges,
@@ -6382,8 +6588,8 @@ function icon(name) {
   svg.appendChild(use);
   return svg;
 }
-// hash 路由：#/overview 等七个认得出的路由切主区并高亮导航；认不出的 hash 显示总览（不回写 URL，刷新后仍按
-// 原 hash 判）。初始就调一次，刷新后停在原处。 / Hash routing: the seven recognized routes switch the main area
+// hash 路由：#/overview 等八个认得出的路由切主区并高亮导航；认不出的 hash 显示总览（不回写 URL，刷新后仍按
+// 原 hash 判）。初始就调一次，刷新后停在原处。 / Hash routing: the eight recognized routes switch the main area
 // and highlight the nav; an unknown hash shows the overview without rewriting the URL, so a refresh still judges
 // by the original hash. Called once up front, which is what keeps a refresh on the same route.
 function route() {
@@ -6401,9 +6607,9 @@ function route() {
   routedIssue = seg !== null && num !== "" ? num : null;
   visibleRoute = seg !== null ? "route-issue" : "route-" + key;
   ROUTES.forEach(function (r) {
-    // 显隐和高亮是两个变量：#/issue/<n> 的 key 是 "issue"，不在 ROUTES 里，七个区块全隐藏、只剩议题区块
+    // 显隐和高亮是两个变量：#/issue/<n> 的 key 是 "issue"，不在 ROUTES 里，八个区块全隐藏、只剩议题区块
     // （#1023 验收：列表不再和详情一起显示）；导航仍按父路由高亮「议题」。 / Visibility and highlighting are
-    // two variables: a #/issue/<n> hash has the key "issue", which is not in ROUTES, so all seven sections hide
+    // two variables: a #/issue/<n> hash has the key "issue", which is not in ROUTES, so all eight sections hide
     // and only the issue section shows (acceptance on #1023: the list no longer renders under the detail);
     // the nav still highlights Issues, the deep link's parent route.
     document.getElementById("route-" + r).hidden = r !== key;
@@ -6420,6 +6626,11 @@ function route() {
   // Entering the trends route fetches once at the current range (#1034): leaving and returning refetches, so the
   // figures and deltas follow the latest data; the range stays in trendsDays.
   if (key === "trends") loadTrends(trendsDays);
+  // 进工厂页按需拉一次全厂合计与登记项目卡（#1322）：照趋势页的按需拉取，序号 + 可见路由双守卫，离开再进重拉。
+  // Entering the factory route fetches the factory totals and the registered-project cards once on demand
+  // (#1322): the trends page's on-demand fetch with the sequence-plus-visible-route guard, refetching on
+  // leave-and-return.
+  if (key === "factory") loadFactory();
   // 进运行环境页按需拉一次沙箱与服务的容器清单（#1121）：不进 2 秒 SSE、服务端缓存 10 秒，离开再进重拉。
   // Entering the infra route fetches the sandbox / service container list once on demand (#1121): it never rides
   // the 2-second SSE, the server caches it for 10 seconds, and leaving and returning refetches.
@@ -7813,10 +8024,10 @@ cmdkInput.addEventListener("keydown", function (e) {
     jumpCmdk(cmdkActive);
   }
 });
-// 键盘（§6）：⌘K / Ctrl+K 命令面板、? 帮助、g + o/i/d/b/t/e/s 跳页、j / k 移动行焦点；焦点在输入框或弹窗里时
+// 键盘（§6）：⌘K / Ctrl+K 命令面板、? 帮助、g + o/i/d/b/t/f/e/s 跳页、j / k 移动行焦点；焦点在输入框或弹窗里时
 // 单键一律不响应（Esc 关弹窗是 <dialog> 的原生行为，关闭后焦点也由原生回到触发元素）。g 等第二键，期间按
 // 别的键就取消；跳页映射用无原型对象避免 __proto__ 这类键。 / Keyboard (§6): ⌘K / Ctrl+K the palette, ? help,
-// g + o/i/d/b/t/e/s jumps and j / k row focus; while the focus sits in an input or a dialog single keys never respond
+// g + o/i/d/b/t/f/e/s jumps and j / k row focus; while the focus sits in an input or a dialog single keys never respond
 // (Esc closing a dialog is the <dialog>'s native behavior, which also returns focus to the trigger). g waits for
 // its second key and any other key in between cancels; the jump map is a prototype-less object to keep
 // __proto__-like keys out.
@@ -7826,6 +8037,7 @@ GOTO.i = "issues";
 GOTO.d = "deps";
 GOTO.b = "board";
 GOTO.t = "trends";
+GOTO.f = "factory";
 GOTO.e = "infra";
 GOTO.s = "settings";
 var pendingG = false;
