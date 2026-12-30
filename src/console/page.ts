@@ -6577,29 +6577,6 @@ function infraStaleCell(r) {
   }
   return li;
 }
-// 运行环境页（#1113）的执行槽位：格子数照 infra.max（#1155 起不再与在跑数取大；null 只画在跑的格子并在列表
-// 下注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。#1138 起在跑格子之后画遗留记录格子（快照
-// 的 stale，判定在服务端）；#1155 评审决定起格子按控制器写的 slotState 分三类画——working（含旧快照缺字段的，
-// fail-closed 到「占着」）画占用格，gate-queued 占槽位、画灰字「排队等门槛」紧跟占用格之后，ci-waiting 不占
-// 槽位、画灰字「等 CI（不占空位）」排在遗留与空闲格子之后、整页最后（判定都在服务端，页面只按字段分类）；空格子数只扣占用与
-// 遗留（ci-waiting 不扣）。占槽位数真的超过 max 时显示 infra-over 提示（#1155：服务端 infra.over 算好，不再
-// 取较大值掩盖超额）。空槽的原因整页共用一条（服务端 infra-slots.ts 按优先级算好），只在有空槽或一张在跑的
-// 都没有时显示；waiting 的那条带去议题页的链接；limit 的恢复时刻走 fmtShort（#1130：当天 HH:MM、跨天
-// MM/DD HH:MM，与顶部状态条一致）。每次重画先清空列表和原因行。
-// / The infra page's (#1113) execution slots: the cell count follows infra.max verbatim (never the larger of it
-// and the running count since #1155; null draws only the running cells plus an unknown-max note under the list).
-// An empty cell just says "idle" (its dashed border comes from the styles). Since #1138 the running cells are
-// followed by the leftover-record cells (the snapshot's stale, judged server-side); since #1155's review decision
-// the cells split three ways by the controller-written slotState — working (old snapshots without the field
-// included, fail-closed toward "occupied") draws an occupied cell, gate-queued holds a slot and draws a gray
-// "queued for the gate" right after the occupied ones, and ci-waiting holds no slot and draws a gray "waiting for
-// CI (no slot)" after the leftover and idle ones, at the very end (all judged server-side — the page only sorts by the field); the empty-cell
-// count subtracts the occupied and the leftover only (ci-waiting never subtracts). When the slot-holders really
-// exceed max the infra-over note shows (#1155: computed server-side as infra.over — no more masking the overshoot
-// under a larger max). The empty slots' reason is one line for the whole page (computed server-side by
-// infra-slots.ts's priority), shown only while an empty cell exists or nothing runs at all; the waiting one
-// carries a link to the issues page; a limit's reset time rides fmtShort (#1130: HH:MM the same day, MM/DD HH:MM
-// across days, matching the status strip). The list and the reason line both clear before every redraw.
 // 交付阶段键到固定六步的映射（#1303）：prep→1；implement / revise / fix→2；verify→3；review / re-review→4；
 // gate / accept / pr→5；land / merge / rebase→6。认不出的键回 0，卡片显示「其他阶段」、不显示进度。自包含：
 // 不碰 DOM、不调 label()，测试把函数源码抠出去执行；键查在普通对象字面上做，原型链上的键（constructor 等）
@@ -6726,6 +6703,29 @@ function renderBoard(snap) {
     }
   }
 }
+// 运行环境页（#1113）的执行槽位：格子数照 infra.max（#1155 起不再与在跑数取大；null 只画在跑的格子并在列表
+// 下注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。#1138 起在跑格子之后画遗留记录格子（快照
+// 的 stale，判定在服务端）；#1155 评审决定起格子按控制器写的 slotState 分三类画——working（含旧快照缺字段的，
+// fail-closed 到「占着」）画占用格，gate-queued 占槽位、画灰字「排队等门槛」紧跟占用格之后，ci-waiting 不占
+// 槽位、画灰字「等 CI（不占空位）」排在遗留与空闲格子之后、整页最后（判定都在服务端，页面只按字段分类）；空格子数只扣占用与
+// 遗留（ci-waiting 不扣）。占槽位数真的超过 max 时显示 infra-over 提示（#1155：服务端 infra.over 算好，不再
+// 取较大值掩盖超额）。空槽的原因整页共用一条（服务端 infra-slots.ts 按优先级算好），只在有空槽或一张在跑的
+// 都没有时显示；waiting 的那条带去议题页的链接；limit 的恢复时刻走 fmtShort（#1130：当天 HH:MM、跨天
+// MM/DD HH:MM，与顶部状态条一致）。每次重画先清空列表和原因行。
+// / The infra page's (#1113) execution slots: the cell count follows infra.max verbatim (never the larger of it
+// and the running count since #1155; null draws only the running cells plus an unknown-max note under the list).
+// An empty cell just says "idle" (its dashed border comes from the styles). Since #1138 the running cells are
+// followed by the leftover-record cells (the snapshot's stale, judged server-side); since #1155's review decision
+// the cells split three ways by the controller-written slotState — working (old snapshots without the field
+// included, fail-closed toward "occupied") draws an occupied cell, gate-queued holds a slot and draws a gray
+// "queued for the gate" right after the occupied ones, and ci-waiting holds no slot and draws a gray "waiting for
+// CI (no slot)" after the leftover and idle ones, at the very end (all judged server-side — the page only sorts by the field); the empty-cell
+// count subtracts the occupied and the leftover only (ci-waiting never subtracts). When the slot-holders really
+// exceed max the infra-over note shows (#1155: computed server-side as infra.over — no more masking the overshoot
+// under a larger max). The empty slots' reason is one line for the whole page (computed server-side by
+// infra-slots.ts's priority), shown only while an empty cell exists or nothing runs at all; the waiting one
+// carries a link to the issues page; a limit's reset time rides fmtShort (#1130: HH:MM the same day, MM/DD HH:MM
+// across days, matching the status strip). The list and the reason line both clear before every redraw.
 function renderInfra(snap) {
   var list = document.getElementById("infra-slots");
   var reasonEl = document.getElementById("infra-reason");
