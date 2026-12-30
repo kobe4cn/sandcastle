@@ -2745,6 +2745,39 @@ describe("一句话派活（#1310）", () => {
     }
   });
 
+  it("英文界面下范围拒绝的 409 / 建成后 500 文案完整，不被 200 字的 cut 截掉（浏览器验收小问题）", async () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    const servers: Awaited<ReturnType<typeof started>>[] = [];
+    try {
+      const messageOf = (r: { body: string }) => (JSON.parse(r.body) as { message: string }).message;
+      // 环境变量独占范围 / 解析不出 / only.txt 解析不出，三条 409 各自带完整的处理建议。 / The three 409s each keep
+      // their whole remedy: variable-only scope, unparsable variable, unparsable only.txt.
+      const env = await started({ root, manage: manageDeps(fakeDispatchForge().forge).deps, onlyEnv: "12,13" });
+      servers.push(env);
+      expect(messageOf(await postDispatch(env, SENTENCE, true))).toMatch(/save the scope from the settings page\.$/);
+      const broken = await started({ root, manage: manageDeps(fakeDispatchForge().forge).deps, onlyEnv: "foo" });
+      servers.push(broken);
+      expect(messageOf(await postDispatch(broken, SENTENCE, true))).toMatch(/fix or clear it first\.$/);
+      writeFileSync(onlyPath(root), "foo\n");
+      const unparsable = await started({ root, manage: manageDeps(fakeDispatchForge().forge).deps });
+      servers.push(unparsable);
+      expect(messageOf(await postDispatch(unparsable, SENTENCE, true))).toMatch(/tidy the file by hand first\.$/);
+      // 建成后 only.txt 被改得解析不出：议题号与「手工加」都留在消息里。 / After creation only.txt turns
+      // unparsable: the issue number and the add-by-hand ask both survive.
+      writeFileSync(onlyPath(root), "12\n");
+      const post = await started({ root, manage: manageDeps(fakeDispatchForge({ afterCreate: () => writeFileSync(onlyPath(root), "foo\n") }).forge).deps });
+      servers.push(post);
+      const r = await postDispatch(post, SENTENCE, true);
+      expect(r.status).toBe(500);
+      expect(messageOf(r)).toMatch(/^Issue #77 was created.*add #77 by hand\.$/);
+    } finally {
+      undo();
+      for (const s of servers) await s.close();
+    }
+  });
+
   it("GitHub 真 forge：argv 数组形状正确，整句只出现在 body 参数里；议题号与 url 回对（验收标准 2）", async () => {
     const root = tempDir();
     const undo = pointProjectDir(root);

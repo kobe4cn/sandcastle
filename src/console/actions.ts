@@ -655,15 +655,34 @@ const handleScope = (root: string, call: ActionCall, manage: ManageDeps, finish:
   return finish(200, SCOPE_TARGET, true, t(`已写入 .sandcastle/only.txt（${numbers.length} 个议题），下一轮调度生效。`, `Written to .sandcastle/only.txt (${numbers.length} issue${numbers.length === 1 ? "" : "s"}); it applies on the next scheduling pass.`));
 };
 
-/** 范围拒绝的三条理由各一句（预检 409 与建成后的 500 共用一份文案）。 / One line per scope-reject reason (shared by the pre-check's 409 and the post-create 500). */
-const dispatchScopeReject = (reason: "env" | "envBroken" | "unparsable"): string => {
+/**
+ * 范围拒绝的理由（预检 409 与建成后的 500 共用）：why 只说原因、短到能嵌进 500 的「议题 #n 已创建…」里，fix 是
+ * 409 的处理建议。英文整句都控制在 200 字以内——finish 的 cut 截 200，超了会把处理建议截掉（浏览器验收）。
+ * Scope-reject reasons (shared by the pre-check's 409 and the post-create 500): why is the cause alone, short enough
+ * to sit inside the 500's "Issue #n was created…", and fix is the 409's remedy. The English sentences stay under 200
+ * chars — finish's cut caps at 200 and would clip the remedy (browser check).
+ */
+const dispatchScopeWhy = (reason: "env" | "envBroken" | "unparsable"): string => {
   switch (reason) {
     case "env":
-      return t("范围当前只由环境变量 SANDCASTLE_ONLY 决定，派活拒绝创建议题（写文件会整体取代它）；请清掉该变量或改用设置页保存范围。", "The scope currently comes from the SANDCASTLE_ONLY variable alone, so dispatch refuses to create the ticket (a file write would replace it wholesale); clear the variable or save the scope from the settings page.");
+      return t("范围只由环境变量 SANDCASTLE_ONLY 决定，写文件会整体取代它", "the scope comes from SANDCASTLE_ONLY alone and a file write would replace it");
     case "envBroken":
-      return t("环境变量 SANDCASTLE_ONLY 设了但解析不出议题号，派活拒绝创建议题；请先修正或清掉它。", "SANDCASTLE_ONLY is set but does not parse to issue numbers, so dispatch refuses to create the ticket; fix or clear it first.");
+      return t("环境变量 SANDCASTLE_ONLY 设了但解析不出议题号", "SANDCASTLE_ONLY is set but does not parse to issue numbers");
     case "unparsable":
-      return t("only.txt 里有解析不出议题号的内容，派活拒绝创建议题；请先手工整理这个文件。", "only.txt holds something that does not parse to issue numbers, so dispatch refuses to create the ticket; tidy the file by hand first.");
+      return t("only.txt 里有解析不出议题号的内容", "only.txt holds something that is not an issue number");
+  }
+};
+
+/** 预检 409 的整句：原因 + 没建议题 + 处理建议。 / The pre-check 409's sentence: cause, no ticket created, remedy. */
+const dispatchScopeReject = (reason: "env" | "envBroken" | "unparsable"): string => {
+  const why = dispatchScopeWhy(reason);
+  switch (reason) {
+    case "env":
+      return t(`${why}，派活没有创建议题；请清掉该变量或改用设置页保存范围。`, `${why[0]!.toUpperCase()}${why.slice(1)}; no ticket was created — clear the variable or save the scope from the settings page.`);
+    case "envBroken":
+      return t(`${why}，派活没有创建议题；请先修正或清掉它。`, `${why}; no ticket was created — fix or clear it first.`);
+    case "unparsable":
+      return t(`${why}，派活没有创建议题；请先手工整理这个文件。`, `${why}; no ticket was created — tidy the file by hand first.`);
   }
 };
 
@@ -752,7 +771,7 @@ const handleDispatch = (root: string, call: ActionCall, manage: ManageDeps, deps
       return finish(500, "", false, t(`议题 #${n} 已创建，但 only.txt 没有写成，请手工把 #${n} 加进范围：${message}`, `Issue #${n} was created, but the only.txt write failed; add #${n} by hand: ${message}`), text);
     }
   } else if (post.kind === "reject") {
-    return finish(500, "", false, t(`议题 #${n} 已创建，但范围没有更新（${dispatchScopeReject(post.reason)}），请手工把 #${n} 加进范围。`, `Issue #${n} was created, but the scope was not updated (${dispatchScopeReject(post.reason)}); add #${n} by hand.`), text);
+    return finish(500, "", false, t(`议题 #${n} 已创建，但范围没有更新（${dispatchScopeWhy(post.reason)}），请手工把 #${n} 加进范围。`, `Issue #${n} was created, but the scope was not updated (${dispatchScopeWhy(post.reason)}); add #${n} by hand.`), text);
   }
   const unrestricted = post.kind === "unrestricted";
   let url: string | undefined;
