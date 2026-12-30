@@ -31,6 +31,7 @@ import { startConsole, reviewLookupFor, stuckLookupFor } from "../src/console/se
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import { DELIVERIES_DIR, newDeliveryId, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { ACTION_LOG_FILE } from "../src/console/actions.ts";
+import { LESSONS_MD_FILE, lessonId, writeLessonsFile } from "../src/lessons.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
 import { messages } from "../src/i18n.ts";
 import { reviewedComment } from "../src/resume-state.ts";
@@ -691,6 +692,20 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
     `${JSON.stringify({ at: new Date(Date.now() - 16 * 24 * HOUR_MS).toISOString(), issue: SANDBOX_ISSUE, phase: "prep", class: "transient", reason: "podman create failed", notify: "stuck" } satisfies FailureEvent)}\n`,
   );
   writeDemoEnv(root);
+  // 项目经验规则夹具（#1331）：两条待批准的候选 + lessons.md 一条已采纳规则（带标记 → 快照带 id，看板画删除
+  // 钮的那行）。候选 id 用 lessonId 现算，同一把 key 每次演示都得到同一个 id。 / The project-lessons fixtures
+  // (#1331): two pending candidates plus one adopted rule in lessons.md (marker included → an id in the
+  // snapshot, the row the board draws a delete button for). Candidate ids come from lessonId — the same key
+  // yields the same id on every demo start.
+  writeLessonsFile(root, {
+    version: 1,
+    observations: [],
+    candidates: [
+      { id: lessonId("demo:lessons-tests"), key: "demo:lessons-tests", text: "提交前先跑通测试（pnpm test）", issues: ["1001"], count: 2, status: "pending" },
+      { id: lessonId("demo:lessons-docs"), key: "demo:lessons-docs", text: "改文档要同步中英两份", issues: ["1202"], count: 1, status: "pending" },
+    ],
+  });
+  writeFileSync(join(root, ".sandcastle", LESSONS_MD_FILE), `- 合并前先跑 pnpm typecheck <!-- lesson:${lessonId("demo:lessons-merged")} -->\n`);
   // 遗留 worktree 的三条例子（#1122）。 / The three leftover-worktree examples (#1122).
   mkdirSync(join(root, ".sandcastle", "worktrees", "sandcastle-issue-953"), { recursive: true });
   mkdirSync(join(root, ".sandcastle", "worktrees", "sandcastle-issue-258"), { recursive: true });

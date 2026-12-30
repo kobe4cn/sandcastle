@@ -800,9 +800,10 @@ describe("startConsole", () => {
     expect(page).toContain("if (seq !== infraCiSeq || visibleRoute !== \"route-infra\") return;");
     expect(page.indexOf("btn.disabled = true;")).toBeGreaterThan(-1);
     expect(page.indexOf("btn.disabled = true;")).toBeLessThan(page.indexOf('fetch("/api/infra/ci"'));
-    // 两处原是 CI 刷新按钮的解禁，#1241 的 action() 完成后解禁按钮再加一处。
-    // Two were originally the CI refresh button's re-enable; #1241's action() adds one more after finishing.
-    expect(page.split("btn.disabled = false;").length - 1).toBe(3);
+    // 两处原是 CI 刷新按钮的解禁，#1241 的 action() 完成后解禁按钮再加一处，#1331 的 lessonPost 同款流程再加一处。
+    // Two were originally the CI refresh button's re-enable; #1241's action() adds one more after finishing, and
+    // #1331's lessonPost adds one more with the same flow.
+    expect(page.split("btn.disabled = false;").length - 1).toBe(4);
     // 新画的整段脚本不碰 innerHTML（loadInfraCi + renderInfraCi 落在 renderInfraEnv 之后、show 之前）。
     // The newly drawn script never touches innerHTML (loadInfraCi + renderInfraCi sit after renderInfraEnv,
     // before show).
@@ -5922,6 +5923,151 @@ describe("startConsole", () => {
     }
   });
 
+  it("项目经验规则区块骨架（#1331）：#lessons 区块在列区之后、lx-* 中文文案齐全、修改后采纳弹窗与 500 上限、renderBoard 末尾调 renderLessons、静态区块没有按钮、lessonPost 带表单头与 id 校验", () => {
+    const page = consolePage();
+    const style = consoleStyle().split("\n");
+    // 区块在 .board-scroll 的 </div> 之后、看板路由区块之内（列区下方的一张独立卡）；骨架切片（看板 → 趋势）
+    // 里照旧没有静态 <button——四个操作按钮全由 renderLessons 生成。 / The section sits after .board-scroll's
+    // closing div, inside the board route (a card of its own under the columns); the skeleton slice (board →
+    // trends) still carries no static <button — all four action buttons are built by renderLessons.
+    const board = page.slice(page.indexOf('<section data-route="board" id="route-board" hidden>'), page.indexOf('<section data-route="trends" id="route-trends" hidden>'));
+    expect(board.length).toBeGreaterThan(0);
+    expect(board).toContain('<section id="lessons" class="card">');
+    expect(board).not.toContain("<button");
+    expect(board).not.toContain("opButton");
+    for (const id of ["lx-heading", "lx-over", "lx-error", "lx-cand-list", "lx-cand-empty", "lx-rule-list", "lx-rule-empty"]) {
+      expect(board, id).toContain(`id="${id}"`);
+    }
+    // lx-* 隐藏文案：标题、两组标题与空状态、四个操作、四个确认句、超长与两种读失败、次数模板、弹窗三句。
+    // / The lx-* hidden copy: the title, the two groups' headings and empty states, the four actions, the four
+    // confirm sentences, over-limit plus the two read failures, the count template and the dialog's three lines.
+    for (const [id, zh] of [
+      ["lx-title", "项目经验规则"],
+      ["lx-pending-title", "待批准的候选"],
+      ["lx-rules-title", "已生效规则"],
+      ["lx-pending-empty", "没有待批准的候选。"],
+      ["lx-rules-empty", "还没有已生效规则。"],
+      ["lx-adopt", "采纳"],
+      ["lx-adopt-edit", "修改后采纳"],
+      ["lx-reject", "驳回"],
+      ["lx-delete", "删除"],
+      ["lx-confirm-adopt", "将把这条候选写进 .sandcastle/lessons.md 作为项目经验规则。确定采纳吗？"],
+      ["lx-confirm-edit", "将把改过的文本写进 .sandcastle/lessons.md，候选保留原文。确定采纳吗？"],
+      ["lx-confirm-reject", "将驳回这条候选，同一类失败以后不再提出。确定驳回吗？"],
+      ["lx-confirm-delete", "将从 .sandcastle/lessons.md 删掉这条规则，候选改回驳回。确定删除吗？"],
+      ["lx-over-text", "规则总长超过上限，已截断，请精简。"],
+      ["lx-err-corrupt", "经验规则文件读不出结构，暂不显示；先手工修好 .sandcastle 下的两份文件再操作。"],
+      ["lx-err-unreadable", "经验规则文件读不了，暂不显示。"],
+      ["lx-count", "出现 {n} 次"],
+      ["lx-count-one", "出现 1 次"],
+      ["lx-dlg-title", "修改后采纳"],
+      ["lx-dlg-cons-text", "保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。"],
+      ["lx-dlg-save-text", "保存"],
+    ] as const) {
+      expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
+    }
+    // 修改后采纳弹窗照 pause-dlg 的组合：原生 <dialog>、后果说明、错误行、取消 / 保存两钮（autofocus 在取消）；
+    // 文本框 maxlength 500 照数据层的 LESSON_RULE_MAX；文案包 LX 带 title 与 overLimit 提示的键。弹窗在骨架
+    // 切片之外（page 的弹窗区）。 / The adopt-as-edited dialog follows pause-dlg's composition: a native
+    // <dialog>, the consequence sentence, the error line, Cancel / Save (autofocus on Cancel); the textbox caps at
+    // 500 after the data layer's LESSON_RULE_MAX; the LX bundle carries the title and the over-limit keys. The
+    // dialog lives outside the skeleton slice (the page's dialog area).
+    expect(page).toContain('<dialog id="lessons-dlg" class="dlg" aria-labelledby="lx-dlg-h">');
+    expect(page).toContain('<textarea id="lx-text" maxlength="500"');
+    expect(page).toContain('<button id="lx-dlg-cancel" type="button" autofocus>');
+    expect(page).toContain('<button id="lx-dlg-save" type="button">');
+    expect(page).toContain('title: label("lx-title")');
+    // 整页 id 不重复：隐藏文案 span 与可见节点同 id 时 getElementById 取到的是先出现的那个——#1331 验收时
+    // 两组标题空白、弹窗「保存」点不动就是这个原因。 / No id repeats on the page: when a hidden copy span shares
+    // an id with a visible node, getElementById returns whichever comes first — #1331's browser check found blank
+    // group headings and a dead Save button for exactly this reason.
+    const idCount = new Map<string, number>();
+    for (const m of page.matchAll(/\sid="([^"]+)"/g)) idCount.set(m[1]!, (idCount.get(m[1]!) ?? 0) + 1);
+    expect([...idCount].filter(([, n]) => n > 1)).toEqual([]);
+    expect(page).toContain('over: label("lx-over-text")');
+    expect(page).toContain("errCorrupt: label(");
+    expect(page).toContain("errUnreadable: label(");
+    // show 每帧调 renderBoard、renderBoard 末尾调 renderLessons：跟现有 2 秒 SSE 快照自动刷新，不新增轮询。
+    // / show calls renderBoard every frame and renderBoard ends in renderLessons: the refresh rides the existing
+    // 2-second snapshot, no new polling.
+    const renderBoardSrc = page.slice(page.indexOf("function renderBoard(snap)"), page.indexOf("\n}", page.indexOf("function renderBoard(snap)")));
+    expect(renderBoardSrc).toContain("renderLessons(snap);");
+    // lessonPost：表单头与 body 是教训接口的门（不带 content-type 服务端回 415），确认 / nonce / 就近结果与
+    // action 同流程；id 进 URL 前按服务端同口径校验 12 位小写 hex（fail-closed）。 / lessonPost: the form header
+    // and body are the lesson routes' gate (without the content type the server answers 415), while confirm /
+    // nonce / card-local result follow action's flow; an id passes the server's own 12-lowercase-hex gate before
+    // entering a URL (fail-closed).
+    const lessonPost = page.slice(page.indexOf("function lessonPost("), page.indexOf("\n}", page.indexOf("function lessonPost(")));
+    expect(lessonPost).toContain('headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }');
+    expect(lessonPost).toContain("body: body");
+    expect(lessonPost).toContain('closest("section.card")');
+    const renderLessons = page.slice(page.indexOf("function renderLessons(snap)"), page.indexOf("\n}", page.indexOf("function renderLessons(snap)")));
+    expect(renderLessons).toContain('box.error === "corrupt"');
+    expect(renderLessons).toContain('box.error === "unreadable"');
+    expect(renderLessons).toContain("box.overLimit !== true");
+    // id 的 12 位 hex 校验在行构造函数里（id 合法才有操作钮——校验与按钮同处）。 / The id's 12-hex check lives in
+    // the row builders (a valid id is what earns the action buttons — check and buttons stay together).
+    for (const fn of ["lessonCandItem", "lessonRuleItem"]) {
+      const src = page.slice(page.indexOf("function " + fn + "("), page.indexOf("\n}", page.indexOf("function " + fn + "(")));
+      expect(src, fn).toContain("/^[0-9a-f]{12}$/.test(");
+    }
+    // 弹窗的 busy 锁：提交中 cancel 事件拦下（照 pause-dlg）。 / The dialog's busy lock: Esc's cancel event is
+    // refused mid-submit (like pause-dlg's).
+    expect(page).toContain('document.getElementById("lessons-dlg").addEventListener("cancel"');
+    // 样式：长文本逐字符断行、两组列表竖排、超长与读失败提示用 warn 色；操作钮排不下就换行（所有宽度，不必
+    // 等窄屏媒体查询）。 / Styles: long text breaks per character, the two lists stack, the over-limit /
+    // read-failure notes take the warn colour; the action buttons wrap whenever a line runs out (at every
+    // width — no need to wait for a narrow-screen media query).
+    const rule = (name: string) => style.find((l) => l.startsWith(name)) ?? "";
+    expect(rule(".lx-text {")).toContain("overflow-wrap:anywhere");
+    expect(rule(".lx-list {")).toContain("flex-direction:column");
+    expect(rule(".lx-note {")).toContain("var(--warn)");
+    expect(rule(".lx-ops {")).toContain("flex-wrap:wrap");
+    // 区块卡没有 .card-head / .card-body，内边距直接给到卡上，并和上面的列区隔开 16px（#1331 验收：标题贴边框、
+    // 卡贴着列区）。 / The section card has no .card-head / .card-body, so it carries its own padding and sits 16px
+    // below the columns (#1331's browser check: heading against the border, card touching the columns).
+    expect(rule("#lessons {")).toContain("padding:12px 16px");
+    expect(rule("#lessons {")).toContain("margin-top:16px");
+  });
+
+  it("项目经验规则区块英文文案（#1331）：标题、两组、按钮与提示都是英文", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      for (const [id, en] of [
+        ["lx-title", "Project lessons"],
+        ["lx-pending-title", "Candidates pending approval"],
+        ["lx-rules-title", "Effective rules"],
+        ["lx-pending-empty", "No candidates waiting for approval."],
+        ["lx-rules-empty", "No effective rules yet."],
+        ["lx-adopt", "Adopt"],
+        ["lx-adopt-edit", "Adopt as edited"],
+        ["lx-reject", "Reject"],
+        ["lx-delete", "Delete"],
+        ["lx-confirm-adopt", "This writes the candidate into .sandcastle/lessons.md as a project lesson. Adopt it?"],
+        ["lx-confirm-edit", "This writes the edited text into .sandcastle/lessons.md; the candidate keeps its original. Adopt it?"],
+        ["lx-confirm-reject", "This rejects the candidate; this failure class will not be proposed again. Reject it?"],
+        ["lx-confirm-delete", "This removes the rule from .sandcastle/lessons.md and flips the candidate back to rejected. Delete it?"],
+        ["lx-over-text", "The rules are over the length cap and were truncated — trim them down."],
+        ["lx-err-corrupt", "The lessons files are unreadable as a structure; nothing is shown for now — fix the two files under .sandcastle by hand first."],
+        // 隐藏 span 过 escapeHtml，撇号是 &#39;，浏览器 textContent 还原成 '。 / The hidden span is HTML-escaped, so
+        // the apostrophe is &#39; in the markup and textContent turns it back into '.
+        ["lx-err-unreadable", "The lessons files can&#39;t be read; nothing is shown for now."],
+        ["lx-count", "seen {n} times"],
+        ["lx-count-one", "seen once"],
+        ["lx-dlg-title", "Adopt as edited"],
+        ["lx-dlg-cons-text", "Saving writes the textbox&#39;s content into .sandcastle/lessons.md as a project lesson for coming sessions."],
+        ["lx-dlg-save-text", "Save"],
+      ] as const) {
+        expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
+      }
+      expect(page).toContain("<button id=\"lx-dlg-cancel\" type=\"button\" autofocus>Cancel</button>");
+      expect(page).toContain("<button id=\"lx-dlg-save\" type=\"button\">Save</button>");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("工厂页骨架（#1322）：导航第八项、路由区块、五个合计格、fc-* 中文文案齐全、区块只读没有按钮、g f 跳页进帮助、进路由按需拉取", () => {
     const page = consolePage();
     // 导航项在趋势与运行环境之间（顺序数组三处锁：nav 本体、ROUTES、e2e 的导航用例）。 / The nav entry sits
@@ -6567,7 +6713,7 @@ describe("startConsole", () => {
       const doc = mkDoc(els);
       const api = new Function(
         "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
-        "safeUrl", "visibleRoute", "boardCiData", "LANG",
+        "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons",
         bdKeys +
           "\n" +
           [
@@ -6599,6 +6745,10 @@ describe("startConsole", () => {
         route,
         ciData,
         lang,
+        // renderLessons 用空桩：本用例只测 renderBoard 自己的画法，经验规则区块另有专测（#1331）。
+        // / renderLessons takes an empty stub: this case tests renderBoard's own drawing only; the lessons
+        // section has its own test (#1331).
+        (): void => {},
       ) as BoardApi;
       return { doc, api };
     };
@@ -7052,6 +7202,155 @@ describe("startConsole", () => {
     const enRow = leftRow(enApi2.doc.getElementById("bd-list-review").kids[0]!);
     expect(enRow).toBe("留 PR：合并 · autoMerge off, left to a human merge");
     expect(enRow).not.toContain(" / ");
+  });
+
+  it("项目经验规则区块渲染（#1331）：renderLessons 画候选文本 / 议题号 / 次数与三钮、规则删除钮、id 为 null 无删除、overLimit 与两种 error 提示、空态与坏快照不抛", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    class FakeEl {
+      kids: FakeEl[] = [];
+      tag = "";
+      #text = "";
+      className = "";
+      hidden = false;
+      disabled = false;
+      #attrs = new Map<string, string>();
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.#text = v;
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+      }
+      setAttribute(k: string, v: string): void {
+        this.#attrs.set(k, v);
+      }
+      getAttribute(k: string): string | null {
+        return this.#attrs.get(k) ?? null;
+      }
+    }
+    const mkDoc = (els: Map<string, FakeEl>) => ({
+      getElementById: (id: string): FakeEl => {
+        let e = els.get(id);
+        if (!e) {
+          e = new FakeEl();
+          els.set(id, e);
+        }
+        return e;
+      },
+      createElement: (tag: string): FakeEl => {
+        const e = new FakeEl();
+        e.tag = tag;
+        return e;
+      },
+    });
+    const LX = {
+      title: "项目经验规则",
+      pendingH: "待批准的候选",
+      rulesH: "已生效规则",
+      pendingEmpty: "没有待批准的候选。",
+      rulesEmpty: "还没有已生效规则。",
+      adopt: "采纳",
+      adoptEdit: "修改后采纳",
+      reject: "驳回",
+      del: "删除",
+      over: "规则总长超过上限，已截断，请精简。",
+      errCorrupt: "经验规则文件读不出结构，暂不显示；先手工修好 .sandcastle 下的两份文件再操作。",
+      errUnreadable: "经验规则文件读不了，暂不显示。",
+      count: "出现 {n} 次",
+      countOne: "出现一次",
+    };
+    // opButton 与两个行构造函数从页面切片取出（真函数，busy 查 actBusy），renderLessons 连同它们一起在沙箱里跑。
+    // / opButton and the two row builders are sliced out of the page (real ones, busy consulting actBusy);
+    // renderLessons runs in the sandbox together with them.
+    type LessonsApi = { renderLessons(snap: Record<string, unknown>): void };
+    const mkApi = (): { doc: ReturnType<typeof mkDoc>; api: LessonsApi } => {
+      const els: Map<string, FakeEl> = new Map();
+      const doc = mkDoc(els);
+      const api = new Function(
+        "document", "LX", "BD", "ACT", "actBusy",
+        [grab("opButton"), grab("lessonCandItem"), grab("lessonRuleItem"), grab("renderLessons")].join("\n") + "\nreturn { renderLessons: renderLessons };",
+      )(doc, LX, { sep: "、" }, { busy: "处理中" }, {}) as LessonsApi;
+      return { doc, api };
+    };
+    const main = mkApi();
+    const api = main.api;
+    const doc = main.doc;
+    // 有候选有规则：候选行画文本、议题号（#12、#13）与次数，三钮齐全；规则行带删除钮，id 为 null（手写行）
+    // 只有文本没有删除——删手写规则请直接编辑 lessons.md（ADR 0021）。 / With a candidate and a rule: the
+    // candidate row draws text, issue numbers (#12, #13) and the count with all three buttons; a rule row carries
+    // delete, while an id-null (hand-written) one is text only — a hand-written rule is deleted by editing
+    // lessons.md (ADR 0021).
+    api.renderLessons({
+      lessons: {
+        candidates: [{ id: "a1b2c3d4e5f6", text: "提交前先跑通测试", issues: ["12", "13"], count: 2 }],
+        rules: [{ id: "0aa0bb0cc0dd", text: "评审打回先补测试" }, { id: null, text: "手写的规则" }],
+        overLimit: true,
+        error: null,
+      },
+    });
+    const t = (id: string): string => doc.getElementById(id).textContent;
+    expect(t("lx-heading")).toBe("项目经验规则");
+    expect(doc.getElementById("lx-over").hidden).toBe(false);
+    expect(t("lx-over")).toBe(LX.over);
+    expect(doc.getElementById("lx-error").hidden).toBe(true);
+    const cand = doc.getElementById("lx-cand-list").kids[0]!;
+    expect(cand.className).toBe("lx-item");
+    expect(cand.kids[0]?.textContent).toBe("提交前先跑通测试");
+    expect(cand.kids[1]?.textContent).toBe("#12、#13、出现 2 次");
+    // 次数为 1 走单数文案（英文 "seen once"，不是 "seen 1 times"）。 / A count of 1 takes the singular copy
+    // (English "seen once", not "seen 1 times").
+    const one = mkApi();
+    one.api.renderLessons({ lessons: { candidates: [{ id: "b1b2c3d4e5f6", text: "x", issues: ["7"], count: 1 }], rules: [], overLimit: false, error: null } });
+    expect(one.doc.getElementById("lx-cand-list").kids[0]?.kids[1]?.textContent).toBe("#7、出现一次");
+    const candBtns = cand.kids[2]?.kids ?? [];
+    expect(candBtns.map((b) => b.textContent)).toEqual(["采纳", "修改后采纳", "驳回"]);
+    // 候选行上写 data-lx-id（弹窗关闭后按它把焦点还回本行）。 / A candidate row carries data-lx-id (the dialog's
+    // close uses it to hand focus back to the row).
+    expect(cand.getAttribute("data-lx-id")).toBe("a1b2c3d4e5f6");
+    const rules = doc.getElementById("lx-rule-list").kids;
+    expect(rules).toHaveLength(2);
+    expect(rules[0]?.kids[0]?.textContent).toBe("评审打回先补测试");
+    expect(rules[0]?.kids[1]?.kids.map((b) => b.textContent)).toEqual(["删除"]);
+    expect(rules[1]?.kids[0]?.textContent).toBe("手写的规则");
+    expect(rules[1]?.kids).toHaveLength(1);
+    // 手写规则行不带 data-lx-id（没有操作钮、也没有要还的焦点）。 / A hand-written rule's row carries no
+    // data-lx-id (no action buttons, no focus to hand back).
+    expect(rules[1]?.getAttribute("data-lx-id")).toBeNull();
+    // 空列表与无提示：overLimit 为假藏超长行、两组各亮空态。 / Empty lists and no notes: a false overLimit
+    // hides the over line, both groups light their empty states.
+    api.renderLessons({ lessons: { candidates: [], rules: [], overLimit: false, error: null } });
+    expect(doc.getElementById("lx-over").hidden).toBe(true);
+    expect(doc.getElementById("lx-cand-empty").hidden).toBe(false);
+    expect(t("lx-cand-empty")).toBe("没有待批准的候选。");
+    expect(doc.getElementById("lx-rule-empty").hidden).toBe(false);
+    expect(t("lx-rule-empty")).toBe("还没有已生效规则。");
+    expect(doc.getElementById("lx-cand-list").kids).toEqual([]);
+    // 两种读失败各亮自己的提示（fail-closed：不当成空列表静默）。 / Each read failure lights its own note
+    // (fail-closed: never read silently as an empty list).
+    api.renderLessons({ lessons: { candidates: [], rules: [], overLimit: false, error: "corrupt" } });
+    expect(doc.getElementById("lx-error").hidden).toBe(false);
+    expect(t("lx-error")).toBe(LX.errCorrupt);
+    api.renderLessons({ lessons: { candidates: [], rules: [], overLimit: false, error: "unreadable" } });
+    expect(t("lx-error")).toBe(LX.errUnreadable);
+    // 坏快照（老服务端没有 lessons 字段、candidates 不是数组、id / count 形状不对）不抛、当空画。
+    // / A bad snapshot (an older server without lessons, candidates not an array, a malformed id / count)
+    // doesn't throw and draws as empty.
+    expect(() => api.renderLessons({})).not.toThrow();
+    expect(() => api.renderLessons({ lessons: { candidates: "nope", rules: 3, overLimit: "yes", error: 1 } })).not.toThrow();
+    const bad = mkApi();
+    bad.api.renderLessons({ lessons: { candidates: [{ id: "../evil", text: 5, issues: "12", count: "many" }], rules: [{ id: 7 }], overLimit: true, error: null } });
+    expect(bad.doc.getElementById("lx-cand-list").kids[0]?.kids[0]?.textContent).toBe("");
+    expect(bad.doc.getElementById("lx-cand-list").kids[0]?.kids).toHaveLength(1);
+    expect(bad.doc.getElementById("lx-rule-list").kids[0]?.kids[0]?.textContent).toBe("");
+    expect(bad.doc.getElementById("lx-rule-list").kids[0]?.kids).toHaveLength(1);
   });
 
   // #1349：留 PR 原因按界面语言只显示一种。boardLeftText 用 new Function 从页面切片抠出来直接调用（照上面

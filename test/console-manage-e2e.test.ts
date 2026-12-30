@@ -6,7 +6,8 @@
 // 全部 403、forge 一个调用不发、only.txt 一个字节不动，缺 nonce / 跨源各在操作日志记一行（缺 token 在鉴权层
 // 被拒、不记日志——#1057 拍板的 Option A 口径），再各走一条成功链路锁行为本身。夹具与假 forge 复用
 // test/console-demo.ts（#1062 起共用这一份），helper 照 console-e2e.test.ts 抄。#1330 的三条项目经验规则
-// 路由进同一张总表，另锁修改后采纳（带 text）的防护、一次性 nonce 用过第二次被拒与三条成功链路。
+// 路由进同一张总表，另锁修改后采纳（带 text）的防护、一次性 nonce 用过第二次被拒与三条成功链路；#1331 的
+// 场景 e2e 再把整条链一次锁完（候选进快照 → 采纳 → 已生效规则 → lessonsPrompt 注入采纳文本）。
 // The phase-2 D4 e2e (#1060): the settings page's read-only notify targets plus the unified-protection table for
 // the three write routes (pause / resume, allow a protected PR, edit the scope). The console starts in-process
 // (fake forge, manage wired by hand like the e2e). One case locks /api/settings's notify shape (format / env /
@@ -19,7 +20,8 @@
 // #1057), then one success path per route locks the behavior itself. Fixtures and the fake forge come from
 // test/console-demo.ts (shared since #1062); the helpers are copied from console-e2e.test.ts. The three lesson-rule
 // routes from #1330 join the same table, with extra locks for adopt-with-text's guards, a nonce refused on its
-// second use, and one success path each.
+// second use, and one success path each; #1331's scenario e2e then locks the whole chain in one go (candidate in a
+// snapshot → adopt → effective rule → lessonsPrompt injecting the adopted text).
 import { request } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +30,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { LESSONS_CANDIDATES_FILE, LESSONS_MD_FILE, lessonId, writeLessonsFile, type LessonCandidate, type LessonsFile } from "../src/lessons.ts";
+import { lessonsPrompt } from "../src/lessons-prompt.ts";
 import { startConsole } from "../src/console/server.ts";
+import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { todoPanel } from "../src/console/todo-panel.ts";
 import type { Forge } from "../src/forge.ts";
 import type { ResolvedNotifyTarget } from "../src/notify-targets.ts";
@@ -452,5 +456,57 @@ describe("项目经验规则路由（#1330）", () => {
       expect.objectContaining({ action: "lesson-reject", target: b, ok: true }),
       expect.objectContaining({ action: "lesson-delete", target: a, ok: true }),
     ]);
+  });
+});
+
+// —— #1331 的场景 e2e：整条链一次锁完——候选进快照（/events 首帧）→ 页面同款 POST 采纳（换成维护者的文本）
+// → 下一帧候选消失、规则出现 → lessonsPrompt（下个会话注入的正是这段）带的是采纳后的文本、不带候选原文。
+// / #1331's scenario e2e: the whole chain locked in one go — the candidate shows up in a snapshot (an /events
+// first frame) → a page-identical POST adopts it (with the maintainer's edited text) → the next frame has the
+// candidate gone and the rule in → lessonsPrompt (what the next session injects) carries the adopted text, not
+// the candidate's original.
+describe("项目经验规则场景（#1331）", () => {
+  /** 读 /events 首帧（连接一开就推当前快照，不用等 2 秒节拍；照 console-demo.test.ts 的同款 helper）。 / Reads an /events first frame (a connection pushes the current snapshot the moment it opens, no waiting on the 2-second beat; the same helper as console-demo.test.ts). */
+  const firstFrame = async (c: { port: number }, cookie: string): Promise<ConsoleSnapshot> => {
+    const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie } });
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const { value } = await reader.read();
+    void reader.cancel();
+    const chunk = new TextDecoder().decode(value!);
+    expect(chunk).toMatch(/^data: /);
+    return JSON.parse(chunk.slice("data: ".length)) as ConsoleSnapshot;
+  };
+
+  it("候选 → 采纳（修改后采纳的文本）→ 已生效规则 → lessonsPrompt 注入采纳文本：三个环节各在快照与提示词里对上", async () => {
+    const root = tempDir();
+    const id = lessonId("e2e:场景");
+    // 两段文本互不为子串，「提示词不带候选原文」的断言才有意义。 / The two texts are substrings of neither
+    // other, or the "prompt without the candidate's original" assertion means nothing.
+    const candText = "提交前先跑通测试再推分支";
+    const maintainerText = "提交前先跑通测试，再跑 pnpm typecheck";
+    writeLessonsFile(root, { version: 1, observations: [], candidates: [{ id, key: "e2e:场景", text: candText, issues: ["12"], count: 2, status: "pending" }] });
+    const { forge } = makeForge({ comments: [] });
+    const c = await started({ root, manage: manageFor(forge) });
+    const cookie = await cookieFor(c);
+    // 首帧：候选在 pending 列表里、规则空、无超长无读失败。 / The first frame: the candidate sits in the pending
+    // list, rules empty, no over-limit and no read failure.
+    const first = await firstFrame(c, cookie);
+    expect(first.lessons).toEqual({ candidates: [{ id, text: candText, issues: ["12"], count: 2 }], rules: [], overLimit: false, error: null });
+    // 页面同款写法（nonce → 带表单头 POST text=）：采纳，文本换成维护者的。 / The page's very own flow (nonce →
+    // a form-headed POST with text=): adopt, with the maintainer's text.
+    const adopt = await postForm(c, cookie, `/api/lessons/adopt/${id}`, await nonceOf(c, cookie), `text=${encodeURIComponent(maintainerText)}`);
+    expect(adopt.status).toBe(200);
+    expect((JSON.parse(adopt.body) as { ok: boolean }).ok).toBe(true);
+    // 下一帧：候选离开 pending、规则出现（带标记 id，页面据此画删除钮）。 / The next frame: the candidate has
+    // left pending and the rule is in (marker id included — what the page's delete button hangs off).
+    const second = await firstFrame(c, cookie);
+    expect(second.lessons).toEqual({ candidates: [], rules: [{ id, text: maintainerText }], overLimit: false, error: null });
+    // 下个会话的提示词（lessonsPrompt 现读 lessons.md）带采纳文本、不带候选原文——注入的就是批准过的那段。
+    // / The next session's prompt (lessonsPrompt reads lessons.md fresh) carries the adopted text, not the
+    // candidate's original — exactly the approved paragraph goes in.
+    const prompt = lessonsPrompt(root, () => {});
+    expect(prompt).toContain(maintainerText);
+    expect(prompt).not.toContain(candText);
   });
 });

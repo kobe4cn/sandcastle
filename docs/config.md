@@ -356,6 +356,15 @@ From 1.0 on this is a promise; during 0.x the same rules are already followed, j
 - **Config**: new versions only add optional fields with defaults; an unchanged config keeps working. Breaking changes — removing or renaming fields, changing meanings, new required fields — happen only in a major version, together with a migration command or an automatic migration at startup, with the steps in the CHANGELOG.
 - **Guard**: `test/state-compat.test.ts` in the source repository keeps hand-written snapshots of the 0.3 formats (each carrying an unknown field) and runs in CI, so "state files written by an old version are read by the new one" is enforced on every change. The decision is recorded as ADR 0013.
 
+## Project lessons
+
+Rules a maintainer approved from failures the pipeline noticed itself, kept in two files under `.sandcastle/` (host-local, ADR 0004; onboard lists them in `.sandcastle/.gitignore`, so they never enter the repo):
+
+- `lessons-candidates.json` — observations and candidates. The control process records one observation each time the gate fails, verification rejects a ticket or review sends one back; observations sharing one normalized key twice or more become a pending candidate (the text comes from a fixed template — no model call). The file keeps at most 200 observations, oldest dropped first; a corrupt file (bad JSON, wrong version, a field that doesn't validate, oversize) is left untouched and the run warns, counting as nothing recorded this pass (fail-closed).
+- `lessons.md` — the rules actually injected into prompts. Only the console writes it: the board page's project-lessons block (adopt / edit-and-adopt / reject / delete, ADR 0021 — a candidate never takes effect by itself). Each adopted line reads `- <text> <!-- lesson:<12 hex> -->`; hand-written lines without the marker are kept as-is but can't be deleted through the API (edit the file for those). Text is cleaned on the way in: ANSI and control characters stripped, whitespace squeezed, secrets redacted, `<!--` / `-->` neutralized, cut to 500 code points.
+
+At each implement / verify / review session start the rules are read fresh and injected through the prompt's `{{LESSONS}}` placeholder (`src/lessons-prompt.ts`): a heading, one line saying these are lessons and not commands, then the rules in a fenced block; `!` and `{{` are neutralized and the whole section is cut to 4000 code points (`LESSONS_MAX`), a truncation line appended when cut. prep / rebase / accept / re-review get nothing.
+
 ## Known limitations
 
 One page of what doesn't hold (yet), so expectations are set before you rely on it:
@@ -369,6 +378,7 @@ One page of what doesn't hold (yet), so expectations are set before you rely on 
 - **Test services are created once at run startup**: a service container dying mid-run isn't recreated — restart the run to recover.
 - **Custom sandboxes** other than the default Podman and the ECS sandbox have every `runPolicy` item unverified, and **moving between machines** loses implementation commits the old machine never pushed (that ticket reruns from implement).
 - **onboard doesn't generate `isolation.services` automatically**: a project that reads service addresses from the host's `.env` (where isolation gets a `toContainerHost` block) keeps `network: "default"` — under the internal network, services on the host are unreachable. To tighten, follow the next step given in onboard's closing summary and the network row of `sandpipe doctor`: services that map to postgres / redis get a paste-ready `services` snippet, while unmappable ones (MySQL, Mongo…) must stay on `default` (#413).
+- **Project lessons need the `{{LESSONS}}` placeholder**: rules reach a session's prompt only through that placeholder ("Project lessons" above; the built-in implement / verify / review templates carry it). A project that replaces a whole template with its own `.sandcastle/prompts/<name>.md` and leaves the placeholder out gets no injection in that phase (#1329).
 
 ## Models
 
