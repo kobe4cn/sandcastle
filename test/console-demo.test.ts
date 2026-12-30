@@ -10,7 +10,7 @@
 // SIGTERM. Fixtures and HTTP helpers follow console-e2e.test.ts.
 import { request } from "node:http";
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -26,7 +26,7 @@ import type { CiConfig, InfraCi } from "../src/console/infra-ci.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -61,7 +61,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（todo / manage / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number; ci?: CiConfig; now?: () => number }) => {
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number; ci?: CiConfig; now?: () => number; projectsFile?: string }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -335,10 +335,10 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
-  // —— 看板页（#1303）：演示服务端出的页面带看板路由区块与七项导航（区块只读、没有按钮），页面级留给浏览器验收。
-  // —— The board page (#1303): the demo server's page carries the board route section and the seven-item nav (the
+  // —— 看板页（#1303）：演示服务端出的页面带看板路由区块与八项导航（区块只读、没有按钮），页面级留给浏览器验收。
+  // —— The board page (#1303): the demo server's page carries the board route section and the eight-item nav (the
   // section is read-only, no buttons); page-level checking stays with the browser check.
-  it("演示页面带看板区块（#1303）：导航第七项、五列容器、区块里没有按钮", async () => {
+  it("演示页面带看板区块（#1303）：导航八项、五列容器、区块里没有按钮", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
     const { todo, manage } = demoDeps(root);
@@ -351,6 +351,90 @@ describe("控制台演示启动器（#1062）", () => {
     const board = page.body.slice(page.body.indexOf('<section data-route="board" id="route-board" hidden>'), page.body.indexOf('<section data-route="trends" id="route-trends" hidden>'));
     expect(board.length).toBeGreaterThan(0);
     expect(board).not.toContain("<button");
+    todo.close();
+  });
+
+  // —— 工厂页（#1322）：演示登记 3 个项目（A = 演示 root、B 只有合并与回滚、C 的 run.lock 坏）→ /api/factory
+  // 出 3 张卡：损坏卡只影响自己（数字全 0、不进合计）、合计只含 A+B；登记为空 → empty:true，页面带空登记
+  // 的引导文字 span。页面级（溢出、重叠）留给浏览器验收。
+  // —— The factory page (#1322): the demo registry holds 3 projects (A = the demo root, B merges-and-reverts
+  // only, C with a broken run.lock) → /api/factory answers 3 cards: the broken card touches only itself (all
+  // zeros, out of the totals), the totals carry A+B only; an empty registry → empty:true and the page carries
+  // the empty-registry guide span. Page-level checks (overflow, overlap) stay with the browser check.
+  it("演示页面带工厂区块（#1322）：三张项目卡、损坏卡只影响自己、合计只含 A+B、空登记出引导文字", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const registry = seedFactoryDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel(), projectsFile: registry });
+    const cookie = await cookieFor(c);
+    // 页面：导航带工厂项与路由区块，区块只读。 / The page: the nav carries the factory entry and the route
+    // section, which is read-only.
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<a href="#/factory" data-route="factory">');
+    expect(page.body).toContain('<section data-route="factory" id="route-factory" hidden>');
+    const section = page.body.slice(page.body.indexOf('<section data-route="factory" id="route-factory" hidden>'), page.body.indexOf('<section data-route="infra" id="route-infra" hidden>'));
+    expect(section.length).toBeGreaterThan(0);
+    expect(section).not.toContain("<button");
+    // /api/factory：三张卡。 / /api/factory: three cards.
+    const r = await rawApi(c.port, "/api/factory", { cookie });
+    expect(r.status).toBe(200);
+    const f = JSON.parse(r.body) as { empty: boolean; totals: { running: number; mergedToday: number; revertRate: number | null }; projects: { name: string; path: string; error?: string; controller: string; counts: { running: number; mergedToday: number; review: number | null; stuck: number | null }; revertRate: number | null }[] };
+    expect(f.empty).toBe(false);
+    expect(f.projects).toHaveLength(3);
+    const byName = (name: string): (typeof f.projects)[number] => {
+      const card = f.projects.find((p) => p.name === name);
+      expect(card, name).toBeDefined();
+      return card!;
+    };
+    // A（演示 root，无名字 → 目录名开头）：在跑 2（258 与 1001）、在线、有合并与回滚率。 / A (the demo root,
+    // no name → the directory name's prefix): 2 running (258 and 1001), online, with merges and a revert rate.
+    const a = f.projects.find((p) => p.path === root);
+    expect(a).toBeDefined();
+    expect(a!.name.startsWith("sandpipe-console-demo-")).toBe(true);
+    expect(a!.error).toBeUndefined();
+    expect(a!.controller).toBe("online");
+    expect(a!.counts.running).toBe(2);
+    expect(a!.counts.mergedToday).toBeGreaterThanOrEqual(1);
+    // A 的 30 天回滚率：1101（60h 前）与 1105（200h 前）都在 30 天窗内，2/6。 / A's 30-day revert rate: 1101
+    // (60h back) and 1105 (200h back) both sit inside the 30-day window, 2/6.
+    expect(a!.revertRate).toBeCloseTo(2 / 6, 9);
+    // B：只有合并与回滚 → 今日合并 1、回滚率 0.5、无租约未在跑。 / B: merges and a revert only → merged today 1,
+    // revert rate 0.5, no lease so not running.
+    const b = byName("demo-b");
+    expect(b.error).toBeUndefined();
+    expect(b.counts).toEqual({ running: 0, mergedToday: 1, review: null, stuck: null });
+    expect(b.revertRate).toBe(0.5);
+    expect(b.controller).toBe("offline");
+    // C：run.lock 坏 → broken 卡，数字全 0。 / C: broken run.lock → a broken card, all numbers zero.
+    const broken = byName("demo-c");
+    expect(broken.error).toBe("broken");
+    expect(broken.counts).toEqual({ running: 0, mergedToday: 0, review: null, stuck: null });
+    expect(broken.revertRate).toBeNull();
+    // 合计只含 A+B：在做 2（A 的 2 + B 的 0）、回滚率 (2+1)/(6+2)=0.375，损坏的 C 不进来。
+    // / The totals carry A+B only: running 2 (A's 2 plus B's 0), revert rate (2+1)/(6+2) = 0.375 — broken C
+    // never enters.
+    expect(f.totals.running).toBe(2);
+    expect(f.totals.revertRate).toBeCloseTo(0.375, 9);
+    todo.close();
+  });
+
+  // —— 工厂页（#1322）空登记：登记文件是空数组 → /api/factory 回 empty:true，页面带引导文字 span（中文页面）。
+  // —— The factory page's (#1322) empty registry: an empty-array registry file → /api/factory answers empty:true
+  // and the page carries the guide-text span (the zh page).
+  it("工厂页空登记（#1322）：/api/factory 回 empty:true、页面带引导文字 span", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel(), projectsFile: join(root, ".sandcastle", "empty-projects.json") });
+    writeFileSync(join(root, ".sandcastle", "empty-projects.json"), "[]\n");
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/factory", { cookie });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body).empty).toBe(true);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.body).toContain('<span id="fc-empty-guide" hidden>还没登记项目：运行 sandpipe projects add &lt;路径&gt;</span>');
     todo.close();
   });
 

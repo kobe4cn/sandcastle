@@ -644,6 +644,30 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-left, .board-review-sum { color:var(--muted); }
 .board-open { font-weight:600; }
 
+/* ---------- 工厂页（#1322）：合计一行五格（统计格照 .board-stat 的做法）；卡片网格自适应、卡内路径与命令
+   逐字符可换行（长路径在 390 宽的单列卡里也不能把卡撑破，#1284 的教训）。待审 / 卡住两格的数据源还等人决定
+   （#1323），标签带 ? 悬停说明。 / The factory page (#1322): one five-cell totals row (the stat cells follow
+   .board-stat's approach); the card grid auto-fills and paths / commands inside a card break anywhere (a long
+   path must not burst its card even in a 390-wide single column — the #1284 lesson). The in-review / stuck
+   cells' data source awaits a decision (#1323), their labels carrying the ? hover note. ---------- */
+.fc-stats { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:12px; margin:0 0 12px; }
+.fc-stat { display:flex; flex-direction:column; gap:2px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; min-width:0; }
+.fc-stat-n { font-size:20px; font-weight:600; }
+.fc-stat-l { color:var(--muted); font-size:12px; cursor:help; }
+.fc-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:12px; }
+.fc-card { display:flex; flex-direction:column; gap:6px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; min-width:0; }
+/* 错误卡：虚线边框加 muted——没数据，只有一句错误说明（.slot-empty 同款做法）。 / An error card: a dashed
+   border plus muted — no data, only an error note (the .slot-empty cells' own trick). */
+.fc-card-err { border-style:dashed; color:var(--muted); }
+.fc-card-name { overflow-wrap:anywhere; }
+.fc-card-path { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.fc-ctl { display:inline-flex; align-items:center; gap:4px; align-self:flex-start; border:1px solid var(--border); border-radius:999px; padding:0 8px; font-size:12px; }
+.fc-grid { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:4px; }
+.fc-cell { display:flex; flex-direction:column; gap:1px; min-width:0; }
+.fc-cell-n { font-size:14px; font-weight:600; }
+.fc-cell-l { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.fc-card-cmd { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+
 /* ---------- 运行环境页 CI 卡片（#1126）：刷新按钮推到卡头右侧（卡头是 flex，seg-ctl 同款做法）；排队超
    10 分钟的 PR 行整行标黄。 / The infra page's CI card (#1126): the refresh button pushes to the card head's
    right (the head is flex, the seg-ctl's own trick); a PR row queued past 10 minutes flags amber whole. ---------- */
@@ -737,6 +761,12 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .board-cols { grid-template-columns:1fr; }
   .board-stats { grid-template-columns:repeat(2, minmax(0,1fr)); }
   .board-tag { white-space:normal; overflow-wrap:anywhere; }
+  /* 工厂页窄屏（#1322）：五合计退两列、卡片退单列（260px 最小宽在 390 宽下只放一列，卡内路径与命令靠
+     overflow-wrap:anywhere 逐字符换行，不再撑破）。 / The factory page on narrow screens (#1322): the five
+     totals drop to two columns and the cards to a single one (a 260px minimum fits only one column at 390, and
+     paths / commands wrap character by character on overflow-wrap:anywhere instead of bursting). */
+  .fc-stats { grid-template-columns:repeat(2, minmax(0,1fr)); }
+  .fc-cards { grid-template-columns:1fr; }
   /* 收件箱行退化为四段（§6：徽章 / 一句话 / 等待与超时 / 整宽主按钮），⋯ 按钮浮在右上角。 / Inbox rows fall
      back to four stacks (§6: badge / sentence / wait and overdue / a full-width primary button), the ⋯ button
      floating at the top right. */

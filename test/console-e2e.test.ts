@@ -1,12 +1,12 @@
 // 控制台第二期 A7 的场景走通 e2e（#1009，#970 的 Scenario）：进程内起控制台（假 forge + 真 todoPanel），
-// 一个用例锁新外壳的页面结构与四块面板的数据来源（导航 7 项、状态条 5 格、主题切换 / 命令面板 / 帮助 / 决定弹窗、
+// 一个用例锁新外壳的页面结构与四块面板的数据来源（导航八项、状态条 5 格、主题切换 / 命令面板 / 帮助 / 决定弹窗、
 // 收件箱与运行 / 待办 / 队列 / 用量 / 限额面板，首帧 SSE 快照 controller 在线、待办含 stuck 议题），一个用例锁
 // 租约过期时首帧 controller 离线、页面带离线横幅元素，一个用例把人工决定走完整条链路：/api/stuck 的选项 A、B
 // → 取 nonce → choice=B 过三道门 → 假 forge 发「决定：B（经控制台）」、依次摘 stuck 与 ready-for-human、
 // 从不加 decided → setImmediate 刷新后新开 /events 的首帧里这条 stuck 待办消失 → console-actions.jsonl 多一行
 // decide。SSE 间隔是常量不能注入：消失 / 在场都各开一条新连接读首帧，读完 cancel，不等第二帧。
 // The scenario e2e for console phase 2 A7 (#1009, #970's Scenario): the console starts in-process (fake forge +
-// real todoPanel). One case locks the new shell's page structure and where the four panels' data comes from (7 nav
+// real todoPanel). One case locks the new shell's page structure and where the four panels' data comes from (8 nav
 // items, 5 strip stats, theme toggle / command palette / help / decide dialog, the inbox and running / to-do /
 // queue / usage / limits panels; the first SSE frame's controller online and the to-do carrying the stuck issue).
 // One case locks the expired lease: the first frame's controller offline and the page carrying the offline banner
@@ -60,7 +60,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（todo / deps / manage / maxParallel / pollIntervalMs / infra / ci 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / deps / manage / maxParallel / pollIntervalMs / infra / ci all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; manage?: ManageDeps; maxParallel?: number; pollIntervalMs?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }) => {
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; manage?: ManageDeps; maxParallel?: number; pollIntervalMs?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -123,7 +123,7 @@ const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> =>
 // —— 场景夹具（#1062 起挪进 test/console-demo.ts，与演示器共用）：一个 stuck 议题（#953）+ 一条在跑交付 + 队列 / 用量 / 限额文件 ——
 // —— The scenario fixtures (moved into test/console-demo.ts in #1062, shared with the demo): one stuck issue (#953) + one running delivery + queue / usage / limits files. ——
 
-/** 新外壳的页面锚点（page.ts）：导航 7 项之外的结构都在这份清单里。 / The new shell's page anchors (page.ts): everything beyond the 7 nav items lives in this list. */
+/** 新外壳的页面锚点（page.ts）：导航八项之外的结构都在这份清单里。 / The new shell's page anchors (page.ts): everything beyond the 8 nav items lives in this list. */
 const ANCHORS = [
   '<div class="status-strip" id="strip"',
   'id="stat-controller"',
@@ -148,7 +148,7 @@ const ANCHORS = [
 ];
 
 describe("控制台场景走通 e2e（#1009）", () => {
-  it("新外壳与四块面板（验收标准 1）：token 换 cookie 后页面带导航 7 项、状态条、主题 / 命令面板 / 帮助 / 决定弹窗与离线横幅锚点，首帧快照在线且四块面板各有数据", async () => {
+  it("新外壳与四块面板（验收标准 1）：token 换 cookie 后页面带导航八项、状态条、主题 / 命令面板 / 帮助 / 决定弹窗与离线横幅锚点，首帧快照在线且四块面板各有数据", async () => {
     const root = tempDir();
     writeFreshLease(root);
     writeScenarioFiles(root);
@@ -170,10 +170,11 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(withToken.status).toBe(302);
     const page = await rawApi(c.port, "/", { cookie });
     expect(page.status).toBe(200);
-    // 导航恰好 7 项、顺序固定（深链接的路由名；看板排在依赖图与趋势之间，#1303）。 / Exactly 7 nav items in a
-    // fixed order (the deep links' route names; board sits between deps and trends, #1303).
+    // 导航恰好八项、顺序固定（深链接的路由名；看板排在依赖图与趋势之间 #1303，工厂排在趋势与运行环境之间
+    // #1322）。 / Exactly 8 nav items in a fixed order (the deep links' route names; board sits between deps and
+    // trends #1303, factory between trends and infra #1322).
     const nav = page.body.slice(page.body.indexOf('<nav class="nav"'), page.body.indexOf("</nav>"));
-    expect([...nav.matchAll(/data-route="([a-z]+)"/g)].map((m) => m[1])).toEqual(["overview", "issues", "deps", "board", "trends", "infra", "settings"]);
+    expect([...nav.matchAll(/data-route="([a-z]+)"/g)].map((m) => m[1])).toEqual(["overview", "issues", "deps", "board", "trends", "factory", "infra", "settings"]);
     expect(nav).toContain('href="#/trends"');
     for (const a of ANCHORS) expect(page.body, a).toContain(a);
     // 主题切换、深链接、键盘的机制都在页内脚本里（截图核对前的进程内锁）。 / The theme toggle, deep links and
