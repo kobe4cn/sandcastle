@@ -581,6 +581,20 @@ reason fallback for a decide card with no recognized category, so it no longer m
 <span id="bd-decide" hidden>${label("等人拍板", "awaiting a decision")}</span>
 <span id="bd-blocker" hidden>${label("等 #{n}", "waiting on #{n}")}</span>
 <span id="bd-sep" hidden>${label("、", ", ")}</span>
+<!-- #1305 的文案：CI 四档徽标（失败 / 运行中 / 通过 / 无检查）与「CI 未知」（查不了检查、拉取失败时，绝不
+默认算通过）、「在 GitHub / GitLab 打开」外链（平台照 prHref 路径形状判断）、评审摘要与留 PR 原因前缀。 /
+#1305's copy: the four CI tier badges (failing / running / passed / no checks) plus "CI unknown" (an
+unqueryable PR or a failed fetch — never a default pass), the "open on GitHub / GitLab" links (the platform
+judged from the prHref path shape), and the review-summary / left-PR prefixes. -->
+<span id="bd-ci-fail" hidden>${label("CI 失败", "CI failing")}</span>
+<span id="bd-ci-run" hidden>${label("CI 运行中", "CI running")}</span>
+<span id="bd-ci-pass" hidden>${label("CI 通过", "CI passed")}</span>
+<span id="bd-ci-none" hidden>${label("无检查", "No checks")}</span>
+<span id="bd-ci-unknown" hidden>${label("CI 未知", "CI unknown")}</span>
+<span id="bd-open-github" hidden>${label("在 GitHub 打开", "Open on GitHub")}</span>
+<span id="bd-open-gitlab" hidden>${label("在 GitLab 打开", "Open on GitLab")}</span>
+<span id="bd-review-sum" hidden>${label("评审：", "Review: ")}</span>
+<span id="bd-left" hidden>${label("留 PR：", "Left PR: ")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
 <span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
 <span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
@@ -1270,10 +1284,12 @@ var INFRA = {
 };
 // 看板页（#1303）的文案包：列名、空状态、统计名按服务端语言定好；steps 按固定六步的顺序排（boardStep 的
 // 1–6 对应下标 0–5），progress / pr 里的 {n} 由调用处整串替换。#1304 另带卡住细节（原因模板的 {c} / {s}、
-// 问题 / 摘录前缀、到议题回答）、等 #n 与分隔符。 / The board page's (#1303) copy bundle: column names, empty
-// states and counter names decided in the server's language; steps ordered by the fixed six steps (boardStep's
-// 1–6 index 0–5 here), the {n} in progress / pr swapped whole at the call site. #1304 adds the stuck detail (the
-// reason template's {c} / {s}, the question / excerpt prefixes, answer on the issue), waiting-on and the separator.
+// 问题 / 摘录前缀、到议题回答）、等 #n 与分隔符；#1305 再带 CI 四档与「CI 未知」、外链文案与评审摘要 /
+// 留 PR 前缀。 / The board page's (#1303) copy bundle: column names, empty states and counter names decided in
+// the server's language; steps ordered by the fixed six steps (boardStep's 1–6 index 0–5 here), the {n} in
+// progress / pr swapped whole at the call site. #1304 adds the stuck detail (the reason template's {c} / {s}, the
+// question / excerpt prefixes, answer on the issue), waiting-on and the separator; #1305 adds the four CI tiers
+// plus "CI unknown", the external-link wording and the review-summary / left-PR prefixes.
 var BD = {
   cols: { todo: label("bd-col-todo"), running: label("bd-col-running"), stuck: label("bd-col-stuck"), review: label("bd-col-review"), merged: label("bd-col-merged") },
   empty: { todo: label("bd-empty-todo"), running: label("bd-empty-running"), stuck: label("bd-empty-stuck"), review: label("bd-empty-review"), merged: label("bd-empty-merged") },
@@ -1289,7 +1305,12 @@ var BD = {
   answer: label("bd-answer"),
   decide: label("bd-decide"),
   blocker: label("bd-blocker"),
-  sep: label("bd-sep")
+  sep: label("bd-sep"),
+  ci: { fail: label("bd-ci-fail"), run: label("bd-ci-run"), pass: label("bd-ci-pass"), none: label("bd-ci-none"), unknown: label("bd-ci-unknown") },
+  openGithub: label("bd-open-github"),
+  openGitlab: label("bd-open-gitlab"),
+  reviewSum: label("bd-review-sum"),
+  left: label("bd-left")
 };
 // 看板五列的页面顺序（待开工 → 已合并），键名照快照 board.columns。 / The board's five columns in page order
 // (to do → merged), the keys matching the snapshot's board.columns.
@@ -6404,6 +6425,18 @@ function route() {
   // the 2-second SSE (the server caches 60 seconds), refetching on leave-and-return; the refresh button carries
   // its own ?refresh=1.
   if (key === "infra") loadInfraCi(false);
+  // 进看板路由也拉一次 CI（#1305，验收标准 3）：与运行环境页同款按需拉取（服务端缓存 60 秒、不进 2 秒
+  // SSE）。先把上一帧快照的待审 PR 集合 key 预记进 boardCiKey，紧接着的首帧 renderBoard 看到 key 没变就不
+  // 双拉；冷进页面（还没有快照）boardCiKey 仍是 null，首帧会补一次拉取——服务端有 60 秒缓存，多这一次
+  // 只是省不掉的缓存命中。 / The board route also fetches CI once (#1305, acceptance 3): the same on-demand
+  // fetch as the infra page (60-second server cache, never the 2-second SSE). The last snapshot's review PR set
+  // key pre-records into boardCiKey first, so the immediately following frame's renderBoard sees no change and
+  // doesn't double-fetch; on a cold entry (no snapshot yet) boardCiKey stays null and the first frame adds one
+  // fetch — the 60-second server cache makes that extra hit unavoidable, not wasteful.
+  if (key === "board") {
+    if (last !== null) boardCiKey = boardReviewKey(last.board && typeof last.board === "object" ? last.board.columns : {});
+    loadBoardCi();
+  }
   // 进依赖图页用上一帧快照重画一次（#1157）：区块隐藏时画的节点量不出文字宽度（depsStateFit 不动），显出来后
   // 立刻重画才能把放不下的状态文字压到议题号右边，不用等下一帧 SSE。 / Entering the deps route redraws once off
   // the last snapshot (#1157): nodes drawn while the section was hidden can't measure text (depsStateFit leaves
@@ -6623,15 +6656,77 @@ function boardStepName(phase) {
 function boardCount(v) {
   return typeof v === "number" && v >= 0 ? String(Math.floor(v)) : "0";
 }
+// CI 档位（#1305，验收标准 1）：failed > 0 → fail；running + queued > 0 → run；passed > 0 → pass；全 0 →
+// none。行缺失、带 unknown、或任何计数不是非负整数都回 unknown——fail-closed，绝不默认通过。自包含、不读
+// 全局，测试把源码抠出去执行。 / The CI tier (#1305, acceptance 1): failed > 0 → fail; running + queued > 0 →
+// run; passed > 0 → pass; all zero → none. A missing row, an unknown one, or any count that isn't a non-negative
+// integer reads unknown — fail-closed, never a default pass. Self-contained, reads no globals; tests lift the
+// source out and run it.
+function boardCiTier(row) {
+  if (!row || typeof row !== "object" || row.unknown) return "unknown";
+  var keys = ["failed", "running", "queued", "passed"];
+  for (var i = 0; i < keys.length; i++) {
+    var v = row[keys[i]];
+    if (typeof v !== "number" || !isFinite(v) || v < 0 || Math.floor(v) !== v) return "unknown";
+  }
+  if (row.failed > 0) return "fail";
+  if (row.running + row.queued > 0) return "run";
+  if (row.passed > 0) return "pass";
+  return "none";
+}
+// 外链平台（#1305，验收标准 1）：href 先过 safeUrl（只认 https:// 开头），路径以 /pull/<数字> 结尾回
+// github、以 /-/merge_requests/<数字> 结尾回 gitlab（leave-action 的 prLink 固定形状），都不像回 null、
+// 不画外链。平台从 prHref 的路径形状判断、不看 /api/infra/ci 的 kind——CI 关掉时 kind 是 off，但外链仍应
+// 画出来（decided 评论）。自包含，测试把源码抠出去执行。数字逐位 charCodeAt 判（48–57）：整段脚本在模板
+// 串里，反斜杠会被吃掉（\/ 变 /、\d 变 d），正则字面量在这里写不得。 / The external link's platform (#1305,
+// acceptance 1): the href passes safeUrl first (https:// prefixes only); a path ending /pull/<number> reads
+// github, one ending /-/merge_requests/<number> reads gitlab (leave-action's prLink fixed shape), anything else
+// null and no link draws. The platform comes from the prHref path shape, never /api/infra/ci's kind — with CI
+// off the kind is off yet the link should still draw (the decided comment). Self-contained; tests lift the
+// source out and run it. Digits check one charCodeAt at a time (48–57): the whole script lives in a template
+// literal that eats backslashes (\/ collapses to /, \d to d), so a regex literal cannot be written here.
+function boardPrHost(href) {
+  var u = safeUrl(href);
+  if (u === null) return null;
+  var marks = ["/pull/", "/-/merge_requests/"];
+  var outs = ["github", "gitlab"];
+  for (var i = 0; i < marks.length; i++) {
+    var at = u.lastIndexOf(marks[i]);
+    if (at < 0) continue;
+    var rest = u.slice(at + marks[i].length);
+    var digits = rest !== "";
+    for (var j = 0; j < rest.length; j++) {
+      var c = rest.charCodeAt(j);
+      if (c < 48 || c > 57) digits = false;
+    }
+    if (digits) return outs[i];
+  }
+  return null;
+}
+// PR 的 +/− 行数（#1305，验收标准 2）：两个都是非负整数才画「+a −d」（减号用 U+2212），缺一、或类型不是
+// 非负整数回「—」（服务端两个都合格才带上字段，这里只是再挡一道，不算失败）。 / A PR's +/- counts (#1305,
+// acceptance 2): only two non-negative integers draw "+a −d" (a U+2212 minus); one missing or a non-integer
+// type reads "—" (the server carries the fields only when both validate, this is just one more gate, not a
+// failure).
+function boardLines(row) {
+  if (!row || typeof row !== "object") return "—";
+  var a = row.additions;
+  var d = row.deletions;
+  if (typeof a !== "number" || !isFinite(a) || a < 0 || Math.floor(a) !== a) return "—";
+  if (typeof d !== "number" || !isFinite(d) || d < 0 || Math.floor(d) !== d) return "—";
+  return "+" + String(a) + " −" + String(d);
+}
 // 看板的一张基础卡（#1303）：议题号、类型标签、标题，加上有才画的 meta 行（阶段与「第 n/6 步」进度、已用
-// 时长、PR 号）。标题最多 3 行截断，全文进悬停 title（浏览器验收打回）。整卡是 <a href="#/issue/N">——议题号
+// 时长、PR 号；#1305 起 PR 号旁再接 +/− 行数——CI 数据没到、kind 不是 github、对不上行或行数不合格都是
+// 「—」）。标题最多 3 行截断，全文进悬停 title（浏览器验收打回）。整卡是 <a href="#/issue/N">——议题号
 // 先过 isIssueNum，不合法就没有 href、卡不可点（fail-closed）；标题与标签来自 forge（不可信）只走
 // textContent，区块里没有按钮。 / One basic board card (#1303): the issue number, type labels and title, plus the
-// meta line drawn only when present (the phase with its "step n/6" progress, the elapsed time, the PR number). The
-// title clamps to 3 lines with its full text on hover (browser verify bounce). The whole card is an
-// <a href="#/issue/N"> — the number passes isIssueNum first, an invalid one earns no href and an unclickable card
-// (fail-closed); title and labels come from the forge (untrusted) and ride textContent only, no buttons in the
-// section.
+// meta line drawn only when present (the phase with its "step n/6" progress, the elapsed time, the PR number;
+// from #1305 the +/- counts follow the PR number — missing CI data, a non-github kind, no matching row or counts
+// that fail the check all read "—"). The title clamps to 3 lines with its full text on hover (browser verify
+// bounce). The whole card is an <a href="#/issue/N"> — the number passes isIssueNum first, an invalid one earns no
+// href and an unclickable card (fail-closed); title and labels come from the forge (untrusted) and ride
+// textContent only, no buttons in the section.
 function boardCard(c, at) {
   var a = document.createElement("a");
   a.className = "board-card";
@@ -6661,7 +6756,12 @@ function boardCard(c, at) {
     if (step > 0) bits.push(BD.progress.split("{n}").join(String(step)));
     bits.push(INFRA.elapsed + " " + elapsed(c.startedAt, at));
   }
-  if (typeof c.pr === "string" && c.pr !== "") bits.push(BD.pr.split("{n}").join(c.pr));
+  if (typeof c.pr === "string" && c.pr !== "") {
+    bits.push(BD.pr.split("{n}").join(c.pr));
+    // #1305：PR 号旁接 +/− 行数（对不上行或行数不合格时 boardLines 回「—」）。 / #1305: the +/- counts follow
+    // the PR number (boardLines reads "—" when no row matches or the counts fail the check).
+    bits.push(boardLines(boardCiRow(boardCiData, c.pr)));
+  }
   if (bits.length) {
     var meta = document.createElement("span");
     meta.className = "board-card-meta";
@@ -6670,15 +6770,21 @@ function boardCard(c, at) {
   }
   return a;
 }
-// 看板卡的细节块（#1304）：卡是整块 <a>（整卡可点），细节画在它后面的兄弟 div 里。卡住卡画原因一句（归类短
+// 看板卡的细节块（#1304）：卡是整块 <a>（整卡可点），细节画在它后面的兄弟 div 里。col 是卡的列键（renderBoard
+// 传）。卡住卡画原因一句（归类短
 // 标签，空串按 mode 兜底：待拍板落「等人拍板」BD.decide、其余落「出错停下」IB.stError；带阶段时按 bd-why 模板拼「卡在 泳道名」，泳道名走 tlLaneName、
 // 认不出落「其他阶段」）——正文一行：有问题原文用问题（前缀「问题：」），没有退停下评论摘录（前缀「摘录：」），
 // 都按码点截 120（服务端已按固定顺序清洗截 600，这里只管版面）——末行「到议题上回答」链接（与「等 #n」同样是 meta 行里不带类的 <a>；议题号先过
 // isIssueNum，不合法不拼 href、只留文本，fail-closed）。待开工卡画「等 #n」一行（blockers 每项剥掉 # 再过
 // isIssueNum，合法才有链接；多项用分隔符隔开）与队列快照的没开工原因原句（服务端已本地化，原样画、不另加
-// 前缀）。文本全部 textContent（ADR 0020），链接 href 只由校验过的号码拼；没有任何可画的行时回 null，
+// 前缀）。#1305 待审卡画四样：①留 PR 原因（「留 PR：泳道名 · 原因」，泳道名走 tlLaneName，缺原因此行省略）；
+// ②评审摘要（前缀「评审：」，缺省略）；③CI 徽标（有 PR 才画——档位文字取自 BD.ci、class 按档位，查不了或
+// 拉取失败显示「CI 未知」，绝不默认通过）；④「在 GitHub / GitLab 打开」外链（href 只回传 c.prHref 原文、
+// 先过 boardPrHost 的 safeUrl + 路径形状判断才画；挂在细节块这个卡外兄弟 div 里，绝不嵌进卡 <a>——嵌套 a
+// 非法 HTML；rel / target 固定）。文本全部 textContent（ADR 0020），链接 href 只由校验过的号码拼；没有任何可画的行时回 null，
 // renderBoard 不追加。 / A board card's detail block (#1304): the card is one whole <a> (the whole card clicks),
-// details draw in a sibling div after it. A stuck card draws the reason sentence (the short category, an empty one
+// details draw in a sibling div after it. col is the card's column key (passed by renderBoard). A stuck card draws
+// the reason sentence (the short category, an empty one
 // falling back by mode — a decide card to "awaiting a decision" BD.decide, anything else to "stopped on error" IB.stError; with a stage the bd-why template appends "stuck at the
 // lane name" via tlLaneName, unknown falling to "other phase") — then one body line: the question verbatim with
 // the question prefix when present, the stop comment's excerpt with the excerpt prefix otherwise, both clipped at
@@ -6686,10 +6792,17 @@ function boardCard(c, at) {
 // trailing answer-on-the-issue link (a class-less <a> in a meta row like the waiting-on line; the number passes isIssueNum first; an invalid one earns no href, text only,
 // fail-closed). A to-do card draws a "waiting on #n" line (each blockers item loses its # then passes isIssueNum,
 // only valid ones earning a link; several items joined by the separator) plus the queue snapshot's not-started
-// reason verbatim (localized server-side, drawn as-is with no extra prefix). All text rides textContent
+// reason verbatim (localized server-side, drawn as-is with no extra prefix). From #1305 a review card draws four
+// things: (1) the left-PR reason ("left PR: lane · reason", the lane through tlLaneName, the row omitted when the
+// reason is missing); (2) the review summary (the "review:" prefix, omitted when missing); (3) the CI badge (only
+// with a PR — its wording from BD.ci by tier, the class by tier too; an unqueryable PR or a failed fetch reads "CI
+// unknown", never a default pass); (4) the "open on GitHub / GitLab" link (the href passes boardPrHost's safeUrl
+// plus path-shape check before it draws and only ever echoes c.prHref verbatim; it lives in this detail div, a
+// sibling outside the card's <a> — never nested inside, nested a is illegal HTML; rel / target fixed). All text
+// rides textContent
 // (ADR 0020), link hrefs only ever built from validated numbers; null when there is nothing to draw and renderBoard
 // appends nothing.
-function boardDetail(c) {
+function boardDetail(c, col) {
   var rows = [];
   var s = c && c.stuck && typeof c.stuck === "object" ? c.stuck : null;
   if (s) {
@@ -6731,6 +6844,58 @@ function boardDetail(c) {
       rows.push(ansRow);
     }
   }
+  // #1305（验收标准 1）：待审列卡的四样细节，行序固定为原因 → 摘要 → CI 徽标 → 外链；缺数据的行省略（写
+  // 「—」会让空档显得像数据坏了），徽标行一定有文字、不只靠颜色。 / #1305 (acceptance 1): a review-column
+  // card's four details, the rows fixed as reason → summary → CI badge → link; a row with missing data is
+  // omitted (a "—" would make an empty slot read as broken data), and the badge row always carries text — never
+  // colour alone.
+  if (col === "review") {
+    if (typeof c.leftReason === "string" && c.leftReason !== "") {
+      var left = document.createElement("div");
+      left.className = "board-card-meta board-left";
+      left.textContent = BD.left + tlLaneName(tlLabels(), c.leftPhase) + " · " + c.leftReason;
+      rows.push(left);
+    }
+    if (typeof c.reviewSummary === "string" && c.reviewSummary !== "") {
+      var sum = document.createElement("div");
+      sum.className = "board-card-meta board-review-sum";
+      sum.textContent = BD.reviewSum + c.reviewSummary;
+      rows.push(sum);
+    }
+    // CI 徽标只配着 PR 号画：没 PR 的依赖图卡连「CI 未知」都不画——那会让人以为有 PR 只是查不了。徽标是
+    // span（在 div 里），档位 class 五选一，文字由 BD.ci 按同一档位取。 / The CI badge draws only alongside a
+    // PR number: a deps-graph card with no PR draws not even "CI unknown" — that would read as having a PR we
+    // merely failed to query. The badge is a span (inside the div), the tier class one of five, the wording from
+    // BD.ci by the same tier.
+    var pr = typeof c.pr === "string" && c.pr !== "" ? c.pr : "";
+    if (pr !== "") {
+      var ciRow = document.createElement("div");
+      ciRow.className = "board-card-meta";
+      var badge = document.createElement("span");
+      var tier = boardCiTier(boardCiRow(boardCiData, pr));
+      badge.className = "board-ci board-ci-" + tier;
+      badge.textContent = BD.ci[tier];
+      ciRow.appendChild(badge);
+      rows.push(ciRow);
+    }
+    // 外链：平台照 prHref 路径形状判断（CI 关掉时也画），href 只回传 safeUrl + 形状检查都过了的 c.prHref
+    // 原文，新开标签、noopener——细节块本来就是卡 <a> 的兄弟，不产生嵌套 a。 / The link: the platform judged
+    // from the prHref path shape (drawn even with CI off), the href only ever echoing c.prHref verbatim after
+    // both the safeUrl and shape checks pass, a new tab with noopener — the detail block is already a sibling of
+    // the card's <a>, so no nested a ever appears.
+    if (boardPrHost(c.prHref) !== null) {
+      var linkRow = document.createElement("div");
+      linkRow.className = "board-card-meta";
+      var open = document.createElement("a");
+      open.href = c.prHref;
+      open.target = "_blank";
+      open.rel = "noopener noreferrer";
+      open.className = "board-open";
+      open.textContent = boardPrHost(c.prHref) === "gitlab" ? BD.openGitlab : BD.openGithub;
+      linkRow.appendChild(open);
+      rows.push(linkRow);
+    }
+  }
   var blockers = Array.isArray(c && c.blockers) ? c.blockers : [];
   if (blockers.length > 0) {
     var wait = document.createElement("div");
@@ -6768,6 +6933,34 @@ function boardDetail(c) {
   var out = document.createElement("div");
   for (var r = 0; r < rows.length; r++) out.appendChild(rows[r]);
   return out;
+}
+// CI 数据里找这张卡的 PR 行（#1305）：只比数字 String(row.number) === pr，PR 号绝不拼进 URL（不可信数据
+// 不进任何 URL）。数据没到（null / { failed: true }）、kind 不是 github、prs 缺或没有对得上的行都回 null。
+// 自包含，数据从参数进，测试把源码抠出去执行。 / Finding this card's PR row in the CI data (#1305): numbers
+// only, String(row.number) === pr — a PR number never builds a URL (untrusted data enters no URL). Data not
+// arrived (null / { failed: true }), a non-github kind, a missing prs array or no matching row all read null.
+// Self-contained, the data rides a parameter; tests lift the source out and run it.
+function boardCiRow(data, pr) {
+  if (!data || typeof data !== "object" || data.kind !== "github" || !Array.isArray(data.prs)) return null;
+  for (var i = 0; i < data.prs.length; i++) {
+    var row = data.prs[i];
+    if (row && typeof row.number === "number" && String(row.number) === pr) return row;
+  }
+  return null;
+}
+// 待审 PR 号集合的 key（#1305，验收标准 3）：排序后用逗号拼——集合没变就不重新拉 CI。没有 PR 的卡不进
+// key；空集合拼成空串，一样参与比较（清空待审列也要把集合记成空，回来时才拉得到）。 / The review PR-number
+// set's key (#1305, acceptance 3): sorted then comma-joined — an unchanged set never refetches CI. Cards without
+// a PR stay out of the key; an empty set joins to the empty string and compares all the same (clearing the
+// review column must still record the empty set, or the return trip could never fetch).
+function boardReviewKey(cols) {
+  var review = cols && typeof cols === "object" && Array.isArray(cols.review) ? cols.review : [];
+  var nums = [];
+  for (var i = 0; i < review.length; i++) {
+    var c = review[i];
+    if (c && typeof c.pr === "string" && c.pr !== "") nums.push(c.pr);
+  }
+  return nums.sort().join(",");
 }
 // 看板页（#1303，show 每帧调，跟随 2 秒 SSE 快照）：只读地画顶部四个统计、并发位置条与五列。列归类与计数
 // 用服务端算好的 board，页面不重算（ADR 0018 只画不判）；snap.board 缺席（老服务端）当全空看板，不抛错。
@@ -6826,9 +7019,21 @@ function renderBoard(snap) {
       li.appendChild(boardCard(cards[m], snap.at));
       // #1304：细节块画在整卡 <a> 后面的兄弟 div（li.kids[0] 仍是卡本身）。 / #1304: the detail block draws in a
       // sibling div after the whole-card <a> (li.kids[0] stays the card itself).
-      var d = boardDetail(cards[m]);
+      var d = boardDetail(cards[m], k);
       if (d) li.appendChild(d);
       list.appendChild(li);
+    }
+  }
+  // #1305（验收标准 3）：待审 PR 号集合变化、且当前就在看板页，才重新拉 CI——show 每 2 秒调一次本函数，
+  // fetch 不能无条件放进去。key 先记下再拉：进路由时 route() 也按同一 key 预记，首帧看到没变就不双拉。
+  // / #1305 (acceptance 3): only a changed review PR-number set, while actually on the board page, refetches CI —
+  // show calls this every 2 seconds, a fetch can't sit here unconditionally. The key records before fetching:
+  // route() pre-records the same key on entering, so the first frame sees no change and doesn't double-fetch.
+  if (visibleRoute === "route-board") {
+    var rk = boardReviewKey(cols);
+    if (rk !== boardCiKey) {
+      boardCiKey = rk;
+      loadBoardCi();
     }
   }
 }
@@ -7219,6 +7424,35 @@ function loadInfraCi(refresh) {
 // / The "refresh" button: one click re-pulls with ?refresh=1 (skipping the server's 60-second cache);
 // the loader above owns disabling / re-enabling the button.
 document.getElementById("infra-ci-refresh").addEventListener("click", function () { loadInfraCi(true); });
+// 看板页的 CI 数据（#1305，验收标准 3）：进路由拉一次（route() 里），之后只有 renderBoard 看到待审 PR 号
+// 集合的 key 变了才再拉——不进 2 秒 SSE、不新增轮询（ADR 0018）。不复用运行环境页那个加载函数：它会动
+// infra 页的 DOM、碰刷新按钮。序号 + 可见路由双守卫也照它：离开页面后才到的响应丢弃不画。成功存响应；失败
+// （网络、非 2xx、非 JSON）存 { failed: true }——boardCiTier 对它回 unknown，所有卡的 CI 显示「CI 未知」，
+// 卡片照画、不清空。拿到新数据后用上一帧快照重画一次，徽标不用等下个 SSE 帧。 / The board page's CI data
+// (#1305, acceptance 3): one fetch on entering the route (in route()), then again only when renderBoard sees the
+// review PR-number set's key change — never the 2-second SSE, no new polling (ADR 0018). The infra page's loader
+// is not reused: it touches the infra DOM and the refresh button. The sequence-plus-visible-route double guard
+// follows it all the same: a response arriving after leaving the page is dropped without drawing. Success stores
+// the response; failure (network, non-2xx, non-JSON) stores { failed: true } — boardCiTier reads unknown off it,
+// so every card's CI shows "CI unknown" while the cards stay drawn, never cleared. Fresh data redraws once off
+// the last snapshot so badges don't wait for the next SSE frame.
+var boardCiSeq = 0;
+var boardCiData = null;
+var boardCiKey = null;
+function loadBoardCi() {
+  var seq = ++boardCiSeq;
+  fetch("/api/infra/ci").then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (data) {
+    if (seq !== boardCiSeq || visibleRoute !== "route-board") return;
+    boardCiData = data && typeof data === "object" ? data : { failed: true };
+    if (last !== null) renderBoard(last);
+  }).catch(function () {
+    if (seq !== boardCiSeq || visibleRoute !== "route-board") return;
+    boardCiData = { failed: true };
+    if (last !== null) renderBoard(last);
+  });
+}
 // 排队等待的秒数照 §7 写成人话，统一走 dur（#1145）：「11 分 0 秒」/「11m 0s」（1 小时以上 dur 会丢秒）；
 // 取不到（服务端给 null）写「等待时长未知」。不走 elapsed（它吃 ISO 串）。 / The queue wait's seconds read
 // like words per §7 through the shared dur (#1145): "11 分 0 秒" / "11m 0s" (dur drops the seconds past an

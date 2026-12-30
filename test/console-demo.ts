@@ -381,6 +381,12 @@ export const writeTrendFiles = (root: string, at = Date.now()): void => {
     { at: iso(96), issue: "958", phase: "implement", class: "transient", reason: "连接被重置 / connection reset" },
     { at: iso(120), issue: ISSUE, phase: "implement", class: "code", reason: "要人拍板 / needs a human", notify: "stuck" },
     { at: iso(12), issue: "959", phase: "merge", class: "code", reason: "合并冲突留给人 / merge conflict left to a human", notify: "leftForHuman" },
+    // 1001 的留 PR 原因（#1305）：autoMerge 关着时的标准出口（main.ts 的 prAwaitingMerge），merge 阶段、
+    // policy 类——介入与失败计数都排除它（trends 的 isAwaitingHuman 口径），只喂看板待审卡的原因行。
+    // / 1001's left-PR reason (#1305): the standard autoMerge-off exit (main.ts's prAwaitingMerge), merge
+    // phase, policy class — both the intervention and failure counts exclude it (trends' isAwaitingHuman rule),
+    // it only feeds the board review card's reason row.
+    { at: iso(10), issue: PR_OPEN_ISSUE, phase: "merge", class: "policy", reason: "autoMerge 关着，留给人合并 / autoMerge off, left to a human merge", notify: "prAwaitingMerge" },
     // 前一窗：904 挂过 gate；一条 stuck。 / Previous window: 904's gate failure; one stuck.
     { at: iso(249), issue: "904", delivery: did.get("904"), attempt: 1, phase: "gate", class: "code", reason: "测试不过 / tests failed" },
     { at: iso(260), issue: "906", phase: "implement", class: "code", reason: "要人拍板 / needs a human", notify: "stuck" },
@@ -878,7 +884,9 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
       if (kind === "github-badshape") return ok([{ number: "1042", headRefName: `sandcastle/issue-${PR_OPEN_ISSUE}`, isCrossRepository: false }]);
       if (kind === "github-flaky" && prListCalls <= 2) return { ok: false, out: "HTTP 503: Service Unavailable (https://api.github.com/graphql)" };
       return ok([
-        { number: 1042, headRefName: `sandcastle/issue-${PR_OPEN_ISSUE}`, isCrossRepository: false },
+        // 1042 带上 +/− 行数（#1305）：看板待审卡 PR 号旁的「+120 −45」取自这里。 / 1042 carries the +/- counts
+        // (#1305): the review card's "+120 −45" beside the PR number comes from here.
+        { number: 1042, headRefName: `sandcastle/issue-${PR_OPEN_ISSUE}`, isCrossRepository: false, additions: 120, deletions: 45 },
         { number: 1043, headRefName: "sandcastle/issue-1060", isCrossRepository: false },
         { number: 1044, headRefName: `sandcastle/issue-${ISSUE}`, isCrossRepository: false },
         { number: 1045, headRefName: "sandcastle/issue-1120", isCrossRepository: false },

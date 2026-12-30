@@ -622,6 +622,20 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    The meta line (step · Step n/6 · elapsed · PR) wraps whole, never clipped: a one-line ellipsis ate the elapsed
    time in the Chinese 1440 five-column layout (browser verify bounce). */
 .board-card-meta { color:var(--muted); font-size:12px; white-space:normal; overflow-wrap:anywhere; }
+/* #1305 待审卡细节：CI 徽标细边框描一圈，五档各复用一个既有颜色令牌（--action / --running / --ok / --muted /
+   --warn，明暗两套都过对比度），徽标里一定有文字、不只靠颜色区分档位；外链加粗以别于 meta 行的普通链接。 /
+   #1305 review-card details: the CI badge gets a thin border, each of the five tiers reusing one existing colour
+   token (--action / --running / --ok / --muted / --warn, both themes already contrast-checked), the badge always
+   carrying text so tier never rides colour alone; the external link is bolded apart from the meta rows' plain
+   links. */
+.board-ci { display:inline-block; border:1px solid var(--border); border-radius:4px; padding:0 6px; }
+.board-ci-fail { color:var(--action); }
+.board-ci-run { color:var(--running); }
+.board-ci-pass { color:var(--ok); }
+.board-ci-none { color:var(--muted); }
+.board-ci-unknown { color:var(--warn); }
+.board-left, .board-review-sum { color:var(--muted); }
+.board-open { font-weight:600; }
 
 /* ---------- 运行环境页 CI 卡片（#1126）：刷新按钮推到卡头右侧（卡头是 flex，seg-ctl 同款做法）；排队超
    10 分钟的 PR 行整行标黄。 / The infra page's CI card (#1126): the refresh button pushes to the card head's

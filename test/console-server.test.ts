@@ -5685,10 +5685,12 @@ describe("startConsole", () => {
       expect(page).toContain(`id="${id}"`);
     }
     // 隐藏文案 span：五列名、五条空状态、四个统计名、空闲、进度、六步、其他阶段、PR 号；#1304 另带卡住细节
-    // （原因模板、问题 / 摘录前缀、到议题回答）、等 #n 与分隔符。 / The hidden copy spans: five column names,
+    // （原因模板、问题 / 摘录前缀、到议题回答）、等 #n 与分隔符；#1305 再带 CI 四档与「CI 未知」、
+    // 「在 GitHub / GitLab 打开」外链、评审摘要与留 PR 原因前缀。 / The hidden copy spans: five column names,
     // five empty-state notes, four counter names, idle, the progress, six steps, other phase, the PR number;
     // #1304 adds the stuck detail (the reason template, the question / excerpt prefixes, answer on the issue),
-    // waiting-on and the separator.
+    // waiting-on and the separator; #1305 adds the CI tiers plus "CI unknown", the open-on-GitHub / GitLab links,
+    // and the review-summary / left-PR prefixes.
     for (const [id, zh] of [
       ["bd-col-todo", "待开工"],
       ["bd-col-running", "在做"],
@@ -5721,6 +5723,15 @@ describe("startConsole", () => {
       ["bd-decide", "等人拍板"],
       ["bd-blocker", "等 #{n}"],
       ["bd-sep", "、"],
+      ["bd-ci-fail", "CI 失败"],
+      ["bd-ci-run", "CI 运行中"],
+      ["bd-ci-pass", "CI 通过"],
+      ["bd-ci-none", "无检查"],
+      ["bd-ci-unknown", "CI 未知"],
+      ["bd-open-github", "在 GitHub 打开"],
+      ["bd-open-gitlab", "在 GitLab 打开"],
+      ["bd-review-sum", "评审："],
+      ["bd-left", "留 PR："],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -5734,6 +5745,21 @@ describe("startConsole", () => {
     // refresh rides the existing 2-second SSE snapshot.
     const show = page.slice(page.indexOf("function show(snap)"), page.indexOf("\n}\n", page.indexOf("function show(snap)")));
     expect(show).toContain("renderBoard(snap);");
+    // #1305 验收标准 3 的机制锁：进看板路由拉一次 CI（先把当前快照的待审 PR 集合 key 预记，首帧不双拉）；
+    // loadBoardCi 用序号 + 可见路由双守卫丢弃离开页面后的响应，失败存 { failed: true }；renderBoard 只在待审
+    // PR 集合变化且正在看板页时再拉。 / The mechanism locks for acceptance 3 on #1305: entering the board route
+    // fetches CI once (pre-recording the current snapshot's review PR set key so the first frame doesn't
+    // double-fetch); loadBoardCi's sequence-plus-visible-route double guard drops responses arriving after
+    // leaving the page and stores { failed: true } on failure; renderBoard refetches only on a changed review PR
+    // set while actually on the board page.
+    expect(page).toContain('if (key === "board") {');
+    expect(page).toContain("boardCiKey = boardReviewKey(");
+    expect(page).toContain('if (seq !== boardCiSeq || visibleRoute !== "route-board") return;');
+    expect(page).toContain("boardCiData = { failed: true };");
+    const renderBoardSrc = page.slice(page.indexOf("function renderBoard(snap)"), page.indexOf("\n}", page.indexOf("function renderBoard(snap)")));
+    expect(renderBoardSrc).toContain('if (visibleRoute === "route-board") {');
+    expect(renderBoardSrc).toContain("boardReviewKey(cols)");
+    expect(renderBoardSrc).toContain("boardDetail(cards[m], k);");
     // 帮助弹窗里 g 的第二键加 b，句子带看板。 / The help dialog's g second keys gain b, the sentence names board.
     expect(page).toContain('<kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd>');
     expect(page).toContain("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 运行环境 / 设置");
@@ -5758,6 +5784,17 @@ describe("startConsole", () => {
     expect(titleRule).toContain("overflow-wrap:anywhere");
     expect(titleRule).not.toContain("nowrap");
     expect(titleRule).not.toContain("ellipsis");
+    // #1305：CI 徽标五个档位的修饰 class 各自复用一个既有颜色令牌，徽标里的文字来自 bd-* span，
+    // 不只靠颜色区分。 / #1305: each of the five CI badge tier classes reuses one existing colour token; the
+    // badge text comes from the bd-* spans, so colour is never the only signal.
+    const styleLines = consoleStyle().split("\n");
+    const ciRule = (name: string) => styleLines.find((l) => l.startsWith(name)) ?? "";
+    expect(ciRule(".board-ci {")).toContain("border:1px solid");
+    expect(ciRule(".board-ci-fail")).toContain("var(--action)");
+    expect(ciRule(".board-ci-run")).toContain("var(--running)");
+    expect(ciRule(".board-ci-pass")).toContain("var(--ok)");
+    expect(ciRule(".board-ci-none")).toContain("var(--muted)");
+    expect(ciRule(".board-ci-unknown")).toContain("var(--warn)");
   });
 
   it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
@@ -5793,6 +5830,15 @@ describe("startConsole", () => {
         ["bd-decide", "awaiting a decision"],
         ["bd-blocker", "waiting on #{n}"],
         ["bd-sep", ", "],
+        ["bd-ci-fail", "CI failing"],
+        ["bd-ci-run", "CI running"],
+        ["bd-ci-pass", "CI passed"],
+        ["bd-ci-none", "No checks"],
+        ["bd-ci-unknown", "CI unknown"],
+        ["bd-open-github", "Open on GitHub"],
+        ["bd-open-gitlab", "Open on GitLab"],
+        ["bd-review-sum", "Review: "],
+        ["bd-left", "Left PR: "],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -5810,27 +5856,7 @@ describe("startConsole", () => {
       return page.slice(s, page.indexOf("\n}", s) + 3);
     };
     const bdKeys = page.slice(page.indexOf("var BD_COL_KEYS"), page.indexOf("];", page.indexOf("var BD_COL_KEYS")) + 2);
-    class FakeEl {
-      kids: FakeEl[] = [];
-      tag = "";
-      #text = "";
-      className = "";
-      hidden = false;
-      href = "";
-      title = "";
-      get textContent(): string {
-        return this.#text;
-      }
-      set textContent(v: string) {
-        this.kids = [];
-        this.#text = v;
-      }
-      appendChild(c: FakeEl): void {
-        this.kids.push(c);
-      }
-    }
-    const els = new Map<string, FakeEl>();
-    const doc = {
+    const mkDoc = (els: Map<string, FakeEl>) => ({
       getElementById: (id: string): FakeEl => {
         let e = els.get(id);
         if (!e) {
@@ -5844,7 +5870,28 @@ describe("startConsole", () => {
         e.tag = tag;
         return e;
       },
-    };
+    });
+    class FakeEl {
+      kids: FakeEl[] = [];
+      tag = "";
+      #text = "";
+      className = "";
+      hidden = false;
+      href = "";
+      title = "";
+      target = "";
+      rel = "";
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.#text = v;
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+      }
+    }
     const BD = {
       cols: { todo: "待开工", running: "在做", stuck: "卡住", review: "待审", merged: "已合并" },
       empty: { todo: "队列里没有等待开工的议题", running: "现在没有进行中的交付", stuck: "没有卡住等你处理的议题", review: "没有等你评审的 PR", merged: "最近 24 小时没有合并" },
@@ -5861,30 +5908,77 @@ describe("startConsole", () => {
       decide: "等人拍板",
       blocker: "等 #{n}",
       sep: "、",
+      // #1305：CI 四档与「CI 未知」、外链与两个前缀。 / #1305: the CI tiers plus "CI unknown", the external link
+      // and the two prefixes.
+      ci: { fail: "CI 失败", run: "CI 运行中", pass: "CI 通过", none: "无检查", unknown: "CI 未知" },
+      openGithub: "在 GitHub 打开",
+      openGitlab: "在 GitLab 打开",
+      reviewSum: "评审：",
+      left: "留 PR：",
     };
     const isIssueNum = new Function("return " + grab("isIssueNum"))() as (n: unknown) => boolean;
-    // #1304：细节块用到泳道名与码点截断，真函数从页面切片取出；tlLabels 注入假表（真函数读缓存 DOM，沙箱里没有）。 /
-    // #1304: the detail block needs the lane names and code-point clipping — the real functions sliced out of the
-    // page; tlLabels injects a fake table (the real one reads a cached DOM the sandbox lacks).
+    // #1304：细节块用到泳道名与码点截断，真函数从页面切片取出；tlLabels 注入假表（真函数读缓存 DOM，沙箱里没有）。
+    // #1305 起泳道表带上 merge（留 PR 原因行用）。 / #1304: the detail block needs the lane names and code-point
+    // clipping — the real functions sliced out of the page; tlLabels injects a fake table (the real one reads a
+    // cached DOM the sandbox lacks). From #1305 the table carries merge (the left-PR reason row uses it).
     const tlLaneName = new Function("return " + grab("tlLaneName"))() as (L: { lanes: Record<string, string>; other: string }, lane: string) => string;
     const clipCp = new Function("return " + grab("clipCp"))() as (s: unknown, n: number) => string;
-    const api = new Function(
-      "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
-      bdKeys + "\n" + grab("boardStep") + "\n" + grab("boardCount") + "\n" + grab("boardStepName") + "\n" + grab("boardCard") + "\n" + grab("boardDetail") + "\n" + grab("renderBoard") + "\nreturn { boardStep: boardStep, renderBoard: renderBoard };",
-    )(
-      doc,
-      BD,
-      { elapsed: "已用" },
-      (startedAt: string | null): string => (startedAt ? "1 小时" : "—"),
-      isIssueNum,
-      { stError: "出错停下" },
-      (): { lanes: Record<string, string>; other: string } => ({ lanes: { prep: "准备", implement: "实现", verify: "验证", review: "评审", gate: "门槛", land: "落地" }, other: "其他阶段" }),
-      tlLaneName,
-      clipCp,
-    ) as {
+    const safeUrl = new Function("return " + grab("safeUrl"))() as (url: unknown) => string | null;
+    type BoardApi = {
       boardStep(phase: unknown): number;
+      boardCiTier(row: unknown): string;
+      boardPrHost(href: unknown): string | null;
+      boardLines(row: unknown): string;
+      boardReviewKey(cols: unknown): string;
       renderBoard(snap: Record<string, unknown>): void;
+      loadBoardCiCalls(): number;
     };
+    // #1305：每次 mkApi 给一份独立的 document 与 CI 数据 / 可见路由——守卫断言要在不同 route 与数据下数拉取
+    // 次数；loadBoardCi 用桩替身，renderBoard 自己先记 key 再调桩，计数才有意义。 / #1305: each mkApi hands out
+    // an independent document plus CI data / visible route — the guard assertions count fetches under different
+    // routes and data; loadBoardCi is a stub, and renderBoard recording the key before calling it is what keeps
+    // the counter meaningful.
+    const mkApi = (ciData: unknown, route: string): { doc: ReturnType<typeof mkDoc>; api: BoardApi } => {
+      const els: Map<string, FakeEl> = new Map();
+      const doc = mkDoc(els);
+      const api = new Function(
+        "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
+        "safeUrl", "visibleRoute", "boardCiData",
+        bdKeys +
+          "\n" +
+          [
+            grab("boardStep"),
+            grab("boardCount"),
+            grab("boardStepName"),
+            grab("boardCiTier"),
+            grab("boardPrHost"),
+            grab("boardLines"),
+            grab("boardCiRow"),
+            grab("boardReviewKey"),
+            grab("boardCard"),
+            grab("boardDetail"),
+            grab("renderBoard"),
+          ].join("\n") +
+          "\nvar boardCiKey = null;\nvar loadBoardCiCalls = 0;\nvar loadBoardCi = function () { loadBoardCiCalls++; };\nreturn { boardStep: boardStep, boardCiTier: boardCiTier, boardPrHost: boardPrHost, boardLines: boardLines, boardReviewKey: boardReviewKey, renderBoard: renderBoard, loadBoardCiCalls: function () { return loadBoardCiCalls; } };",
+      )(
+        doc,
+        BD,
+        { elapsed: "已用" },
+        (startedAt: string | null): string => (startedAt ? "1 小时" : "—"),
+        isIssueNum,
+        { stError: "出错停下" },
+        (): { lanes: Record<string, string>; other: string } => ({ lanes: { prep: "准备", implement: "实现", verify: "验证", review: "评审", gate: "门槛", land: "落地", merge: "合并" }, other: "其他阶段" }),
+        tlLaneName,
+        clipCp,
+        safeUrl,
+        route,
+        ciData,
+      ) as BoardApi;
+      return { doc, api };
+    };
+    const main = mkApi(null, "route-board");
+    const doc = main.doc;
+    const api = main.api;
     // 六步映射（#1303 拍板）：prep→1、implement / revise / fix→2、verify→3、review / re-review→4、gate / accept /
     // pr→5、land / merge / rebase→6；认不出的键（含原型链上的 constructor 与 undefined）回 0。 / The six-step map
     // (decided on #1303): prep→1, implement / revise / fix→2, verify→3, review / re-review→4, gate / accept /
@@ -5955,8 +6049,10 @@ describe("startConsole", () => {
     expect(cardOf("running").kids[1]?.title).toBe("在跑卡");
     expect(cardOf("stuck").kids[1]?.title).toBe("—");
     expect(cardOf("running").kids[2]?.textContent).toBe("门槛 · 第 5/6 步 · 已用 1 小时");
-    expect(cardOf("review").kids[2]?.textContent).toBe("PR #1042");
-    expect(cardOf("merged").kids[2]?.textContent).toBe("PR #60");
+    // #1305：PR 号旁接行数位——CI 数据没到时「—」。 / #1305: the counts slot follows the PR number — "—" while
+    // the CI data hasn't arrived.
+    expect(cardOf("review").kids[2]?.textContent).toBe("PR #1042 · —");
+    expect(cardOf("merged").kids[2]?.textContent).toBe("PR #60 · —");
     expect(cardOf("todo").href).toBe("#/issue/40");
     // 无 meta 的列（待开工 / 卡住）不画 meta 行；空标题照 — 显示；空列亮出说明。 / Columns without meta (to do /
     // stuck) draw no meta line; an empty title shows —; an empty column lights its note.
@@ -6075,6 +6171,156 @@ describe("startConsole", () => {
     expect(t("bd-n-merged")).toBe("0");
     expect(doc.getElementById("bd-list-todo").kids).toHaveLength(0);
     expect(doc.getElementById("bd-e-todo").hidden).toBe(false);
+    // #1305 三个纯函数的边界：档位顺序 failed > 运行中/排队 > 通过 > 全 0，行缺失、带 unknown、坏计数（负数 /
+    // 小数 / 字符串）一律回 unknown、绝不默认通过；外链平台只认 https 加两种固定路径形状；行数两个都是非负
+    // 整数才画「+a −d」（U+2212 减号），缺一或类型不对回「—」。 / The three #1305 pure functions' edges: the
+    // tier order failed > running/queued > passed > all zero, with a missing row, an unknown one, or bad counts
+    // (negative / fractional / string) reading unknown, never a default pass; the link platform accepts only
+    // https plus the two fixed path shapes; "+a −d" (a U+2212 minus) draws only when both counts are non-negative
+    // integers, missing one or a bad type reading "—".
+    expect(api.boardCiTier(null)).toBe("unknown");
+    expect(api.boardCiTier({ number: 1, branch: "b", unknown: { reason: "no checks reported on the branch" } })).toBe("unknown");
+    expect(api.boardCiTier({ failed: 0, running: 0, queued: 0, passed: 0 })).toBe("none");
+    expect(api.boardCiTier({ failed: 0, running: 0, queued: 2, passed: 0 })).toBe("run");
+    expect(api.boardCiTier({ failed: 0, running: 1, queued: 0, passed: 0 })).toBe("run");
+    expect(api.boardCiTier({ failed: 2, running: 0, queued: 0, passed: 3 })).toBe("fail");
+    expect(api.boardCiTier({ failed: 0, running: 0, queued: 0, passed: 5 })).toBe("pass");
+    expect(api.boardCiTier({ failed: "2", running: 0, queued: 0, passed: 5 })).toBe("unknown");
+    expect(api.boardCiTier({ failed: -1, running: 0, queued: 0, passed: 5 })).toBe("unknown");
+    expect(api.boardCiTier({ failed: 1.5, running: 0, queued: 0, passed: 5 })).toBe("unknown");
+    expect(api.boardPrHost("https://github.com/o/r/pull/1042")).toBe("github");
+    expect(api.boardPrHost("https://gitlab.com/g/p/-/merge_requests/60")).toBe("gitlab");
+    expect(api.boardPrHost("http://github.com/o/r/pull/1042")).toBeNull();
+    expect(api.boardPrHost("javascript:alert(1)")).toBeNull();
+    expect(api.boardPrHost("https://github.com/o/r/compare/abc")).toBeNull();
+    expect(api.boardPrHost("https://github.com/o/r/pull/abc")).toBeNull();
+    expect(api.boardPrHost(undefined)).toBeNull();
+    expect(api.boardLines(null)).toBe("—");
+    expect(api.boardLines({ additions: 120, deletions: 45 })).toBe("+120 −45");
+    expect(api.boardLines({ additions: 0, deletions: 0 })).toBe("+0 −0");
+    expect(api.boardLines({ additions: 120 })).toBe("—");
+    expect(api.boardLines({ additions: 1.5, deletions: 0 })).toBe("—");
+    expect(api.boardLines({ additions: "12", deletions: 0 })).toBe("—");
+    // #1305 验收标准 1 整帧：待审卡画原因行（泳道名 + 原因）、摘要行、CI 徽标（fail 档）与 GitHub 外链——外链
+    // 挂在卡 <a> 外面的兄弟位置（嵌套 a 非法 HTML），rel / target 齐全；meta 行 PR 号后接「+120 −45」。
+    // / Acceptance 1 on #1305, whole frame: the review card draws the reason row (lane name plus reason), the
+    // summary row, the CI badge (fail tier) and the GitHub link — the link a sibling outside the card's <a>
+    // (nested a is illegal HTML) with rel / target set; the meta line gains "+120 −45" after the PR number.
+    const gh = mkApi(
+      { kind: "github", prs: [{ number: 1042, branch: "sandcastle/issue-30", queued: 0, running: 0, failed: 2, passed: 1, additions: 120, deletions: 45 }] },
+      "route-board",
+    );
+    gh.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 1, stuck: 0 },
+        columns: {
+          todo: [],
+          running: [],
+          stuck: [],
+          review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftPhase: "merge", leftReason: "autoMerge 关，留给人合并", reviewSummary: "实现与验收说明一致，受保护路径已放行。" }],
+          merged: [],
+        },
+      },
+    });
+    const rc = gh.doc.getElementById("bd-list-review").kids[0]!;
+    expect(rc.kids[0]?.kids[2]?.textContent).toBe("PR #1042 · +120 −45");
+    const rd = rc.kids[1]!;
+    expect(rd.tag).toBe("div");
+    expect(rd.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关，留给人合并");
+    expect(rd.kids[1]?.textContent).toBe("评审：实现与验收说明一致，受保护路径已放行。");
+    expect(rd.kids[2]?.className).toBe("board-card-meta");
+    expect(rd.kids[2]?.kids[0]?.className).toBe("board-ci board-ci-fail");
+    expect(rd.kids[2]?.kids[0]?.textContent).toBe("CI 失败");
+    expect(rd.kids[3]?.tag).toBe("div");
+    expect(rd.kids[3]?.kids[0]?.tag).toBe("a");
+    expect(rd.kids[3]?.kids[0]?.href).toBe("https://github.com/o/r/pull/1042");
+    expect(rd.kids[3]?.kids[0]?.target).toBe("_blank");
+    expect(rd.kids[3]?.kids[0]?.rel).toBe("noopener noreferrer");
+    expect(rd.kids[3]?.kids[0]?.textContent).toBe("在 GitHub 打开");
+    // GitLab 形状的 prHref 画「在 GitLab 打开」；CI 数据整个没到（null）时徽标是「CI 未知」、行数位「—」，缺
+    // 原因 / 摘要的行省略，卡片照画——fail-closed，绝不默认通过。 / A GitLab-shaped prHref draws "Open on
+    // GitLab"; with the CI data wholly absent (null) the badge reads "CI unknown" and the counts slot "—", the
+    // missing reason / summary rows omitted, the card drawn all the same — fail-closed, never a default pass.
+    const gl = mkApi(null, "route-board");
+    gl.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 1, stuck: 0 },
+        columns: { todo: [], running: [], stuck: [], review: [{ issue: "31", title: "等审卡二", labels: [], pr: "60", prHref: "https://gitlab.com/g/p/-/merge_requests/60" }], merged: [] },
+      },
+    });
+    const gld = gl.doc.getElementById("bd-list-review").kids[0]!.kids[1]!;
+    expect(gld.kids).toHaveLength(2);
+    expect(gld.kids[0]?.kids[0]?.className).toBe("board-ci board-ci-unknown");
+    expect(gld.kids[0]?.kids[0]?.textContent).toBe("CI 未知");
+    expect(gld.kids[1]?.kids[0]?.textContent).toBe("在 GitLab 打开");
+    expect(gl.doc.getElementById("bd-list-review").kids[0]!.kids[0]?.kids[2]?.textContent).toBe("PR #60 · —");
+    // 没有 PR 的依赖图待审卡：不画徽标行也不画外链（「CI 未知」会让人以为有 PR 查不了），整块回 null、li 只有
+    // 卡本身。 / A deps-graph review card with no PR: neither a badge row nor a link draws ("CI unknown" would
+    // read as a PR we failed to query), the block reads null and the li keeps the card alone.
+    const noPr = mkApi({ kind: "github", prs: [] }, "route-board");
+    noPr.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 1, stuck: 0 },
+        columns: { todo: [], running: [], stuck: [], review: [{ issue: "959", title: "依赖图卡", labels: [] }], merged: [] },
+      },
+    });
+    expect(noPr.doc.getElementById("bd-list-review").kids[0]!.kids).toHaveLength(1);
+    // meta 行没有 PR 位就没有行数位（省略）。 / No PR slot in the meta line means no counts slot (omitted).
+    expect(noPr.doc.getElementById("bd-list-review").kids[0]!.kids[0]?.kids).toHaveLength(2);
+    // 验收标准 3：拉取失败存 { failed: true }，徽标「CI 未知」，卡上的标题与原因照画。 / Acceptance 3: a failed
+    // fetch stores { failed: true }, the badge reads "CI unknown", the card's title and reason drawn all the same.
+    const bad = mkApi({ failed: true }, "route-board");
+    bad.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 1, stuck: 0 },
+        columns: { todo: [], running: [], stuck: [], review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftReason: "autoMerge 关，留给人合并", leftPhase: "merge" }], merged: [] },
+      },
+    });
+    const bd = bad.doc.getElementById("bd-list-review").kids[0]!;
+    expect(bd.kids[0]?.kids[1]?.textContent).toBe("等审卡");
+    expect(bd.kids[1]?.kids[1]?.kids[0]?.className).toBe("board-ci board-ci-unknown");
+    expect(bd.kids[1]?.kids[1]?.kids[0]?.textContent).toBe("CI 未知");
+    expect(bd.kids[1]?.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关，留给人合并");
+    // 验收标准 3 的拉取守卫：同一快照重复画不再拉；待审 PR 集合变了才再拉；key 排序后比较（同集合倒序不算
+    // 变）；不在看板页时集合再变也不拉。 / Acceptance 3's fetch guard: redrawing the same snapshot never
+    // refetches; a changed review PR set does; the key compares sorted (the same set reversed is no change); off
+    // the board page even a changed set fetches nothing.
+    const guard = mkApi(null, "route-board");
+    const guardCols = (): Record<string, unknown[]> => ({ todo: [], running: [], stuck: [], review: [], merged: [] });
+    const guardSnap = (review: unknown[]): Record<string, unknown> => ({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: { counts: { mergedToday: 0, running: 0, review: review.length, stuck: 0 }, columns: { ...guardCols(), review } },
+    });
+    const gA = guardSnap([{ issue: "30", pr: "1042" }]);
+    guard.api.renderBoard(gA);
+    expect(guard.api.loadBoardCiCalls()).toBe(1);
+    guard.api.renderBoard(gA);
+    expect(guard.api.loadBoardCiCalls()).toBe(1);
+    guard.api.renderBoard(guardSnap([{ issue: "30", pr: "1042" }, { issue: "31", pr: "60" }]));
+    expect(guard.api.loadBoardCiCalls()).toBe(2);
+    // 同集合倒序：排序后的 key 相同，不再拉。 / The same set reversed: the sorted key matches, no refetch.
+    guard.api.renderBoard(guardSnap([{ issue: "30", pr: "60" }, { issue: "31", pr: "1042" }]));
+    expect(guard.api.loadBoardCiCalls()).toBe(2);
+    guard.api.renderBoard(guardSnap([{ issue: "30", pr: "1042" }, { issue: "31", pr: "61" }]));
+    expect(guard.api.loadBoardCiCalls()).toBe(3);
+    const off = mkApi(null, "route-overview");
+    off.api.renderBoard(guardSnap([{ issue: "30", pr: "1042" }]));
+    expect(off.api.loadBoardCiCalls()).toBe(0);
+    expect(api.boardReviewKey({ review: [{ pr: "1042" }, { pr: "60" }] })).toBe("1042,60");
   });
 
   it("startConsole 的 maxParallel 进 SSE 首帧快照：传 3 带 3，不传为 null（#1005 验收标准 2）", async () => {

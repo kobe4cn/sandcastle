@@ -833,17 +833,22 @@ describe("控制台场景走通 e2e（#1009）", () => {
     // 介入只多算 stuck 的 1002：2 → 3，land 的 leftForHuman 不在内。 / Interventions gain only the stuck 1002:
     // 2 → 3, the land leftForHuman stays out.
     expect((JSON.parse(after.body) as Trend).cards.find((x) => x.key === "interventions")?.value).toBe((base ?? 0) + 1);
-    // 1001 的时间线：merge 泳道只有那一条 leftForHuman 段，status 是 awaiting、不是 failed（merge 泳道没有
-    // 带 start 的段可认领，落成单独的点段）。 / 1001's timeline: the merge lane holds only that leftForHuman
-    // segment, status awaiting and not failed (the merge lane has no start-carrying segment to claim it, so it
-    // falls out as a standalone point).
+    // 1001 的时间线：merge 泳道两条点段都是等人、不是 failed——夹具里 #1305 给 1001 种的 prAwaitingMerge
+    // （autoMerge 关着的留 PR 原因，10 小时前）与这里追加的 land leftForHuman 各落一条（merge 泳道没有带
+    // start 的段可认领，都落成单独的点段），旧到新排、追加的那条在后。 / 1001's timeline: both merge-lane
+    // point segments await a human, neither failed — the prAwaitingMerge the fixture seeds for 1001 (#1305's
+    // autoMerge-off left-the-PR reason, 10 hours back) and the land leftForHuman appended here each land one
+    // (the merge lane has no start-carrying segment to claim them, so both fall out as standalone points),
+    // ordered old to new with the appended one last.
     const r = await rawApi(c.port, `/api/timeline/${PR_OPEN_ISSUE}`, { cookie });
     expect(r.status).toBe(200);
     type Lane = { lane: string; segments: { status: string; start?: number }[] };
     const merge = (JSON.parse(r.body) as { lanes: Lane[] }).lanes.find((l) => l.lane === "merge");
-    expect(merge?.segments).toHaveLength(1);
+    expect(merge?.segments).toHaveLength(2);
     expect(merge?.segments[0]?.status).toBe("awaiting");
     expect(merge?.segments[0]?.start).toBeUndefined();
+    expect(merge?.segments[1]?.status).toBe("awaiting");
+    expect(merge?.segments[1]?.start).toBeUndefined();
     todo.close();
   });
 
@@ -1136,7 +1141,10 @@ describe("运行环境页 CI 卡片整个场景（#1126）", () => {
   const ago = (sec: number): string => new Date(NOW - sec * 1000).toISOString();
   /** 一条 gh pr checks 的检查行（真实输出形状：name、state、bucket、startedAt）。 / One gh pr checks row (the real output shape: name, state, bucket, startedAt). */
   const check = (state: string, bucket: string, startedAt?: string): unknown => ({ name: "gate", state, bucket, ...(startedAt === undefined ? {} : { startedAt }) });
-  const listArgs = "gh pr list --state open --search head:sandcastle/ --json number,headRefName,isCrossRepository --limit 50";
+  // #1305 后 pr list 的 --json 带 additions,deletions（这场景不种行数，回体照旧不带，字段可选）。 / After
+  // #1305 pr list's --json carries additions,deletions (this scenario seeds no line counts, the body still
+  // omits them — the fields are optional).
+  const listArgs = "gh pr list --state open --search head:sandcastle/ --json number,headRefName,isCrossRepository,additions,deletions --limit 50";
   const checksArgs = (n: number): string => `gh pr checks ${n} --json name,state,bucket,startedAt`;
 
   it("GitHub：排队 11 分钟的 PR warn: true、四态 PR warn: false，?refresh=1 回 200 并真重拉，页面骨架带 infra-ci-card 与刷新按钮", async () => {

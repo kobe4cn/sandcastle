@@ -44,8 +44,14 @@ const ago = (sec: number): string => new Date(NOW - sec * 1000).toISOString();
 /** 一条 gh pr checks 的检查行（真实输出形状：name、state、bucket、startedAt）。 / One gh pr checks row (the real output shape: name, state, bucket, startedAt). */
 const check = (state: string, bucket: string, startedAt?: string): unknown => ({ name: "gate", state, bucket, ...(startedAt === undefined ? {} : { startedAt }) });
 
-/** gh pr list 的一行（真实输出形状：number、headRefName、isCrossRepository）。 / One gh pr list row (the real output shape: number, headRefName, isCrossRepository). */
-const prListRow = (number: number, headRefName: string, isCrossRepository: boolean): unknown => ({ number, headRefName, isCrossRepository });
+/** gh pr list 的一行（真实输出形状：number、headRefName、isCrossRepository；#1305 起清单带 additions / deletions，桩里可选）。 / One gh pr list row (the real output shape: number, headRefName, isCrossRepository; since #1305 the listing also asks for additions / deletions, optional here). */
+const prListRow = (number: number, headRefName: string, isCrossRepository: boolean, additions?: number | string, deletions?: number | string): unknown => ({
+  number,
+  headRefName,
+  isCrossRepository,
+  ...(additions === undefined ? {} : { additions }),
+  ...(deletions === undefined ? {} : { deletions }),
+});
 
 /** 桩 run：按「cmd + 参数串」查表回答；没登记的调用回失败，calls 记下全部调用便于断言没多调。 / A stub run: answers from a table keyed "cmd + args"; unlisted calls fail, calls records everything so tests can assert nothing extra ran. */
 const stubRun = (map: Record<string, string | { ok: boolean; out: string }>): CiRun & { calls: string[][] } => {
@@ -125,7 +131,7 @@ describe("summarizeChecks（#1125）", () => {
 });
 
 describe("collectCi GitHub（#1125）", () => {
-  const listArgs = "gh pr list --state open --search head:sandcastle/ --json number,headRefName,isCrossRepository --limit 50";
+  const listArgs = "gh pr list --state open --search head:sandcastle/ --json number,headRefName,isCrossRepository,additions,deletions --limit 50";
   const checksArgs = (n: number): string => `gh pr checks ${n} --json name,state,bucket,startedAt`;
 
   it("只看分支前缀 sandcastle/ 且非跨仓库的开着的 PR，每条单独查检查；桩覆盖 queued / in_progress / failure / success 四种状态", () => {
@@ -227,6 +233,38 @@ describe("collectCi GitHub（#1125）", () => {
       oldestQueuedSec: null,
       warn: false,
     });
+  });
+
+  it("pr list 的 additions / deletions（#1305）：非负整数照抄到行上（checks 失败的 unknown 行也带）；缺失、负数、小数、字符串不带，其余字段照常、不整块 unknown", () => {
+    const none = { ok: false as const, out: "no checks reported on the branch" };
+    const run = stubRun({
+      [listArgs]: JSON.stringify([
+        prListRow(1125, "sandcastle/issue-1125", false, 120, 45),
+        prListRow(1126, "sandcastle/issue-1126", false, 0, 0),
+        prListRow(1127, "sandcastle/issue-1127", false, -1, 3),
+        prListRow(1128, "sandcastle/issue-1128", false, 1.5, 0),
+        prListRow(1129, "sandcastle/issue-1129", false, "12", 0),
+        prListRow(1130, "sandcastle/issue-1130", false),
+      ]),
+      [checksArgs(1125)]: JSON.stringify([check("FAILURE", "fail"), check("SUCCESS", "pass")]),
+      [checksArgs(1126)]: { ok: false, out: "gh: network down" },
+      [checksArgs(1127)]: none,
+      [checksArgs(1128)]: none,
+      [checksArgs(1129)]: none,
+      [checksArgs(1130)]: none,
+    });
+    const out = collectCi({ forge: "github", checks: "all" }, run, NOW) as { kind: "github"; prs: PrCiRow[] };
+    expect(out.kind).toBe("github");
+    expect(out.prs[0]).toEqual({ number: 1125, branch: "sandcastle/issue-1125", queued: 0, running: 0, failed: 1, passed: 1, oldestQueuedSec: null, warn: false, additions: 120, deletions: 45 });
+    // 行数来自 pr list，与 checks 无关：查不到检查的那条走 unknown，行数照带。 / The counts come from pr list,
+    // independent of checks: the checks-failed row goes unknown and still carries them.
+    expect(out.prs[1]).toEqual({ number: 1126, branch: "sandcastle/issue-1126", unknown: { reason: expect.stringContaining("查 PR #1126 的检查失败") }, additions: 0, deletions: 0 });
+    // 缺失 / 负数 / 小数 / 字符串的行数不算数：行上不带这两个字段，其余照常（单条不 unknown、整块不废）。 / Missing /
+    // negative / decimal / string counts don't count: the fields drop off the row, everything else stays (no
+    // per-PR unknown, no dead block).
+    for (const i of [2, 3, 4, 5]) {
+      expect(out.prs[i]).toEqual({ number: 1125 + i, branch: `sandcastle/issue-${1125 + i}`, queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false });
+    }
   });
 });
 
@@ -466,7 +504,7 @@ describe("英文文案（#1125）", () => {
     expect(bad).toEqual({ ok: false, reason: "gh's checks output isn't JSON" });
     const missing = collectCi({}, stubRun({}), NOW);
     expect(missing).toEqual({ kind: "unknown", reason: "the project config is unreadable; the CI status can't be queried" });
-    const failed = collectCi({ forge: "github", checks: "all" }, stubRun({ "gh pr list --state open --json number,headRefName,isCrossRepository --limit 50": { ok: false, out: "gh: some error" } }), NOW);
+    const failed = collectCi({ forge: "github", checks: "all" }, stubRun({ "gh pr list --state open --json number,headRefName,isCrossRepository,additions,deletions --limit 50": { ok: false, out: "gh: some error" } }), NOW);
     expect(failed.kind === "unknown" && failed.reason.startsWith("listing open PRs failed:")).toBe(true);
   });
 });
