@@ -33,12 +33,14 @@
 // GitHub / GitLab forges each get one success case locking the argv arrays and "the sentence only in the body arg";
 // the audit log writes one line per confirmation (the sentence redacted and capped at 200), previews write none.
 import { request } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
+import { ACTION_LOG_FILE, matchApiRoute, type ManageDeps } from "../src/console/actions.ts";
 import { DISPATCH_NOTE } from "../src/console/dispatch.ts";
+import { consoleRedactor } from "../src/console/redact.ts";
+import { boardRules, type BoardRule } from "../src/console/rules.ts";
 import { startConsole } from "../src/console/server.ts";
 import { latestStuck, stuckLogins } from "../src/console/stuck.ts";
 import { type TodoState } from "../src/console/todo-panel.ts";
@@ -54,7 +56,7 @@ import { readLimits } from "../src/models.ts";
 import { CANCEL_REQUESTS_DIR } from "../src/ops.ts";
 import { gitlabForge } from "../src/forges/gitlab.ts";
 import { githubForge } from "../src/forges/github.ts";
-import { CONFIG_FILE, configDir, DEFAULT_LABELS } from "../src/profile.ts";
+import { CONFIG_FILE, configDir, DEFAULT_LABELS, loadProject } from "../src/profile.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { reviewContext } from "../src/review-context.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -79,7 +81,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（now 可注入验 nonce 过期；decide 注入人工决定依赖；dispatchOnRemote / dispatchHost / onlyEnv 给一句话派活的用例），自动登记收尾。 / Starts a server on a random port (now injectable for the nonce-expiry case; decide injects the manual-decision deps; dispatchOnRemote / dispatchHost / onlyEnv for the one-line dispatch cases), registered for teardown. */
-const started = async (o: { root: string; now?: () => number; manage?: ManageDeps; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string }) => {
+const started = async (o: { root: string; now?: () => number; manage?: ManageDeps; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string; rules?: () => Promise<BoardRule[]> }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -1112,6 +1114,69 @@ describe("人工决定路由（#1004）", () => {
     // 无 cookie 401（读路由）；POST 到读路由 405。 / No cookie 401 (a read route); POST to a read route 405.
     expect((await rawApi(c.port, "/api/factory", {})).status).toBe(401);
     expect((await rawApi(c.port, "/api/factory", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
+  });
+
+  it("matchApiRoute 认 /api/rules → { kind: \"rules\" }，子路径不认（#1341）", () => {
+    expect(matchApiRoute("/api/rules")).toEqual({ kind: "rules" });
+    expect(matchApiRoute("/api/rules/1")).toBeNull();
+  });
+
+  it("GET /api/rules：每次请求都重读配置（改写后条目跟着变）、条目按配置推、秘密值不出现在响应；无 cookie 401、POST 405、没注入 503、配置读不出 502（fail-closed）（#1341 验收标准 2）", async () => {
+    const secret = "hush-token-rules";
+    registerSecret(secret);
+    const root = tempDir();
+    const cfgDir = join(root, ".sandcastle");
+    mkdirSync(cfgDir, { recursive: true });
+    const cfg = join(cfgDir, CONFIG_FILE);
+    // 配置里埋一条带秘密值的保护路径：逐字段脱敏（boardRules 的 redact）负责让它出不了门。 / The config plants
+    // a protected path carrying the secret: the per-field redaction (boardRules's redact) keeps it from leaving.
+    const body = (over: string) =>
+      `import { defineProject } from ${JSON.stringify(resolve("src/profile.ts"))};\nexport default defineProject({ install: { onSandboxReady: "x" }, gate: { script: () => "true", testFile: /t/, typecheck: "true" }, isolation: { env: () => ({}) }, ${over} });`;
+    writeFileSync(cfg, body(`maxParallel: 5, protectedPaths: [/^src\\/trust\\.ts$/, /${secret}/], labels: { humanMerge: "hm" }`));
+    // ui() 的接线同款：fresh 重读 + boardRules 过控制台脱敏；configDir 走 SANDCASTLE_PROJECT_DIR 指到临时目录。 / The same wiring as ui(): a fresh re-read plus boardRules over the console's redactor; configDir points at the temp directory via SANDCASTLE_PROJECT_DIR.
+    const restore = pointProjectDir(cfgDir);
+    try {
+      const c = await started({ root, rules: () => loadProject(undefined, { fresh: true }).then((p) => boardRules(p, consoleRedactor(root))) });
+      const cookie = await cookieFor(c);
+      const r1 = await rawApi(c.port, "/api/rules", { cookie });
+      expect(r1.status).toBe(200);
+      expect(JSON.parse(r1.body)).toEqual([
+        { kind: "protected", paths: ["^src\\/trust\\.ts$", "***"] },
+        { kind: "humanMerge", label: "hm" },
+        { kind: "parallel", n: 5 },
+        { kind: "onePr" },
+      ]);
+      expect(r1.body).not.toContain(secret);
+      expectNoSecretPrefix(r1.body, secret);
+      expect(r1.body.endsWith("\n")).toBe(true);
+      // 改写配置（utimes 拨动 mtime，确保 fresh 的 query 变）→ 再请求跟着变：不缓存，配置改了刷新就变。 /
+      // Rewrite the config (utimes nudges the mtime so fresh's query changes) → the next request follows: no
+      // cache, a rewrite shows up on refresh.
+      writeFileSync(cfg, body("maxParallel: 3, browser: { pagePaths: [/^src\\/console\\//] }"));
+      utimesSync(cfg, new Date(), new Date(Date.now() + 5_000));
+      const r2 = await rawApi(c.port, "/api/rules", { cookie });
+      expect(r2.status).toBe(200);
+      expect(JSON.parse(r2.body)).toEqual([
+        { kind: "humanMerge", label: "sandcastle:human-merge" },
+        { kind: "browser" },
+        { kind: "parallel", n: 3 },
+        { kind: "onePr" },
+      ]);
+      // 无 cookie 401（读路由）；POST 到读路由 405。 / No cookie 401 (a read route); POST to a read route 405.
+      expect((await rawApi(c.port, "/api/rules", {})).status).toBe(401);
+      expect((await rawApi(c.port, "/api/rules", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
+      // 配置读不出 502（fail-closed）：配置删掉后 fresh 读不到就抛，绝不回空列表冒充「没有规则」。 / An
+      // unreadable config 502s (fail-closed): with the config removed, fresh throws instead of answering an
+      // empty list posing as "no rules".
+      rmSync(cfg);
+      expect((await rawApi(c.port, "/api/rules", { cookie })).status).toBe(502);
+    } finally {
+      restore();
+    }
+    // 没注入 rules 503：不能让页面把「没接上」读成「没有规则」。 / rules unwired 503: the page must not read
+    // "unwired" as "no rules".
+    const c2 = await started({ root: tempDir() });
+    expect((await rawApi(c2.port, "/api/rules", { cookie: await cookieFor(c2) })).status).toBe(503);
   });
 
   it("GET /api/factory：每个项目用它自己 .sandcastle/.env 里的凭据脱敏——两个项目各自的 GH_TOKEN 埋进登记显示名，响应里都不出现，控制台进程自己的 .env 不用含它们（#1321 review）", async () => {

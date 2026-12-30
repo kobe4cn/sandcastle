@@ -120,7 +120,8 @@ export type Nonces = ReturnType<typeof createNonces>;
  * （趋势聚合，请求时现算）；#1121 起另有 /api/infra 读路由（运行环境页的沙箱与服务，按需现算、服务端缓存 10 秒）；
  * #1125 起另有 /api/infra/ci 读路由（运行环境页的 CI 块，按需现算、服务端缓存 60 秒、?refresh=1 重拉）；
  * #1321 起另有 /api/factory 读路由（工厂总览聚合，请求时按登记文件逐项目现算）；#1326 起另有 /api/dispatch 写路由
- * （一句话派活，照 scope 不带 target，一句话在表单里）。
+ * （一句话派活，照 scope 不带 target，一句话在表单里）；#1341 起另有 /api/rules 读路由（看板规则卡：从项目配置
+ * 推出的当前生效放行规则，每次请求都 fresh 重读配置）。
  * 认不出的路径回 null（server 回 404）。
  * The /api route parse (one source of truth shared by server.ts and handleAction): /api/nonce is a GET read; each
  * write action names one path whose last segment is the delivery id / profile name (raw bytes, decoded in
@@ -136,10 +137,12 @@ export type Nonces = ReturnType<typeof createNonces>;
  * /api/infra/ci read route (the infra page's CI block, computed fresh on demand and cached server-side for 60
  * seconds, ?refresh=1 re-pulls); #1321 adds the /api/factory read route (the factory-overview aggregation,
  * computed fresh per request from the registry, one project at a time); #1326 adds the /api/dispatch write route
- * (one-line dispatch, target-less like scope — the sentence rides in the form).
+ * (one-line dispatch, target-less like scope — the sentence rides in the form); #1341 adds the /api/rules read
+ * route (the board's rules card: the effective merge rules derived from the project config, re-read fresh on
+ * every request).
  * An unrecognized path returns null (the server answers 404).
  */
-export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" } | { kind: "trends" } | { kind: "factory" } | { kind: "infra" } | { kind: "infraCi" };
+export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" } | { kind: "trends" } | { kind: "factory" } | { kind: "infra" } | { kind: "infraCi" } | { kind: "rules" };
 
 const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide", "issue-pause": "issue-pause", "issue-unpause": "issue-unpause", "allow-protected": "allow-protected" };
 
@@ -153,6 +156,7 @@ export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/settings") return { kind: "settings" };
   if (pathname === "/api/trends") return { kind: "trends" };
   if (pathname === "/api/factory") return { kind: "factory" };
+  if (pathname === "/api/rules") return { kind: "rules" };
   if (pathname === "/api/infra") return { kind: "infra" };
   if (pathname === "/api/infra/ci") return { kind: "infraCi" };
   const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause|allow-protected)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+)|lessons\/(adopt|reject|delete)\/([^/]+))$/.exec(pathname);

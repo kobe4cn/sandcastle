@@ -50,6 +50,7 @@ import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraE
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
 import { isStaleRecord, runningDeliveries, stripOwner } from "./run-panel.ts";
 import { boardFor } from "./board.ts";
+import { boardRules, type BoardRule } from "./rules.ts";
 import { readMerges } from "../metrics.ts";
 import { ciWaitingOf } from "./infra-slots.ts";
 import type { Podman } from "../sandbox/services.ts";
@@ -187,6 +188,9 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * onlyEnv（范围环境变量，缺省 process.env.SANDCASTLE_ONLY）：
  * 启用判定是 dispatchEnabled(dispatchHost ?? host, dispatchOnRemote)（console/dispatch.ts），同一个结果既进每帧
  * SSE 的 dispatch 键、也进 handleAction 的 deps.dispatch（POST /api/dispatch 的第三道门，关着回 403）；
+ * #1341 起另有可选 rules：GET /api/rules 回看板规则卡——从项目配置推出的当前生效放行规则条目。闭包由 ui()
+ * 接线（loadProject(undefined, { fresh: true }) 再 boardRules 过控制台脱敏）：每次请求都重读配置，改了配置
+ * 刷新页面就跟着变；不传时接口回 503——fail-closed，不能让页面把「没接上」读成「没有规则」。
  * 两处同源，不会出现帧说开、接口说关。
  * 返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
  * （测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、
@@ -221,14 +225,18 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * tests only) and onlyEnv (the scope's variable, defaulting to process.env.SANDCASTLE_ONLY): the enabled verdict
  * is dispatchEnabled(dispatchHost ?? host, dispatchOnRemote)
  * (console/dispatch.ts), one result feeding both every frame's dispatch key and handleAction's deps.dispatch
- * (POST /api/dispatch's third gate, 403 while off) — one source, so the frame and the endpoint can never disagree.
+ * (POST /api/dispatch's third gate, 403 while off) — one source, so the frame and the endpoint can never
+ * disagree. #1341 adds the optional rules: GET /api/rules answers the board's rules card — the effective merge
+ * rules derived from the project config. The closure is wired in ui() (loadProject(undefined, { fresh: true })
+ * then boardRules over the console's redactor): the config re-reads on every request, so a rewrite follows on
+ * refresh; without rules the endpoint answers 503 — fail-closed, the page must not read "unwired" as "no rules".
  * Returns the link printed for the user (the token shows up only
  * there), the
  * address and port actually bound, the live SSE count (tests watch it to check disconnect cleanup) and close();
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string; rules?: () => Promise<BoardRule[]> }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -848,6 +856,39 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         return;
       }
+      // 看板规则卡的数据（#1341，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、没注入
+      // rules 503；rules 在请求时现算（ui() 接的 loadProject(undefined, { fresh: true }) 再 boardRules——配置
+      // 每次请求都重读，改了刷新页面就跟着变），条目里的字符串字段已在 boardRules 里逐字段清洗过，整串 JSON
+      // 照旧过控制台脱敏兜底再返回；读配置或推条目抛错回 502——fail-closed，配置读不出绝不能回空列表冒充
+      // 「没有规则」（页面会把保护路径当没配）。
+      // The board rules card's data (#1341, a GET read route): rides on the cookie (the read 401 happened in the
+      // auth layer), non-GET 405, rules unwired 503; rules computes fresh per request (ui() wires
+      // loadProject(undefined, { fresh: true }) then boardRules — the config re-reads on every request, so a
+      // rewrite follows on refresh), the entries' string fields were already cleaned per field inside boardRules,
+      // and the whole JSON string still passes the console's redaction backstop before returning; a throw while
+      // reading the config or deriving the entries answers 502 — fail-closed, an unreadable config must never
+      // come back as an empty list posing as "no rules" (the page would read the protected paths as unset).
+      if (route.kind === "rules") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        if (o.rules === undefined) {
+          deny(res, 503, t("sandpipe ui：规则卡没有接上（项目配置取不到）", "sandpipe ui: the rules card is not wired up (the project config is unreadable)"));
+          return;
+        }
+        void o.rules().then(
+          (rules) => {
+            res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+            res.end(`${redact(JSON.stringify(rules))}\n`);
+          },
+          (e: unknown) => {
+            const message = e instanceof Error ? e.message : String(e);
+            deny(res, 502, t(`sandpipe ui：读规则失败：${redact(message)}`, `sandpipe ui: failed to read the rules: ${redact(message)}`));
+          },
+        );
+        return;
+      }
       // 放行预览（#1059 评审意见 2，GET 读路由）：弹窗打开时把放行范围（关联议题 + 指引里声明的 Protected 路径）
       // 先给人看——解析用写路由同一份 resolveAllowTarget（fail-closed 口径完全一致：agent 门、待办缓存映射、读
       // 正文），所以预览能出来的范围和真正放行的范围是同一份。凭 cookie（读路由的 401 在鉴权层已做；GET 打到
@@ -1197,6 +1238,17 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   let ci: CiConfig | undefined;
   // 一句话派活的远程开关（#1326）：见下面 try 块。 / One-line dispatch's remote switch (#1326): see the try below.
   let dispatchOnRemote: boolean | undefined;
+  // 看板规则卡（#1341）：每次请求都 fresh 重读项目配置再推条目——loadOnce 是只读一次的缓存，别复用它，
+  // 配置改了规则卡要跟着变（#1342 的说明写：控制台读到的可能比正在跑的控制器新，控制器启动时只读一次）。
+  // 脱敏用控制台自己的 consoleRedactor（与服务端整串兜底同源）；配置读不出时闭包抛错，接口回 502
+  // （fail-closed），服务照常起。
+  // The board rules card (#1341): every request re-reads the project config fresh before deriving the entries —
+  // loadOnce caches a single read, never reused here, so the card follows a config rewrite (#1342's copy will
+  // note the console may read a config newer than the running controller's, which reads it once at startup).
+  // Redaction uses the console's own consoleRedactor (the same source as the server's whole-body backstop); an
+  // unreadable config makes the closure throw, the endpoint answers 502 (fail-closed), and the server still
+  // starts.
+  const rules = (): Promise<BoardRule[]> => loadProject(undefined, { fresh: true }).then((p) => boardRules(p, consoleRedactor(root)));
   try {
     const project = await loadOnce();
     maxParallel = project.maxParallel ?? null;
@@ -1232,7 +1284,7 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     // stays undefined (dispatch counts as off, #1326), the server still starts.
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, pollIntervalMs, manage, notify, infra, ci, dispatchOnRemote });
+    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, pollIntervalMs, manage, notify, infra, ci, dispatchOnRemote, rules });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.
