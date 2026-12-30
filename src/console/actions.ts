@@ -600,6 +600,42 @@ export function settingsSnapshot(root: string, manage: ManageDeps, env: string |
 /** scope 操作写日志用的 target（保存动作落点只有一个文件）。 / The target logged for scope actions (the save lands on one file only). */
 const SCOPE_TARGET = "only.txt";
 
+/** 教训动作派给对应的数据层函数（#1330）。 / Dispatches a lesson action to its data-layer function (#1330). */
+const runLessonWrite = (root: string, action: "lesson-adopt" | "lesson-reject" | "lesson-delete", id: string, text: string | undefined, redact: (s: string) => string): LessonWriteResult => {
+  switch (action) {
+    case "lesson-adopt":
+      return adoptCandidate(root, id, text, redact);
+    case "lesson-reject":
+      return rejectCandidate(root, id);
+    case "lesson-delete":
+      return deleteRule(root, id);
+  }
+};
+
+/** 教训动作结果到状态码与中英文案（#1330）：成功 200，not-found 404、empty 400、corrupt / conflict 409。 / A lesson action's result to a status code and bilingual message (#1330): success 200, not-found 404, empty 400, corrupt / conflict 409. */
+const lessonReply = (action: "lesson-adopt" | "lesson-reject" | "lesson-delete", id: string, out: LessonWriteResult): { status: number; message: string } => {
+  if (out.ok) {
+    switch (action) {
+      case "lesson-adopt":
+        return { status: 200, message: t(`已采纳候选 ${id}，规则写进 .sandcastle/lessons.md。`, `Candidate ${id} adopted; the rule was written to .sandcastle/lessons.md.`) };
+      case "lesson-reject":
+        return { status: 200, message: t(`已驳回候选 ${id}，同一类失败以后不再提出。`, `Candidate ${id} rejected; this failure class will not be proposed again.`) };
+      case "lesson-delete":
+        return { status: 200, message: t(`已删掉 .sandcastle/lessons.md 里的规则 ${id}，候选改为驳回。`, `Rule ${id} was removed from .sandcastle/lessons.md and the candidate is now rejected.`) };
+    }
+  }
+  switch (out.reason) {
+    case "corrupt":
+      return { status: 409, message: t("lessons.md 或候选文件读不出结构，没有写入（fail-closed）；先手工修好再操作。", "lessons.md or the candidates file is unreadable; nothing was written (fail-closed) — fix it by hand first.") };
+    case "not-found":
+      return { status: 404, message: t(`找不到这个 id 的候选或规则：${id}。`, `No candidate or rule with this id: ${id}.`) };
+    case "conflict":
+      return { status: 409, message: t(`候选 ${id} 已经采纳或驳回过，这个操作不再适用。`, `Candidate ${id} was already adopted or rejected; this action no longer applies.`) };
+    case "empty":
+      return { status: 400, message: t("规则文本清洗后是空的，没有写入。", "The rule text came out empty once cleaned; nothing was written.") };
+  }
+};
+
 /**
  * 设置页保存（#1058）：表单 issues=12,15（逗号分隔的议题号），全部校验过了才写——格式（1–9 位数字、无前导 0，
  * 同 decodeIssueNumber 的正则）→ 至少一个（空名单等于不限范围，设置页不许写出「放开」，误点不能收掉范围）→
@@ -922,29 +958,13 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
     const text = form !== undefined && form.has("text") ? form.get("text") ?? "" : undefined;
     let out: LessonWriteResult;
     try {
-      out = call.action === "lesson-adopt"
-        ? adoptCandidate(root, id, text, redact)
-        : call.action === "lesson-reject"
-          ? rejectCandidate(root, id)
-          : deleteRule(root, id);
+      out = runLessonWrite(root, call.action, id, text, redact);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       return finish(500, id, false, t(`项目经验规则没写成（lessons.md 可能已经写入，请核对后再操作）：${message}`, `The lesson rule write failed (lessons.md may already have been written; check it before retrying): ${message}`));
     }
-    if (out.ok) {
-      return finish(200, id, true, call.action === "lesson-adopt"
-        ? t(`已采纳候选 ${id}，规则写进 .sandcastle/lessons.md。`, `Candidate ${id} adopted; the rule was written to .sandcastle/lessons.md.`)
-        : call.action === "lesson-reject"
-          ? t(`已驳回候选 ${id}，同一类失败以后不再提出。`, `Candidate ${id} rejected; this failure class will not be proposed again.`)
-          : t(`已删掉 .sandcastle/lessons.md 里的规则 ${id}，候选改为驳回。`, `Rule ${id} was removed from .sandcastle/lessons.md and the candidate is now rejected.`));
-    }
-    return finish(out.reason === "not-found" ? 404 : out.reason === "empty" ? 400 : 409, id, false, out.reason === "corrupt"
-      ? t("lessons.md 或候选文件读不出结构，没有写入（fail-closed）；先手工修好再操作。", "lessons.md or the candidates file is unreadable; nothing was written (fail-closed) — fix it by hand first.")
-      : out.reason === "not-found"
-        ? t(`找不到这个 id 的候选或规则：${id}。`, `No candidate or rule with this id: ${id}.`)
-        : out.reason === "conflict"
-          ? t(`候选 ${id} 已经采纳或驳回过，这个操作不再适用。`, `Candidate ${id} was already adopted or rejected; this action no longer applies.`)
-          : t("规则文本清洗后是空的，没有写入。", "The rule text came out empty once cleaned; nothing was written."));
+    const reply = lessonReply(call.action, id, out);
+    return finish(reply.status, id, out.ok, reply.message);
   }
   const target: string | null = call.action === "limits-clear" && call.rawTarget === undefined ? "all" : decodeSegment(call.rawTarget ?? "");
   if (target === null) {
