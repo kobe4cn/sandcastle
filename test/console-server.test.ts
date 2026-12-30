@@ -5718,6 +5718,7 @@ describe("startConsole", () => {
       ["bd-question", "问题："],
       ["bd-excerpt", "摘录："],
       ["bd-answer", "到议题上回答"],
+      ["bd-decide", "等人拍板"],
       ["bd-blocker", "等 #{n}"],
       ["bd-sep", "、"],
     ] as const) {
@@ -5789,6 +5790,7 @@ describe("startConsole", () => {
         ["bd-question", "Question: "],
         ["bd-excerpt", "Excerpt: "],
         ["bd-answer", "Answer on the issue"],
+        ["bd-decide", "awaiting a decision"],
         ["bd-blocker", "waiting on #{n}"],
         ["bd-sep", ", "],
       ] as const) {
@@ -5856,6 +5858,7 @@ describe("startConsole", () => {
       question: "问题：",
       excerpt: "摘录：",
       answer: "到议题上回答",
+      decide: "等人拍板",
       blocker: "等 #{n}",
       sep: "、",
     };
@@ -5997,18 +6000,29 @@ describe("startConsole", () => {
     expect(stuckLis.map((li) => li.kids[0]?.tag)).toEqual(["a", "a", "a", "a"]);
     const d953 = stuckLis[0]!.kids[1]!;
     expect(d953.tag).toBe("div");
-    expect(d953.kids[0]?.textContent).toBe("出错停下 · 卡在 实现");
+    // 浏览器验收打回：待拍板（mode: "decide"）的卡归类认不出时落「等人拍板」，不再误写「出错停下」。 / Browser
+    // verify bounce: a decide card with no recognized category falls to "awaiting a decision", no longer the
+    // misleading "stopped on error".
+    expect(d953.kids[0]?.textContent).toBe("等人拍板 · 卡在 实现");
     expect(d953.kids[1]?.textContent).toBe("问题：" + "要".repeat(120) + "…");
-    expect(d953.kids[2]?.tag).toBe("a");
-    expect(d953.kids[2]?.href).toBe("#/issue/953");
-    expect(d953.kids[2]?.textContent).toBe("到议题上回答");
+    // 「到议题上回答」与「等 #n」同一写法：div.board-card-meta 里放一个不带类的 <a>，拿普通链接色，看得出能点
+    // （浏览器验收打回）。 / The answer link matches the waiting-on line: a class-less <a> inside a
+    // div.board-card-meta, earning the regular link colour so it reads as clickable (browser verify bounce).
+    expect(d953.kids[2]?.tag).toBe("div");
+    expect(d953.kids[2]?.className).toBe("board-card-meta");
+    expect(d953.kids[2]?.kids[0]?.tag).toBe("a");
+    expect(d953.kids[2]?.kids[0]?.className).toBe("");
+    expect(d953.kids[2]?.kids[0]?.href).toBe("#/issue/953");
+    expect(d953.kids[2]?.kids[0]?.textContent).toBe("到议题上回答");
     const d1103 = stuckLis[1]!.kids[1]!;
     expect(d1103.kids[0]?.textContent).toBe("沙箱出错 · 卡在 准备");
     expect(d1103.kids[1]?.textContent).toBe("摘录：WorktreeError: Provider 'podman' create failed");
-    expect(d1103.kids[2]?.href).toBe("#/issue/1103");
+    expect(d1103.kids[2]?.kids[0]?.href).toBe("#/issue/1103");
     // 认不出的阶段落「其他阶段」；没有 question / excerpt 就没有正文行。 / An unknown stage falls to "other
     // phase"; no question / excerpt means no body line.
-    expect(stuckLis[2]!.kids[1]!.kids.map((k) => k.textContent)).toEqual(["出错停下 · 卡在 其他阶段", "到议题上回答"]);
+    expect(stuckLis[2]!.kids[1]!.kids[0]?.textContent).toBe("等人拍板 · 卡在 其他阶段");
+    expect(stuckLis[2]!.kids[1]!.kids[1]?.kids[0]?.textContent).toBe("到议题上回答");
+    expect(stuckLis[2]!.kids[1]!.kids).toHaveLength(2);
     // 裸 { mode: "error" }：无归类无阶段，原因行只有兜底；坏议题号连「到议题上回答」也不画（fail-closed）。 /
     // A bare { mode: "error" }: no category, no stage, the reason row the fallback alone; a bad number drops the
     // answer link too (fail-closed).

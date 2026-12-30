@@ -575,6 +575,10 @@ excerpt prefixes, the answer-on-the-issue link text; the to-do card's waiting-on
 <span id="bd-question" hidden>${label("问题：", "Question: ")}</span>
 <span id="bd-excerpt" hidden>${label("摘录：", "Excerpt: ")}</span>
 <span id="bd-answer" hidden>${label("到议题上回答", "Answer on the issue")}</span>
+<!-- 待拍板卡（mode: "decide"）归类认不出时的原因兜底，免得误写成「出错停下」（#1304 浏览器验收打回）。 / The
+reason fallback for a decide card with no recognized category, so it no longer misreads as "stopped on error"
+(#1304 browser verify bounce). -->
+<span id="bd-decide" hidden>${label("等人拍板", "awaiting a decision")}</span>
 <span id="bd-blocker" hidden>${label("等 #{n}", "waiting on #{n}")}</span>
 <span id="bd-sep" hidden>${label("、", ", ")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
@@ -1283,6 +1287,7 @@ var BD = {
   question: label("bd-question"),
   excerpt: label("bd-excerpt"),
   answer: label("bd-answer"),
+  decide: label("bd-decide"),
   blocker: label("bd-blocker"),
   sep: label("bd-sep")
 };
@@ -6666,19 +6671,19 @@ function boardCard(c, at) {
   return a;
 }
 // 看板卡的细节块（#1304）：卡是整块 <a>（整卡可点），细节画在它后面的兄弟 div 里。卡住卡画原因一句（归类短
-// 标签，空串落「出错停下」IB.stError 兜底；带阶段时按 bd-why 模板拼「卡在 泳道名」，泳道名走 tlLaneName、
+// 标签，空串按 mode 兜底：待拍板落「等人拍板」BD.decide、其余落「出错停下」IB.stError；带阶段时按 bd-why 模板拼「卡在 泳道名」，泳道名走 tlLaneName、
 // 认不出落「其他阶段」）——正文一行：有问题原文用问题（前缀「问题：」），没有退停下评论摘录（前缀「摘录：」），
-// 都按码点截 120（服务端已按固定顺序清洗截 600，这里只管版面）——末行「到议题上回答」链接（议题号先过
+// 都按码点截 120（服务端已按固定顺序清洗截 600，这里只管版面）——末行「到议题上回答」链接（与「等 #n」同样是 meta 行里不带类的 <a>；议题号先过
 // isIssueNum，不合法不拼 href、只留文本，fail-closed）。待开工卡画「等 #n」一行（blockers 每项剥掉 # 再过
 // isIssueNum，合法才有链接；多项用分隔符隔开）与队列快照的没开工原因原句（服务端已本地化，原样画、不另加
 // 前缀）。文本全部 textContent（ADR 0020），链接 href 只由校验过的号码拼；没有任何可画的行时回 null，
 // renderBoard 不追加。 / A board card's detail block (#1304): the card is one whole <a> (the whole card clicks),
 // details draw in a sibling div after it. A stuck card draws the reason sentence (the short category, an empty one
-// falling to the "stopped on error" IB.stError fallback; with a stage the bd-why template appends "stuck at the
+// falling back by mode — a decide card to "awaiting a decision" BD.decide, anything else to "stopped on error" IB.stError; with a stage the bd-why template appends "stuck at the
 // lane name" via tlLaneName, unknown falling to "other phase") — then one body line: the question verbatim with
 // the question prefix when present, the stop comment's excerpt with the excerpt prefix otherwise, both clipped at
 // 120 code points (the server cleaned and capped at 600 in the fixed order; this side only handles layout) — and a
-// trailing answer-on-the-issue link (the number passes isIssueNum first; an invalid one earns no href, text only,
+// trailing answer-on-the-issue link (a class-less <a> in a meta row like the waiting-on line; the number passes isIssueNum first; an invalid one earns no href, text only,
 // fail-closed). A to-do card draws a "waiting on #n" line (each blockers item loses its # then passes isIssueNum,
 // only valid ones earning a link; several items joined by the separator) plus the queue snapshot's not-started
 // reason verbatim (localized server-side, drawn as-is with no extra prefix). All text rides textContent
@@ -6688,7 +6693,9 @@ function boardDetail(c) {
   var rows = [];
   var s = c && c.stuck && typeof c.stuck === "object" ? c.stuck : null;
   if (s) {
-    var cat = typeof s.category === "string" && s.category !== "" ? s.category : IB.stError;
+    // 归类空串时按 mode 兜底：待拍板落「等人拍板」，其余落「出错停下」。 / An empty category falls back by mode:
+    // a decide card to "awaiting a decision", anything else to "stopped on error".
+    var cat = typeof s.category === "string" && s.category !== "" ? s.category : s.mode === "decide" ? BD.decide : IB.stError;
     var lane = typeof s.stage === "string" && s.stage !== "" ? tlLaneName(tlLabels(), s.stage) : null;
     var why = document.createElement("div");
     why.className = "board-card-meta";
@@ -6710,11 +6717,16 @@ function boardDetail(c) {
       rows.push(line);
     }
     if (isIssueNum(c.issue)) {
+      // 与「等 #n」同一写法：meta 行 div 里放不带类的 <a>，拿普通链接色、看得出能点（浏览器验收打回，不改样式表）。
+      // / Same shape as the waiting-on line: a class-less <a> inside a meta div, earning the regular link colour so
+      // it reads as clickable (browser verify bounce, no stylesheet change).
+      var ansRow = document.createElement("div");
+      ansRow.className = "board-card-meta";
       var ans = document.createElement("a");
-      ans.className = "board-card-meta";
       ans.href = "#/issue/" + c.issue;
       ans.textContent = BD.answer;
-      rows.push(ans);
+      ansRow.appendChild(ans);
+      rows.push(ansRow);
     }
   }
   var blockers = Array.isArray(c && c.blockers) ? c.blockers : [];
