@@ -430,12 +430,14 @@ export function rejectCandidate(root: string, id: string): LessonWriteResult {
 /**
  * 删除已采纳的规则：lessons.md 里带这个 id 的行全删掉——没有这样的行（文件不存在也算）回 not-found，手写的
  * 无 id 行原样保留——候选改成 rejected（没有候选条目就只删行）。lessons.md 先写，然后马上重读候选文件再合并；
- * 那一步 corrupt 时行已删、候选没标：重试 delete 会 not-found，用驳回接口收尾即可。
+ * 那一步 corrupt 时行已删、候选仍是 adopted：重试 delete 会 not-found，驳回接口只认 pending 也回 conflict；
+ * adopted 同样不会被重新提出，规则不会复活，只是状态标签没跟上（ADR 0021）。
  * Deletes an adopted rule: every lessons.md line carrying the id goes — no such line (a missing file included)
  * returns not-found, hand-written lines without an id stay verbatim — and the candidate flips to rejected (with no
  * candidate entry, just the line goes). lessons.md is written first, then the candidates file is reread and merged
- * immediately; if that reread is corrupt the line is already gone but the candidate unmarked — a delete retry lands
- * not-found, and the reject endpoint finishes the job.
+ * immediately; if that reread is corrupt the line is already gone but the candidate still adopted — a delete retry lands
+ * not-found and the reject endpoint (pending only) answers conflict; an adopted candidate is never re-proposed
+ * either, so the rule can't come back — only the status label lags (ADR 0021).
  */
 export function deleteRule(root: string, id: string): LessonWriteResult {
   const state = readLessonsState(root);
