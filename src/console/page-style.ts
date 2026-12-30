@@ -586,11 +586,12 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    tail lives on the issue page. */
 .slot-tail { margin:0; color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
-/* ---------- 看板页（#1303）：顶部四统计、并发位置条与五列卡片。宽屏五列均分（minmax(0,1fr) 防长标题把列
-   撑宽、整页横向溢出，#1284 的教训），≤900px 退单列，细的窄屏适配留给后续子议题。 / The board page (#1303):
-   the top four counters, the parallel slot bar and the five card columns. At desktop width the five columns share
-   the row evenly (minmax(0,1fr) keeps a long title from widening a column and the whole page — the #1284
-   lesson); one column at ≤900px, finer narrow-screen fitting left to a later sub-issue. ---------- */
+/* ---------- 看板页（#1303，窄屏收尾在 #1306）：顶部四统计、并发位置条与五列卡片。宽屏五列均分（minmax(0,1fr)
+   防长标题把列撑宽、整页横向溢出，#1284 的教训）；≤900px 退单列、四统计退两列、类型标签放开换行（见下面
+   媒体查询块）。 / The board page (#1303, narrow screens finished in #1306): the top four counters, the parallel
+   slot bar and the five card columns. At desktop width the five columns share the row evenly (minmax(0,1fr) keeps
+   a long title from widening a column and the whole page — the #1284 lesson); at ≤900px one column, two counter
+   columns and wrapping type tags (see the media-query block below). ---------- */
 .board-stats { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px; margin:0 0 12px; }
 .board-stat { display:flex; flex-direction:column; gap:2px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; min-width:0; }
 .board-stat-n { font-size:20px; font-weight:600; }
@@ -725,11 +726,13 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   /* 运行环境页的槽位格子窄屏退单列（§6，#1113）。 / The infra page's slot cells fall back to a single column on
      narrow screens (§6, #1113). */
   .card ul.slots { grid-template-columns:1fr; }
-  /* 看板页五列窄屏退单列、四统计退两列（#1303：粗适配即可，细的留给后续子议题）。 / The board page's five
-     columns fall back to one and the four counters to two on narrow screens (#1303: coarse fitting here, the
-     fine pass left to a later sub-issue). */
+  /* 看板页窄屏（#1303 粗适配、#1306 收尾）：五列退单列、四统计退两列；类型标签（.board-tag）放开换行——
+     宽屏的 nowrap 在 390 宽下会让长标签撑破卡片。 / The board page on narrow screens (#1303 coarse, #1306
+     finished): the five columns fall back to one and the four counters to two; the type tags (.board-tag) wrap
+     again — the wide-screen nowrap would let a long tag burst its card at 390. */
   .board-cols { grid-template-columns:1fr; }
   .board-stats { grid-template-columns:repeat(2, minmax(0,1fr)); }
+  .board-tag { white-space:normal; overflow-wrap:anywhere; }
   /* 收件箱行退化为四段（§6：徽章 / 一句话 / 等待与超时 / 整宽主按钮），⋯ 按钮浮在右上角。 / Inbox rows fall
      back to four stacks (§6: badge / sentence / wait and overdue / a full-width primary button), the ⋯ button
      floating at the top right. */

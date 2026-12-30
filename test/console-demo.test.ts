@@ -254,6 +254,80 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
+  // —— 看板场景 e2e（#1301，收尾在 #1306）：#1302 的快照用例只锁各列的代表卡，这条按父议题整个场景过一遍——
+  // 列归类优先级（953 卡住压过 scheduled 队列行、1001 待审压过 ci-waiting 在跑）、在做卡的阶段与开始时间、
+  // 待开工卡的 blockers、已合并列的 24 小时窗（含恰好 24 小时：903 落在边界上，服务时钟晚于落盘时刻必然
+  // 出界）、每张卡的必备字段与四个计数各等于列长，最后页面看板区块整段只读（无按钮 / 无 data-action / 无
+  // 表单），整卡链接锁 isIssueNum 守卫的 #/issue/<n>（卡片是客户端画的，页面 HTML 里锁画卡代码）。
+  // —— The board scenario e2e (#1301, closed out by #1306): the #1302 snapshot case only locks each column's
+  // representative card; this one walks the parent issue's whole scenario — the classification priority (953
+  // stuck beats its scheduled queue row, 1001 review beats its ci-waiting running delivery), the running card's
+  // phase and start time, the to-do card's blockers, the merged column's 24-hour window (exactly 24 included:
+  // 903 sits on the boundary and the server clock runs later than the seeded instant, so it always falls out),
+  // every card's required fields and the four counters each matching its column's length — and finally the page's
+  // board section read-only end to end (no buttons / data-action / forms), the whole-card link locked as the
+  // isIssueNum-guarded #/issue/<n> (cards draw client-side, so the page HTML locks the drawing code).
+  it("看板场景 e2e（#1301）：列归类按优先级、在做卡带阶段与开始时间、待开工卡带 blockers、已合并取 24 小时窗内、每卡必备字段、看板区块只读且整卡链到议题详情", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    const board = snap.board!;
+    const col = (k: keyof Board["columns"]): string[] => board.columns[k].map((x) => x.issue);
+    // 卡住压过队列行：953 同时是 scheduled 队列行与待办卡住项，只进卡住列。 / Stuck beats the queue row: 953 is
+    // both a scheduled queue row and a stuck to-do, so it lands in the stuck column only.
+    expect(col("stuck")).toContain(ISSUE);
+    expect(col("todo")).not.toContain(ISSUE);
+    // 待审压过在跑：1001 同时是 ci-waiting 的在跑交付与带 PR 1042 的待办项，只进待审列。 / Review beats
+    // running: 1001 is both the ci-waiting running delivery and a to-do with PR 1042, so it lands in review only.
+    expect(board.columns.review.find((x) => x.issue === PR_OPEN_ISSUE)?.pr).toBe(PR_OPEN_PR);
+    expect(col("running")).not.toContain(PR_OPEN_ISSUE);
+    // 在做卡带非空阶段与开始时间；待开工卡带着等着的议题。 / The running card carries a non-empty phase and
+    // start time; the to-do card carries what it waits on.
+    const r258 = board.columns.running.find((x) => x.issue === "258");
+    expect(r258?.phase).toBeTruthy();
+    expect(r258?.startedAt).toBeTruthy();
+    expect(board.columns.todo.find((x) => x.issue === "1101")?.blockers).toContain("#1100");
+    // 已合并列只取快照 at 之前 24 小时内的合并（含恰好 24 小时）：902 在列里，恰好落在边界上的 903 不在。
+    // / The merged column only takes merges inside the 24 hours before the snapshot's at (exactly 24 included):
+    // 902 is in, 903 sitting exactly on the boundary is not.
+    expect(col("merged")).toEqual(["902"]);
+    for (const card of board.columns.merged) {
+      const age = Date.parse(snap.at) - Date.parse(card.mergedAt ?? "");
+      expect(Number.isFinite(age)).toBe(true);
+      expect(age).toBeGreaterThanOrEqual(0);
+      expect(age).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
+    }
+    // 每张卡都有议题号、标题、类型标签；四个计数各等于对应列长。 / Every card has an issue number, a title and
+    // type labels; each of the four counters equals its column's length.
+    for (const key of Object.keys(board.columns) as (keyof Board["columns"])[]) {
+      for (const card of board.columns[key]) {
+        expect(card.issue).toMatch(/^[1-9][0-9]{0,8}$/);
+        expect(typeof card.title).toBe("string");
+        expect(Array.isArray(card.labels)).toBe(true);
+      }
+    }
+    expect(board.counts.mergedToday).toBe(board.columns.merged.length);
+    expect(board.counts.running).toBe(board.columns.running.length);
+    expect(board.counts.review).toBe(board.columns.review.length);
+    expect(board.counts.stuck).toBe(board.columns.stuck.length);
+    expect(board.counts).toEqual({ mergedToday: 1, running: 1, review: 2, stuck: 2 });
+    // 页面区块只读：看板区块整段（到下一区块为止）没有按钮、没有 data-action、没有表单；整卡链接是过
+    // isIssueNum 守卫的 #/issue/<n>，点进去就是议题详情。 / The section is read-only: the whole board slice (up
+    // to the next section) carries no button, no data-action and no form; the whole-card link is the
+    // isIssueNum-guarded #/issue/<n>, clicking through to the issue page.
+    const page = (await rawApi(c.port, "/", { cookie })).body;
+    const section = page.slice(page.indexOf('<section data-route="board" id="route-board" hidden>'), page.indexOf('<section data-route="trends" id="route-trends" hidden>'));
+    expect(section.length).toBeGreaterThan(0);
+    expect(section).not.toContain("<button");
+    expect(section).not.toContain("data-action");
+    expect(section).not.toContain("<form");
+    expect(page).toContain('if (isIssueNum(c.issue)) a.href = "#/issue/" + c.issue;');
+    todo.close();
+  });
+
   // —— 看板页（#1303）：演示服务端出的页面带看板路由区块与七项导航（区块只读、没有按钮），页面级留给浏览器验收。
   // —— The board page (#1303): the demo server's page carries the board route section and the seven-item nav (the
   // section is read-only, no buttons); page-level checking stays with the browser check.
