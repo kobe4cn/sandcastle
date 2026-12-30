@@ -711,7 +711,12 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-card-link { display:flex; flex-direction:column; gap:4px; min-width:0; color:inherit; text-decoration:none; }
 .board-card:hover { border-color:var(--muted); transform:translateY(-2px); box-shadow:0 2px 6px color-mix(in srgb, var(--fg) 12%, transparent); }
 .board-card-stuck { border-left:3px solid var(--action); }
-.board-card-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; min-width:0; }
+/* #1344（评审打回）：卡头本身不换行，左段 .board-card-head-main（议题号 + 标签）占剩余宽度、自己换行，右段
+   .board-type 因此总在第一行右上角。 / #1344 (review bounce): the head itself never wraps; the left
+   .board-card-head-main (issue number + tags) takes the remaining width and wraps on its own, so the right
+   .board-type always sits top-right on the first row. */
+.board-card-head { display:flex; flex-wrap:nowrap; align-items:flex-start; gap:8px; min-width:0; }
+.board-card-head-main { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; flex:1 1 auto; min-width:0; }
 /* #1350：类型标签单行省略号截断（完整名字进悬停 title）——max-width:100% 封顶、overflow:hidden 放开弹性
    项目的自动最小尺寸让它真能缩到容器宽以内；≤900px 媒体查询里放开换行（white-space:normal 让省略号失效，
    预期）。 / #1350: a type tag truncates on one line with an ellipsis (the full name rides the hover title) —
@@ -720,13 +725,13 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    expected). */
 .board-tag { color:var(--muted); font-size:12px; border:1px solid var(--border); border-radius:999px; padding:0 8px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
 /* #1344：卡头类型圆点 + 类型名——包在 .board-type 里排卡头最后，margin-left:auto 在 flex 卡头里靠右上角
-   （窄列换行时照样靠右），flex:none 不被标签挤缩；五个 --type-* token 只给圆点当底色（文字一律 --fg /
+   （卡头不换行，标签在左段里换行），flex:none 不被标签挤缩、max-width:60% 让超长类型名在容器里省略；五个 --type-* token 只给圆点当底色（文字一律 --fg /
    --muted，标签上的 board-type-<类> class 只是样式钩子）；圆点在容器里 align-items:center 居中。 / #1344: the
    card head's type dot plus type name — wrapped in .board-type placed last in the head, margin-left:auto pins it
-   top-right in the flex head (still right-aligned when a narrow column wraps), flex:none keeps tags from
-   squeezing it; the five --type-* tokens color the dot's background only (text stays --fg / --muted everywhere;
+   top-right in the flex head (the head never wraps, tags wrap inside the left part), flex:none keeps tags from
+   squeezing it and max-width:60% lets an overlong type name ellipsize inside it; the five --type-* tokens color the dot's background only (text stays --fg / --muted everywhere;
    the board-type-<类> class on a tag is just a stylesheet hook); the dot centers via align-items:center. */
-.board-type { display:inline-flex; align-items:center; gap:4px; margin-left:auto; flex:none; max-width:100%; }
+.board-type { display:inline-flex; align-items:center; gap:4px; margin-left:auto; flex:none; max-width:60%; }
 .board-type-dot { width:8px; height:8px; border-radius:999px; flex:none; }
 .board-type-dot.board-type-bug { background:var(--type-bug); }
 .board-type-dot.board-type-feature { background:var(--type-feature); }
