@@ -7565,21 +7565,9 @@ function boardCard(c, at, col) {
   num.textContent = "#" + c.issue;
   head.appendChild(num);
   var labels = Array.isArray(c.labels) ? c.labels : [];
-  // #1344：类型圆点 + 类型名（boardType 取第一个命中的标签，都没命中画灰点不写名）；每个原始标签的
-  // .board-tag 再按自己的名字带 board-type-<类> class（类型色只给圆点用，标签上的 class 只是样式钩子）。 /
-  // #1344: a type dot plus the type name (boardType takes the first matching label, no hit draws the gray dot
-  // with no name); every original label's .board-tag also carries a board-type-<类> class by its own name (type
-  // colors are dots-only, the class on a tag is just a stylesheet hook).
-  var dot = document.createElement("span");
-  dot.className = "board-type-dot board-type-" + boardType(labels);
-  head.appendChild(dot);
-  var tn = boardTypeName(labels);
-  if (tn !== "") {
-    var tne = document.createElement("span");
-    tne.className = "board-type-name";
-    tne.textContent = tn;
-    head.appendChild(tne);
-  }
+  // 每个原始标签的 .board-tag 按自己的名字带 board-type-<类> class（类型色只给圆点用，标签上的 class 只是
+  // 样式钩子）。 / Every original label's .board-tag carries a board-type-<类> class by its own name (type colors
+  // are dots-only, the class on a tag is just a stylesheet hook).
   for (var i = 0; i < labels.length; i++) {
     var tag = document.createElement("span");
     tag.className = "board-tag board-type-" + boardType([labels[i]]);
@@ -7589,6 +7577,24 @@ function boardCard(c, at, col) {
     tag.title = labels[i];
     head.appendChild(tag);
   }
+  // #1344：类型圆点 + 类型名包进 span.board-type 排卡头最后（boardType 取第一个命中的标签，都没命中只画灰点
+  // 不写名）；样式 margin-left:auto 让它在 flex 卡头里靠右上角，议题号与标签在左。 / #1344: the type dot plus
+  // type name wrap into a span.board-type placed last in the head (boardType takes the first matching label, no
+  // hit draws just the gray dot with no name); its margin-left:auto pins it top-right in the flex head, the
+  // issue number and tags on the left.
+  var typ = document.createElement("span");
+  typ.className = "board-type";
+  var dot = document.createElement("span");
+  dot.className = "board-type-dot board-type-" + boardType(labels);
+  typ.appendChild(dot);
+  var tn = boardTypeName(labels);
+  if (tn !== "") {
+    var tne = document.createElement("span");
+    tne.className = "board-type-name";
+    tne.textContent = tn;
+    typ.appendChild(tne);
+  }
+  head.appendChild(typ);
   a.appendChild(head);
   var ttl = document.createElement("span");
   ttl.className = "board-card-title";

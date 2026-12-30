@@ -5965,6 +5965,11 @@ describe("startConsole", () => {
     // --type-*); the progress fill takes --running with a width transition, the stripe animation lives on
     // ::after and turns off separately under prefers-reduced-motion; the stuck / merged column backgrounds mix
     // the existing semantic colors with color-mix.
+    // 评审打回：类型容器在 flex 卡头里 margin-left:auto 靠右上角，不被挤缩、窄列换行时照样靠右。 / Review
+    // bounce: the type container takes margin-left:auto in the flex head to pin top-right, never shrinks, and
+    // stays right-aligned when a narrow column wraps.
+    expect(sRule(".board-type {")).toContain("margin-left:auto");
+    expect(sRule(".board-type {")).toContain("flex:none");
     for (const t of ["bug", "feature", "design", "perf", "other"]) {
       expect(sRule(`.board-type-dot.board-type-${t} {`)).toContain(`background:var(--type-${t})`);
     }
@@ -7040,15 +7045,18 @@ describe("startConsole", () => {
     expect(cardOf("running").tag).toBe("a");
     expect(cardOf("running").className).toBe("board-card-link");
     expect(cardOf("running").href).toBe("#/issue/258");
-    // #1344：头部在议题号后插入类型圆点（labels 认不出时画灰点不写名），「界面」标签跟着圆点排后面。 /
-    // #1344: the head inserts the type dot right after the issue number (unrecognized labels draw the gray dot
-    // with no name), the "界面" tag following the dot.
-    expect(cardOf("running").kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "", "界面"]);
-    expect(cardOf("running").kids[0]?.kids[1]?.className).toBe("board-type-dot board-type-other");
-    expect(cardOf("running").kids[0]?.kids[1]?.textContent).toBe("");
+    // #1344（评审打回）：议题号与标签在左，类型容器 span.board-type（圆点 + 类型名）排卡头最后、靠右上角；
+    // labels 认不出时容器里只画灰点不写名。 / #1344 (review bounce): the issue number and tags sit on the left,
+    // the span.board-type container (dot + type name) comes last in the head, pinned top-right; unrecognized
+    // labels leave just the gray dot in it with no name.
+    expect(cardOf("running").kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "界面", ""]);
+    const runType = cardOf("running").kids[0]!.kids[cardOf("running").kids[0]!.kids.length - 1]!;
+    expect(runType.className).toBe("board-type");
+    expect(runType.kids.map((k) => k.className)).toEqual(["board-type-dot board-type-other"]);
+    expect(runType.kids[0]?.textContent).toBe("");
     // #1350：类型标签的完整名字进悬停 title（卡上单行省略号截断后悬停仍看得到全名）。 / #1350: a tag's full
     // name rides the hover title (the on-card one-line ellipsis may clip it, the hover keeps the whole name).
-    expect(cardOf("running").kids[0]?.kids[2]?.title).toBe("界面");
+    expect(cardOf("running").kids[0]?.kids[1]?.title).toBe("界面");
     expect(cardOf("running").kids[1]?.textContent).toBe("在跑卡");
     // 浏览器验收打回第三条：标题全文进悬停 title（行数截断后悬停仍看得到整句）；#1350 起空标题显示「（标题
     // 未取到）」回退文案（title 带回退文案）、整卡链接照常可点。 / Third browser verify bounce: the full title
@@ -7098,12 +7106,13 @@ describe("startConsole", () => {
     // type name → a gray dot with no type name, the head holding number + dot + tag only.
     expect(cardBoxOf("stuck").className).toBe("board-card board-card-stuck");
     expect(cardOf("stuck").kids).toHaveLength(2);
-    expect(cardOf("stuck").kids[0]?.kids[1]?.className).toBe("board-type-dot board-type-other");
-    expect(cardOf("stuck").kids[0]?.kids[2]?.textContent).toBe("性能");
-    expect(cardOf("stuck").kids[0]?.kids[2]?.className).toBe("board-tag board-type-other");
+    expect(cardOf("stuck").kids[0]?.kids[1]?.textContent).toBe("性能");
+    expect(cardOf("stuck").kids[0]?.kids[1]?.className).toBe("board-tag board-type-other");
+    expect(cardOf("stuck").kids[0]?.kids[2]?.className).toBe("board-type");
+    expect(cardOf("stuck").kids[0]?.kids[2]?.kids.map((k) => k.className)).toEqual(["board-type-dot board-type-other"]);
     // #1344：标签带 board-type-<类> class（「界面」认不出 → other）。 / #1344: a tag carries a
     // board-type-<类> class ("界面" reads other).
-    expect(cardOf("running").kids[0]?.kids[2]?.className).toBe("board-tag board-type-other");
+    expect(cardOf("running").kids[0]?.kids[1]?.className).toBe("board-tag board-type-other");
     // 有卡的列藏起说明。 / A column holding cards hides its note.
     expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
     expect(doc.getElementById("bd-e-running").hidden).toBe(true);
@@ -7672,17 +7681,25 @@ describe("startConsole", () => {
     // #1344：performance 标签画黄点、类型名写原名「performance」；标签自己带 board-type-perf。 / #1344: a
     // performance label draws the yellow dot with the type name "performance"; its own tag carries
     // board-type-perf.
-    expect(vcard("merged").kids[0]?.kids[1]?.className).toBe("board-type-dot board-type-perf");
-    expect(vcard("merged").kids[0]?.kids[2]?.textContent).toBe("performance");
-    expect(vcard("merged").kids[0]?.kids[3]?.className).toBe("board-tag board-type-perf");
+    expect(vcard("merged").kids[0]?.kids[1]?.className).toBe("board-tag board-type-perf");
+    expect(vcard("merged").kids[0]?.kids).toHaveLength(3);
+    expect(vcard("merged").kids[0]?.kids[2]?.className).toBe("board-type");
+    expect(vcard("merged").kids[0]?.kids[2]?.kids[0]?.className).toBe("board-type-dot board-type-perf");
+    expect(vcard("merged").kids[0]?.kids[2]?.kids[1]?.textContent).toBe("performance");
     expect(vis.doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!.className).toBe("board-card board-card-stuck");
     // 卡住卡没有 meta 段（没 phase、没 pr），整卡链接里状态行排在 kids[2]。 / A stuck card has no meta segment
     // (no phase, no PR), so its status row rides kids[2] of the whole-card link.
     expect(vcard("stuck").kids).toHaveLength(3);
     expect(vcard("stuck").kids[2]?.kids.map((k) => k.textContent)).toEqual(["等人拍板"]);
     expect(vcard("stuck").kids[2]?.kids[0]?.className).toBe("board-st-stuck");
-    expect(vcard("stuck").kids[0]?.kids[1]?.className).toBe("board-type-dot board-type-bug");
-    expect(vcard("stuck").kids[0]?.kids[2]?.textContent).toBe("bug");
+    // 卡头最后一个子元素是类型容器（靠右上角）：红点 + 「bug」。 / The head's last child is the type
+    // container (pinned top-right): the red dot plus "bug".
+    const stHead = vcard("stuck").kids[0]!;
+    const stType = stHead.kids[stHead.kids.length - 1]!;
+    expect(stType.className).toBe("board-type");
+    expect(stType.kids[0]?.className).toBe("board-type-dot board-type-bug");
+    expect(stType.kids[1]?.className).toBe("board-type-name");
+    expect(stType.kids[1]?.textContent).toBe("bug");
     expect(vcard("todo").kids).toHaveLength(2);
     // #1344：认不出的阶段不画进度条（状态行只有阶段名「其他阶段」）。 / #1344: an unknown phase draws no
     // progress bar (the status row carries the "other phase" name alone).

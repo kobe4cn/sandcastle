@@ -719,18 +719,21 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    inside its container; the ≤900px media query unwraps again (white-space:normal disables the ellipsis,
    expected). */
 .board-tag { color:var(--muted); font-size:12px; border:1px solid var(--border); border-radius:999px; padding:0 8px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
-/* #1344：卡头类型圆点 + 类型名——五个 --type-* token 只给圆点当底色（文字一律 --fg / --muted，标签上的
-   board-type-<类> class 只是样式钩子）；圆点在 baseline 头部里用 align-self 居中。 / #1344: the card head's
-   type dot plus type name — the five --type-* tokens color the dot's background only (text stays --fg /
-   --muted everywhere; the board-type-<类> class on a tag is just a stylesheet hook); inside the baseline-aligned
-   head the dot centers itself via align-self. */
-.board-type-dot { width:8px; height:8px; border-radius:999px; flex:none; align-self:center; }
+/* #1344：卡头类型圆点 + 类型名——包在 .board-type 里排卡头最后，margin-left:auto 在 flex 卡头里靠右上角
+   （窄列换行时照样靠右），flex:none 不被标签挤缩；五个 --type-* token 只给圆点当底色（文字一律 --fg /
+   --muted，标签上的 board-type-<类> class 只是样式钩子）；圆点在容器里 align-items:center 居中。 / #1344: the
+   card head's type dot plus type name — wrapped in .board-type placed last in the head, margin-left:auto pins it
+   top-right in the flex head (still right-aligned when a narrow column wraps), flex:none keeps tags from
+   squeezing it; the five --type-* tokens color the dot's background only (text stays --fg / --muted everywhere;
+   the board-type-<类> class on a tag is just a stylesheet hook); the dot centers via align-items:center. */
+.board-type { display:inline-flex; align-items:center; gap:4px; margin-left:auto; flex:none; max-width:100%; }
+.board-type-dot { width:8px; height:8px; border-radius:999px; flex:none; }
 .board-type-dot.board-type-bug { background:var(--type-bug); }
 .board-type-dot.board-type-feature { background:var(--type-feature); }
 .board-type-dot.board-type-design { background:var(--type-design); }
 .board-type-dot.board-type-perf { background:var(--type-perf); }
 .board-type-dot.board-type-other { background:var(--type-other); }
-.board-type-name { color:var(--muted); font-size:12px; }
+.board-type-name { color:var(--muted); font-size:12px; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 /* 卡片标题最多 3 行截断、逐词换行：1024 宽五列每列约 149px，单行省略号只露 5 个汉字、悬停也看不到全文（浏览器验收打回），全文进卡上的悬停 title——中文 ≤20 字、英文 ≤40 字符的常规标题在 1024 / 1440 都完整显示。 /
    The card title clamps to 3 lines and wraps word by word: at 1024 each of the five columns is ~149px and the
    one-line ellipsis showed ~5 Chinese characters with no full text on hover (browser verify bounce); the full text
