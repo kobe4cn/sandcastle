@@ -5789,6 +5789,8 @@ function trCard(L, c, days) {
 // 最大值小（2、3）时也不会取整后重复成两条叠在一起的线；顶刻度 4s 不小于数据最大值。 / The five y ticks (#1034
 // browser check item 7): an integer step ceil(max/4) (at least 1) gives 0, s, 2s, 3s, 4s, all distinct — a small
 // max (2, 3) no longer rounds two ticks onto the same line — and the top tick 4s is never below the data max.
+// 图内可用宽（chartW）夹下限 0（#1291）：容器不到 56px 时横轴坐标也不反向。 / The chart's inner width
+// (chartW) is floored at 0 (#1291): even with the container under 56px the x axis never flips.
 function trTicks(max) {
   var s = Math.max(1, Math.ceil(max / 4));
   return [0, s, 2 * s, 3 * s, 4 * s];
@@ -5812,7 +5814,7 @@ function trDailyChart(L, days, daily, W) {
   }
   var ticks = trTicks(max);
   max = ticks[4];
-  var chartW = W - PL - PR;
+  var chartW = Math.max(0, W - PL - PR);
   var chartH = H - PT - PB;
   var X = function (ix) { return PL + (n === 1 ? chartW / 2 : (ix / (n - 1)) * chartW); };
   var Y = function (v) { return PT + (1 - v / max) * chartH; };
@@ -5900,12 +5902,15 @@ function trVerdict(L, weeks) {
 }
 // 失败原因（§5）：按周一行横向堆叠条，分类固定顺序 门槛 / 审查 / 限额 / 断连 / 其他，颜色 --chart-1…5；
 // 条长按各行的总数与全图最大总数等比，行尾写总数；不满一周的行在周标签后注明。整图 role="img" +
-// aria-label，数据表在下。宽与每日折线同口径：容器实际宽，拿不到退 760（#1046）。
+// aria-label，数据表在下。宽与每日折线同口径：容器实际宽，拿不到退 760（#1046）。图内可用宽（chartW）
+// 夹下限 0（#1291）：容器不到 182px（还没布局完是 0、超窄屏）时不减成负数，条画不下就画不下。
 // / Failure causes (§5): one stacked horizontal bar per week, categories in the fixed order gate / review /
 // limit / transient / other in --chart-1…5; segment widths scale by the row's total against the figure's
 // largest total, the row's total at its end, and a partial week is noted after its label. The whole figure
 // carries role="img" + an aria-label, its data table sits below. Width follows the daily polyline's rule: the
-// container's real width, falling back to 760 when unavailable (#1046).
+// container's real width, falling back to 760 when unavailable (#1046). The chart's inner width (chartW) is
+// floored at 0 (#1291): with the container under 182px (still 0 mid-layout, or a very narrow screen) it never
+// goes negative — a segment that doesn't fit just doesn't draw.
 function trFailChart(L, weeks, W) {
   if (!(W > 0)) W = 760;
   var ROW = 30, LW = 130, TW = 52;
@@ -5929,7 +5934,7 @@ function trFailChart(L, weeks, W) {
     totals.push(t);
     if (t > maxTotal) maxTotal = t;
   }
-  var chartW = W - LW - TW;
+  var chartW = Math.max(0, W - LW - TW);
   for (i = 0; i < weeks.length; i++) {
     var y = i * ROW + 6;
     var lab = document.createElementNS(SVGNS, "text");

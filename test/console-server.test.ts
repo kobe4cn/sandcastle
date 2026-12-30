@@ -5094,6 +5094,64 @@ describe("startConsole", () => {
     expect(created.filter((e) => e.tag === "polyline")).toHaveLength(1);
   });
 
+  it("趋势两张图在容器很窄（0 < W < 182）时不出负的 width/height，浏览器 console 无报错（#1291）", () => {
+    const page = consolePage();
+    // 从页面字符串切函数真跑（document.createElementNS 打桩，建出的元素收进 created）；trFailChart 依赖
+    // trMd，trDailyChart 还依赖 trTicks，一起切出来。 / Cut the functions out of the page string and run
+    // them for real (document.createElementNS stubbed, created elements collected); trFailChart needs trMd
+    // and trDailyChart also needs trTicks, so their sources come along.
+    const grab = (name: string) => {
+      const at = page.indexOf("function " + name + "(");
+      expect(at).toBeGreaterThan(0);
+      return page.slice(at, page.indexOf("\n}", at) + 3);
+    };
+    const created: { tag: string; attrs: Record<string, string> }[] = [];
+    const doc = {
+      createElementNS: (_ns: string, tag: string) => {
+        const el: { tag: string; attrs: Record<string, string>; kids: unknown[]; setAttribute: (k: string, v: string) => void; appendChild: (c: unknown) => void } = {
+          tag,
+          attrs: {},
+          kids: [],
+          setAttribute(k: string, v: string) { this.attrs[k] = v; },
+          appendChild(c: unknown) { this.kids.push(c); },
+        };
+        created.push(el);
+        return el;
+      },
+    };
+    const L = {
+      failAria: "每周失败原因", partial: "（不满一周）",
+      cats: { gate: "门槛", review: "审查", limit: "限额", transient: "断连", other: "其他" },
+      dailyAria: "最近 {n} 天每天合并与失败数",
+    };
+    const weeks = [{ week: "2026-12-21", gate: 3, review: 1, limit: 0, transient: 2, other: 1 }];
+    const daily = [{ date: "2026-12-29", merged: 2, failures: 1 }];
+    const trFailChart = new Function("document", "SVGNS", grab("trMd") + "\n" + grab("trFailChart") + "\nreturn trFailChart;")(
+      doc, "http://www.w3.org/2000/svg",
+    ) as (L: Record<string, unknown>, weeks: Record<string, unknown>[], W: number) => unknown;
+    const trDailyChart = new Function("document", "SVGNS", grab("trMd") + "\n" + grab("trTicks") + "\n" + grab("trDailyChart") + "\nreturn trDailyChart;")(
+      doc, "http://www.w3.org/2000/svg",
+    ) as (L: Record<string, unknown>, days: number, daily: Record<string, unknown>[], W: number) => unknown;
+    // W=0 本来就退 760（无负数），真正出负数的是 0 < W < 182，用 100 和 181 夹住；两张图都要过一遍。
+    // / W=0 already falls back to 760 (no negatives); the real negatives live in 0 < W < 182, so 100 and
+    // 181 bracket them, and both charts get checked.
+    for (const W of [0, 100, 181]) {
+      created.length = 0;
+      trFailChart(L, weeks, W);
+      expect(created.filter((e) => e.tag === "rect").length).toBeGreaterThan(0);
+      trDailyChart(L, 7, daily, W);
+      // 每个元素的 width / height 属性 parseFloat 后不小于 0，也不能是 toFixed 的「-0.0」。
+      // / Every element's width / height attribute parses to at least 0 and is never the toFixed "-0.0".
+      for (const el of created) {
+        for (const k of ["width", "height"]) {
+          if (!(k in el.attrs)) continue;
+          expect(parseFloat(el.attrs[k])).toBeGreaterThanOrEqual(0);
+          expect(el.attrs[k]).not.toBe("-0.0");
+        }
+      }
+    }
+  });
+
   it("趋势页失败分支的空状态标题是「趋势数据暂不可用」，无数据分支仍是「趋势还没有数据」（#1095 验收标准 2）", () => {
     const page = consolePage();
     const s = page.indexOf("function trEmpty(");
