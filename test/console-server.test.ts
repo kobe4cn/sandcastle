@@ -6026,6 +6026,10 @@ describe("startConsole", () => {
       .slice(consoleStyle().indexOf(".board-stats"), consoleStyle().indexOf(".board-rules {"))
       .replace(/\/\*[\s\S]*?\*\//g, "");
     expect(boardCss).toContain(".board-cards { position:relative; }");
+    // #1347：.board-card 自带 position:relative——绿 / 红光的 ::after 靠它做 absolute 铺底。
+    // / #1347: .board-card carries position:relative itself — the glow's ::after needs it for the absolute
+    // overlay.
+    expect(boardCss).toContain(".board-card { position:relative;");
     expect(boardCss).toContain(".board-enter { opacity:0; transform:scale(.96); }");
     expect(boardCss).toContain(".board-enter-active { transition:opacity 400ms ease-out, transform 400ms ease-out; }");
     expect(boardCss).toContain(".board-leave { opacity:0; transition:opacity 400ms ease-out, transform 400ms ease-out; }");
@@ -6034,7 +6038,10 @@ describe("startConsole", () => {
     );
     expect(boardTransProps.filter((p) => p !== "transform" && p !== "opacity")).toEqual(["width"]);
     const boardKf = [...boardCss.matchAll(/@keyframes ([a-z0-9-]+)/g)].map((m) => m[1]!);
-    expect(boardKf).toEqual(["board-breathe", "board-prog-stripes"]);
+    // #1347 的绿光 / 抖动两只 keyframes 排进锁：光只动 opacity、抖动只动 transform（样式锁两属性内）。
+    // / #1347's glow and shake keyframes join the lock: the glow touches opacity only, the shake transform
+    // only (both inside the motion lock's two properties).
+    expect(boardKf).toEqual(["board-breathe", "board-glow", "board-shake", "board-prog-stripes"]);
     // 两只 keyframes 的体按各自的收尾花括号切（后面还有别的规则，不能一路切到 .board-rules）：斜纹只动
     // transform，#1346 的呼吸光晕只动 opacity / transform。 / Both keyframes' bodies slice to their own closing
     // braces (other rules follow, so slicing all the way to .board-rules would overreach): the stripes touch
@@ -6045,6 +6052,19 @@ describe("startConsole", () => {
     };
     expect([...kfBodyOf("board-prog-stripes").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["transform", "transform"]);
     expect([...kfBodyOf("board-breathe").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["opacity", "transform", "opacity", "transform"]);
+    // #1347：光体只动 opacity（定格 box-shadow 的出现 / 退场），抖动体只动 transform（五帧横移）；状态 class
+    // 的规则本体也锁——光在 .board-card::after（box-shadow 定格、动画只写 opacity）、抖动在 .board-card 本体，
+    // class 挂 li、动画不碰 li 的 FLIP 内联 transform。 / #1347: the glow body touches opacity only (a frozen
+    // box-shadow arriving / fading), the shake body transform only (five horizontal frames); the state-class
+    // rules lock too — the glow on .board-card::after (a frozen box-shadow, animation writing opacity alone)
+    // and the shake on the .board-card body, class on the li, the animation never touching the li's FLIP
+    // inline transform.
+    expect([...kfBodyOf("board-glow").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["opacity", "opacity"]);
+    expect([...kfBodyOf("board-shake").matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]!)).toEqual(["transform", "transform", "transform", "transform", "transform"]);
+    const justRule = (name: string) => styleLines.find((l) => l.startsWith(name)) ?? "";
+    expect(justRule(".board-just-merged .board-card::after {")).toContain("box-shadow:0 0 0 3px color-mix(in srgb, var(--ok) 45%, transparent)");
+    expect(justRule(".board-just-stuck .board-card::after {")).toContain("box-shadow:0 0 0 3px color-mix(in srgb, var(--action) 45%, transparent)");
+    expect(justRule(".board-just-stuck .board-card {")).toContain("animation:board-shake .6s ease-in-out 1");
     // #1346：环的颜色全走语义色变量（进度弧 --running、底环 --border、空闲底环压到 --idle），reduced-motion
     // 块单独点名呼吸光晕（真元素动画，* 规则本就停得掉，点名是给锁一个明确锚点）。 / #1346: the ring's colors
     // all ride semantic variables (the arc --running, the track --border, an idle track dropping to --idle), and
@@ -6054,7 +6074,16 @@ describe("startConsole", () => {
     expect(ringRule(".board-ring-arc {")).toContain("stroke:var(--running)");
     expect(ringRule(".board-ring-track {")).toContain("stroke:var(--border)");
     expect(ringRule(".board-slot-idle .board-ring-track {")).toContain("stroke:var(--idle)");
-    expect(consoleStyle().slice(consoleStyle().indexOf("prefers-reduced-motion"))).toContain(".board-ring-glow { animation:none; }");
+    const rmCss = consoleStyle().slice(consoleStyle().indexOf("prefers-reduced-motion"));
+    expect(rmCss).toContain(".board-ring-glow { animation:none; }");
+    // #1347：状态动效的三个动画载体在 reduced-motion 块逐一点名关掉（* 停不掉伪元素）；关掉后光停在基础
+    // opacity:0（不可见）、抖动停在起点，页面脚本的 motion 门也不写内联样式。
+    // / #1347: the state motion's three carriers each turn off by name in the reduced-motion block (* can't
+    // stop a pseudo-element); stopped, the glow rests at its base opacity:0 (invisible) and the shake at its
+    // start, and the page script's motion gate writes no inline styles either.
+    expect(rmCss).toContain(".board-just-merged .board-card::after { animation:none; }");
+    expect(rmCss).toContain(".board-just-stuck .board-card::after { animation:none; }");
+    expect(rmCss).toContain(".board-just-stuck .board-card { animation:none; }");
   });
 
   it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
@@ -7015,16 +7044,23 @@ describe("startConsole", () => {
             grab("boardMotion"),
             grab("boardAttr"),
             grab("boardSettle"),
+            // #1347：renderBoard 开头无条件走滚动计数 boardTick（motion 恒假 → 直写终值），它必须进沙箱；
+            // boardFx 只在动效开时才求值，本沙箱不求值也不会抛。 / #1347: renderBoard unconditionally runs
+            // the rolling counter boardTick (motion stays false → terminal written directly), so it joins the
+            // sandbox; boardFx only evaluates while motion is on and never throws unevaluated here.
+            grab("boardTick"),
             grab("renderBoard"),
           ].join("\n") +
           // #1343：五个 boardSlot* 是页面里的模块级状态，沙箱里没有全局，先声明再跑；回包处理器读 last，
           // 由 setLast 暴露。 / #1343: the five boardSlot* vars are module-level page state the sandbox has no
           // global for — declare them before running; the response handler reads last, exposed via setLast.
           "\nvar boardSlotOpen = {}, boardSlotCache = {}, boardSlotBusy = {}, boardSlotSeq = {}, boardSlotAt = {};\nvar last = null;\n" +
-          // #1345：卡片动效的四个模块级状态同上先声明（boardMotion 恒假，只会被读成初值）。 / #1345: the four
-          // module-level card-motion states declared the same way (motion stays false, so they only ever read
-          // as their initial values).
-          "\nvar boardPool = {}, boardHome = {}, boardSeen = null, boardAnim = [];\n" +
+          // #1345：卡片动效的四个模块级状态同上先声明（boardMotion 恒假，只会被读成初值）；#1347 的滚动
+          // 计数三个状态同批补上（boardTick 直写路径会记 boardTickFrom）。 / #1345: the four module-level
+          // card-motion states declared the same way (motion stays false, so they only ever read as their
+          // initial values); #1347's three rolling-counter states join the batch (boardTick's direct-write
+          // path records boardTickFrom).
+          "\nvar boardPool = {}, boardHome = {}, boardSeen = null, boardAnim = [], boardTickFrom = {}, boardTickGen = {}, boardTickRaf = {};\n" +
           "\nvar boardCiKey = null;\nvar loadBoardCiCalls = 0;\nvar loadBoardCi = function () { loadBoardCiCalls++; };\nreturn { boardStep: boardStep, boardCiTier: boardCiTier, boardPrHost: boardPrHost, boardLines: boardLines, boardLeftText: boardLeftText, boardReviewKey: boardReviewKey, renderBoard: renderBoard, loadBoardCiCalls: function () { return loadBoardCiCalls; }, setLast: function (s) { last = s; }, fetchCount: function () { return fetchCalls.length; } };",
       )(
         doc,
@@ -8152,11 +8188,18 @@ describe("startConsole", () => {
       }
     }
     // 手动 rAF 队列与计时器：renderBoard 之后按需冲刷，证明「过渡只在下一帧挂上」与 450ms 兜底收尾。
-    // / A manual rAF queue and clock: flushed on demand after renderBoard, proving the transition only rides
-    // on the next frame and the 450ms fallback finish.
-    let rafQ: (() => void)[] = [];
+    // #1347：一轮只跑当前队列的快照并推进伪时间戳——滚动计数的步进回调会重排自己，整队排空会让假 rAF
+    // 死循环；过渡类回调不重排、也不读时间戳，行为不变。 / A manual rAF queue and clock: flushed on demand
+    // after renderBoard, proving the transition only rides on the next frame and the 450ms fallback finish.
+    // #1347: one round runs a snapshot of the current queue and advances a fake timestamp — the rolling
+    // counter's step re-queues itself, so draining to empty would loop the fake rAF forever; transition-style
+    // callbacks neither re-queue nor read the timestamp, so their behavior is unchanged.
+    let rafQ: ((ts?: number) => void)[] = [];
+    let rafTs = 1000;
     const flushRaf = (): void => {
-      while (rafQ.length) rafQ.shift()!();
+      const q = rafQ.splice(0, rafQ.length);
+      for (let i = 0; i < q.length; i++) q[i](rafTs);
+      rafTs += 100;
     };
     let clock: (() => void)[] = [];
     const setTimeoutFake = (fn: () => void): number => {
@@ -8213,7 +8256,7 @@ describe("startConsole", () => {
       running: [],
       board: { counts: { mergedToday: 0, running: 1, review: 0, stuck: 0 }, columns: columns },
     });
-    const mkApi = (route: string, reduce: boolean): { doc: ReturnType<typeof mkDoc>; draw(c: Record<string, unknown[]>): void } => {
+    const mkApi = (route: string, reduce: boolean): { doc: ReturnType<typeof mkDoc>; draw(c: Record<string, unknown[]>): void; api: { renderBoard(s: Record<string, unknown>): void } } => {
       const els: Map<string, MotionEl> = new Map();
       const doc = mkDoc(els);
       const api = new Function(
@@ -8281,7 +8324,10 @@ describe("startConsole", () => {
         clearTimeoutFake,
         "http://www.w3.org/2000/svg",
       ) as { renderBoard(s: Record<string, unknown>): void };
-      return { doc: doc, draw: (c: Record<string, unknown[]>): void => api.renderBoard(snap(c)) };
+      // #1347：api 一并交出——滚动计数的用例要传自定义 counts（draw 的 snap 固定一组统计，滚不起来）。
+      // / #1347: api comes out too — the rolling-counter cases pass custom counts (draw's snap fixes one set,
+      // nothing to roll).
+      return { doc: doc, draw: (c: Record<string, unknown[]>): void => api.renderBoard(snap(c)), api: api };
     };
     const vis = mkApi("route-board", false);
     const doc = vis.doc;
@@ -8466,6 +8512,111 @@ describe("startConsole", () => {
     // #258 lands ahead of #300 in review.
     expect(sc.doc.getElementById("bd-list-review").kids.map((e) => e.attrs["data-issue"])).toEqual(["258", "300"]);
     expect(sc.doc.getElementById("bd-list-todo").kids.map((e) => e.attrs["data-issue"])).toEqual(["11", "12", "13", "14", "15", "16"]);
+    // ⑥（#1347 滚动计数）：统计从上一个目标值滚到新值（约 400ms 线性插值、Math.round 落整），首帧直写
+    // 终值；新帧打断先跳回旧目标值再重新滚，被顶掉的旧步进回调不再重排。 / ⑥ (#1347 rolling counters): a
+    // stat rolls from its previous target to the new value (~400ms linear interpolation, Math.round to land),
+    // the first frame writes the terminal value directly; a new frame first jumps back to the previous target
+    // and rolls again, and a bumped stale step callback stops re-queueing.
+    flushRaf();
+    runClock();
+    const ck = mkApi("route-board", false);
+    const statSnap = (counts: Record<string, number>): Record<string, unknown> => ({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: 2 },
+      running: [],
+      board: { counts: counts, columns: { todo: [], running: [], stuck: [], review: [], merged: [] } },
+    });
+    const mergedN = (): string => ck.doc.getElementById("bd-n-merged").textContent;
+    ck.api.renderBoard(statSnap({ mergedToday: 3, running: 0, review: 0, stuck: 0 }));
+    expect(mergedN()).toBe("3");
+    expect(rafQ).toHaveLength(0);
+    ck.api.renderBoard(statSnap({ mergedToday: 9, running: 0, review: 0, stuck: 0 }));
+    expect(mergedN()).toBe("3");
+    flushRaf();
+    expect(mergedN()).toBe("3");
+    flushRaf();
+    expect(mergedN()).toBe("5");
+    flushRaf();
+    expect(mergedN()).toBe("6");
+    flushRaf();
+    expect(mergedN()).toBe("8");
+    flushRaf();
+    expect(mergedN()).toBe("9");
+    expect(rafQ).toHaveLength(0);
+    // 中途打断：9 → 20 的新帧把数字先跳回旧目标值 9，再从头滚；9 → 0 的第二个新帧同样跳回 9。
+    // / Interrupting mid-roll: the 9 → 20 frame first jumps the number back to the old target 9 then rolls
+    // from scratch; the second 9 → 0 frame jumps back to 9 the same way.
+    ck.api.renderBoard(statSnap({ mergedToday: 20, running: 0, review: 0, stuck: 0 }));
+    expect(mergedN()).toBe("9");
+    flushRaf();
+    expect(mergedN()).toBe("9");
+    expect(rafQ).toHaveLength(1);
+    ck.api.renderBoard(statSnap({ mergedToday: 0, running: 0, review: 0, stuck: 0 }));
+    expect(mergedN()).toBe("9");
+    flushRaf();
+    expect(mergedN()).toBe("9");
+    expect(rafQ).toHaveLength(1);
+    flushRaf();
+    expect(mergedN()).toBe("7");
+    flushRaf();
+    flushRaf();
+    flushRaf();
+    expect(mergedN()).toBe("0");
+    expect(rafQ).toHaveLength(0);
+    // ⑦（#1347 reduced-motion）：计数不滚、每帧直写终值，rAF 一个不排。 / ⑦ (#1347 reduced-motion): the
+    // counters never roll, each frame writes the terminal value directly, and no rAF is queued.
+    rm.api.renderBoard(statSnap({ mergedToday: 7, running: 0, review: 0, stuck: 0 }));
+    expect(rm.doc.getElementById("bd-n-merged").textContent).toBe("7");
+    rm.api.renderBoard(statSnap({ mergedToday: 2, running: 0, review: 0, stuck: 0 }));
+    expect(rm.doc.getElementById("bd-n-merged").textContent).toBe("2");
+    expect(rafQ).toHaveLength(0);
+    // ⑧（#1347 状态动效）：上一帧在别的列、这一帧进「已合并」/「卡住」的卡挂状态 class，animationend 或
+    // 1200ms 兜底计时器收尾摘 class；新帧打断（boardSettle）同步摘 class 清计时器；首帧与 reduced-motion
+    // 都不挂。 / ⑧ (#1347 state motion): a card that sat in another column last frame and lands in "merged" /
+    // "stuck" hangs a state class, finished off by animationend or the 1200ms fallback timer which strip the
+    // class; a new frame interrupting (boardSettle) strips it synchronously and clears the timer; neither the
+    // first frame nor reduced-motion hangs one.
+    const fx = mkApi("route-board", false);
+    fx.draw({ todo: [cd("12")], running: [cd("258")], stuck: [], review: [], merged: [] });
+    expect(fx.doc.getElementById("bd-list-merged").kids).toHaveLength(0);
+    fx.draw({ todo: [cd("12")], running: [], stuck: [], review: [], merged: [cd("258")] });
+    const fli = fx.doc.getElementById("bd-list-merged").kids[0]!;
+    expect(fli.attrs["data-issue"]).toBe("258");
+    expect(fli.className).toBe("board-just-merged");
+    expect(fli.style.transform).toBe("translate(-1500px,0px)");
+    // 两个兜底计时器：FLIP 的 transitionend 收尾 + 状态动效的 animationend 收尾。
+    // / Two fallback timers: the FLIP's transitionend finisher plus the state motion's animationend one.
+    expect(clock).toHaveLength(2);
+    fli.listeners["animationend"]![0]!();
+    expect(fli.className).toBe("");
+    runClock();
+    expect(clock).toHaveLength(0);
+    fx.draw({ todo: [], running: [], stuck: [cd("12")], review: [], merged: [cd("258")] });
+    const sli = fx.doc.getElementById("bd-list-stuck").kids[0]!;
+    expect(sli.className).toBe("board-just-stuck");
+    runClock();
+    expect(sli.className).toBe("");
+    // 打断：刚合并的卡还没来得及演完，下一帧把它挪去待审——boardSettle 同步摘 class 并清掉兜底计时器。
+    // / Interrupted: a just-merged card never finishes its show — the next frame moves it to review, and
+    // boardSettle strips the class synchronously and clears the fallback timer.
+    const fx2 = mkApi("route-board", false);
+    fx2.draw({ todo: [cd("999")], running: [], stuck: [], review: [], merged: [] });
+    fx2.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("999")] });
+    const xli = fx2.doc.getElementById("bd-list-merged").kids[0]!;
+    expect(xli.className).toBe("board-just-merged");
+    fx2.draw({ todo: [], running: [], stuck: [], review: [cd("999")], merged: [] });
+    expect(xli.className).toBe("");
+    runClock();
+    expect(clock).toHaveLength(0);
+    // fx / fx2 各帧排队的 FLIP 回调冲掉（四份档案都已被收尾置 done，回调全是空跑），别留到 reduced-motion
+    // 的 rAF 断言里。 / Flush the FLIP callbacks queued across fx / fx2's frames (all four records already
+    // done via the finishers, the callbacks all no-op) so they don't leak into the reduced-motion rAF
+    // assertion.
+    flushRaf();
+    // 动效关着（reduced-motion）不挂状态 class。 / With motion off (reduced-motion) no state class hangs.
+    rm.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("258")] });
+    expect(rli258.className).toBe("");
+    expect(rafQ).toHaveLength(0);
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径

@@ -30,7 +30,7 @@ import { consoleRedactor } from "../src/console/redact.ts";
 import type { BoardRule } from "../src/console/rules.ts";
 import { startConsole, reviewLookupFor, stuckLookupFor } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
-import { DELIVERIES_DIR, newDeliveryId, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
+import { DELIVERIES_DIR, newDeliveryId, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { ACTION_LOG_FILE } from "../src/console/actions.ts";
 import { LESSONS_MD_FILE, lessonId, writeLessonsFile } from "../src/lessons.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
@@ -272,6 +272,14 @@ export const writeStaleLease = (root: string): void => {
 /** 场景的磁盘夹具：在跑交付（gate 阶段）、队列快照（今天写，不 stale；#1109 起在跑行带标题、跳过行带 blockers 原因）、今天的用量一行、未过期的限额。 / The scenario's on-disk fixtures: one running delivery (gate phase), a queue snapshot (written now, not stale; since #1109 the running row carries a title and the skipped row a blockers reason), one usage line from today, an unexpired limit. */
 /** 在跑交付的 id：按进程启动时间往前 47 分钟生成，运行环境页的「已跑时长」才像真的（写死日期会越跑越长）；要旧记录的用例给 writeScenarioFiles 传自己的 id。 / The running delivery's id: generated 47 minutes before process start so the infra page's elapsed time looks real (a fixed date keeps growing). Tests that need an old record pass their own id to writeScenarioFiles. */
 export const DEMO_RUNNING_DELIVERY = newDeliveryId("258", new Date(Date.now() - 47 * 60_000));
+
+/** 演示动效场景（#1347）：把在跑的 258 挪进「已合并」列——交付状态改判 ended（在跑列的认领只收 phase !== "ended" 且 PR 未合并的交付），再往 merges.jsonl 追一条此刻的合并记录（boardFor 的认领优先级在跑压过合并，两条缺一不可）。只动 258 的状态与合并记录，writeScenarioFiles 落好的其余夹具原样不动；找不到交付状态就抛错（夹具没铺好，宁可炸也不画假场景）。 / The demo motion scenario (#1347): moves the running 258 into the "merged" column — the delivery state flips to ended (the running column only claims deliveries with phase !== "ended" and an unmerged PR) and a merge record dated this moment rides onto merges.jsonl (boardFor's claim priority ranks running over merged, so both sides are required). Only 258's state and merge record change; everything else writeScenarioFiles laid down stays untouched; a missing delivery state throws (the fixture was never laid down — better to blow up than draw a fake scenario). */
+export const moveDemoToMerged = (root: string, issue = "258", at = Date.now()): void => {
+  const s = readDeliveryState(root, issue);
+  if (!s) throw new Error(`moveDemoToMerged: 议题 ${issue} 没有交付状态 / issue ${issue} has no delivery state`);
+  saveDeliveryState(root, { ...s, phase: "ended", phaseResult: "ok" });
+  appendFileSync(join(root, MERGES_FILE), `${JSON.stringify({ issue, pr: String(Number(issue) + 200), at: new Date(at).toISOString() })}\n`);
+};
 
 export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING_DELIVERY): void => {
   saveDeliveryState(root, {

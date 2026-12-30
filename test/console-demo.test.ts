@@ -28,7 +28,8 @@ import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { boardSandbox, boardWorld, type MotionEl } from "./console-dom.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -365,6 +366,93 @@ describe("控制台演示启动器（#1062）", () => {
     // the section, its merge rules read-only as ever (the lessons groups have lived inside since #1332).
     expect(section).toContain('id="board-rules"');
     expect(page).toContain('if (isIssueNum(c.issue)) a.href = "#/issue/" + c.issue;');
+    todo.close();
+  });
+
+  // —— 看板动效场景 e2e（#1316/#1347，父议题 #1316 拍板「进程内快照 + 假 DOM」）：同一演示根目录前后两帧
+  // 快照喂同一个假 document 的 renderBoard——中间用 moveDemoToMerged 把在跑 258 挪进已合并（交付判 ended +
+  // merges.jsonl 追记录），第二帧里 258 的 li 换列带 FLIP transform 与 board-just-merged 绿光 class、统计从
+  // 1 滚到 2（先跳回旧目标值）；rAF 冲刷完 transform 清空、兜底计时器（reduced-motion 下 animationend 不会
+  // 来）摘掉 class、计数落 2；reduced-motion 沙箱整帧无内联样式无 class、计数直落终值。 / —— The board
+  // motion scenario e2e (#1316/#1347, the parent issue decided "in-process snapshots + a fake DOM"): two
+  // before / after snapshots from the same demo root feed renderBoard on one fake document — between them
+  // moveDemoToMerged moves the running 258 into merged (the delivery judged ended plus a merges.jsonl
+  // append), and in the second frame 258's li changes columns carrying the FLIP transform and the
+  // board-just-merged glow class while the counter rolls 1 → 2 (jumping back to the previous target first);
+  // once rAF drains, the transform clears, the fallback timer (animationend never arrives under
+  // reduced-motion) strips the class, and the counter lands on 2; a reduced-motion sandbox draws the whole
+  // frame with no inline styles, no class, and the counter landing directly.
+  it("看板动效场景 e2e（#1347）：两帧快照喂同一 renderBoard——258 换列带 FLIP 与绿光 class、冲刷收尾干净、计数滚动落值；reduced-motion 直落终值", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    const a = await firstFrame(c, cookie);
+    moveDemoToMerged(root);
+    const b = await firstFrame(c, cookie);
+    const boardA = a.board!;
+    const boardB = b.board!;
+    // 夹具生效：A 帧的 258 在做、B 帧进已合并，计数 1 → 2、在做 1 → 0。 / The fixture took effect: frame A
+    // holds 258 running, frame B moves it into merged, with counts 1 → 2 and running 1 → 0.
+    expect(boardA.columns.running.map((x) => x.issue)).toContain("258");
+    expect(boardA.columns.merged.map((x) => x.issue)).toEqual(["902"]);
+    expect(boardB.columns.merged.map((x) => x.issue)).toEqual(["902", "258"]);
+    expect(boardB.columns.running.map((x) => x.issue)).not.toContain("258");
+    expect(boardB.counts).toMatchObject({ mergedToday: 2, running: 0, review: 2, stuck: 2 });
+    const feed = (sb: ReturnType<typeof boardSandbox>, snap: Snap): void => {
+      const board = snap.board!;
+      sb.draw(board.columns as unknown as Record<string, unknown[]>, board.counts as unknown as Record<string, number>);
+    };
+    const byIssue = (ul: { kids: { attrs: Record<string, string> }[] }, issue: string): unknown =>
+      ul.kids.find((e) => e.attrs["data-issue"] === issue);
+    // 动效开：A 帧落位（首帧无 class 无内联样式），B 帧 258 的 li 换列——同一个节点复用、带 FLIP transform
+    // 与绿光 class、计数先跳回旧目标值 1。 / Motion on: frame A settles (first frame, no class or inline
+    // style), frame B moves 258's li across — the same node reused, carrying the FLIP transform and the glow
+    // class, the counter first jumping back to the previous target 1.
+    const w = boardWorld();
+    const sb = boardSandbox(w, "route-board", false);
+    feed(sb, a);
+    const liA = byIssue(sb.doc.getElementById("bd-list-running"), "258") as InstanceType<typeof MotionEl>;
+    expect(liA).toBeDefined();
+    expect(liA.className).toBe("");
+    feed(sb, b);
+    const liB = byIssue(sb.doc.getElementById("bd-list-merged"), "258") as InstanceType<typeof MotionEl>;
+    expect(liB).toBe(liA);
+    expect(liB.className).toBe("board-just-merged");
+    // 在做列（1 号位，left 1500）→ 已合并列（left 3000）的 FLIP；258 落在 902 后面，top 也差一行。
+    // / The FLIP from the running column (slot 1, left 1500) to merged (left 3000); 258 lands behind 902, so
+    // the top differs by a row too.
+    expect(liB.style.transform).toBe("translate(-1500px,-50px)");
+    expect(sb.doc.getElementById("bd-n-merged").textContent).toBe("1");
+    expect(w.rafQ.length).toBeGreaterThan(0);
+    for (let i = 0; i < 6; i++) w.flushRaf();
+    // 冲刷完：transform 清空、过渡挂上又收干净、计数滚到 2、在跑落 0。 / Drained: the transform cleared, the
+    // transition hung and tidied away, the counter rolled to 2, running landed on 0.
+    expect(liB.style.transform).toBe("");
+    expect(sb.doc.getElementById("bd-n-merged").textContent).toBe("2");
+    expect(sb.doc.getElementById("bd-n-running").textContent).toBe("0");
+    expect(w.rafQ).toHaveLength(0);
+    // 兜底计时器收尾：假 DOM 不会来 animationend，1200ms 计时器摘掉绿光 class。 / The fallback timer
+    // finishes: a fake DOM never fires animationend, so the 1200ms timer strips the glow class.
+    expect(liB.className).toBe("board-just-merged");
+    w.runClock();
+    expect(liB.className).toBe("");
+    expect(w.clock).toHaveLength(0);
+    // reduced-motion：两帧都直落终值——无内联 transform、无状态 class、计数直接是 2，rAF 一个不排。
+    // / reduced-motion: both frames land directly — no inline transform, no state class, the counter is 2
+    // right away, and not one rAF is queued.
+    const wr = boardWorld();
+    const sr = boardSandbox(wr, "route-board", true);
+    feed(sr, a);
+    feed(sr, b);
+    const liR = byIssue(sr.doc.getElementById("bd-list-merged"), "258") as InstanceType<typeof MotionEl>;
+    expect(liR).toBeDefined();
+    expect(liR.className).toBe("");
+    expect("transform" in liR.style).toBe(false);
+    expect("opacity" in liR.style).toBe(false);
+    expect(sr.doc.getElementById("bd-n-merged").textContent).toBe("2");
+    expect(wr.rafQ).toHaveLength(0);
     todo.close();
   });
 

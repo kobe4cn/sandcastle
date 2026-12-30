@@ -7980,11 +7980,12 @@ function boardMeasure() {
   for (var i = 0; i < nums.length; i++) out[nums[i]] = boardPool[nums[i]].getBoundingClientRect();
   return out;
 }
-// 把一张卡直接跳到终态：清内联 transform / transition / opacity、摘 enter / leave class、正在淡出的节点从
-// DOM 移除、兜底计时器一并清。transitionend 与计时器共用这一个收尾（done 幂等，不重复跑）。
-// / Jumping one card straight to its end state: clear the inline transform / transition / opacity, strip the
-// enter / leave classes, drop a fading node from the DOM, and clear the fallback timer too. transitionend and
-// the timer share this one finisher (idempotent through done, never runs twice).
+// 把一张卡直接跳到终态：清内联 transform / transition / opacity、摘 enter / leave class（#1347 的 fx 档案
+// 再摘 board-just-merged / board-just-stuck）、正在淡出的节点从 DOM 移除、兜底计时器一并清。结束事件与计时器
+// 共用这一个收尾（done 幂等，不重复跑）。 / Jumping one card straight to its end state: clear the inline
+// transform / transition / opacity, strip the enter / leave classes (an #1347 fx record also strips
+// board-just-merged / board-just-stuck), drop a fading node from the DOM, and clear the fallback timer too.
+// The end event and the timer share this one finisher (idempotent through done, never runs twice).
 function boardFinish(a) {
   if (a.done) return;
   a.done = true;
@@ -7999,6 +8000,10 @@ function boardFinish(a) {
     a.el.classList.remove("board-enter-active");
     a.el.classList.remove("board-enter");
     a.el.classList.remove("board-leave");
+    if (a.fx) {
+      a.el.classList.remove("board-just-merged");
+      a.el.classList.remove("board-just-stuck");
+    }
   }
   if (a.leaving && a.el.parentNode) a.el.parentNode.removeChild(a.el);
   var i = boardAnim.indexOf(a);
@@ -8028,15 +8033,17 @@ function boardSettle() {
   cut[0].getBoundingClientRect();
   for (var i = 0; i < cut.length; i++) cut[i].style.transition = "";
 }
-// 挂收尾：transitionend 或 450ms 兜底计时器——reduced-motion 的全局 transition:none 会让 transitionend 不
-// 触发，计时器必须有。 / Hanging the finishers: transitionend or the 450ms fallback timer — the
-// reduced-motion block's global transition:none keeps transitionend from firing, so the timer is required.
-function boardWait(a) {
+// 挂收尾：结束事件或兜底计时器——transitionend 配 450ms（#1345 的过渡），animationend 配 1200ms（#1347 的
+// 状态动效）。reduced-motion 的全局 transition:none / animation:none 会让这两个事件都不触发，计时器必须有。
+// / Hanging the finishers: an end event or a fallback timer — transitionend with 450ms (#1345's transitions),
+// animationend with 1200ms (#1347's state motion). reduced-motion's global transition:none / animation:none
+// keeps both events from firing, so the timers are required.
+function boardWait(a, ev, ms) {
   var fin = function () {
     boardFinish(a);
   };
-  a.el.addEventListener("transitionend", fin);
-  a.timer = setTimeout(fin, 450);
+  a.el.addEventListener(ev || "transitionend", fin);
+  a.timer = setTimeout(fin, ms || 450);
 }
 // 换列 FLIP（单卡）：新位置已排版，transform 先把卡放回旧位置（无过渡），下一帧挂过渡并清 transform，卡
 // 就从旧位置滑到新位置；transform 只写在 li 上，内层 .board-card 的 hover translateY 不受影响。
@@ -8094,6 +8101,79 @@ function boardFadeOut(el, ul, rect) {
   });
   boardWait(a);
 }
+// #1347 状态动效（单卡）：刚合并 / 刚卡住的收尾档案。fx 标记让 boardFinish 顺手摘掉状态 class；动画画在
+// 内层 .board-card 与它的伪元素上，结束事件（animationend 会从内层冒泡到 li）与 1200ms 兜底计时器共用
+// 收尾——两个动画同为 .6s 一起结束，多来一次 animationend 也只是幂等空跑。
+// / #1347 state motion (one card): the finisher record for just-merged / just-stuck. The fx mark makes
+// boardFinish strip the state class too; the animation paints the inner .board-card and its pseudo-element,
+// and the end event (animationend bubbles from the inner element up to the li) and the 1200ms fallback timer
+// share the finisher — both animations last .6s and end together, so one extra animationend is just an
+// idempotent no-op.
+function boardFx(el) {
+  var a = { el: el, timer: null, done: false, leaving: false, fx: true };
+  boardAnim.push(a);
+  boardWait(a, "animationend", 1200);
+}
+// #1347 滚动计数：顶部四个统计数字从上一个目标值滚到新目标值（约 400ms，rAF 时间戳线性插值，Math.round 落
+// 整），textContent 写入（ADR 0020）。boardTickFrom 记每个数字 id 的「上一个目标值」——新帧打断时先跳回旧
+// 目标值再重新滚，数字不从半路起跳；boardTickGen 是每个 id 的代次号，新帧 +1，旧帧还在排队的回调一看代次
+// 不符就退出（cancelAnimationFrame 旧浏览器可能没有，代次兜底）。motion 为假（reduced-motion、别的路由、
+// 首帧）直接写终值，一帧都不滚。 / #1347 rolling counters: the top four stats roll from the previous target
+// to the new one (~400ms, linear interpolation over the rAF timestamp, Math.round to land), written through
+// textContent (ADR 0020). boardTickFrom remembers each counter id's previous target — a new frame first jumps
+// back to that old target and rolls again, so the number never starts from a half-way spot; boardTickGen is a
+// per-id generation: a new frame bumps it and a stale queued callback bails out once the generation no longer
+// matches (cancelAnimationFrame may not exist in older browsers, the generation backs it up). With motion
+// false (reduced-motion, another route, the first frame) the terminal value is written directly, no rolling.
+var boardTickFrom = {};
+var boardTickGen = {};
+var boardTickRaf = {};
+function boardTick(el, to, motion) {
+  var v = typeof to === "number" && isFinite(to) && to >= 0 ? Math.floor(to) : 0;
+  var id = typeof el.id === "string" && el.id !== "" ? el.id : "?";
+  var gen = (boardTickGen[id] || 0) + 1;
+  boardTickGen[id] = gen;
+  var write = function (n) {
+    el.textContent = boardCount(n);
+  };
+  var stop = function () {
+    if (boardTickRaf[id] !== null && boardTickRaf[id] !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(boardTickRaf[id]);
+    }
+    boardTickRaf[id] = null;
+  };
+  if (!motion) {
+    stop();
+    boardTickFrom[id] = v;
+    write(v);
+    return;
+  }
+  var from = typeof boardTickFrom[id] === "number" && isFinite(boardTickFrom[id]) && boardTickFrom[id] >= 0 ? boardTickFrom[id] : v;
+  if (from === v) {
+    stop();
+    boardTickFrom[id] = v;
+    write(v);
+    return;
+  }
+  stop();
+  write(from);
+  var start = null;
+  var step = function (ts) {
+    if (boardTickGen[id] !== gen) return;
+    var now = typeof ts === "number" && isFinite(ts) ? ts : Date.now();
+    if (start === null) start = now;
+    var k = (now - start) / 400;
+    if (k >= 1) {
+      boardTickRaf[id] = null;
+      boardTickFrom[id] = v;
+      write(v);
+      return;
+    }
+    write(Math.round(from + (v - from) * k));
+    boardTickRaf[id] = requestAnimationFrame(step);
+  };
+  boardTickRaf[id] = requestAnimationFrame(step);
+}
 // 看板页（#1303，show 每帧调，跟随 2 秒 SSE 快照）：只读地画顶部四个统计、并发位置条与五列。列归类与计数
 // 用服务端算好的 board，页面不重算（ADR 0018 只画不判）；snap.board 缺席（老服务端）当全空看板，不抛错。
 // 位置条格数照 snap.infra.max（≥1 才认，读不到只画占用格），占用格是 running 里 slotState !== "ci-waiting"
@@ -8108,10 +8188,17 @@ function renderBoard(snap) {
   var board = snap.board || {};
   var counts = board.counts || {};
   var cols = board.columns || {};
-  document.getElementById("bd-n-merged").textContent = boardCount(counts.mergedToday);
-  document.getElementById("bd-n-running").textContent = boardCount(counts.running);
-  document.getElementById("bd-n-review").textContent = boardCount(counts.review);
-  document.getElementById("bd-n-stuck").textContent = boardCount(counts.stuck);
+  // #1347：顶部四个统计改走滚动计数（boardTick）。motion 先在这里取一次（后面的 FLIP 复用同一个值）；
+  // cm = 动效开且上一帧真画过看板——首帧与动效关着都直接落终值，不滚。 / #1347: the top four counters now
+  // roll through boardTick. motion is read once here (the FLIP below reuses the same value); cm = motion on
+  // AND the last frame really drew the board — the first frame and motion-off land straight on the terminal
+  // value without rolling.
+  var motion = boardMotion();
+  var cm = motion && boardSeen !== null;
+  boardTick(document.getElementById("bd-n-merged"), counts.mergedToday, cm);
+  boardTick(document.getElementById("bd-n-running"), counts.running, cm);
+  boardTick(document.getElementById("bd-n-review"), counts.review, cm);
+  boardTick(document.getElementById("bd-n-stuck"), counts.stuck, cm);
   // 静态标签每帧照文案包回填（幂等，页面语言不变）。 / Static labels refill from the copy bundle every frame
   // (idempotent — the page language never changes).
   document.getElementById("bd-l-merged").textContent = BD.c.merged;
@@ -8151,7 +8238,6 @@ function renderBoard(snap) {
   // With motion off (another route / reduced-motion) nothing is measured or animated, and a leaving card is
   // simply gone.
   boardSettle();
-  var motion = boardMotion();
   var prev = motion ? boardMeasure() : null;
   var present = {};
   var nextPool = {};
@@ -8214,6 +8300,24 @@ function renderBoard(snap) {
         // / The enter fade goes only to new cards while motion is on and the last frame really drew the
         // board (neither the first frame nor one after an invisible frame fades in).
         if (motion && boardSeen !== null && !boardSeen[num]) boardEnterLi(li);
+        // #1347 状态动效：上一帧在别的列、这一帧进「已合并」（绿光）或「卡住」（一次抖动加红光）的卡挂
+        // 状态 class——class 挂在 li 上，动画画在内层 .board-card，不碰 li 的 FLIP 内联 transform；首帧
+        // （boardSeen 为 null）与动效关着都不挂。列键从 boardHome 的 ul id 取（bd-list-<键>），取不到
+        // （旧测试替身没有 id）就当作没换列，宁可不动。 / #1347 state motion: a card that sat in a
+        // different column last frame and lands in "merged" (green glow) or "stuck" (one shake plus red
+        // glow) hangs a state class — the class rides the li while the animation paints the inner
+        // .board-card, never touching the li's FLIP inline transform; neither the first frame (boardSeen
+        // null) nor motion-off hangs one. The column key comes off boardHome's ul id (bd-list-<key>); when
+        // unreadable (older test doubles lack ids) treat it as no column change — better still than sorry.
+        if (motion && boardSeen !== null && boardSeen[num] && (k === "merged" || k === "stuck") && boardHome[num]) {
+          var wasUl = boardHome[num];
+          var wasKey = wasUl && typeof wasUl.id === "string" && wasUl.id.indexOf("bd-list-") === 0 ? wasUl.id.slice(8) : "";
+          if (wasKey !== k) {
+            if (li.classList && typeof li.classList.add === "function") li.classList.add(k === "merged" ? "board-just-merged" : "board-just-stuck");
+            else li.className = (li.className + " board-just-" + k).trim();
+            boardFx(li);
+          }
+        }
       }
     }
   }

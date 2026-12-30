@@ -408,6 +408,16 @@ describe("控制台场景走通 e2e（#1009）", () => {
       // ≤900px block and the wide rule outside it (same wording as the three narrow rules above).
       expect(consoleStyle()).toContain(".board-cards { max-height:max(240px, calc(100vh - 420px)); overflow-y:auto; }");
       expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.board-cards \{ max-height:none; overflow:visible; \}/);
+      // #1347：窄屏块只动布局——没有任何 animation:none（动画的停与走归基础规则与 reduced-motion 块管），
+      // 动效 class 的规则也不在窄屏块里改写（状态动效在窄屏照常演，卡片堆叠不受影响）。块后没有别的规则，
+      // 切到文件尾即整个 ≤900px 块。 / #1347: the narrow block only touches layout — no animation:none
+      // anywhere (whether animations run stays with the base rules and the reduced-motion block), and the
+      // motion classes' rules are never overridden inside it (the state motion plays the same on narrow
+      // screens, card stacking unaffected). No rules follow the block, so slicing to EOF is the whole ≤900px
+      // block.
+      const narrowBlock = consoleStyle().slice(consoleStyle().indexOf("@media (max-width: 900px)"));
+      expect(narrowBlock).not.toContain("animation:none");
+      expect(narrowBlock).not.toContain("board-just-");
     };
     const root = tempDir();
     writeFreshLease(root);
