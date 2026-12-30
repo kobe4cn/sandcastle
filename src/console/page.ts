@@ -335,6 +335,27 @@ one sentence each for the cycle stroke and the cross-layer badge. -->
 </section>
 <section data-route="board" id="route-board" hidden>
 <h1>${label("看板", "Board")}</h1>
+<!-- 看板规则卡（#1342，父票 #1307，ADR 0018 只画不判）：页顶只读卡，进看板路由拉一次 GET /api/rules（不进
+2 秒 SSE、不轮询），按条目逐句列出当前生效的放行规则；条目由 renderRules 生成，文字只用 textContent
+（ADR 0020），失败亮 #bd-rules-fail、绝不画成空卡冒充「没有规则」。静态 HTML 里没有按钮、表单或动作标记
+（只读扫描直接扫看板切片，注释里也不出现那些字样）；#1332 会把项目经验规则区块挂进这个容器，section 的 id
+不要改。可见节点的 id 与隐藏文案 span 的 id 错开（getElementById 取先出现的那个）：标题是 bd-rules-title、
+文案 span 是 bd-rules-h，失败提示与说明小字照 lx-over / lx-over-text 的做法带 -text 后缀。
+/ The board rules card (#1342, parent #1307, ADR 0018 draws-never-judges): a read-only card at the top of the
+page; entering the board route fetches GET /api/rules once (never the 2-second SSE, no polling) and lists the
+currently effective merge rules sentence by sentence; renderRules builds the entries, all text goes through
+textContent (ADR 0020), and on failure #bd-rules-fail lights up — never an empty card posing as "no rules". The
+static HTML carries no button, form or action mark (the read-only scans sweep the board slice, so the comment
+itself avoids those literals); #1332 will move the project-lessons section into this container, so the section's
+id must not change. The visible nodes' ids stay apart from the hidden copy spans' (getElementById returns
+whichever comes first): the title is bd-rules-title while the copy span is bd-rules-h, and the failure note and
+small print take the -text suffix like lx-over / lx-over-text. -->
+<section class="board-rules" id="board-rules">
+<h2 class="board-rules-h" id="bd-rules-title"></h2>
+<ul class="board-rules-list" id="bd-rules-list"></ul>
+<p id="bd-rules-fail" class="board-rules-fail" hidden></p>
+<p id="bd-rules-note" class="board-rules-note"></p>
+</section>
 <!-- 看板页（#1303，父票 #1301）的骨架：顶部四个统计（数字照服务端 board.counts）、并发位置条（格数照
 snap.infra.max，占用格 = running 里 slotState !== "ci-waiting" 的交付）与五列容器（列序固定，卡片由
 renderBoard 按 board.columns 填）。五列只读：列区里没有按钮，整卡是跳 #/issue/<n> 的链接，列归类与计数页面
@@ -677,6 +698,21 @@ judged from the prHref path shape), and the review-summary / left-PR prefixes. -
 / #1350: the fallback copy for a card whose title couldn't be fetched (the issue lives only in merges / the
 queue, carrying none), hidden in the page for boardCard to pick. -->
 <span id="bd-no-title" hidden>${label("（标题未取到）", "(title unavailable)")}</span>
+<!-- 看板规则卡（#1342，父票 #1307）的文案：卡标题、五句白话规则模板（humanMerge 的 {label} 与 parallel 的
+{n} 由调用处整串替换；protected 的路径不进句子，逐条进 li 里的子列表）、失败提示与说明小字。失败提示与
+说明小字的 span 带 -text 后缀——同名可见节点先出现，getElementById 会取到它。 / The board rules card's
+(#1342, parent #1307) copy: the card title, the five plain-language templates ({label} of humanMerge and {n} of
+parallel swapped whole at the call site; protected's paths never enter the sentence, they go one per item into
+the li's sub-list), the failure note and the small print. The failure / note spans carry the -text suffix — the
+like-named visible nodes come first and getElementById would pick them. -->
+<span id="bd-rules-h" hidden>${label("放行规则", "Merge rules")}</span>
+<span id="bd-rule-protected" hidden>${label("受保护路径（这些文件的改动要人看过）：", "Protected paths (changes to these files need a human review):")}</span>
+<span id="bd-rule-humanmerge" hidden>${label("带 {label} 标签的 PR 要人合并", "PRs carrying the {label} label need a human merge")}</span>
+<span id="bd-rule-browser" hidden>${label("页面改动要过浏览器验收", "Page changes go through browser acceptance")}</span>
+<span id="bd-rule-parallel" hidden>${label("最多同时 {n} 张票", "At most {n} tickets at once")}</span>
+<span id="bd-rule-onepr" hidden>${label("每张票一个 PR", "One PR per ticket")}</span>
+<span id="bd-rules-fail-text" hidden>${label("规则读取失败", "Failed to read the rules")}</span>
+<span id="bd-rules-note-text" hidden>${label("控制台每次刷新重读配置，正在跑的控制进程要重启才用新配置。", "The console re-reads the config on every refresh; a running controller picks up new settings only after a restart.")}</span>
 <!-- 项目经验规则区块（#1331）的文案：区块标题、两组标题与空状态、四个操作按钮、四个确认句、超长与两种读
 失败提示、次数模板（{n} 调用处整串替换；次数为 1 另取单数句）与修改后采纳弹窗的标题 / 说明 / 保存。span 的
 id 不能和可见节点重名（getElementById 取先出现的那个），所以两组标题、超长提示与弹窗两句用 -title / -text 后缀。 / The
@@ -1503,7 +1539,21 @@ var BD = {
   left: label("bd-left"),
   leftAutoMerge: label("bd-left-automerge"),
   // #1350：标题取不到时卡片标题的回退文案。 / #1350: the fallback copy for an unavailable card title.
-  noTitle: label("bd-no-title")
+  noTitle: label("bd-no-title"),
+  // 看板规则卡（#1342）的文案包：卡标题、五句白话模板（humanMerge 的 {label} 与 parallel 的 {n} 调用处整串
+  // 替换）、失败提示与说明小字。 / The board rules card's (#1342) copy bundle: the card title, the five
+  // plain-language templates ({label} of humanMerge and {n} of parallel swapped whole at the call site), the
+  // failure note and the small print.
+  rules: {
+    h: label("bd-rules-h"),
+    protected: label("bd-rule-protected"),
+    humanMerge: label("bd-rule-humanmerge"),
+    browser: label("bd-rule-browser"),
+    parallel: label("bd-rule-parallel"),
+    onePr: label("bd-rule-onepr"),
+    fail: label("bd-rules-fail-text"),
+    note: label("bd-rules-note-text")
+  }
 };
 // 项目经验规则区块（#1331）的文案包：标题、两组标题与空状态、四个操作、四个确认句、超长与两种读失败、次数
 // 模板（{n} 调用处整串替换）与修改后采纳弹窗的标题 / 说明 / 保存。 / The project-lessons section's (#1331)
@@ -7075,6 +7125,10 @@ function route() {
   if (key === "board") {
     if (last !== null) boardCiKey = boardReviewKey(last.board && typeof last.board === "object" ? last.board.columns : {});
     loadBoardCi();
+    // 规则卡（#1342）：进路由也拉一次（loadBoardRules 自己有守卫），刷新页面（重进路由）后配置变化跟着变。
+    // / The rules card (#1342): fetched once on entering the route too (loadBoardRules guards itself), so a
+    // config change follows on refreshing the page (re-entering the route).
+    loadBoardRules();
   }
   // 进依赖图页用上一帧快照重画一次（#1157）：区块隐藏时画的节点量不出文字宽度（depsStateFit 不动），显出来后
   // 立刻重画才能把放不下的状态文字压到议题号右边，不用等下一帧 SSE。 / Entering the deps route redraws once off
@@ -8407,6 +8461,115 @@ function loadBoardCi() {
     boardCiData = { failed: true };
     if (last !== null) renderBoard(last);
   });
+}
+// 看板规则卡的数据（#1342，验收标准 1）：进路由拉一次（route() 里调），之后不跟 SSE、不轮询（ADR 0018）——
+// 服务端每次请求都重读配置，刷新页面（重进路由）配置变化就跟着变。序号 + 可见路由双守卫照 loadBoardCi：离开
+// 页面后才到的响应丢弃不画。非 2xx（401 / 405 / 503 / 502）、非 JSON 与网络失败都拿 null 交 renderRules——
+// 按失败画，绝不冒充「没有规则」。
+// The board rules card's data (#1342, acceptance 1): one fetch on entering the route (called from route()),
+// then never the SSE, no polling (ADR 0018) — the server re-reads the config per request, so a config change
+// follows on refreshing the page (re-entering the route). The sequence-plus-visible-route double guard follows
+// loadBoardCi: a response arriving after leaving the page is dropped without drawing. Non-2xx (401 / 405 / 503 /
+// 502), non-JSON and network failures all hand null to renderRules — drawn as failed, never posing as "no rules".
+var boardRulesSeq = 0;
+function loadBoardRules() {
+  var seq = ++boardRulesSeq;
+  fetch("/api/rules").then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (data) {
+    if (seq !== boardRulesSeq || visibleRoute !== "route-board") return;
+    renderRules(data);
+  }).catch(function () {
+    if (seq !== boardRulesSeq || visibleRoute !== "route-board") return;
+    renderRules(null);
+  });
+}
+// 规则卡只画（纯函数：DOM 照入参重建，不碰网络）：标题与说明小字每次都写（失败也保持卡框可见），列表清空后
+// 逐条交给 ruleLi；一条都没画出来（响应不是数组，或认不出的条目跳完后一条不剩）就按失败画——亮失败提示、
+// 列表为空，绝不画成空卡冒充「没有规则」（fail-closed，#1342 的 decided 评论选 A：服务端正常时至少有
+// humanMerge / parallel / onePr 三条，一条不剩只可能是响应异常）。条目里的正则 source / 标签名来自项目配置
+// 与 forge 返回，不可信，只用 textContent（ADR 0020）。失败提示与列表互斥：画成功收起提示。
+// The card only draws (a pure function: the DOM rebuilt from the argument, no network): title and small print
+// write every time (failure keeps the card's frame visible), the list empties and each entry hands to ruleLi;
+// when nothing was drawn (the response isn't an array, or every entry skipped as unrecognized) the card draws as
+// failed — the failure note lights and the list stays empty, never an empty card posing as "no rules"
+// (fail-closed; #1342's decided comment, option A: a healthy server always carries the humanMerge / parallel /
+// onePr three, so nothing surviving can only mean a broken response). The entries' regex sources / label names
+// come from the project config and forge returns, untrusted — textContent only (ADR 0020). Note and list are
+// mutually exclusive: a successful draw tucks the note away.
+function renderRules(rules) {
+  var list = document.getElementById("bd-rules-list");
+  var fail = document.getElementById("bd-rules-fail");
+  var title = document.getElementById("bd-rules-title");
+  var note = document.getElementById("bd-rules-note");
+  title.textContent = BD.rules.h;
+  note.textContent = BD.rules.note;
+  list.textContent = "";
+  var drawn = 0;
+  if (Array.isArray(rules)) {
+    for (var i = 0; i < rules.length; i++) {
+      var li = ruleLi(rules[i]);
+      if (li !== null) {
+        list.appendChild(li);
+        drawn++;
+      }
+    }
+  }
+  if (drawn === 0) {
+    fail.textContent = BD.rules.fail;
+    fail.hidden = false;
+  } else {
+    fail.hidden = true;
+  }
+}
+// 单条规则画成一个 li：kind 或字段形状判不过回 null（跳过那一条，#1342 的 decided 评论），合法的句子照
+// BD.rules.* 拼——humanMerge 的 {label} 用函数形式的 replace 回填（字符串形式的替换会把标签里的 $& 这类
+// 序列当特殊记号展开），parallel 的 {n} 是数字没有这个问题；protected 的句子不带路径，路径逐条进 li 里的
+// 子列表（正则 source 没有空格、可达 200 码点，列表样式用 overflow-wrap:anywhere 逐字符换行）。文字只用
+// textContent。
+// One rule draws as one li: an unrecognized kind or a bad field shape returns null (that entry skips alone,
+// #1342's decided comment); a legal sentence composes off BD.rules.* — humanMerge's {label} fills back through
+// the function form of replace (the string form would expand sequences like $& in the label as special marks),
+// while parallel's {n} is a number and carries no such problem; protected's sentence carries no paths — they go
+// one per item into the li's sub-list (a regex source has no spaces and reaches 200 code points, the list style
+// wraps per character on overflow-wrap:anywhere). Text only ever goes through textContent.
+function ruleLi(e) {
+  if (!e || typeof e !== "object") return null;
+  var text = null;
+  var paths = null;
+  if (e.kind === "protected") {
+    if (!Array.isArray(e.paths) || e.paths.length === 0) return null;
+    for (var i = 0; i < e.paths.length; i++) {
+      if (typeof e.paths[i] !== "string" || e.paths[i] === "") return null;
+    }
+    paths = e.paths;
+    text = BD.rules.protected;
+  } else if (e.kind === "humanMerge") {
+    if (typeof e.label !== "string" || e.label === "") return null;
+    var v = e.label;
+    text = BD.rules.humanMerge.replace("{label}", function () { return v; });
+  } else if (e.kind === "browser") {
+    text = BD.rules.browser;
+  } else if (e.kind === "parallel") {
+    if (typeof e.n !== "number" || !Number.isInteger(e.n) || e.n < 1) return null;
+    text = BD.rules.parallel.replace("{n}", String(e.n));
+  } else if (e.kind === "onePr") {
+    text = BD.rules.onePr;
+  } else {
+    return null;
+  }
+  var li = document.createElement("li");
+  li.textContent = text;
+  if (paths !== null) {
+    var sub = document.createElement("ul");
+    for (var j = 0; j < paths.length; j++) {
+      var p = document.createElement("li");
+      p.textContent = paths[j];
+      sub.appendChild(p);
+    }
+    li.appendChild(sub);
+  }
+  return li;
 }
 // 排队等待的秒数照 §7 写成人话，统一走 dur（#1145）：「11 分 0 秒」/「11m 0s」（1 小时以上 dur 会丢秒）；
 // 取不到（服务端给 null）写「等待时长未知」。不走 elapsed（它吃 ISO 串）。 / The queue wait's seconds read

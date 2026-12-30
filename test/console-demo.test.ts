@@ -358,6 +358,8 @@ describe("控制台演示启动器（#1062）", () => {
     expect(section).not.toContain("<button");
     expect(section).not.toContain("data-action");
     expect(section).not.toContain("<form");
+    // 规则卡（#1342）在区块里、照旧只读。 / The rules card (#1342) sits in the section, read-only as ever.
+    expect(section).toContain('id="board-rules"');
     expect(page).toContain('if (isIssueNum(c.issue)) a.href = "#/issue/" + c.issue;');
     todo.close();
   });

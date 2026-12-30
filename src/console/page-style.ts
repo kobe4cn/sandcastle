@@ -688,6 +688,21 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-ci-unknown { color:var(--warn); }
 .board-left, .board-review-sum { color:var(--muted); }
 .board-open { font-weight:600; }
+/* ---------- 看板规则卡（#1342，父票 #1307）：页顶只读卡，标题与句子竖排（条目照 ul/li 的原样列表），路径
+   子列表逐字符可换行——正则 source 没有空格、可达 200 码点，任何宽度都放不下一行，overflow-wrap:anywhere
+   放在基础样式而不是窄屏媒体查询里；说明小字 muted，失败提示用 warn 色——绝不画成空卡冒充「没有规则」。
+   / The board rules card (#1342, parent #1307): a read-only card at the top of the page, the title and the
+   sentences stacked (entries as a plain ul/li list), the path sub-list wrapping per character — a regex source
+   carries no spaces and reaches 200 code points, no width fits it on one line, so overflow-wrap:anywhere sits in
+   the base styles rather than the narrow-screen media query; the small print is muted and the failure note takes
+   the warn colour — never an empty card posing as "no rules". ---------- */
+.board-rules { margin:0 0 16px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; }
+.board-rules-h { font-size:13px; margin:0 0 8px; }
+.board-rules-list { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:4px; }
+.board-rules-list li { min-width:0; overflow-wrap:anywhere; }
+.board-rules-list ul { margin:4px 0 0; padding-left:16px; list-style:disc; color:var(--muted); }
+.board-rules-fail { margin:4px 0 0; color:var(--warn); font-size:12px; }
+.board-rules-note { margin:8px 0 0; color:var(--muted); font-size:12px; }
 
 /* ---------- #1331 项目经验规则区块（看板列区下方的一张卡）：两组列表竖排、行是描边卡（照 .board-card 的
    做法）；规则文本逐字符可换行并保留换行（手写的多行规则按原样显示，长行不撑破卡片）；meta 与空态 muted；

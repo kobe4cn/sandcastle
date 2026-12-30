@@ -5785,9 +5785,40 @@ describe("startConsole", () => {
       ["bd-left", "留 PR："],
       ["bd-left-automerge", "autoMerge 关着，留给人合并"],
       ["bd-no-title", "（标题未取到）"],
+      // #1342 规则卡：卡标题、五句白话模板（{label} / {n} 调用处整串替换）、失败提示与说明小字；失败提示与
+      // 说明小字的 span 带 -text 后缀，不与同名可见节点撞（照 lx-over / lx-over-text 的做法）。
+      // / The #1342 rules card: the card title, the five plain-language templates ({label} / {n} swapped whole
+      // at the call site), the failure note and the small print; the failure / note spans carry the -text suffix
+      // so they don't collide with the like-named visible nodes (the lx-over / lx-over-text approach).
+      ["bd-rules-h", "放行规则"],
+      ["bd-rule-protected", "受保护路径（这些文件的改动要人看过）："],
+      ["bd-rule-humanmerge", "带 {label} 标签的 PR 要人合并"],
+      ["bd-rule-browser", "页面改动要过浏览器验收"],
+      ["bd-rule-parallel", "最多同时 {n} 张票"],
+      ["bd-rule-onepr", "每张票一个 PR"],
+      ["bd-rules-fail-text", "规则读取失败"],
+      ["bd-rules-note-text", "控制台每次刷新重读配置，正在跑的控制进程要重启才用新配置。"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
+    // 规则卡（#1342，父票 #1307）：页顶只读卡，列表、失败提示与说明小字由 renderRules 画，静态 HTML 只有
+    // 空壳；#1332 会把项目经验规则挂进这个容器，section 的 id 锁死。 / The rules card (#1342, parent #1307):
+    // a read-only card at the top, the list, the failure note and the small print drawn by renderRules — the
+    // static HTML is only the shell; #1332 moves the lessons section into this container, the section id is
+    // locked.
+    expect(page).toContain('<section class="board-rules" id="board-rules">');
+    expect(page).toContain('id="bd-rules-title"');
+    expect(page).toContain('<ul class="board-rules-list" id="bd-rules-list"></ul>');
+    expect(page).toContain('id="bd-rules-fail"');
+    expect(page).toContain('id="bd-rules-note"');
+    // 进看板路由拉一次规则卡（#1342），且 renderBoard（每帧走 show）不拉——不跟 SSE、不加轮询（ADR 0018）。
+    // / The rules card fetches once on entering the board route (#1342), and renderBoard (per-frame via show)
+    // never fetches it — never the SSE, no new polling (ADR 0018).
+    const routeBlock = page.slice(page.indexOf('if (key === "board") {'), page.indexOf('if (key === "deps"', page.indexOf('if (key === "board") {')));
+    expect(routeBlock.length).toBeGreaterThan(0);
+    expect(routeBlock).toContain("loadBoardRules();");
+    const renderBoardBlock = page.slice(page.indexOf("function renderBoard("), page.indexOf("\n}", page.indexOf("function renderBoard(")));
+    expect(renderBoardBlock).not.toContain("loadBoardRules");
     // 区块整段只读：没有任何按钮（ADR 0018 只画不判）。 / The whole section is read-only: not a single button
     // (ADR 0018 draws, never judges).
     const board = page.slice(page.indexOf('<section data-route="board" id="route-board" hidden>'), page.indexOf('<section data-route="trends" id="route-trends" hidden>'));
@@ -5914,6 +5945,15 @@ describe("startConsole", () => {
         ["bd-left", "Left PR: "],
         ["bd-left-automerge", "autoMerge off, left to a human merge"],
         ["bd-no-title", "(title unavailable)"],
+        // #1342 规则卡的英文精确匹配。 / The #1342 rules card's exact English copy.
+        ["bd-rules-h", "Merge rules"],
+        ["bd-rule-protected", "Protected paths (changes to these files need a human review):"],
+        ["bd-rule-humanmerge", "PRs carrying the {label} label need a human merge"],
+        ["bd-rule-browser", "Page changes go through browser acceptance"],
+        ["bd-rule-parallel", "At most {n} tickets at once"],
+        ["bd-rule-onepr", "One PR per ticket"],
+        ["bd-rules-fail-text", "Failed to read the rules"],
+        ["bd-rules-note-text", "The console re-reads the config on every refresh; a running controller picks up new settings only after a restart."],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -7202,6 +7242,160 @@ describe("startConsole", () => {
     const enRow = leftRow(enApi2.doc.getElementById("bd-list-review").kids[0]!);
     expect(enRow).toBe("留 PR：合并 · autoMerge off, left to a human merge");
     expect(enRow).not.toContain(" / ");
+  });
+
+  // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径
+  // 逐条进子列表、标签按原文进文字）；缺 protected 与 browser 只剩三条；拉取失败（null、非数组、条目 kind
+  // 全认不出）三种输入都亮失败提示、列表为空，绝不冒充「没有规则」；一条 kind 认不出或字段不合格只跳那一
+  // 条；含 <b> 的标签按原文进 textContent（不拼 HTML）。
+  // —— The board rules card's rendering (#1342): renderRules draws off its argument (a pure function, the DOM
+  // entirely faked) — all five entries make five li (paths one per item into a sub-list, the label verbatim into
+  // the text); without protected and browser only three remain; fetch failure (null, a non-array, entries whose
+  // kinds are all unrecognized) lights the failure note with an empty list for all three inputs, never posing as
+  // "no rules"; one unrecognized kind or bad field shape skips that entry alone; a label carrying <b> lands in
+  // textContent verbatim (no HTML concatenation).
+  it("看板规则卡渲染（#1342）：renderRules 全五条画五句、缺条目少画、失败亮「规则读取失败」且列表为空、认不出的条目跳过、文字只用 textContent", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    class FakeEl {
+      kids: FakeEl[] = [];
+      tag = "";
+      #text = "";
+      className = "";
+      hidden = false;
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.#text = v;
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+      }
+    }
+    const mkDoc = (els: Map<string, FakeEl>) => ({
+      getElementById: (id: string): FakeEl => {
+        let e = els.get(id);
+        if (!e) {
+          e = new FakeEl();
+          els.set(id, e);
+        }
+        return e;
+      },
+      createElement: (tag: string): FakeEl => {
+        const e = new FakeEl();
+        e.tag = tag;
+        return e;
+      },
+    });
+    // BD 只注入 rules 包（renderRules 只读它）。 / BD carries the rules bundle only (all renderRules reads).
+    const BD = {
+      rules: {
+        h: "放行规则",
+        protected: "受保护路径（这些文件的改动要人看过）：",
+        humanMerge: "带 {label} 标签的 PR 要人合并",
+        browser: "页面改动要过浏览器验收",
+        parallel: "最多同时 {n} 张票",
+        onePr: "每张票一个 PR",
+        fail: "规则读取失败",
+        note: "控制台每次刷新重读配置，正在跑的控制进程要重启才用新配置。",
+      },
+    };
+    const mkApi = (): { doc: ReturnType<typeof mkDoc>; renderRules: (rules: unknown) => void } => {
+      const els: Map<string, FakeEl> = new Map();
+      const doc = mkDoc(els);
+      const api = new Function(
+        "document", "BD",
+        [grab("renderRules"), grab("ruleLi")].join("\n") +
+        "\nreturn { renderRules: renderRules };",
+      )(doc, BD) as { renderRules: (rules: unknown) => void };
+      return { doc, renderRules: api.renderRules };
+    };
+    const allFive = (): unknown[] => [
+      { kind: "protected", paths: ["^src/trust\\.ts$", "^\\.sandcastle/config\\.[a-z]+$"] },
+      { kind: "humanMerge", label: "sandcastle:human-merge" },
+      { kind: "browser" },
+      { kind: "parallel", n: 2 },
+      { kind: "onePr" },
+    ];
+    // 全五条：五个 li，顺序固定；protected 的路径逐条进 li 里的子列表，标签进句子、占位符整串替换。
+    // / All five: five li in the fixed order; protected's paths go one per item into the li's sub-list, the
+    // label into the sentence with the placeholder swapped whole.
+    const full = mkApi();
+    full.renderRules(allFive());
+    const list = full.doc.getElementById("bd-rules-list");
+    expect(list.kids).toHaveLength(5);
+    expect(full.doc.getElementById("bd-rules-title").textContent).toBe("放行规则");
+    expect(full.doc.getElementById("bd-rules-note").textContent).toBe(BD.rules.note);
+    expect(full.doc.getElementById("bd-rules-fail").hidden).toBe(true);
+    const texts = list.kids.map((li) => li.textContent);
+    expect(texts[0]).toBe(BD.rules.protected);
+    expect(texts[0]).not.toContain("sandcastle:human-merge");
+    expect(list.kids[0]!.kids[0]!.tag).toBe("ul");
+    expect(list.kids[0]!.kids[0]!.kids.map((p) => p.textContent)).toEqual(["^src/trust\\.ts$", "^\\.sandcastle/config\\.[a-z]+$"]);
+    expect(texts[1]).toBe("带 sandcastle:human-merge 标签的 PR 要人合并");
+    expect(texts[2]).toBe(BD.rules.browser);
+    expect(texts[3]).toBe("最多同时 2 张票");
+    expect(texts[4]).toBe(BD.rules.onePr);
+    // 缺 protected 与 browser：只剩 humanMerge / parallel / onePr 三条。 / Without protected and browser: only
+    // the humanMerge / parallel / onePr three remain.
+    const fewer = mkApi();
+    fewer.renderRules([allFive()[1], allFive()[3], allFive()[4]]);
+    expect(fewer.doc.getElementById("bd-rules-list").kids).toHaveLength(3);
+    expect(fewer.doc.getElementById("bd-rules-fail").hidden).toBe(true);
+    // 失败三种（null、非数组、kind 全认不出）：失败提示亮起带文案、列表清空——绝不冒充「没有规则」。
+    // / Three failures (null, a non-array, all kinds unrecognized): the failure note lights with its copy and
+    // the list empties — never posing as "no rules".
+    const listTexts = (m: ReturnType<typeof mkApi>): string[] => m.doc.getElementById("bd-rules-list").kids.map((li) => li.textContent);
+    for (const broken of [null, { no: "array" }, [{ kind: "mystery" }, 42]]) {
+      const failed = mkApi();
+      failed.renderRules(broken);
+      const failEl = failed.doc.getElementById("bd-rules-fail");
+      expect(failEl.hidden, JSON.stringify(broken)).toBe(false);
+      expect(failEl.textContent, JSON.stringify(broken)).toBe("规则读取失败");
+      expect(listTexts(failed), JSON.stringify(broken)).toEqual([]);
+    }
+    // 先失败再成功：失败提示收起，列表照常画（每次画都全量重建）。 / Failed then successful: the failure note
+    // tucks away and the list draws as usual (every draw rebuilds whole).
+    const recover = mkApi();
+    recover.renderRules(null);
+    expect(recover.doc.getElementById("bd-rules-fail").hidden).toBe(false);
+    recover.renderRules(allFive());
+    expect(recover.doc.getElementById("bd-rules-fail").hidden).toBe(true);
+    expect(recover.doc.getElementById("bd-rules-list").kids).toHaveLength(5);
+    // 认不出的条目只跳那一条：五条里 parallel 的 n 不合格（0、小数、字符串），其余四条照画。
+    // / An unrecognized entry skips alone: of five, parallel's n is bad (0, fractional, a string) and the other
+    // four draw as usual.
+    for (const badN of [0, 1.5, "2"]) {
+      const mixed = mkApi();
+      const five = allFive() as Record<string, unknown>[];
+      (five[3] as Record<string, unknown>).n = badN;
+      mixed.renderRules(five);
+      expect(mixed.doc.getElementById("bd-rules-list").kids, String(badN)).toHaveLength(4);
+      expect(listTexts(mixed)).not.toContain("最多同时 2 张票");
+    }
+    // protected 的 paths 空数组 / 带非字符串项、humanMerge 的 label 空串：整条跳过。 / protected with an empty
+    // paths or a non-string item, humanMerge with an empty label: the whole entry skips.
+    const skipProtected = mkApi();
+    skipProtected.renderRules([{ kind: "protected", paths: [] }, { kind: "onePr" }]);
+    expect(skipProtected.doc.getElementById("bd-rules-list").kids).toHaveLength(1);
+    const skipBadPath = mkApi();
+    skipBadPath.renderRules([{ kind: "protected", paths: ["^ok$", 7] }, { kind: "onePr" }]);
+    expect(skipBadPath.doc.getElementById("bd-rules-list").kids).toHaveLength(1);
+    const skipLabel = mkApi();
+    skipLabel.renderRules([{ kind: "humanMerge", label: "" }, { kind: "onePr" }]);
+    expect(skipLabel.doc.getElementById("bd-rules-list").kids).toHaveLength(1);
+    // 含 <b> 的标签按原文进 textContent（textContent 赋值，不拼 HTML）。 / A label carrying <b> lands in
+    // textContent verbatim (a textContent assignment, no HTML concatenation).
+    const evil = mkApi();
+    evil.renderRules([{ kind: "humanMerge", label: "<b>human</b><script>alert(1)</script>" }]);
+    expect(listTexts(evil)).toEqual(["带 <b>human</b><script>alert(1)</script> 标签的 PR 要人合并"]);
+    expect(evil.doc.getElementById("bd-rules-list").kids[0]!.kids).toHaveLength(0);
   });
 
   it("项目经验规则区块渲染（#1331）：renderLessons 画候选文本 / 议题号 / 次数与三钮、规则删除钮、id 为 null 无删除、overLimit 与两种 error 提示、空态与坏快照不抛", () => {
