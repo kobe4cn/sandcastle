@@ -128,7 +128,7 @@ Drafts and PRs labelled `sandcastle:no-accept` are skipped. The fields are in th
 
 ![Dependencies](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/deps.en.png)
 
-**Board**: five read-only columns by state — to-do, running, stuck, awaiting review, merged (the last 24 hours); the top carries four counters plus the parallel slot bar; review cards carry a CI badge, +/− line counts and a link out to the PR; on narrow screens the columns stack vertically.
+**Board**: five read-only columns by state — to-do, running, stuck, awaiting review, merged (the last 24 hours); the top carries four counters plus the parallel slot bar; a rules card above the columns lists the currently effective merge rules one sentence each (protected paths, the human-merge label, browser acceptance, the parallel cap, one PR per ticket; read-only); review cards carry a CI badge, +/− line counts and a link out to the PR; on narrow screens the columns stack vertically.
 
 **Trends**: merged PRs, median cycle time, first-pass rate and issues needing a human over 7 / 30 / 90 days (the arrow follows the change, the color says better or worse), daily lines of merged PRs and anomalies, plus failure causes by week; PRs waiting for a human review or, by policy, for a human merge count neither as failures nor as needing a human.
 

@@ -27,6 +27,7 @@ import { type ManageDeps } from "../src/console/actions.ts";
 import { depsLayout, type DepsIssue } from "../src/console/deps-graph.ts";
 import type { DepsState } from "../src/console/deps-panel.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
+import type { BoardRule } from "../src/console/rules.ts";
 import { startConsole, reviewLookupFor, stuckLookupFor } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import { DELIVERIES_DIR, newDeliveryId, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
@@ -1105,7 +1106,19 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // --gh-fail（#1230 评审）：待办 / 依赖拉取失败、头一条卡住行没有 waitedMs。 / --gh-fail (#1230's review): the
   // to-do / deps pulls fail and the first stuck row has no waitedMs.
   const panels = args.includes("--gh-fail") ? failDemoPulls({ todo, deps: demoDepsPanel() }) : { todo, deps: demoDepsPanel() };
-  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root), projectsFile: factoryRegistry });
+  // 看板规则卡（#1342）的演示数据：五条固定条目——protected 用两条假路径正则、humanMerge 写
+  // sandcastle:human-merge、browser、parallel n:2（与这里传的 maxParallel: 2 一致）、onePr。演示不读真配置。
+  // / The board rules card's (#1342) demo data: five fixed entries — protected with two fake path regexes,
+  // humanMerge as sandcastle:human-merge, browser, parallel n:2 (matching the maxParallel: 2 passed here) and
+  // onePr. The demo never reads the real config.
+  const demoRules: BoardRule[] = [
+    { kind: "protected", paths: ["^\\.sandcastle/(PROJECT\\.md|config\\.[a-z]+)$", "^src/trust\\.ts$"] },
+    { kind: "humanMerge", label: "sandcastle:human-merge" },
+    { kind: "browser" },
+    { kind: "parallel", n: 2 },
+    { kind: "onePr" }
+  ];
+  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root), projectsFile: factoryRegistry, rules: () => Promise.resolve(demoRules) });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);
