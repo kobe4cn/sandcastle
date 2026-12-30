@@ -614,7 +614,10 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-card-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; min-width:0; }
 .board-tag { color:var(--muted); font-size:12px; border:1px solid var(--border); border-radius:999px; padding:0 8px; white-space:nowrap; }
 .board-card-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.board-card-meta { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* meta 行（阶段 · 第 n/6 步 · 已跑时长 · PR 号）整句换行不截断：中文 1440 五列下单行省略号会吃掉已用时长（浏览器验收打回）。 /
+   The meta line (step · Step n/6 · elapsed · PR) wraps whole, never clipped: a one-line ellipsis ate the elapsed
+   time in the Chinese 1440 five-column layout (browser verify bounce). */
+.board-card-meta { color:var(--muted); font-size:12px; white-space:normal; overflow-wrap:anywhere; }
 
 /* ---------- 运行环境页 CI 卡片（#1126）：刷新按钮推到卡头右侧（卡头是 flex，seg-ctl 同款做法）；排队超
    10 分钟的 PR 行整行标黄。 / The infra page's CI card (#1126): the refresh button pushes to the card head's

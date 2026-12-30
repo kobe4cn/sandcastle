@@ -5723,6 +5723,14 @@ describe("startConsole", () => {
     // 帮助弹窗里 g 的第二键加 b，句子带看板。 / The help dialog's g second keys gain b, the sentence names board.
     expect(page).toContain('<kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>e</kbd> <kbd>s</kbd>');
     expect(page).toContain("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 运行环境 / 设置");
+    // 浏览器验收打回：卡片 meta 行（阶段 · 第 n/6 步 · 已跑时长 · PR 号）在中文 1440 宽五列下被单行省略号截掉已用
+    // 时长，改成整句换行、不截断。 / Browser verify bounce: the card meta line (step · Step n/6 · elapsed · PR) lost
+    // its elapsed time to a one-line ellipsis in the Chinese 1440 five-column layout; it now wraps whole, never clipped.
+    const metaRule = consoleStyle().split("\n").find((l) => l.startsWith(".board-card-meta {")) ?? "";
+    expect(metaRule).toContain("white-space:normal");
+    expect(metaRule).toContain("overflow-wrap:anywhere");
+    expect(metaRule).not.toContain("nowrap");
+    expect(metaRule).not.toContain("ellipsis");
   });
 
   it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
