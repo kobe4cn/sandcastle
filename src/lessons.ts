@@ -1,8 +1,9 @@
 // 教训沉淀（#1328，父议题 #1311）的数据层：控制器在门槛失败、验证不通过、评审打回三处各记一条失败观测，
 // 同一个归类键累计 ≥2 次就生成一条候选规则（status: pending），供维护者在控制台（#1330 / #1331）修改后采纳
 // 或驳回。候选文本由固定模板生成——不调模型、不读评审会话给出的规则文本（#1311 decided 第 1、2 条）——
-// 而且候选永不自动生效（父议题的「决定（安全）」），采纳后的规则进 lessons.md（本议题只留 LESSONS_MAX
-// 上限常量，写入与注入在 #1329 / #1330）。候选文件是宿主机本地的 .sandcastle/lessons-candidates.json
+// 而且候选永不自动生效（父议题的「决定（安全）」）；采纳 / 驳回 / 删除的写入也在这层（#1330，接口在
+// src/console/actions.ts、页面在 #1331），采纳的规则按行进 lessons.md，LESSONS_MAX 上限的注入在 #1329。
+// 候选文件是宿主机本地的 .sandcastle/lessons-candidates.json
 // （ADR 0004 自举隔离：不进仓库），控制器和 sandpipe ui 两个进程会同时写它，所以写之前马上重读再合并，
 // 只追加观测、只更新自己生成的候选的 count / issues，绝不覆盖维护者改过的 status 和文本。
 // 本模块只放纯函数与读写；main.ts 的三处接线包在 try/catch 里，失败只打一行警告、不影响主流程。
@@ -11,8 +12,9 @@
 // or more, a candidate rule (status: pending) is proposed for a maintainer to edit and then adopt or reject in the
 // console (#1330 / #1331). Candidate text comes from a fixed template — no model calls, no rule text read out of
 // review sessions (#1311 decided notes 1 and 2) — and candidates never take effect automatically (the parent
-// issue's security decision); adopted rules land in lessons.md (this issue only provides the LESSONS_MAX cap
-// constant; writing and injection happen in #1329 / #1330). The candidates file is the host-local
+// issue's security decision); the adopt / reject / delete writes live in this layer too (#1330 — endpoints in
+// src/console/actions.ts, the page in #1331), with adopted rules landing in lessons.md line by line; the
+// LESSONS_MAX-capped injection is #1329. The candidates file is the host-local
 // .sandcastle/lessons-candidates.json (ADR 0004 bootstrapping isolation: never committed); the controller and
 // sandpipe ui are two processes writing the same file, so each write rereads and merges immediately before it,
 // only appending observations and only updating count / issues of candidates this process proposed — a
@@ -270,4 +272,183 @@ export function recordLesson(root: string, obs: LessonObservationInput, redact: 
   }
   const observation: LessonObservation = { ...obs, key, sample, at: new Date().toISOString() };
   writeLessonsFile(root, mergeCandidates(read ?? { version: 1, observations: [], candidates: [] }, observation));
+}
+
+/** lessons.md（采纳后的规则，一行一条）在 .sandcastle/ 下的文件名。 / The lessons.md file name (one rule per line) under .sandcastle/. */
+export const LESSONS_MD_FILE = "lessons.md";
+/** 单条规则文本的码点上限：采纳时截到这里，快照展示也按它截。 / A rule text's code-point cap: adopted text is cut to this, and so is the snapshot's display copy. */
+export const LESSON_RULE_MAX = 500;
+
+/** lessons.md 里的一条规则：控制台采纳的带稳定 id；手写的行没有 marker（id 为 null，原样保留、不能按 id 删）。 / One rule in lessons.md: console-adopted ones carry a stable id; hand-written lines have no marker (id null — kept verbatim, not addressable by id). */
+export interface LessonRule {
+  id: string | null;
+  text: string;
+}
+
+/** readLessonsMd 的返回：规则列表加原文码点数（快照的 overLimit 用）。 / readLessonsMd's return: the rules plus the raw text's code-point count (for the snapshot's overLimit flag). */
+export interface LessonsMd {
+  rules: LessonRule[];
+  chars: number;
+}
+
+/** 采纳 / 驳回 / 删除的结果：corrupt 是任一份文件读不出结构（一个字节都不写），not-found 是 id 没找到，conflict 是候选已处理过，empty 是文本清洗后为空。 / The adopt / reject / delete result: corrupt means one file is unreadable (nothing written), not-found a missing id, conflict an already-handled candidate, empty a text that cleans to nothing. */
+export type LessonWriteResult = { ok: true } | { ok: false; reason: "corrupt" | "not-found" | "conflict" | "empty" };
+
+/** 控制台采纳行的固定形状：`- 文本 <!-- lesson:id -->`；没有 id 的手写行原样返回。 / The fixed shape of a console-adopted line: `- text <!-- lesson:id -->`; a hand-written line without an id comes back verbatim. */
+export const renderRuleLine = (id: string | null, text: string): string =>
+  id === null ? text : `- ${text} <!-- lesson:${id} -->`;
+
+const RULE_LINE_RE = /^- (.+) <!-- lesson:([0-9a-f]{12}) -->$/;
+
+/**
+ * 读 lessons.md（root 是项目根，路径在本层内部拼）：没有文件回 null；超过 LESSONS_FILE_MAX_BYTES 回 "corrupt"
+ * （照 readLessonsFile 的口径，不把大文件整份读进内存）；其他读错误（权限等）照抛。解析按行：去首尾空白后匹配
+ * `- 文本 <!-- lesson:12位hex -->` 的算控制台采纳的规则，其余当手写行原样保留（id null），空行跳过。规则文本里
+ * 可能出现伪造的 marker（采纳时已中和成零宽空格版），且正则的贪婪匹配取最后一处 marker——真 id 总是赢。
+ * Reads lessons.md (root is the project root; the path is joined inside this layer): no file returns null; over
+ * LESSONS_FILE_MAX_BYTES returns "corrupt" (readLessonsFile's rule — a huge file is never loaded whole); any other
+ * read error throws. Parsed line by line: after trimming, a line matching `- text <!-- lesson:12-hex -->` counts as
+ * a console-adopted rule, anything else is a hand-written line kept verbatim (id null), and blank lines are skipped.
+ * A forged marker inside a rule text (neutralized into its zero-width-space form at adopt time) can't win — and the
+ * regex is greedy, taking the last marker, which is always the real one.
+ */
+export function readLessonsMd(root: string): LessonsMd | null | "corrupt" {
+  let raw: string;
+  try {
+    raw = readFileSync(join(configDir(root), LESSONS_MD_FILE), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+  if (raw.length > LESSONS_FILE_MAX_BYTES) return "corrupt";
+  const rules: LessonRule[] = [];
+  for (const line of raw.split("\n")) {
+    if (line.trim() === "") continue;
+    const m = RULE_LINE_RE.exec(line.trim());
+    rules.push(m ? { id: m[2]!, text: m[1]! } : { id: null, text: line });
+  }
+  return { rules, chars: [...raw].length };
+}
+
+/** 零宽空格：中和 marker 用。 / The zero-width space, for marker neutralization. */
+const ZWSP = "\u200B";
+/** marker 中和：`<!--` / `-->` 里插零宽空格——只做插入造不出新的 marker，规则文本里的假 marker 就地失效。 / Marker neutralization: a zero-width space inside `<!--` and `-->` — insertion alone can't create a new marker, so a forged one inside rule text dies in place. */
+const neutralizeMarkers = (text: string): string =>
+  text.replaceAll("<!--", `<!${ZWSP}--`).replaceAll("-->", `--${ZWSP}>`);
+
+/**
+ * 采纳文本的清洗（顺序照 #1089 的口径：先控制字符、再脱敏、再截断）：lessons.md 按行存，所以换行、制表符和
+ * 其他控制字符（含 U+2028/2029）先换空格并压空白，再过传入的 redact、中和 marker，最后按码点截到
+ * LESSON_RULE_MAX 并去首尾空白——中和放在截断前面，最终文本才硬性不超过上限，而截断只会删字，拼不出活的
+ * marker。洗完是空串由调用方按 empty 拒掉。
+ * Cleaning for adopted text (order per #1089: control characters first, then redact, then clip): lessons.md is
+ * line-based, so newlines, tabs and other control characters (U+2028/2029 included) become spaces and whitespace
+ * collapses first; then the injected redact and marker neutralization, and only then the code-point clip to
+ * LESSON_RULE_MAX plus a trim — neutralizing before the clip keeps the final text hard-capped, and since clipping
+ * only removes characters it can never reassemble a live marker. A text that cleans to "" is rejected as empty by
+ * the caller.
+ */
+const cleanRuleText = (text: string, redact: (s: string) => string): string => {
+  const flat = text.replace(ANSI_CSI, " ").replace(/[\p{Cc}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim();
+  const clipped = [...neutralizeMarkers(redact(flat))].slice(0, LESSON_RULE_MAX).join("");
+  return clipped.trim();
+};
+
+/** 原子写 lessons.md（writeOnlyAtomic：临时文件独占创建后改名，半截写不顶掉旧份）；全删空时写空文件。 / Atomic lessons.md write (writeOnlyAtomic: a temp file created exclusively, then renamed — a half-write never replaces the old one); deleting every rule writes an empty file. */
+const writeLessonsMd = (root: string, rules: LessonRule[]): void => {
+  const body = rules.map((r) => renderRuleLine(r.id, r.text)).join("\n");
+  writeOnlyAtomic(join(configDir(root), LESSONS_MD_FILE), rules.length === 0 ? "" : `${body}\n`);
+};
+
+/** 采纳 / 删除共用的前置读：两份文件都重读一遍，任一份 corrupt 就整体作废（一个字节都不写）。 / The shared pre-read for adopt and delete: both files reread; if either is corrupt the whole operation bails (nothing gets written). */
+const readLessonsState = (root: string): { file: LessonsFile; md: LessonsMd } | "corrupt" => {
+  const read = readLessonsFile(root);
+  if (read === "corrupt") return "corrupt";
+  const md = readLessonsMd(root);
+  if (md === "corrupt") return "corrupt";
+  return {
+    file: read ?? { version: 1, observations: [], candidates: [] },
+    md: md ?? { rules: [], chars: 0 },
+  };
+};
+
+/** 把处理结果并回候选文件（两次读之间被并发改过也不丢）：这条 id 不见了就补回去，status 只翻自己这一个。 / Merges the new status back into the candidates file (nothing lost even when it changed between the two reads): a vanished entry is re-added, and only this one candidate's status flips. */
+const withStatus = (file: LessonsFile, id: string, status: LessonStatus, entry: LessonCandidate): LessonsFile => {
+  const candidates = file.candidates.some((c) => c.id === id)
+    ? file.candidates.map((c) => (c.id === id ? { ...c, status } : c))
+    : [...file.candidates, { ...entry, status }];
+  return { ...file, candidates };
+};
+
+/**
+ * 采纳候选（root 是项目根）：先重读两份文件，候选必须在且还是 pending——已处理过回 conflict、没找到回
+ * not-found、任一份 corrupt 就一个字节都不写。规则文本取表单改过的 text，没有就用候选草稿；清洗后是空回
+ * empty。lessons.md 已有这个 id 的行时不再追加（崩溃窗口里重试是安全的），否则追加一行；lessons.md 先写，
+ * 然后马上重读候选文件并合并（并发观测不丢）、把候选改成 adopted。写失败照抛给调用方（接口层回 500）。
+ * Adopts a candidate (root is the project root): both files are reread first, and the candidate must exist and
+ * still be pending — already handled returns conflict, a missing id not-found, a corrupt file on either side means
+ * nothing is written. The rule text is the form-edited text or, absent that, the candidate draft; a text that
+ * cleans to nothing returns empty. When lessons.md already carries this id the append is skipped (a crash-window
+ * retry stays safe), otherwise one line is appended; lessons.md goes first, then the candidates file is reread
+ * immediately and merged (concurrent observations survive) with the candidate marked adopted. Write errors throw to
+ * the caller (the endpoint answers 500).
+ */
+export function adoptCandidate(root: string, id: string, text: string | undefined, redact: (s: string) => string): LessonWriteResult {
+  const state = readLessonsState(root);
+  if (state === "corrupt") return { ok: false, reason: "corrupt" };
+  const target = state.file.candidates.find((c) => c.id === id);
+  if (target === undefined) return { ok: false, reason: "not-found" };
+  if (target.status !== "pending") return { ok: false, reason: "conflict" };
+  const rule = cleanRuleText(text ?? target.text, redact);
+  if (rule === "") return { ok: false, reason: "empty" };
+  if (!state.md.rules.some((r) => r.id === id)) {
+    writeLessonsMd(root, [...state.md.rules, { id, text: rule }]);
+  }
+  const reread = readLessonsFile(root);
+  if (reread === "corrupt") return { ok: false, reason: "corrupt" };
+  writeLessonsFile(root, withStatus(reread ?? { version: 1, observations: [], candidates: [] }, id, "adopted", target));
+  return { ok: true };
+}
+
+/**
+ * 驳回候选：还是 pending 的改成 rejected，同一类失败以后不再提出新候选（mergeCandidates 对 rejected 只加
+ * count）。lessons.md 不动；两份文件照旧先重读，corrupt 就一个字节都不写。
+ * Rejects a candidate: a pending one flips to rejected, and this failure class never proposes again
+ * (mergeCandidates only counts rejected ones). lessons.md is untouched; both files are reread first all the same —
+ * a corrupt one means nothing is written.
+ */
+export function rejectCandidate(root: string, id: string): LessonWriteResult {
+  const state = readLessonsState(root);
+  if (state === "corrupt") return { ok: false, reason: "corrupt" };
+  const target = state.file.candidates.find((c) => c.id === id);
+  if (target === undefined) return { ok: false, reason: "not-found" };
+  if (target.status !== "pending") return { ok: false, reason: "conflict" };
+  writeLessonsFile(root, withStatus(state.file, id, "rejected", target));
+  return { ok: true };
+}
+
+/**
+ * 删除已采纳的规则：lessons.md 里带这个 id 的行全删掉——没有这样的行（文件不存在也算）回 not-found，手写的
+ * 无 id 行原样保留——候选改成 rejected（没有候选条目就只删行）。lessons.md 先写，然后马上重读候选文件再合并；
+ * 那一步 corrupt 时行已删、候选仍是 adopted：重试 delete 会 not-found，驳回接口只认 pending 也回 conflict；
+ * adopted 同样不会被重新提出，规则不会复活，只是状态标签没跟上（ADR 0021）。
+ * Deletes an adopted rule: every lessons.md line carrying the id goes — no such line (a missing file included)
+ * returns not-found, hand-written lines without an id stay verbatim — and the candidate flips to rejected (with no
+ * candidate entry, just the line goes). lessons.md is written first, then the candidates file is reread and merged
+ * immediately; if that reread is corrupt the line is already gone but the candidate still adopted — a delete retry lands
+ * not-found and the reject endpoint (pending only) answers conflict; an adopted candidate is never re-proposed
+ * either, so the rule can't come back — only the status label lags (ADR 0021).
+ */
+export function deleteRule(root: string, id: string): LessonWriteResult {
+  const state = readLessonsState(root);
+  if (state === "corrupt") return { ok: false, reason: "corrupt" };
+  const kept = state.md.rules.filter((r) => r.id !== id);
+  if (kept.length === state.md.rules.length) return { ok: false, reason: "not-found" };
+  writeLessonsMd(root, kept);
+  const target = state.file.candidates.find((c) => c.id === id);
+  if (target === undefined) return { ok: true };
+  const reread = readLessonsFile(root);
+  if (reread === "corrupt") return { ok: false, reason: "corrupt" };
+  writeLessonsFile(root, withStatus(reread ?? { version: 1, observations: [], candidates: [] }, id, "rejected", target));
+  return { ok: true };
 }

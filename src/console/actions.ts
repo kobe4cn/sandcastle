@@ -27,6 +27,7 @@ import { safeDelivery } from "../artifacts.ts";
 import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge, IssueState } from "../forge.ts";
 import { errorLine, onlyTicketNumbers } from "../lifecycle.ts";
+import { adoptCandidate, deleteRule, rejectCandidate, type LessonWriteResult } from "../lessons.ts";
 import { messages } from "../i18n.ts";
 import { parseOnly, renderOnly, resolveOnlyRoots, writeOnlyAtomic } from "../only-scope.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
@@ -48,8 +49,8 @@ export const NONCE_TTL_MS = 5 * 60_000;
 /** 操作日志（JSONL，每行 {at, action, target, ok, message}；#1326 的 dispatch 行多带 text = 原文一句话）。 / The action log (JSONL, one {at, action, target, ok, message} per line; a #1326 dispatch line carries the extra text = the original sentence). */
 export const ACTION_LOG_FILE = ".sandcastle/logs/console-actions.jsonl";
 
-/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用；scope 是 /api/scope，#1058；allow-protected 是 /api/allow-protected/:pr，#1059；dispatch 是 /api/dispatch，#1326）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused; scope is /api/scope, #1058; allow-protected is /api/allow-protected/:pr, #1059; dispatch is /api/dispatch, #1326). */
-export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause" | "scope" | "allow-protected" | "dispatch";
+/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用；scope 是 /api/scope，#1058；allow-protected 是 /api/allow-protected/:pr，#1059；dispatch 是 /api/dispatch，#1326；lesson-adopt / lesson-reject / lesson-delete 是 /api/lessons/<adopt|reject|delete>/:id，#1330）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused; scope is /api/scope, #1058; allow-protected is /api/allow-protected/:pr, #1059; dispatch is /api/dispatch, #1326; lesson-adopt / lesson-reject / lesson-delete are /api/lessons/<adopt|reject|delete>/:id, #1330). */
+export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause" | "scope" | "allow-protected" | "dispatch" | "lesson-adopt" | "lesson-reject" | "lesson-delete";
 
 /** 控制台管理写操作的依赖（#1004 的 DecideDeps 推广成共用形式，#972 后续管理票复用）：forge 已经过
  * redactingForge，viewer 是启动时 forge.viewerLogin() 的结果——取不到身份时整组不交给 startConsole，路由回 503。
@@ -142,6 +143,9 @@ export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName;
 
 const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide", "issue-pause": "issue-pause", "issue-unpause": "issue-unpause", "allow-protected": "allow-protected" };
 
+/** lessons 路由的动词到动作名（#1330）：/api/lessons/adopt|reject|delete/:id。 / The lessons route's verb to action name (#1330): /api/lessons/adopt|reject|delete/:id. */
+const LESSON_BY_WORD: Record<string, ActionName | undefined> = { adopt: "lesson-adopt", reject: "lesson-reject", delete: "lesson-delete" };
+
 export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/nonce") return { kind: "nonce" };
   if (pathname === "/api/scope") return { kind: "action", action: "scope" };
@@ -151,13 +155,15 @@ export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/factory") return { kind: "factory" };
   if (pathname === "/api/infra") return { kind: "infra" };
   if (pathname === "/api/infra/ci") return { kind: "infraCi" };
-  const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause|allow-protected)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+))$/.exec(pathname);
+  const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause|allow-protected)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+)|lessons\/(adopt|reject|delete)\/([^/]+))$/.exec(pathname);
   if (m === null) return null;
   const action = KIND_BY_WORD[m[1] ?? ""];
   if (action !== undefined) return { kind: "action", action, rawTarget: m[2] ?? "" };
   if (m[4] !== undefined) return { kind: "stuck", rawTarget: m[4] };
   if (m[5] !== undefined) return { kind: "timeline", rawTarget: m[5] };
   if (m[6] !== undefined) return { kind: "log", rawTarget: m[6] };
+  const lesson = LESSON_BY_WORD[m[7] ?? ""];
+  if (lesson !== undefined) return { kind: "action", action: lesson, rawTarget: m[8] ?? "" };
   return { kind: "action", action: "limits-clear", rawTarget: m[3] };
 }
 
@@ -594,6 +600,42 @@ export function settingsSnapshot(root: string, manage: ManageDeps, env: string |
 /** scope 操作写日志用的 target（保存动作落点只有一个文件）。 / The target logged for scope actions (the save lands on one file only). */
 const SCOPE_TARGET = "only.txt";
 
+/** 教训动作派给对应的数据层函数（#1330）。 / Dispatches a lesson action to its data-layer function (#1330). */
+const runLessonWrite = (root: string, action: "lesson-adopt" | "lesson-reject" | "lesson-delete", id: string, text: string | undefined, redact: (s: string) => string): LessonWriteResult => {
+  switch (action) {
+    case "lesson-adopt":
+      return adoptCandidate(root, id, text, redact);
+    case "lesson-reject":
+      return rejectCandidate(root, id);
+    case "lesson-delete":
+      return deleteRule(root, id);
+  }
+};
+
+/** 教训动作结果到状态码与中英文案（#1330）：成功 200，not-found 404、empty 400、corrupt / conflict 409。 / A lesson action's result to a status code and bilingual message (#1330): success 200, not-found 404, empty 400, corrupt / conflict 409. */
+const lessonReply = (action: "lesson-adopt" | "lesson-reject" | "lesson-delete", id: string, out: LessonWriteResult): { status: number; message: string } => {
+  if (out.ok) {
+    switch (action) {
+      case "lesson-adopt":
+        return { status: 200, message: t(`已采纳候选 ${id}，规则写进 .sandcastle/lessons.md。`, `Candidate ${id} adopted; the rule was written to .sandcastle/lessons.md.`) };
+      case "lesson-reject":
+        return { status: 200, message: t(`已驳回候选 ${id}，同一类失败以后不再提出。`, `Candidate ${id} rejected; this failure class will not be proposed again.`) };
+      case "lesson-delete":
+        return { status: 200, message: t(`已删掉 .sandcastle/lessons.md 里的规则 ${id}，候选改为驳回。`, `Rule ${id} was removed from .sandcastle/lessons.md and the candidate is now rejected.`) };
+    }
+  }
+  switch (out.reason) {
+    case "corrupt":
+      return { status: 409, message: t("lessons.md 或候选文件读不出结构，没有写入（fail-closed）；先手工修好再操作。", "lessons.md or the candidates file is unreadable; nothing was written (fail-closed) — fix it by hand first.") };
+    case "not-found":
+      return { status: 404, message: t(`找不到这个 id 的候选或规则：${id}。`, `No candidate or rule with this id: ${id}.`) };
+    case "conflict":
+      return { status: 409, message: t(`候选 ${id} 已经采纳或驳回过，这个操作不再适用。`, `Candidate ${id} was already adopted or rejected; this action no longer applies.`) };
+    case "empty":
+      return { status: 400, message: t("规则文本清洗后是空的，没有写入。", "The rule text came out empty once cleaned; nothing was written.") };
+  }
+};
+
 /**
  * 设置页保存（#1058）：表单 issues=12,15（逗号分隔的议题号），全部校验过了才写——格式（1–9 位数字、无前导 0，
  * 同 decodeIssueNumber 的正则）→ 至少一个（空名单等于不限范围，设置页不许写出「放开」，误点不能收掉范围）→
@@ -891,6 +933,38 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
       return finish(403, "", false, t("一句话派活没有启用：控制台不在本机监听，且没有开启 console.dispatchOnRemote。", "One-line dispatch is not enabled: the console is not listening on loopback and console.dispatchOnRemote is off."));
     }
     return handleDispatch(root, call, deps.manage, deps, finish);
+  }
+  // 项目经验规则的采纳 / 驳回 / 删除（#1330）：id 是候选的 12 位 hex（服务端生成的形状，不走 decodeSegment，
+  // 其他形状一律 400 到不了数据层）；只碰本地两份经验文件，不依赖 manage——没接项目配置的控制台也能用，
+  // 绝不 503。修改后采纳的 text 在表单里，清洗（换行压平、脱敏、截断、marker 中和）全在数据层
+  // adoptCandidate；四种 not-ok：corrupt 409（fail-closed）、not-found 404、conflict 409、empty 400。
+  // 读写抛出的异常（权限、读成目录、写不进等）在这里接住回 500 并经 finish 记审计日志（验收标准 2，照
+  // handleScope）；adopt / delete 先写 lessons.md 再写候选，抛错时 lessons.md 可能已经改了，文案请人核对。
+  // The lesson rules' adopt / reject / delete (#1330): the id is a candidate's 12 hex chars (a server-generated
+  // shape, not decodeSegment — anything else is 400 before the data layer); these only touch the two local lesson
+  // files and need no manage — a console without a project config can still use them, never 503. A modified
+  // adopt's text rides in the form, and its cleaning (newlines flattened, redaction, clip, marker neutralization)
+  // lives entirely in the data layer's adoptCandidate; the four not-ok reasons: corrupt 409 (fail-closed),
+  // not-found 404, conflict 409, empty 400. A read or write throw (permissions, a directory in place of a file,
+  // unwritable…) is caught here as a 500 and logged through finish (acceptance criterion 2, like handleScope);
+  // adopt / delete write lessons.md before the candidates, so on a throw lessons.md may already have changed —
+  // the message asks for a check.
+  if (call.action === "lesson-adopt" || call.action === "lesson-reject" || call.action === "lesson-delete") {
+    const id = /^[0-9a-f]{12}$/.test(call.rawTarget ?? "") ? call.rawTarget! : null;
+    if (id === null) {
+      return finish(400, "", false, t("参数格式不对。", "Bad parameter format."));
+    }
+    const form = call.action === "lesson-adopt" && call.form !== undefined ? new URLSearchParams(call.form) : undefined;
+    const text = form !== undefined && form.has("text") ? form.get("text") ?? "" : undefined;
+    let out: LessonWriteResult;
+    try {
+      out = runLessonWrite(root, call.action, id, text, redact);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      return finish(500, id, false, t(`项目经验规则没写成（lessons.md 可能已经写入，请核对后再操作）：${message}`, `The lesson rule write failed (lessons.md may already have been written; check it before retrying): ${message}`));
+    }
+    const reply = lessonReply(call.action, id, out);
+    return finish(reply.status, id, out.ok, reply.message);
   }
   const target: string | null = call.action === "limits-clear" && call.rawTarget === undefined ? "all" : decodeSegment(call.rawTarget ?? "");
   if (target === null) {

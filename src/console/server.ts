@@ -366,10 +366,14 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       // body stops being received.
       res.on("finish", () => req.destroy());
     };
-    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope" || action === "allow-protected" || action === "dispatch";
+    // 教训接口（#1330）也是表单动作：adopt 的 text 字段在表单里；reject / delete 的表单是空的，但同一道门
+    // 挡住非表单的调用方（415 一致，页面代码也照一种方式发）。 / The lesson endpoints (#1330) are form actions
+    // too: adopt's text field rides in the form; reject / delete carry an empty form but sit behind the same gate,
+    // so non-form callers get the same 415 and the page code posts one way everywhere.
+    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope" || action === "allow-protected" || action === "dispatch" || action === "lesson-adopt" || action === "lesson-reject" || action === "lesson-delete";
     if (formAction && !(headerOne(req.headers["content-type"]) ?? "").startsWith("application/x-www-form-urlencoded")) {
       cutAfterAnswer();
-      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复、放行、设置页保存与派活只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume, allow, the settings-page save and dispatch only take a form (application/x-www-form-urlencoded)"));
+      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复、放行、设置页保存、派活与项目经验规则只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume, allow, the settings-page save, dispatch and the lesson rules only take a form (application/x-www-form-urlencoded)"));
       return;
     }
     const form = await readBody(req, BODY_LIMIT_BYTES);

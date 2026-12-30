@@ -11,22 +11,30 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { configDir } from "../src/profile.ts";
 import {
+  adoptCandidate,
+  deleteRule,
   gateStepKey,
   LESSONS_CANDIDATES_FILE,
   LESSONS_FILE_MAX_BYTES,
+  LESSONS_MD_FILE,
   LESSONS_MAX,
   LESSONS_OBS_MAX,
+  LESSON_RULE_MAX,
   lessonId,
   lessonKey,
   mergeCandidates,
   normalizeLessonText,
   readLessonsFile,
+  readLessonsMd,
   recordLesson,
+  rejectCandidate,
+  renderRuleLine,
   writeLessonsFile,
   type LessonCandidate,
   type LessonKind,
   type LessonObservation,
   type LessonsFile,
+  type LessonsMd,
 } from "../src/lessons.ts";
 
 const dirs: string[] = [];
@@ -41,6 +49,8 @@ const tempDir = (): string => {
 };
 /** 候选文件在临时项目里的路径。 / The candidates file's path inside a temp project. */
 const filePath = (root: string): string => join(configDir(root), LESSONS_CANDIDATES_FILE);
+/** lessons.md 在临时项目里的路径。 / The lessons.md path inside a temp project. */
+const mdPath = (root: string): string => join(configDir(root), LESSONS_MD_FILE);
 /** 恒等脱敏：测键与样本的流转，不掺脱敏规则本身。 / Identity redaction: tests key and sample flow without mixing in rules. */
 const idRedact = (s: string): string => s;
 /** 一条观测（议题号是字符串，照 events / merges 的记录口径）。 / One observation (the issue id a string, matching how events / merges record it). */
@@ -302,6 +312,174 @@ describe("recordLesson", () => {
     expect(f2.observations).toHaveLength(2);
     expect(f2.candidates).toHaveLength(1);
     expect(f2.candidates[0]).toMatchObject({ key: "verify:dup", status: "adopted", text: "维护者改过的文本", count: 3, issues:["1"] });
+  });
+});
+
+describe("lessons.md 的读写（#1330）", () => {
+  it("LESSON_RULE_MAX 是 500：采纳文本与快照展示共用的单条规则上限", () => {
+    expect(LESSON_RULE_MAX).toBe(500);
+  });
+  it("readLessonsMd：没有文件回 null；marker 行解析出 id 与文本，手写行 id 为 null 且原文保留，空行跳过", () => {
+    const root = tempDir();
+    expect(readLessonsMd(root)).toBeNull();
+    mkdirSync(configDir(root), { recursive: true });
+    const raw = "- 先跑 typecheck <!-- lesson:abc123def456 -->\n手写的：也出现在规则里\n\n  缩进行  \n";
+    writeFileSync(mdPath(root), raw);
+    const read = readLessonsMd(root) as LessonsMd;
+    expect(read.rules).toEqual([
+      { id: "abc123def456", text: "先跑 typecheck" },
+      { id: null, text: "手写的：也出现在规则里" },
+      { id: null, text: "  缩进行  " },
+    ]);
+    expect(read.chars).toBe([...raw].length);
+  });
+  it("readLessonsMd：marker 形状不对的行（id 非 12 位 hex、多一位、后面有尾巴）都当手写行；超 LESSONS_FILE_MAX_BYTES 回 corrupt", () => {
+    const root = tempDir();
+    mkdirSync(configDir(root), { recursive: true });
+    writeFileSync(mdPath(root), [
+      "- x <!-- lesson:zzzz12345678 -->",
+      "- y <!-- lesson:abc123def4567 -->",
+      "- z <!-- lesson:abc123def456 --> 尾巴",
+    ].join("\n"));
+    const read = readLessonsMd(root) as LessonsMd;
+    expect(read.rules.every((r) => r.id === null)).toBe(true);
+    const big = tempDir();
+    mkdirSync(configDir(big), { recursive: true });
+    writeFileSync(mdPath(big), "x".repeat(LESSONS_FILE_MAX_BYTES + 1));
+    expect(readLessonsMd(big)).toBe("corrupt");
+  });
+  it("renderRuleLine：有 id 渲染成 `- 文本 <!-- lesson:id -->`，没有 id 原样返回（手写行重写时不动）", () => {
+    expect(renderRuleLine("abc123def456", "先跑 typecheck")).toBe("- 先跑 typecheck <!-- lesson:abc123def456 -->");
+    expect(renderRuleLine(null, "  手写行  ")).toBe("  手写行  ");
+  });
+});
+
+describe("采纳 / 驳回 / 删除（#1330）", () => {
+  /** 造一条 pending 候选写进候选文件，回它的 id。 / Seed one pending candidate into the candidates file, returning its id. */
+  const seedPending = (root: string, key = "verify:重复失败"): string => {
+    const c = cand(key, "pending");
+    writeLessonsFile(root, { ...empty(), candidates: [c] });
+    return c.id;
+  };
+
+  it("采纳：候选草稿追加成 `- 文本 <!-- lesson:id -->`、候选改 adopted；lessons.md 原先没有也会建", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    expect(adoptCandidate(root, id, undefined, idRedact)).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(`- 维护者改过的文本 <!-- lesson:${id} -->\n`);
+    expect((readLessonsFile(root) as LessonsFile).candidates[0]).toMatchObject({ id, status: "adopted" });
+  });
+  it("修改后采纳：文本用表单给的，候选文件里的草稿文本不动；纯空白洗完是空回 empty、什么都不写", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    expect(adoptCandidate(root, id, "先跑 pnpm typecheck 再提交", idRedact)).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root), "utf8")).toContain("先跑 pnpm typecheck 再提交");
+    expect((readLessonsFile(root) as LessonsFile).candidates[0]!.text).toBe("维护者改过的文本");
+    const root2 = tempDir();
+    const id2 = seedPending(root2);
+    expect(adoptCandidate(root2, id2, "   ", idRedact)).toEqual({ ok: false, reason: "empty" });
+    expect(existsSync(mdPath(root2))).toBe(false);
+    expect((readLessonsFile(root2) as LessonsFile).candidates[0]!.status).toBe("pending");
+  });
+  it("采纳文本清洗：换行与控制字符压成一行、脱敏、按码点截到 LESSON_RULE_MAX；`<!--` / `-->` 中和后仍按真 id 解析", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    const redact = (s: string): string => s.replaceAll("sk-live-secret", "[REDACTED]");
+    const text = "sk-live-secret `<!-- 假 -->` 换\n行\t制表 " + "长".repeat(600);
+    expect(adoptCandidate(root, id, text, redact)).toEqual({ ok: true });
+    const raw = readFileSync(mdPath(root), "utf8");
+    expect(raw).not.toContain("sk-live-secret");
+    expect(raw).toContain("[REDACTED]");
+    expect(raw).not.toContain("<!-- 假");
+    expect(raw).toContain("<!\u200B-- 假 --\u200B>");
+    // 整份文件就一行（正文不带换行，末尾一个换行符）：换行与制表符都被压平了
+    // The whole file is one line (no newline inside the text, one trailing newline): newline and tab both flattened.
+    expect(raw.split("\n")).toHaveLength(2);
+    const md = readLessonsMd(root) as LessonsMd;
+    expect(md.rules).toHaveLength(1);
+    expect(md.rules[0]!.id).toBe(id);
+    expect(md.rules[0]!.text).not.toContain("\n");
+    expect(md.rules[0]!.text).toContain("换 行 制表");
+    expect([...md.rules[0]!.text]).toHaveLength(LESSON_RULE_MAX);
+  });
+  it("崩溃窗口：lessons.md 已带这一行时再采纳不重复追加，候选照常改成 adopted", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    mkdirSync(configDir(root), { recursive: true });
+    writeFileSync(mdPath(root), `- 维护者改过的文本 <!-- lesson:${id} -->\n`);
+    expect(adoptCandidate(root, id, undefined, idRedact)).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(`- 维护者改过的文本 <!-- lesson:${id} -->\n`);
+    expect((readLessonsFile(root) as LessonsFile).candidates[0]!.status).toBe("adopted");
+  });
+  it("重复采纳回 conflict 且不追加第二行；三个接口对不存在的 id 都回 not-found、两份文件不动", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    expect(adoptCandidate(root, id, undefined, idRedact)).toEqual({ ok: true });
+    const mdBefore = readFileSync(mdPath(root), "utf8");
+    expect(adoptCandidate(root, id, undefined, idRedact)).toEqual({ ok: false, reason: "conflict" });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(mdBefore);
+    expect(adoptCandidate(root, "000000000000", undefined, idRedact)).toEqual({ ok: false, reason: "not-found" });
+    expect(rejectCandidate(root, "000000000000")).toEqual({ ok: false, reason: "not-found" });
+    expect(deleteRule(root, "000000000000")).toEqual({ ok: false, reason: "not-found" });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(mdBefore);
+  });
+  it("任一文件 corrupt：候选坏 JSON 或 lessons.md 超长都回 corrupt，两份字节都不动", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    mkdirSync(configDir(root), { recursive: true });
+    writeFileSync(mdPath(root), "- 旧规则 <!-- lesson:abc123def456 -->\n");
+    const beforeMd = readFileSync(mdPath(root), "utf8");
+    writeFileSync(filePath(root), "{ not json");
+    const beforeCand = readFileSync(filePath(root), "utf8");
+    expect(adoptCandidate(root, id, undefined, idRedact)).toEqual({ ok: false, reason: "corrupt" });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(beforeMd);
+    expect(readFileSync(filePath(root), "utf8")).toBe(beforeCand);
+    const root2 = tempDir();
+    const id2 = seedPending(root2);
+    mkdirSync(configDir(root2), { recursive: true });
+    writeFileSync(mdPath(root2), "x".repeat(LESSONS_FILE_MAX_BYTES + 1));
+    const beforeCand2 = readFileSync(filePath(root2), "utf8");
+    expect(deleteRule(root2, id2)).toEqual({ ok: false, reason: "corrupt" });
+    expect(readFileSync(filePath(root2), "utf8")).toBe(beforeCand2);
+  });
+  it("驳回：pending 改 rejected 且 lessons.md 不动；再驳回回 conflict", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    mkdirSync(configDir(root), { recursive: true });
+    writeFileSync(mdPath(root), "- 别的规则 <!-- lesson:abcdef123456 -->\n");
+    const mdBefore = readFileSync(mdPath(root), "utf8");
+    expect(rejectCandidate(root, id)).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(mdBefore);
+    expect((readLessonsFile(root) as LessonsFile).candidates[0]!.status).toBe("rejected");
+    expect(rejectCandidate(root, id)).toEqual({ ok: false, reason: "conflict" });
+  });
+  it("删除：带这个 id 的行全删、其他行（含手写行）原样保留，候选改 rejected；同 id 两行都删", () => {
+    const root = tempDir();
+    const c = cand("gate:pnpm lint", "adopted");
+    const other = cand("gate:pnpm test", "adopted");
+    writeLessonsFile(root, { ...empty(), candidates: [c, other] });
+    mkdirSync(configDir(root), { recursive: true });
+    writeFileSync(mdPath(root), [
+      `- 规则A <!-- lesson:${c.id} -->`,
+      "手写行原样",
+      `- 规则B <!-- lesson:${other.id} -->`,
+      `- 规则C <!-- lesson:${c.id} -->`,
+    ].join("\n") + "\n");
+    expect(deleteRule(root, c.id)).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(`手写行原样\n- 规则B <!-- lesson:${other.id} -->\n`);
+    expect((readLessonsFile(root) as LessonsFile).candidates.map((x) => x.status)).toEqual(["rejected", "adopted"]);
+  });
+  it("删除：lessons.md 没有这一行（或文件不存在）回 not-found、候选不动；没有候选条目的手造行也照样删", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    expect(deleteRule(root, id)).toEqual({ ok: false, reason: "not-found" });
+    expect((readLessonsFile(root) as LessonsFile).candidates[0]!.status).toBe("pending");
+    const root2 = tempDir();
+    mkdirSync(configDir(root2), { recursive: true });
+    writeFileSync(mdPath(root2), "- 手造的 <!-- lesson:abcdef123456 -->\n");
+    expect(deleteRule(root2, "abcdef123456")).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root2), "utf8")).toBe("");
+    expect(existsSync(filePath(root2))).toBe(false);
   });
 });
 

@@ -7,6 +7,7 @@ import { readFileSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { DELIVERIES_DIR, listCurrentDeliveries } from "../delivery-state.ts";
+import { LESSON_RULE_MAX, LESSONS_MAX, readLessonsFile, readLessonsMd } from "../lessons.ts";
 import { leaseValid, readLease, sameMachine, type Lease, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { levelOf, readNotifyState } from "../notify-policy.ts";
@@ -41,7 +42,15 @@ export type ConsoleAlert = {
   text: string;
 };
 
-/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付、遗留的交付记录（#1138 加 #1161），加用量、限额和队列三张面板、运行环境页的执行槽位视图（#1113），以及待办、依赖两块面板的缓存（没建面板时不带 todo / deps 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, the leftover delivery records (#1138 plus #1161), plus the usage, limits and queue panels, the infra page's execution-slots view (#1113) and the to-do / deps panels' caches (no todo / deps key without a panel); every text field still goes through redaction before reaching the page. */
+/** 快照里的教训沉淀块（#1330）：pending 候选（页面采纳 / 驳回入口要画的数据）、已生效规则（含手写行，id 为 null）与 lessons.md 是否超过 LESSONS_MAX（只标记不拦采纳）；两份文件任一读不出结构（corrupt）或整个读不了（unreadable，权限等）时列表为空、error 标明原因，绝不抛异常——快照每 2 秒推一次，教训块不能把它拖挂。 / The snapshot's lesson block (#1330): pending candidates (what the page's adopt / reject entries render), the effective rules (hand-written lines included, id null) and whether lessons.md is over LESSONS_MAX (a flag, never an adopt blocker); with either file unreadable as a structure (corrupt) or unreadable outright (unreadable — permissions and the like) the lists come back empty with error naming the cause, and nothing ever throws — the snapshot pushes every 2 seconds and the lesson block must not drag it down. */
+export type ConsoleLessons = {
+  candidates: { id: string; text: string; issues: string[]; count: number }[];
+  rules: { id: string | null; text: string }[];
+  overLimit: boolean;
+  error: null | "corrupt" | "unreadable";
+};
+
+/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付、遗留的交付记录（#1138 加 #1161），加用量、限额和队列三张面板、运行环境页的执行槽位视图（#1113）、教训沉淀块（#1330），以及待办、依赖两块面板的缓存（没建面板时不带 todo / deps 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, the leftover delivery records (#1138 plus #1161), plus the usage, limits and queue panels, the infra page's execution-slots view (#1113), the lesson block (#1330) and the to-do / deps panels' caches (no todo / deps key without a panel); every text field still goes through redaction before reaching the page. */
 export type ConsoleSnapshot = {
   at: string;
   controller: ControllerState;
@@ -61,6 +70,8 @@ export type ConsoleSnapshot = {
   infra: InfraView;
   /** 最近的需要动作级通知（#1016）：读不到 notify-state.json 时为空数组，页面据此弹浏览器通知。 / Recent action-level notifications (#1016): an empty array when notify-state.json is unreadable, and what the page pops browser notifications from. */
   alerts: ConsoleAlert[];
+  /** 教训沉淀块（#1330）：pending 候选、已生效规则与超长标记，见 ConsoleLessons。 / The lesson block (#1330): pending candidates, effective rules and the over-limit flag, see ConsoleLessons. */
+  lessons: ConsoleLessons;
   todo?: TodoState;
   /** 依赖面板的缓存（#1066，没建面板时不带 deps 键）：整图加每个父议题的子图，见 deps-panel.ts。 / The deps panel's cache (#1066, no deps key without a panel): the whole graph plus one subgraph per parent, see deps-panel.ts. */
   deps?: DepsState;
@@ -105,6 +116,10 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
   const alerts = recentAlerts(root, redact);
+  // 教训沉淀块（#1330）：候选与规则两份文件在这里现读（lessonsView 内部兜错，读不出也不拖挂整份快照）。
+  // / The lesson block (#1330): both files are read here, fresh each pass (lessonsView catches its own errors, so
+  // an unreadable file never drags the whole snapshot down).
+  const lessons = lessonsView(root, redact);
   const controller = controllerState(lease, deps);
   // 在跑与遗留分开（isStaleRecord，#1138 的 old 加 #1161 的 restarted）：owner 记着已失效控制器的与控制器不在线
   // 且超过 24 小时的记录不再算在跑；控制器在线（含其他机器上的有效租约）且 owner 对得上的记录照旧为准（收尾由
@@ -183,7 +198,7 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // decision — occupancy follows the controller-written slotState) and the why-empty reason are computed once here,
   // the page only draws (running counts live ones only — leftover records occupy no slot).
   const infra = infraView({ controller, limits, queue, maxParallel, running });
-  return { at, controller, lease: view ?? null, running, stale, usage, limits, queue, maxParallel, alerts, infra };
+  return { at, controller, lease: view ?? null, running, stale, usage, limits, queue, maxParallel, alerts, lessons, infra };
 }
 
 /**
@@ -209,3 +224,44 @@ const recentAlerts = (root: string, redact?: (s: string) => string): ConsoleAler
       ...(r.issue === undefined ? {} : { issue: r.issue }),
       text: clipText(redact ? redact(sanitizeText(r.reason)) : sanitizeText(r.reason), 200),
     }));
+
+/** 快照里候选与规则各自的条数上限：候选文件与 lessons.md 都可能很长（观测上限 200、文件上限 1 MB），每 2 秒推一份快照不能把它们整份带上。 / Per-list caps in the snapshot: the candidates file and lessons.md can both grow long (200 observations, a 1 MB file), and a snapshot pushed every 2 seconds must not carry them whole. */
+const LESSON_CANDIDATES_MAX = 20;
+const LESSON_RULES_MAX = 50;
+
+/**
+ * 教训沉淀块（#1330）：pending 候选（只取 pending——adopted / rejected 不再出现在待处理列表）与已生效规则
+ * （手写行 id 为 null）各截前若干条，每条文本照 recentAlerts 的固定顺序清洗（sanitizeText → redact →
+ * clipText 到 LESSON_RULE_MAX——采纳时已洗过一遍，这里防的是手写行与旧候选），候选的议题号也算文本、同样清洗
+ * 并截前 10 个；overLimit 拿 lessons.md 原文的码点数和 LESSONS_MAX 比（#1329 的注入就是这个口径，超过只在
+ * 页面上提示，不拦采纳）。readLessonsFile / readLessonsMd 会抛（权限等），整个包 try/catch：结构坏回
+ * corrupt、读不了回 unreadable，两种都给空列表——快照不因教训块挂掉。
+ * The lesson block (#1330): pending candidates only (adopted / rejected never show up in the to-handle list) and
+ * the effective rules (hand-written lines carry id null), each list capped; every text goes through recentAlerts'
+ * fixed order (sanitizeText → redact → clipText to LESSON_RULE_MAX — adopt time already cleaned it, this guards
+ * hand-written lines and older candidates), and a candidate's issue numbers count as text too, cleaned the same way
+ * and capped at 10; overLimit compares lessons.md's raw code-point count against LESSONS_MAX (#1329's injection is
+ * measured the same way — over it only flags a hint on the page, never blocking adoption). readLessonsFile /
+ * readLessonsMd throw on real read trouble (permissions and the like), so the whole thing sits in a try/catch: a
+ * broken structure answers corrupt, an unreadable file unreadable, both with empty lists — the snapshot never dies
+ * because of the lesson block.
+ */
+const lessonsView = (root: string, redact?: (s: string) => string): ConsoleLessons => {
+  const clean = (s: string): string => clipText(redact ? redact(sanitizeText(s)) : sanitizeText(s), LESSON_RULE_MAX);
+  try {
+    const file = readLessonsFile(root);
+    const md = readLessonsMd(root);
+    if (file === "corrupt" || md === "corrupt") {
+      return { candidates: [], rules: [], overLimit: false, error: "corrupt" };
+    }
+    return {
+      candidates: (file?.candidates ?? []).filter((c) => c.status === "pending").slice(0, LESSON_CANDIDATES_MAX)
+        .map((c) => ({ id: c.id, text: clean(c.text), issues: c.issues.slice(0, 10).map(clean), count: c.count })),
+      rules: (md?.rules ?? []).slice(0, LESSON_RULES_MAX).map((r) => ({ id: r.id, text: clean(r.text) })),
+      overLimit: (md?.chars ?? 0) > LESSONS_MAX,
+      error: null,
+    };
+  } catch {
+    return { candidates: [], rules: [], overLimit: false, error: "unreadable" };
+  }
+};
