@@ -657,13 +657,6 @@ const handleScope = (root: string, call: ActionCall, manage: ManageDeps, finish:
 };
 
 /**
- * 范围拒绝的理由（预检 409 与建成后的 500 共用）：why 只说原因、短到能嵌进 500 的「议题 #n 已创建…」里，fix 是
- * 409 的处理建议。英文整句都控制在 200 字以内——finish 的 cut 截 200，超了会把处理建议截掉（浏览器验收）。
- * Scope-reject reasons (shared by the pre-check's 409 and the post-create 500): why is the cause alone, short enough
- * to sit inside the 500's "Issue #n was created…", and fix is the 409's remedy. The English sentences stay under 200
- * chars — finish's cut caps at 200 and would clip the remedy (browser check).
- */
-/**
  * 建议题失败的原因（#1326 评审意见 1）：execFileSync 的报错 message 是「Command failed: gh issue create --title … --body
  * <原文>」，shell.ts 的超时报错也拼着命令行——原文不能进 message / 审计日志，命令行占满 200 字还会把真正的原因截掉。
  * 有非空 stderr 只取它的第一行非空文本（errorLine，已脱敏）；没有就看 message 首行，以 Command failed: 或超时前缀
@@ -683,6 +676,13 @@ const createFailReason = (e: unknown): string => {
   return first;
 };
 
+/**
+ * 范围拒绝的理由（预检 409 与建成后的 500 共用）：why 只说原因、短到能嵌进 500 的「议题 #n 已创建…」里，fix 是
+ * 409 的处理建议。英文整句都控制在 200 字以内——finish 的 cut 截 200，超了会把处理建议截掉（浏览器验收）。
+ * Scope-reject reasons (shared by the pre-check's 409 and the post-create 500): why is the cause alone, short enough
+ * to sit inside the 500's "Issue #n was created…", and fix is the 409's remedy. The English sentences stay under 200
+ * chars — finish's cut caps at 200 and would clip the remedy (browser check).
+ */
 const dispatchScopeWhy = (reason: "env" | "envBroken" | "unparsable"): string => {
   switch (reason) {
     case "env":
