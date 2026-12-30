@@ -7143,13 +7143,19 @@ describe("startConsole", () => {
     expect(bar[0]!.kids[0]!.kids[0]!.kids[1]!.attrs["aria-label"]).toBe("#258 门槛");
     expect(bar[2]!.kids[0]!.kids[0]!.kids[0]!.attrs["aria-label"]).toBe("空闲");
     // 进度弧的 dasharray 对得上 step=5（gate）：弧长 = 周长 × 5/6，rotate(-90) 让弧从 12 点起画；环里的
-    // 议题号固定 12px（#258 四字符原样，更长压到 textLength）。 / The arc's dasharray matches step=5 (gate):
-    // the arc length = circumference × 5/6, and rotate(-90) starts it at 12 o'clock; the in-ring issue number
-    // sits at a fixed 12px (#258's four as is, longer ones squeezed to textLength).
+    // 议题号固定 12px；四码点起（#258 在 12px 下约 28px 宽，比 r=15、描边 3 的内径 27 还宽）压到 textLength=24，
+    // 两边各留 1.5px 不碰弧；三码点以内与空闲格原样。 / The arc's dasharray matches step=5 (gate): the arc
+    // length = circumference × 5/6, and rotate(-90) starts it at 12 o'clock; the in-ring issue number sits at a
+    // fixed 12px; from four code points on (#258 runs ~28px wide at 12px, wider than the 27px inner diameter of
+    // r=15 with a 3px stroke) it is squeezed to textLength=24, leaving 1.5px clear of the arc on each side; three
+    // code points or fewer and the idle cell stay as is.
     const ringC = 2 * Math.PI * 15;
     expect(ringArcsOf(bar[0]!)[0]!.attrs["stroke-dasharray"]).toBe(ringC * (5 / 6) + " " + (ringC - ringC * (5 / 6)));
     expect(ringArcsOf(bar[0]!)[0]!.attrs["transform"]).toBe("rotate(-90 18 18)");
     expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["class"]).toBe("board-ring-text");
+    expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBe("24");
+    expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["lengthAdjust"]).toBe("spacingAndGlyphs");
+    expect(ringSvgOf(bar[2]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBeUndefined();
     // boardRingDash 边界（#1346）：0..6 的整数照算（6 的 gap 为 0、弧画满一圈），0 没有弧长；不是 0..6 的
     // 整数（负数、小数、NaN、字符串）一律按 0，大于 6 的整数夹到 6。 / boardRingDash's edges (#1346):
     // integers in 0..6 compute as is (6's gap is 0, the arc closes the circle) and 0 has no arc length; anything
@@ -7283,7 +7289,7 @@ describe("startConsole", () => {
     expect(xssText.textContent).toBe("#<b>258</b>");
     expect(xssText.kids).toHaveLength(0);
     expect(xssText.attrs["class"]).toBe("board-ring-text");
-    expect(xssText.attrs["textLength"]).toBe("26");
+    expect(xssText.attrs["textLength"]).toBe("24");
     expect(xssText.attrs["lengthAdjust"]).toBe("spacingAndGlyphs");
     // #1304 验收标准 1：卡住卡带细节块——原因一句（归类，空串落「出错停下」；阶段走泳道名，认不出落「其他阶段」）、
     // 有问题时问题原文（按码点截 120，截断补省略号）、没有时退摘录，最后「到议题上回答」链接（坏议题号不拼）。
@@ -7426,6 +7432,7 @@ describe("startConsole", () => {
     // reads as an empty board — five columns cleared, every note lit, no throw.
     api.renderBoard({ at: "2026-12-30T07:00:00.000Z", running: [{ issue: "9", phase: "verify", slotState: "working", startedAt: null }] });
     expect(doc.getElementById("board-slots").kids.map(ringTextOf)).toEqual(["#9"]);
+    expect(ringSvgOf(doc.getElementById("board-slots").kids[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBeUndefined();
     expect(doc.getElementById("board-slots").kids.map(ringPhaseOf)).toEqual(["验证"]);
     expect(doc.getElementById("board-slots").kids.map((c) => ringArcsOf(c).length)).toEqual([1]);
     expect(t("bd-n-merged")).toBe("0");

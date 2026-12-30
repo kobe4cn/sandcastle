@@ -9123,11 +9123,15 @@ function slotRing(r, idle) {
   txt.setAttribute("class", "board-ring-text");
   txt.textContent = inRing;
   // 长议题号不降字号（页面字号档最小 12px，#1030 的整页守卫），textLength 把整串压进环的内径
-  // （spacingAndGlyphs 整体压缩，字距不散架）。 / A long issue number never steps the font down (the page's
-  // smallest type is 12px, #1030's whole-page guard); textLength compresses the run into the ring's inner
-  // diameter (spacingAndGlyphs squeezes it whole, the letter spacing never falls apart).
-  if (inRing.length > 4) {
-    txt.setAttribute("textLength", "26");
+  // （spacingAndGlyphs 整体压缩，字距不散架）。四个字符起就压：「#258」在 12px / 600 下约 28px 宽，已经比
+  // r=15、描边 3 的内径 27px 宽，压到 24 两边各留 1.5px 不碰弧；三个字符以内与「空闲」放得下、原样。
+  // / A long issue number never steps the font down (the page's smallest type is 12px, #1030's whole-page
+  // guard); textLength compresses the run into the ring's inner diameter (spacingAndGlyphs squeezes it whole,
+  // the letter spacing never falls apart). The squeeze starts at four characters: "#258" at 12px / 600 runs
+  // ~28px wide, already wider than the 27px inner diameter of r=15 with a 3px stroke, so 24 leaves 1.5px clear
+  // of the arc on each side; three characters or fewer and the idle wording fit and stay as is.
+  if (inRing.length > 3) {
+    txt.setAttribute("textLength", "24");
     txt.setAttribute("lengthAdjust", "spacingAndGlyphs");
   }
   svg.appendChild(txt);
