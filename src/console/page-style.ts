@@ -613,7 +613,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-card:hover { border-color:var(--muted); }
 .board-card-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; min-width:0; }
 .board-tag { color:var(--muted); font-size:12px; border:1px solid var(--border); border-radius:999px; padding:0 8px; white-space:nowrap; }
-.board-card-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* 卡片标题最多 3 行截断、逐词换行：1024 宽五列每列约 149px，单行省略号只露 5 个汉字、悬停也看不到全文（浏览器验收打回），全文进卡上的悬停 title——中文 ≤20 字、英文 ≤40 字符的常规标题在 1024 / 1440 都完整显示。 /
+   The card title clamps to 3 lines and wraps word by word: at 1024 each of the five columns is ~149px and the
+   one-line ellipsis showed ~5 Chinese characters with no full text on hover (browser verify bounce); the full text
+   rides the card's hover title — a normal title (≤20 Chinese characters, ≤40 latin ones) fits whole at 1024 / 1440. */
+.board-card-title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; }
 /* meta 行（阶段 · 第 n/6 步 · 已跑时长 · PR 号）整句换行不截断：中文 1440 五列下单行省略号会吃掉已用时长（浏览器验收打回）。 /
    The meta line (step · Step n/6 · elapsed · PR) wraps whole, never clipped: a one-line ellipsis ate the elapsed
    time in the Chinese 1440 five-column layout (browser verify bounce). */

@@ -79,6 +79,7 @@ try {
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/></symbol>
 <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+<symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 7v10M16 7v6"/></symbol>
 <symbol id="i-graph" viewBox="0 0 24 24"><rect x="2.5" y="4" width="6" height="5" rx="1"/><rect x="15.5" y="4" width="6" height="5" rx="1"/><rect x="15.5" y="15" width="6" height="5" rx="1"/><path d="M8.5 6.5h7M12 6.5v11h3.5"/></symbol>
 <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 6-7"/></symbol>
 <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
@@ -119,7 +120,7 @@ try {
 <a href="#/overview" data-route="overview"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg>${label("总览", "Overview")}</a>
 <a href="#/issues" data-route="issues"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>${label("议题", "Issues")}</a>
 <a href="#/deps" data-route="deps"><svg class="i" aria-hidden="true"><use href="#i-graph"/></svg>${label("依赖图", "Dependencies")}</a>
-<a href="#/board" data-route="board"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>${label("看板", "Board")}</a>
+<a href="#/board" data-route="board"><svg class="i" aria-hidden="true"><use href="#i-board"/></svg>${label("看板", "Board")}</a>
 <a href="#/trends" data-route="trends"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg>${label("趋势", "Trends")}</a>
 <a href="#/infra" data-route="infra"><svg class="i" aria-hidden="true"><use href="#i-running"/></svg>${label("运行环境", "Infrastructure")}</a>
 <a href="#/settings" data-route="settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>${label("设置", "Settings")}</a>
@@ -6601,12 +6602,14 @@ function boardCount(v) {
   return typeof v === "number" && v >= 0 ? String(Math.floor(v)) : "0";
 }
 // 看板的一张基础卡（#1303）：议题号、类型标签、标题，加上有才画的 meta 行（阶段与「第 n/6 步」进度、已用
-// 时长、PR 号）。整卡是 <a href="#/issue/N">——议题号先过 isIssueNum，不合法就没有 href、卡不可点
-// （fail-closed）；标题与标签来自 forge（不可信）只走 textContent，区块里没有按钮。 / One basic board card
-// (#1303): the issue number, type labels and title, plus the meta line drawn only when present (the phase with
-// its "step n/6" progress, the elapsed time, the PR number). The whole card is an <a href="#/issue/N"> — the
-// number passes isIssueNum first, an invalid one earns no href and an unclickable card (fail-closed); title and
-// labels come from the forge (untrusted) and ride textContent only, no buttons in the section.
+// 时长、PR 号）。标题最多 3 行截断，全文进悬停 title（浏览器验收打回）。整卡是 <a href="#/issue/N">——议题号
+// 先过 isIssueNum，不合法就没有 href、卡不可点（fail-closed）；标题与标签来自 forge（不可信）只走
+// textContent，区块里没有按钮。 / One basic board card (#1303): the issue number, type labels and title, plus the
+// meta line drawn only when present (the phase with its "step n/6" progress, the elapsed time, the PR number). The
+// title clamps to 3 lines with its full text on hover (browser verify bounce). The whole card is an
+// <a href="#/issue/N"> — the number passes isIssueNum first, an invalid one earns no href and an unclickable card
+// (fail-closed); title and labels come from the forge (untrusted) and ride textContent only, no buttons in the
+// section.
 function boardCard(c, at) {
   var a = document.createElement("a");
   a.className = "board-card";
@@ -6627,6 +6630,7 @@ function boardCard(c, at) {
   var ttl = document.createElement("span");
   ttl.className = "board-card-title";
   ttl.textContent = c.title || "—";
+  ttl.title = ttl.textContent;
   a.appendChild(ttl);
   var bits = [];
   if (c.phase) {
