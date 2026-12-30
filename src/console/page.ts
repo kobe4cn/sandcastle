@@ -8316,7 +8316,7 @@ function renderBoard(snap) {
         if (motion && boardSeen !== null && boardSeen[num] && (k === "merged" || k === "stuck") && boardHome[num]) {
           var wasUl = boardHome[num];
           var wasKey = wasUl && typeof wasUl.id === "string" && wasUl.id.indexOf("bd-list-") === 0 ? wasUl.id.slice(8) : "";
-          if (wasKey !== k) {
+          if (wasKey !== "" && wasKey !== k) {
             if (li.classList && typeof li.classList.add === "function") li.classList.add(k === "merged" ? "board-just-merged" : "board-just-stuck");
             else li.className = (li.className + " board-just-" + k).trim();
             boardFx(li);

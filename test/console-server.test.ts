@@ -8615,6 +8615,19 @@ describe("startConsole", () => {
     expect(xli.className).toBe("");
     runClock();
     expect(clock).toHaveLength(0);
+    // 上一帧所在 ul 读不出列键（没有 id）就当作没换列，不挂状态 class（与 renderBoard 注释一致）。
+    // / When last frame's ul has no readable column key (no id) treat it as no column change and hang no
+    // state class (matching the renderBoard comment).
+    const fx3 = mkApi("route-board", false);
+    fx3.draw({ todo: [cd("777")], running: [], stuck: [], review: [], merged: [] });
+    const noIdUl = fx3.doc.getElementById("bd-list-todo");
+    noIdUl.id = "";
+    fx3.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("777")] });
+    const nli = fx3.doc.getElementById("bd-list-merged").kids[0]!;
+    expect(nli.attrs["data-issue"]).toBe("777");
+    expect(nli.className).toBe("");
+    noIdUl.id = "bd-list-todo";
+    runClock();
     // fx / fx2 各帧排队的 FLIP 回调冲掉（四份档案都已被收尾置 done，回调全是空跑），别留到 reduced-motion
     // 的 rAF 断言里。 / Flush the FLIP callbacks queued across fx / fx2's frames (all four records already
     // done via the finishers, the callbacks all no-op) so they don't leak into the reduced-motion rAF
