@@ -28,13 +28,13 @@ const render = (md: string, language?: "zh" | "en") => {
 
 /** 每个阶段在运行时由 main.ts 经 promptArgs 提供的参数 */
 const RUNTIME_ARGS = {
-  implement: ["TASK_ID", "ISSUE_TITLE", "BRANCH", "BUDGET_TOTAL", "BUDGET_SOFT"],
-  review: ["TASK_ID", "BRANCH", "BASE", "ROUND", "REVISE_MAX", "TICKET_CONTEXT"],
+  implement: ["TASK_ID", "ISSUE_TITLE", "BRANCH", "BUDGET_TOTAL", "BUDGET_SOFT", "LESSONS"],
+  review: ["TASK_ID", "BRANCH", "BASE", "ROUND", "REVISE_MAX", "TICKET_CONTEXT", "LESSONS"],
   prep: ["TASK_ID", "REPREP_MARK", "BASE"],
   rebase: ["TASK_ID", "BRANCH", "BASE", "SITUATION"],
   "re-review": ["TASK_ID", "BRANCH", "KIND", "DIFF_CMD", "TICKET_CONTEXT"],
   accept: ["PR_ID", "BRANCH", "BASE", "ACCEPT_CONTEXT", "BROWSER_RUN"],
-  verify: ["TASK_ID", "ISSUE_TITLE", "BRANCH", "BASE"],
+  verify: ["TASK_ID", "ISSUE_TITLE", "BRANCH", "BASE", "LESSONS"],
   "accept-conflict": ["BRANCH", "BASE"],
 };
 
