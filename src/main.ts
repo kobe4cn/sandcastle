@@ -151,6 +151,7 @@ import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRe
 import { deliveryStartMs, readTimelineInput } from "./console/timeline.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
+import { scanReverts } from "./reverts.ts";
 import { carrySince, judgeQueue, markLimit, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
 import { adoptCheckpoint, diffNamesCommand, ensureTargetBranch, mergeTreeProbe, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
@@ -7905,6 +7906,12 @@ let everStarted = false; // 这次运行开工过议题没有 / whether this run
 //（再按 everStarted 分「全部完成 / 空转」）。 / How the run ended (the exited notice, #398): "only" when every
 // SANDCASTLE_ONLY ticket is with a human, undefined for the normal loop end (everStarted then splits done / idle).
 let endedBy: "only" | undefined;
+// 上一次回滚扫描（#1319）见过的 BASE_REF 头 sha：相同就跳过重扫（rev-parse 便宜、git log 不便宜）。
+// 失败的轮不更新它，下一轮自然重试；undefined 表示本进程还没扫过。
+// The BASE_REF head sha the last revert scan (#1319) saw: unchanged skips a rescan (rev-parse is cheap, git log
+// isn't). Failed passes don't update it, so the next pass retries naturally; undefined means this process never
+// scanned yet.
+let lastRevertScanHead: string | undefined;
 /**
  * 写一份指标快照（#395）：collectMetrics 按设计缺文件坏行都不抛，这里再兜一层 try/catch 兜住意料外的读错，
  * 只警告、不挡调度（writeMetrics 内部对写失败同样只警告）。指标和队列快照各自兜各自的错（#912）：collectMetrics
@@ -7994,6 +8001,21 @@ function writeMetricsPass(): void {
     (e) => console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300)),
     (e) => console.warn(t("  ⚠ 算队列快照失败：", "  ⚠ Couldn't build the queue snapshot: ") + String(e).slice(0, 300)),
   );
+  // 扫回滚记录（#1319，工厂总览二）：BASE_REF 头没变就跳过，变了才重扫并原子写 reverts.json。git 失败只
+  // 警告、旧文件不动、不影响调度（同上面两份快照的口径，ADR 0009 派生视图、ADR 0018 控制台只读控制进程
+  // 写下的文件，跑 git 放在控制器）；意外的写错也兜住，轮次照常走完。
+  // Scan the revert records (#1319, factory-overview part 2): an unchanged BASE_REF head skips the pass, a moved
+  // head rescans and atomically rewrites reverts.json. Git failures only warn, leave the old file, and never block
+  // scheduling (the same rule as the two snapshots above, ADR 0009's derived view and ADR 0018's console that only
+  // reads files the control process wrote — running git lives in the controller); unexpected write errors are caught
+  // too, and the pass still completes.
+  try {
+    const scan = scanReverts(process.cwd(), BASE_REF, lastRevertScanHead);
+    if (scan.ok) lastRevertScanHead = scan.head;
+    else console.warn(t("  ⚠ 扫描回滚记录失败，沿用旧文件：", "  ⚠ Couldn't scan the revert records, keeping the old file: ") + scan.out.slice(0, 300));
+  } catch (e) {
+    console.warn(t("  ⚠ 写回滚记录失败，沿用旧文件：", "  ⚠ Couldn't write the revert records, keeping the old file: ") + String(e).slice(0, 300));
+  }
 }
 for (let pass = 1; ; pass++) {
   // #875 优雅退出：停领中不再 schedule——等 running 里除 ciWaiting 外的议题清空（ciWaiting 只是等 forge 检查，
