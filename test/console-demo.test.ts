@@ -25,9 +25,10 @@ import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import type { CiConfig, InfraCi } from "../src/console/infra-ci.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { lessonId } from "../src/lessons.ts";
-import { resetSecretsForTest } from "../src/redact.ts";
+import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import type { BoardRule } from "../src/console/rules.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -62,7 +63,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（todo / manage / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number; ci?: CiConfig; now?: () => number; projectsFile?: string; onlyEnv?: string }) => {
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number; ci?: CiConfig; now?: () => number; projectsFile?: string; onlyEnv?: string; rules?: () => Promise<BoardRule[]> }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -364,6 +365,56 @@ describe("控制台演示启动器（#1062）", () => {
     // the section, its merge rules read-only as ever (the lessons groups have lived inside since #1332).
     expect(section).toContain('id="board-rules"');
     expect(page).toContain('if (isIssueNum(c.issue)) a.href = "#/issue/" + c.issue;');
+    todo.close();
+  });
+
+  // —— 看板位置展开场景 e2e（#1343）：验收标准 1 的数据面——演示夹具给在跑 258 一份会话日志（latestIssueLog
+  // 认的三种日志里 mtime 最新），快照的 running 行带 sessionLog（位置条展开控件的数据源）；展开拉的
+  // /api/log/258?file=<sessionLog> 回夹具 6 行，客户端取尾 5 行画进展开卡，假秘密行显示 ***、原文不见
+  // （服务端逐行脱敏）；GET /api/rules 回演示的五条规则。展开 / 收起的客户端画法（details、缓存、节流、
+  // 迟到回包丢弃）没有真浏览器可点，由 console-server 的沙箱用例锁。 / —— The board slot expansion scenario
+  // e2e (#1343): acceptance 1's data side — the demo fixture gives the running 258 a session log (the newest
+  // mtime among the three kinds latestIssueLog knows), the snapshot's running row carries sessionLog (the slot
+  // bar's expansion control's data source); the expansion fetches /api/log/258?file=<sessionLog>, which answers
+  // the fixture's 6 lines — the client draws the tail 5 into the expansion card, the fake-secret line shown as
+  // *** with the raw value gone (server-side per-line redaction); GET /api/rules answers the demo's five rule
+  // entries. The expand / collapse client drawing (details, cache, throttle, late-response drop) has no real
+  // browser to click and is locked by console-server's sandbox cases.
+  it("看板位置展开场景 e2e（#1343）：在跑行带 sessionLog、/api/log 回尾行且假秘密脱敏成 ***、/api/rules 回演示规则条目", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    // 假秘密与演示 .env 同值：e2e 进程里 registerSecret 登记同一值（演示进程走 knownNotifySecrets 认得它）。
+    // / The fake secret shares the demo .env's value: the e2e process registers it via registerSecret (the demo
+    // process recognizes it through knownNotifySecrets).
+    registerSecret(DEMO_WEBHOOK_URL);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel(), rules: () => Promise.resolve(demoRules) });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    const r258 = snap.running.find((x) => x.issue === "258");
+    expect(r258?.sessionLog).toMatch(/^sandcastle-issue-258-.+\.log$/);
+    // 展开拉的就是快照给的这份日志：回包 6 行（接口窗口 200 行不裁），客户端取的尾 5 行里假秘密行是 ***。
+    // / The expansion fetches exactly the log the snapshot named: the response carries 6 lines (the endpoint's
+    // 200-line window leaves them whole), and the tail 5 the client takes hold the fake-secret line as ***.
+    const log = await rawApi(c.port, `/api/log/258?file=${encodeURIComponent(r258!.sessionLog!)}`, { cookie });
+    expect(log.status).toBe(200);
+    const lines = (JSON.parse(log.body) as { lines: unknown[] }).lines;
+    expect(lines).toHaveLength(6);
+    const tail5 = lines.slice(-5) as string[];
+    expect(tail5[0]).toBe("[07:55:02] 读取 src/console/page.ts 的看板段落");
+    expect(tail5[1]).toContain("***");
+    expect(tail5[1]).not.toContain(DEMO_WEBHOOK_URL);
+    expect(tail5[2]).toBe("[07:55:04] 位置条改成 details，展开拉 /api/log");
+    expect(tail5[3]).toBe("[07:55:05] 回包按行脱敏，取最后 5 行");
+    expect(tail5[4]).toBe("[07:55:06] 收起时序号 +1，迟到回包丢弃");
+    // 整串回包再兜一遍：原文不出现在任何字节里。 / One backstop over the whole response body: the raw value
+    // never appears in any byte of it.
+    expect(log.body).not.toContain(DEMO_WEBHOOK_URL);
+    // 规则卡数据（#1342 接的 GET /api/rules）回演示的五条：kind 依次齐。 / The rules card's data (GET /api/rules
+    // wired by #1342) answers the demo's five entries: the kinds all present in order.
+    const rules = await rawApi(c.port, "/api/rules", { cookie });
+    expect(rules.status).toBe(200);
+    expect((JSON.parse(rules.body) as { kind: string }[]).map((x) => x.kind)).toEqual(["protected", "humanMerge", "browser", "parallel", "onePr"]);
     todo.close();
   });
 

@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { consolePage } from "../src/console/page.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
-import { gateTail, isStaleRecord, latestGateLog, runningDeliveries, stripOwner, type RunningDelivery } from "../src/console/run-panel.ts";
+import { gateTail, isStaleRecord, latestGateLog, latestIssueLog, runningDeliveries, stripOwner, type RunningDelivery } from "../src/console/run-panel.ts";
 import { DELIVERIES_DIR, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 
@@ -138,6 +138,55 @@ describe("latestGateLog", () => {
     expect(latestGateLog(tempDir(), "12")).toBeNull();
     writeGateLog(root, "gate-123-20261223-080000.log", "belongs to 123");
     expect(latestGateLog(root, "12")).toBeNull();
+  });
+
+  // #1343：位置条展开用的最新会话 / prep / 门槛日志名。名字正则逐字照抄 timeline.ts / log-tail.ts 的
+  // issueLogRe，议题号先验形状再拼正则。 / #1343: the latest session / prep / gate log name for the slot bar's
+  // expansion. The name regex copies timeline.ts / log-tail.ts's issueLogRe verbatim; the issue number's shape is
+  // checked before the regex is built.
+  it("latestIssueLog 取三类日志里 mtime 最新的一份（会话、prep、门槛一起比），没有候选为 null", () => {
+    const root = tempDir();
+    writeGateLog(root, "gate-12-20261223-080000.log", "gate");
+    writeGateLog(root, "sandcastle-prep-base-prep-12.log", "prep");
+    writeGateLog(root, "sandcastle-issue-12-implement-12-2.log", "session");
+    // 门槛日志 mtime 最新（prep 与会话按默认落盘时刻、门槛拨到现在 + 90 秒）：拿门槛。mtime 相对 now 摆——
+    // 写死日期会随时间流逝落到「过去」。 / The gate log holds the newest mtime (prep and session keep their write
+    // instants, the gate nudged to now + 90s): the gate wins. mtimes are staged relative to now — a hard-coded
+    // date would drift into the past as time passes.
+    const newest = new Date(Date.now() + 90_000);
+    utimesSync(join(root, ".sandcastle/logs", "gate-12-20261223-080000.log"), newest, newest);
+    expect(latestIssueLog(root, "12")).toBe("gate-12-20261223-080000.log");
+    // 会话日志反过来拨到最新：拿会话。 / The session log nudged newest instead: the session wins.
+    const newer = new Date(Date.now() + 120_000);
+    utimesSync(join(root, ".sandcastle/logs", "sandcastle-issue-12-implement-12-2.log"), newer, newer);
+    expect(latestIssueLog(root, "12")).toBe("sandcastle-issue-12-implement-12-2.log");
+    expect(latestIssueLog(root, "99")).toBeNull();
+    expect(latestIssueLog(tempDir(), "12")).toBeNull();
+  });
+
+  it("latestIssueLog 的 12 不误中 123 的三类日志；非 1–9 位数字的议题号回 null（拼正则前先验形状）", () => {
+    const root = tempDir();
+    writeGateLog(root, "gate-123-20261223-080000.log", "gate of 123");
+    writeGateLog(root, "sandcastle-prep-base-prep-123.log", "prep of 123");
+    writeGateLog(root, "sandcastle-issue-123-implement-123-1.log", "session of 123");
+    expect(latestIssueLog(root, "12")).toBeNull();
+    expect(latestIssueLog(root, "0")).toBeNull();
+    expect(latestIssueLog(root, "12x")).toBeNull();
+    expect(latestIssueLog(root, "")).toBeNull();
+    expect(latestIssueLog(root, "1".repeat(10))).toBeNull();
+  });
+
+  it("runningDeliveries 找到日志的记录带 sessionLog 键、没找到的不带该键（输出形状锁死）", () => {
+    const root = tempDir();
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "implement" }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "gate" }));
+    writeGateLog(root, "sandcastle-issue-12-implement-12-2.log", "session of 12");
+    const [twelve, thirteen] = runningDeliveries(root);
+    expect(twelve?.sessionLog).toBe("sandcastle-issue-12-implement-12-2.log");
+    expect(Object.hasOwn(thirteen!, "sessionLog")).toBe(false);
+    // 没日志的记录照旧是原形状：sessionLog 不在输出里，toEqual 锁死。 / A log-less record keeps its old shape:
+    // sessionLog absent from the output, locked by toEqual.
+    expect(thirteen).toEqual({ issue: "13", delivery: "13-20261223080001", phase: "gate", startedAt: "2026-12-23T08:00:01.000Z", gateTail: [], slotState: null });
   });
 
   it("runningDeliveries 把状态文件里控制器写的 slotState 照带出来，没写的记 null（#1155 评审决定）", () => {

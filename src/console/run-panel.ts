@@ -29,6 +29,8 @@ export type RunningDelivery = {
   phase: string;
   startedAt: string | null;
   gateTail: string[];
+  /** 最新一份会话 / prep / 门槛日志的文件名（#1343，看板位置条展开最近日志用；只在找到时才写这个键——输出形状被测试的 toEqual 字面量锁死）。 / The latest session / prep / gate log's file name (#1343, for the board slot bar's log expansion; the key is written only when one is found — the output shape is locked by the tests' toEqual literals). */
+  sessionLog?: string;
   slotState: SlotState | null;
   /** 为什么算遗留（#1161，服务端判）：restarted 是 owner 记着已失效的控制器、old 是 24 小时规则；在跑的记录没有这个键。 / Why it counts as leftover (#1161, judged server-side): "restarted" is an owner under a defunct controller, "old" the 24-hour rule; running records carry no key. */
   staleReason?: StaleReason;
@@ -63,12 +65,18 @@ export function runningDeliveries(root: string, redact?: (s: string) => string):
     .map((d) => {
       const stamp = deliveryTimestamp(d.delivery);
       const latest = latestGateLog(root, d.issue);
+      const session = latestIssueLog(root, d.issue);
       return {
         issue: d.issue,
         delivery: d.delivery,
         phase: d.phase,
         startedAt: isoAt(stamp),
         gateTail: gateTail(root, d.issue, redact, latest),
+        // #1343：位置条展开用的最新会话 / prep / 门槛日志名。只在找到时才写键（没有日志的记录多一个键就改了
+        // 输出形状，测试的 toEqual 字面量会红）。 / #1343: the latest session / prep / gate log name for the slot
+        // bar's expansion. The key is written only when one is found (one extra key on a log-less record would
+        // change the output shape and trip the tests' toEqual literals).
+        ...(session === null ? {} : { sessionLog: session }),
         // 控制器写的槽位状态照带；不是三个合法值之一（旧快照没有这个键、坏记录乱写）记 null，由上层按占槽位算
         // （#1155 评审决定：不推断）。 / The controller-written slot state rides as is; anything outside the three
         // legal values (old snapshots without the key, broken records) reads null, and upper layers count it as
@@ -154,6 +162,53 @@ export function latestGateLog(root: string, issue: string): string | null {
   // 按文件 mtime 取最新：文件名的字典序不可靠（同秒重名的 -2.log 排在 .log 前，时间戳是本地时间）。
   // The newest by file mtime: the name's lexicographic order lies (-2.log from a same-second clash sorts before
   // .log, and the stamp is local time).
+  let latest: string | null = null;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  for (const e of candidates) {
+    try {
+      const ms = statSync(join(dir, e.name)).mtimeMs;
+      if (latest === null || ms > latestMs) {
+        latest = e.name;
+        latestMs = ms;
+      }
+    } catch {
+      // stat 不出的就当没有这一份。 / An unstatable one counts as absent.
+    }
+  }
+  return latest;
+}
+
+/**
+ * 这个议题最新一份会话 / prep / 门槛日志的文件名（#1343，看板位置条展开最近 5 行日志用）：在 `.sandcastle/logs`
+ * 里按议题日志名正则过滤、按 mtime 取最新（不是文件名字典序，latestGateLog 同口径）。议题号先验形状再拼正则
+ * ——名字正则把议题号拼进 `new RegExp`，坏议题号（空、带非数字）会造出怪正则甚至抛错；latestGateLog 的前缀
+ * 匹配没这问题，照抄时要补。与 latestGateLog 各扫一次目录，不合并扫描（成本可忽略）。目录不在 / 没候选 /
+ * 全部 stat 失败返回 null。
+ * This ticket's newest session / prep / gate log's file name (#1343, for the board slot bar's last-5-lines log
+ * expansion): filtered in `.sandcastle/logs` by the issue log-name regex, newest by mtime (not the names'
+ * lexicographic order, latestGateLog's same terms). The issue number's shape is checked before the regex is built —
+ * the name regex splices the issue number into a `new RegExp`, and a malformed one (empty, non-digits) would build a
+ * strange regex or even throw; latestGateLog's prefix matching has no such problem, so the copy adds the check. The
+ * two helpers each scan the directory once, never merged (the cost is negligible). A missing directory, no candidate
+ * or every stat failing gives null.
+ */
+export function latestIssueLog(root: string, issue: string): string | null {
+  // 1–9 位纯数字、从 1 起（看板卡议题号的同一形状）：拼正则前的门槛。 / 1–9 pure digits from 1 on (the board
+  // card's issue-number shape): the gate before the regex is built.
+  if (!/^[1-9][0-9]{0,8}$/.test(issue)) return null;
+  const dir = join(root, ".sandcastle/logs");
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  // 名字正则逐字照抄 timeline.ts / log-tail.ts 的 issueLogRe（门槛、prep、会话三类；议题号夹在连字符里所以
+  // 42 不会误中 420）——timeline / log-tail / run-panel 三处要一起改。 / The name regex copies timeline.ts /
+  // log-tail.ts's issueLogRe verbatim (gate, prep and session kinds; the number sits between hyphens so 42 never
+  // matches 420) — timeline / log-tail / run-panel must change together.
+  const re = new RegExp(`^(?:gate-${issue}-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?|sandcastle-prep-base-prep-${issue}|sandcastle-issue-${issue}-.+)\\.log$`);
+  const candidates = entries.filter((e) => e.isFile() && re.test(e.name));
   let latest: string | null = null;
   let latestMs = Number.NEGATIVE_INFINITY;
   for (const e of candidates) {

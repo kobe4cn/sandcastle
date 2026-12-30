@@ -5798,6 +5798,13 @@ describe("startConsole", () => {
       ["bd-rule-onepr", "每张票一个 PR"],
       ["bd-rules-fail-text", "规则读取失败"],
       ["bd-rules-note-text", "控制台每次刷新重读配置，正在跑的控制进程要重启才用新配置。"],
+      // #1343 并发位置展开日志：展开 / 收起提示词、日志还没有输出、日志读取失败；位置条的可见节点不带 id，
+      // 与隐藏 span 不撞名。 / #1343 the running slot's log expansion: the expand / collapse hints, no-output-yet
+      // and read-failure notes; the slot bar's visible nodes carry no ids, colliding with nothing here.
+      ["bd-slot-expand", "展开日志"],
+      ["bd-slot-collapse", "收起"],
+      ["bd-slot-empty", "日志还没有输出"],
+      ["bd-slot-fail", "日志读取失败"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -5850,6 +5857,22 @@ describe("startConsole", () => {
     expect(renderBoardSrc).toContain("if (d) card.appendChild(d);");
     expect(renderBoardSrc).toContain("li.appendChild(card);");
     expect(renderBoardSrc).not.toContain("li.appendChild(d);");
+    // #1343 位置条展开日志的机制锁：忙碌格只有带着日志名且议题号合法才走 slotCell（fail-closed，坏号不给
+    // 展开控件）；slotLogFetch 入口先挡收起的格与离页，回包守卫序号 + 展开集合 + 可见路由；toggle 处理器
+    // 先比对展开集合（代码设 open 也会异步触发 toggle，不比对就每帧重拉）。 / #1343's mechanism locks for the
+    // slot bar's log expansion: only a busy cell with a log name and a valid issue number goes through slotCell
+    // (fail-closed, a bad number earns no expansion control); slotLogFetch's entrance stops collapsed cells and
+    // off-page first, the response guard checks sequence + open set + visible route; the toggle handler compares
+    // the open set first (a programmatic open also fires toggle asynchronously — without the comparison every
+    // frame would refetch).
+    expect(renderBoardSrc).toContain("slotCell(r)");
+    expect(renderBoardSrc).toContain('r.sessionLog !== "" && isIssueNum(r.issue)');
+    expect(page).toContain('if (boardSlotOpen[issue] !== true || visibleRoute !== "route-board") return;');
+    expect(page).toContain("if ((boardSlotOpen[issue] === true) === now) return;");
+    expect(page).toContain('if (seq !== boardSlotSeq[issue] || boardSlotOpen[issue] !== true || visibleRoute !== "route-board") return;');
+    // 展开格里多行日志按真换行拼（page.ts 模板串里写 \\n，整页输出才是 "\n"）。 / The expanded cell joins
+    // multi-line logs with a real newline (page.ts's template writes \\n so the whole-page output carries "\n").
+    expect(page).toContain('c.lines.join("\\n")');
     // 帮助弹窗里 g 的第二键加 b，句子带看板。 / The help dialog's g second keys gain b, the sentence names board.
     expect(page).toContain('<kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>b</kbd> <kbd>t</kbd> <kbd>f</kbd> <kbd>e</kbd> <kbd>s</kbd>');
     expect(page).toContain("g 后按第二键跳页：总览 / 议题 / 依赖图 / 看板 / 趋势 / 工厂 / 运行环境 / 设置");
@@ -5900,6 +5923,19 @@ describe("startConsole", () => {
     expect(ciRule(".board-ci-pass")).toContain("var(--ok)");
     expect(ciRule(".board-ci-none")).toContain("var(--muted)");
     expect(ciRule(".board-ci-unknown")).toContain("var(--warn)");
+    // #1343：展开态与日志 pre 的样式——日志行的折行三件套（pre-wrap / anywhere / max-width:100%）在基础
+    // 样式里（日志行没有空格、可达 2000 码点，任何宽度都要逐字符折行），窄屏块里展开的格占满一行。
+    // / #1343: the open state and the log pre — the log line's folding trio (pre-wrap / anywhere /
+    // max-width:100%) lives in the base styles (log lines carry no spaces and reach 2000 code points, every
+    // width folds character by character), and the ≤900px block gives an expanded slot the whole row.
+    const slotLogRule = styleLines.find((l) => l.startsWith(".board-slot-log {")) ?? "";
+    expect(slotLogRule).toContain("white-space:pre-wrap");
+    expect(slotLogRule).toContain("overflow-wrap:anywhere");
+    expect(slotLogRule).toContain("max-width:100%");
+    expect(styleLines.find((l) => l.startsWith(".board-slot summary {")) ?? "").not.toBe("");
+    expect(styleLines.find((l) => l.startsWith(".board-slot[open] {")) ?? "").not.toBe("");
+    const narrow = consoleStyle().slice(consoleStyle().indexOf("@media (max-width: 900px)"));
+    expect(narrow).toContain(".board-slots .board-slot[open] { flex-basis:100%; }");
   });
 
   it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
@@ -5955,6 +5991,11 @@ describe("startConsole", () => {
         ["bd-rule-onepr", "One PR per ticket"],
         ["bd-rules-fail-text", "Failed to read the rules"],
         ["bd-rules-note-text", "The console re-reads the config on every refresh; a running controller picks up new settings only after a restart."],
+        // #1343 并发位置展开日志的英文精确匹配。 / The #1343 running-slot log expansion's exact English copy.
+        ["bd-slot-expand", "Expand log"],
+        ["bd-slot-collapse", "Collapse"],
+        ["bd-slot-empty", "The log has no output yet"],
+        ["bd-slot-fail", "Failed to read the log"],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -6672,7 +6713,7 @@ describe("startConsole", () => {
     }
   });
 
-  it("看板页渲染（#1303）：boardStep 六步映射认不出回 0、renderBoard 照服务端 board 画统计与五列、位置条只认非等 CI 的占用格、bad snap 当全空看板", () => {
+  it("看板页渲染（#1303）：boardStep 六步映射认不出回 0、renderBoard 照服务端 board 画统计与五列、位置条只认非等 CI 的占用格、bad snap 当全空看板", async () => {
     const page = consolePage();
     const grab = (name: string) => {
       const s = page.indexOf("function " + name + "(");
@@ -6705,6 +6746,10 @@ describe("startConsole", () => {
       title = "";
       target = "";
       rel = "";
+      // #1343：<details> 的展开态与 toggle 监听（slotCell 恢复展开、比对展开集合）。 / #1343: the <details>'
+      // open state and toggle listeners (slotCell restores the expansion, compares the open set).
+      open = false;
+      listeners: Record<string, (() => void)[]> = {};
       get textContent(): string {
         return this.#text;
       }
@@ -6714,6 +6759,14 @@ describe("startConsole", () => {
       }
       appendChild(c: FakeEl): void {
         this.kids.push(c);
+      }
+      addEventListener(type: string, fn: () => void): void {
+        (this.listeners[type] ??= []).push(fn);
+      }
+      removeChild(c: FakeEl): FakeEl {
+        const i = this.kids.indexOf(c);
+        if (i >= 0) this.kids.splice(i, 1);
+        return c;
       }
     }
     const BD = {
@@ -6741,6 +6794,9 @@ describe("startConsole", () => {
       left: "留 PR：",
       leftAutoMerge: "autoMerge 关着，留给人合并",
       noTitle: "（标题未取到）",
+      // #1343：位置条展开日志的四句文案（真 BD 从页面切片，这里照抄键形）。 / #1343: the four slot-expansion
+      // strings (the real BD is sliced off the page; the key shape mirrors it here).
+      slot: { expand: "展开日志", collapse: "收起", empty: "日志还没有输出", fail: "日志读取失败" },
     };
     const isIssueNum = new Function("return " + grab("isIssueNum"))() as (n: unknown) => boolean;
     // #1304：细节块用到泳道名与码点截断，真函数从页面切片取出；tlLabels 注入假表（真函数读缓存 DOM，沙箱里没有）。
@@ -6759,7 +6815,19 @@ describe("startConsole", () => {
       boardReviewKey(cols: unknown): string;
       renderBoard(snap: Record<string, unknown>): void;
       loadBoardCiCalls(): number;
+      // #1343：回包处理器里 `if (last !== null) renderBoard(last)`，沙箱里 last 初始是 null，测试先 setLast
+      // 才能让回包自动重画；fetchCount 供节流 / busy 断言数请求数。 / #1343: the response handler runs
+      // `if (last !== null) renderBoard(last)` — the sandbox's last starts null, so a test must setLast first
+      // for a response to redraw on its own; fetchCount counts requests for the throttle / busy assertions.
+      setLast(snap: Record<string, unknown>): void;
+      fetchCount(): number;
     };
+    // #1343：fetch 桩与收到的 URL 列表放在 mkApi 外面，每个子场景自己清零重设；默认拒绝连接，忘了设桩的
+    // 断言会立刻看到 catch 分支的失败文案。 / #1343: the fetch stub and the list of seen URLs live outside
+    // mkApi — each sub-scenario resets and re-aims them; the default rejects, so a test that forgot its stub
+    // sees the catch branch's fail copy at once.
+    let fetchImpl: ((url: string) => Promise<unknown>) | null = null;
+    const fetchCalls: string[] = [];
     // #1305：每次 mkApi 给一份独立的 document 与 CI 数据 / 可见路由——守卫断言要在不同 route 与数据下数拉取
     // 次数；loadBoardCi 用桩替身，renderBoard 自己先记 key 再调桩，计数才有意义。 / #1305: each mkApi hands out
     // an independent document plus CI data / visible route — the guard assertions count fetches under different
@@ -6770,7 +6838,7 @@ describe("startConsole", () => {
       const doc = mkDoc(els);
       const api = new Function(
         "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
-        "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons",
+        "safeUrl", "visibleRoute", "boardCiData", "LANG", "renderLessons", "fetch",
         bdKeys +
           "\n" +
           [
@@ -6785,9 +6853,16 @@ describe("startConsole", () => {
             grab("boardReviewKey"),
             grab("boardCard"),
             grab("boardDetail"),
+            grab("slotLogFetch"),
+            grab("slotPre"),
+            grab("slotCell"),
             grab("renderBoard"),
           ].join("\n") +
-          "\nvar boardCiKey = null;\nvar loadBoardCiCalls = 0;\nvar loadBoardCi = function () { loadBoardCiCalls++; };\nreturn { boardStep: boardStep, boardCiTier: boardCiTier, boardPrHost: boardPrHost, boardLines: boardLines, boardLeftText: boardLeftText, boardReviewKey: boardReviewKey, renderBoard: renderBoard, loadBoardCiCalls: function () { return loadBoardCiCalls; } };",
+          // #1343：五个 boardSlot* 是页面里的模块级状态，沙箱里没有全局，先声明再跑；回包处理器读 last，
+          // 由 setLast 暴露。 / #1343: the five boardSlot* vars are module-level page state the sandbox has no
+          // global for — declare them before running; the response handler reads last, exposed via setLast.
+          "\nvar boardSlotOpen = {}, boardSlotCache = {}, boardSlotBusy = {}, boardSlotSeq = {}, boardSlotAt = {};\nvar last = null;\n" +
+          "\nvar boardCiKey = null;\nvar loadBoardCiCalls = 0;\nvar loadBoardCi = function () { loadBoardCiCalls++; };\nreturn { boardStep: boardStep, boardCiTier: boardCiTier, boardPrHost: boardPrHost, boardLines: boardLines, boardLeftText: boardLeftText, boardReviewKey: boardReviewKey, renderBoard: renderBoard, loadBoardCiCalls: function () { return loadBoardCiCalls; }, setLast: function (s) { last = s; }, fetchCount: function () { return fetchCalls.length; } };",
       )(
         doc,
         BD,
@@ -6806,6 +6881,12 @@ describe("startConsole", () => {
         // / renderLessons takes an empty stub: this case tests renderBoard's own drawing only; the lessons
         // section has its own test (#1331).
         (): void => {},
+        // #1343：fetch 桩记下每个 URL 再转给可换的 fetchImpl。 / #1343: the fetch stub records every URL and
+        // forwards to the swappable fetchImpl.
+        (url: string): Promise<unknown> => {
+          fetchCalls.push(url);
+          return fetchImpl === null ? Promise.reject(new Error("no fetch stub")) : fetchImpl(url);
+        },
       ) as BoardApi;
       return { doc, api };
     };
@@ -7259,6 +7340,142 @@ describe("startConsole", () => {
     const enRow = leftRow(enApi2.doc.getElementById("bd-list-review").kids[0]!);
     expect(enRow).toBe("留 PR：合并 · autoMerge off, left to a human merge");
     expect(enRow).not.toContain(" / ");
+    // —— #1343 验收标准 1：并发位置展开 / 收起最近日志（脱敏在 /api/log 服务端逐行做，场景 e2e 锁 *** ；
+    // 这里锁画法与守卫）。每个子场景一个独立沙箱——boardSlot* 是页面模块级状态，沙箱里各有一份，fetchCalls
+    // 在子场景开头清零。 / —— #1343 acceptance 1: the running slots' expand / collapse of the latest log
+    // (redaction happens per line server-side in /api/log, locked to *** by the scenario e2e; this locks the
+    // drawing and the guards). One sandbox per sub-scenario — the boardSlot* page-module state exists per
+    // sandbox, and fetchCalls zeroes at each sub-scenario's start.
+    fetchCalls.length = 0;
+    const slotSnap = {
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: 4 },
+      running: [
+        { issue: "258", phase: "gate", slotState: "working", startedAt: null, sessionLog: "sandcastle-issue-258-implement 2.log" },
+        { issue: "301", phase: "mystery", slotState: "working", startedAt: null },
+        { issue: "12x", phase: "gate", slotState: "working", startedAt: null, sessionLog: "sandcastle-issue-12x.log" },
+      ],
+    };
+    // 每个子场景同一套驱动：setLast（回包处理器靠 last 重画）、画一帧、把第一格程序设 open 并手动触发
+    // toggle（浏览器里 toggle 由 details 原生发）、等微任务让回包落地。 / One driver per sub-scenario:
+    // setLast (the response handler redraws off last), draw a frame, programmatically open the first cell with
+    // its toggle fired by hand (a real details emits it natively), wait the microtasks out for the response.
+    const driveExpand = async (view: { doc: ReturnType<typeof mkDoc>; api: BoardApi }, snap: Record<string, unknown>): Promise<FakeEl[]> => {
+      view.api.setLast(snap);
+      view.api.renderBoard(snap);
+      const first = view.doc.getElementById("board-slots").kids[0]!;
+      first.open = true;
+      for (const fn of first.listeners.toggle ?? []) fn();
+      await new Promise((r) => setTimeout(r, 0));
+      return view.doc.getElementById("board-slots").kids;
+    };
+    const slotApi = mkApi(null, "route-board");
+    const sdoc = slotApi.doc;
+    const sapi = slotApi.api;
+    // 初始画：带日志名的忙碌格是 details（summary 只有胶囊与提示词、open=false、只有 summary 一段），不带
+    // 日志的忙碌格、坏议题号（isIssueNum 不过，不给展开控件）与空闲格都退回 span；收起的格绝不发请求。
+    // / The initial draw: a busy cell with a log name is a details (the summary carries the capsule and hint
+    // alone, open=false, the summary its only child), while the busy one without a log, a bad issue number
+    // (isIssueNum failing — no expansion control) and the idle cell all fall back to spans; a collapsed cell
+    // never sends a request.
+    sapi.renderBoard(slotSnap);
+    let sbar = sdoc.getElementById("board-slots").kids;
+    expect(sbar.map((c) => c.tag)).toEqual(["details", "span", "span", "span"]);
+    expect(sbar[0]!.open).toBe(false);
+    expect(sbar[0]!.kids).toHaveLength(1);
+    expect(sbar[0]!.kids[0]!.textContent).toBe("#258 门槛 · 展开日志");
+    expect(sbar[2]!.textContent).toBe("#12x 门槛");
+    expect(fetchCalls).toHaveLength(0);
+    // 展开：summary 换「收起」、补 pre（缓存还空、留白等回包）、立即拉一份，日志名过 encodeURIComponent。
+    // / Expanding: the summary swaps to the collapse hint, the pre appends (the cache still empty, blank until
+    // the response), one fetch goes out at once, the log name through encodeURIComponent.
+    sapi.setLast(slotSnap);
+    let resolve1: ((v: unknown) => void) | null = null;
+    fetchImpl = () => new Promise((res) => { resolve1 = res; });
+    const t0 = Date.now();
+    sbar[0]!.open = true;
+    for (const fn of sbar[0]!.listeners.toggle ?? []) fn();
+    expect(fetchCalls).toEqual(["/api/log/258?file=" + encodeURIComponent("sandcastle-issue-258-implement 2.log")]);
+    expect(sbar[0]!.kids[0]!.textContent).toBe("#258 门槛 · 收起");
+    expect(sbar[0]!.kids).toHaveLength(2);
+    // 节流窗内重画：open 与 pre 恢复（展开态不闪）、不再发请求；拨快 6 秒、回包还在途时重画也不发（busy）。
+    // / A redraw within the throttle window: open and the pre restored (the expansion never flashes), no new
+    // request; the clock 6 seconds on with the response still in flight — a redraw sends nothing either (busy).
+    sapi.renderBoard(slotSnap);
+    sbar = sdoc.getElementById("board-slots").kids;
+    expect(fetchCalls).toHaveLength(1);
+    expect(sbar[0]!.open).toBe(true);
+    expect(sbar[0]!.kids).toHaveLength(2);
+    vi.setSystemTime(t0 + 6000);
+    sapi.renderBoard(slotSnap);
+    expect(fetchCalls).toHaveLength(1);
+    // 回包 7 行混一行非字符串（桩给 Response 形状，页面先看 ok 再 json()）：只留字符串取最后 5 行进缓存并
+    // 自动重画，pre 读最后 5 行；回包清了 busy，时钟已过节流窗、回包自己的重画就补拉第二份（fetch2 也用可解
+    // 的桩），在途时再重画不发。pre 的行间是真换行（沙箱编译的整页输出里 join("\n") 已是真换行转义）。
+    // / The response's 7 lines with one non-string mixed in (the stub answers a Response shape — the page checks
+    // ok then json()): strings kept, the last 5 cached with an automatic redraw — the pre reads the last 5; the
+    // response cleared busy, and with the clock past the throttle window the response's own redraw refills a
+    // second fetch (fetch2 rides a resolvable stub too), a redraw while in flight sends nothing. The pre's line
+    // separator is a real newline (in the compiled whole-page output the sandbox runs, join("\n") already is a
+    // real newline escape).
+    let resolve2: ((v: unknown) => void) | null = null;
+    fetchImpl = () => new Promise((res) => { resolve2 = res; });
+    resolve1!({ ok: true, json: () => Promise.resolve({ lines: ["l1", "l2", "l3", "l4", "l5", "l6", 7] }) });
+    await new Promise((r) => setTimeout(r, 0));
+    sbar = sdoc.getElementById("board-slots").kids;
+    expect(sbar[0]!.open).toBe(true);
+    expect(sbar[0]!.kids[1]!.textContent).toBe("l2\nl3\nl4\nl5\nl6");
+    expect(fetchCalls).toHaveLength(2);
+    sapi.renderBoard(slotSnap);
+    expect(fetchCalls).toHaveLength(2);
+    // 收起：pre 立刻摘掉、summary 换回「展开日志」、序号 +1；收起的格不发请求（slotLogFetch 入口挡住）。
+    // / Collapsing: the pre unmounted at once, the summary back to the expand hint, the sequence bumped; a
+    // collapsed cell sends no request (stopped at slotLogFetch's entrance).
+    sbar = sdoc.getElementById("board-slots").kids;
+    sbar[0]!.open = false;
+    for (const fn of sbar[0]!.listeners.toggle ?? []) fn();
+    expect(sbar[0]!.kids).toHaveLength(1);
+    expect(sbar[0]!.kids[0]!.textContent).toBe("#258 门槛 · 展开日志");
+    expect(fetchCalls).toHaveLength(2);
+    // 迟到的回包按序号丢弃：不重画（收起态保持）、缓存没被 b 组行覆盖——再展开时 pre 照旧缓存（a 组最后 5
+    // 行）画，5 秒节流窗内再展开也不补拉。 / The late response drops on the sequence: no redraw (the collapsed
+    // state stays), the cache not overwritten by the b group — expanding again draws the pre from the old cache
+    // (the a group's last 5), and re-expanding within the 5-second window refills nothing.
+    resolve2!({ ok: true, json: () => Promise.resolve({ lines: ["b1", "b2", "b3", "b4", "b5", "b6", "b7"] }) });
+    await new Promise((r) => setTimeout(r, 0));
+    sbar = sdoc.getElementById("board-slots").kids;
+    expect(sbar[0]!.kids).toHaveLength(1);
+    sbar[0]!.open = true;
+    for (const fn of sbar[0]!.listeners.toggle ?? []) fn();
+    expect(sbar[0]!.kids).toHaveLength(2);
+    expect(sbar[0]!.kids[1]!.textContent).toBe("l2\nl3\nl4\nl5\nl6");
+    expect(fetchCalls).toHaveLength(2);
+    // —— 404（日志名脱敏后对不上、被清理）：pre 亮「日志读取失败」，绝不冒充空日志（fail-closed）。
+    // / —— a 404 (the name redacted into a mismatch, pruned): the pre lights the failure copy, never posing as
+    // an empty log (fail-closed).
+    fetchCalls.length = 0;
+    fetchImpl = () => Promise.resolve({ ok: false });
+    const failBar = await driveExpand(mkApi(null, "route-board"), slotSnap);
+    expect(fetchCalls).toEqual(["/api/log/258?file=" + encodeURIComponent("sandcastle-issue-258-implement 2.log")]);
+    expect(failBar[0]!.open).toBe(true);
+    expect(failBar[0]!.kids[1]!.textContent).toBe("日志读取失败");
+    // —— lines 是空数组：亮「日志还没有输出」空态。 / —— an empty lines array lights the empty state.
+    fetchCalls.length = 0;
+    fetchImpl = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ lines: [] }) });
+    const emptyBar = await driveExpand(mkApi(null, "route-board"), slotSnap);
+    expect(emptyBar[0]!.kids[1]!.textContent).toBe("日志还没有输出");
+    // —— 不在看板页：展开的格连请求都不发（slotLogFetch 的第二道守卫；本地展开仍可用，pre 留白等回包）。
+    // / —— off the board page: an expanded cell sends no request at all (slotLogFetch's second guard; the
+    // local expansion still works, the pre blank until a response).
+    fetchCalls.length = 0;
+    const offSlot = mkApi(null, "route-overview");
+    offSlot.api.renderBoard(slotSnap);
+    const obar = offSlot.doc.getElementById("board-slots").kids[0]!;
+    obar.open = true;
+    for (const fn of obar.listeners.toggle ?? []) fn();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchCalls).toHaveLength(0);
+    expect(obar.kids).toHaveLength(2);
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径
