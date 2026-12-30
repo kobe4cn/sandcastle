@@ -337,12 +337,14 @@ one sentence each for the cycle stroke and the cross-layer badge. -->
 <h1>${label("看板", "Board")}</h1>
 <!-- 看板页（#1303，父票 #1301）的骨架：顶部四个统计（数字照服务端 board.counts）、并发位置条（格数照
 snap.infra.max，占用格 = running 里 slotState !== "ci-waiting" 的交付）与五列容器（列序固定，卡片由
-renderBoard 按 board.columns 填）。只读：区块里没有按钮，整卡是跳 #/issue/<n> 的链接，列归类与计数页面不重算
-（ADR 0018 只画不判）。 / The board page's (#1303, parent #1301) skeleton: the top four counters (numbers from
-the server's board.counts), the parallel slot bar (cell count from snap.infra.max, occupied cells = running
-deliveries with slotState !== "ci-waiting") and the five column containers (fixed order, renderBoard fills the
-cards from board.columns). Read-only: no buttons in the section, a whole card is one link to #/issue/<n>, and
-classification and counts are never recomputed here (ADR 0018 draws, never judges). -->
+renderBoard 按 board.columns 填）。五列只读：列区里没有按钮，整卡是跳 #/issue/<n> 的链接，列归类与计数页面
+不重算（ADR 0018 只画不判）；列区下方的项目经验规则区块（#1331）是这张页面上唯一的写操作入口。
+/ The board page's (#1303, parent #1301) skeleton: the top four counters (numbers from the server's
+board.counts), the parallel slot bar (cell count from snap.infra.max, occupied cells = running deliveries with
+slotState !== "ci-waiting") and the five column containers (fixed order, renderBoard fills the cards from
+board.columns). The columns are read-only: no buttons in the column area, a whole card is one link to
+#/issue/<n>, and classification and counts are never recomputed here (ADR 0018 draws, never judges); the
+project-lessons section (#1331) under the columns is this page's only write entry. -->
 <div class="board-stats">
 <div class="board-stat"><span class="board-stat-n" id="bd-n-merged">0</span><span class="board-stat-l" id="bd-l-merged"></span></div>
 <div class="board-stat"><span class="board-stat-n" id="bd-n-running">0</span><span class="board-stat-l" id="bd-l-running"></span></div>
@@ -362,6 +364,28 @@ at least 200px and overflow scrolls inside the wrapper, the page itself never sc
 <section class="board-col"><h2 class="board-col-h" id="bd-h-merged"></h2><p class="board-empty" id="bd-e-merged" hidden></p><ul class="board-cards" id="bd-list-merged"></ul></section>
 </div>
 </div>
+<!-- 项目经验规则区块（#1331，父票 #1311，ADR 0021）：看板列区下方的一张独立卡，分「待批准的候选」（采纳 /
+修改后采纳 / 驳回）与「已生效规则」（删除）两组，候选永不自动生效、只经这里批准。静态 HTML 里没有按钮——
+四个操作全由 renderLessons 照快照 lessons 生成；文本、议题号、次数一律 textContent，超长与读失败各占一行
+提示（lx-over / lx-error），结果提示 actNote 落在本节（section.card）。之后由父议题的最后一个子议题迁进
+#1307 的规则卡。 / The project-lessons section (#1331, parent #1311, ADR 0021): one card of its own under the
+board columns, split into "candidates pending approval" (adopt / adopt-as-edited / reject) and "effective rules"
+(delete) — a candidate never becomes a rule on its own, only through this section. The static HTML carries no
+buttons — renderLessons builds all four from the snapshot's lessons; text, issue numbers and counts only ever
+take textContent, with one hint line each for over-limit and read failure (lx-over / lx-error), and actNote
+lands the result inside this section (a section.card). A later sub-issue of the parent moves it into #1307's
+rules card. -->
+<section id="lessons" class="card">
+<h2 id="lx-heading"></h2>
+<p id="lx-over" class="lx-note" hidden></p>
+<p id="lx-error" class="lx-note" hidden></p>
+<h3 id="lx-pending-h" class="lx-group-h"></h3>
+<ul id="lx-cand-list" class="lx-list"></ul>
+<p id="lx-cand-empty" class="lx-empty" hidden></p>
+<h3 id="lx-rules-h" class="lx-group-h"></h3>
+<ul id="lx-rule-list" class="lx-list"></ul>
+<p id="lx-rule-empty" class="lx-empty" hidden></p>
+</section>
 </section>
 <section data-route="trends" id="route-trends" hidden>
 <h1>${label("趋势", "Trends")}</h1>
@@ -653,6 +677,31 @@ judged from the prHref path shape), and the review-summary / left-PR prefixes. -
 / #1350: the fallback copy for a card whose title couldn't be fetched (the issue lives only in merges / the
 queue, carrying none), hidden in the page for boardCard to pick. -->
 <span id="bd-no-title" hidden>${label("（标题未取到）", "(title unavailable)")}</span>
+<!-- 项目经验规则区块（#1331）的文案：区块标题、两组标题与空状态、四个操作按钮、四个确认句、超长与两种读
+失败提示、次数模板（{n} 调用处整串替换）与修改后采纳弹窗的标题 / 说明 / 保存。 / The project-lessons
+section's (#1331) copy: the section title, the two groups' headings and empty states, the four action buttons,
+the four confirm sentences, the over-limit and two read-failure notes, the count template ({n} swapped whole at
+the call site) and the edit dialog's title / explanation / save. -->
+<span id="lx-title" hidden>${label("项目经验规则", "Project lessons")}</span>
+<span id="lx-pending-h" hidden>${label("待批准的候选", "Candidates pending approval")}</span>
+<span id="lx-rules-h" hidden>${label("已生效规则", "Effective rules")}</span>
+<span id="lx-pending-empty" hidden>${label("没有待批准的候选。", "No candidates waiting for approval.")}</span>
+<span id="lx-rules-empty" hidden>${label("还没有已生效规则。", "No effective rules yet.")}</span>
+<span id="lx-adopt" hidden>${label("采纳", "Adopt")}</span>
+<span id="lx-adopt-edit" hidden>${label("修改后采纳", "Adopt as edited")}</span>
+<span id="lx-reject" hidden>${label("驳回", "Reject")}</span>
+<span id="lx-delete" hidden>${label("删除", "Delete")}</span>
+<span id="lx-confirm-adopt" hidden>${label("将把这条候选写进 .sandcastle/lessons.md 作为项目经验规则。确定采纳吗？", "This writes the candidate into .sandcastle/lessons.md as a project lesson. Adopt it?")}</span>
+<span id="lx-confirm-edit" hidden>${label("将把改过的文本写进 .sandcastle/lessons.md，候选保留原文。确定采纳吗？", "This writes the edited text into .sandcastle/lessons.md; the candidate keeps its original. Adopt it?")}</span>
+<span id="lx-confirm-reject" hidden>${label("将驳回这条候选，同一类失败以后不再提出。确定驳回吗？", "This rejects the candidate; this failure class will not be proposed again. Reject it?")}</span>
+<span id="lx-confirm-delete" hidden>${label("将从 .sandcastle/lessons.md 删掉这条规则，候选改回驳回。确定删除吗？", "This removes the rule from .sandcastle/lessons.md and flips the candidate back to rejected. Delete it?")}</span>
+<span id="lx-over" hidden>${label("规则总长超过上限，已截断，请精简。", "The rules are over the length cap and were truncated — trim them down.")}</span>
+<span id="lx-err-corrupt" hidden>${label("经验规则文件读不出结构，暂不显示；先手工修好 .sandcastle 下的两份文件再操作。", "The lessons files are unreadable as a structure; nothing is shown for now — fix the two files under .sandcastle by hand first.")}</span>
+<span id="lx-err-unreadable" hidden>${label("经验规则文件读不了，暂不显示。", "The lessons files can't be read; nothing is shown for now.")}</span>
+<span id="lx-count" hidden>${label("出现 {n} 次", "seen {n} times")}</span>
+<span id="lx-dlg-title" hidden>${label("修改后采纳", "Adopt as edited")}</span>
+<span id="lx-dlg-cons" hidden>${label("保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。", "Saving writes the textbox's content into .sandcastle/lessons.md as a project lesson for coming sessions.")}</span>
+<span id="lx-dlg-save" hidden>${label("保存", "Save")}</span>
 <!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记引导与登记文件读不了、加载失败。
 / The factory page's (#1322) copy: the five count names on the cards, the controller's three states, the three error
 notes, the launch command, the empty-registry guide, the unreadable registry and the load failure. -->
@@ -1117,6 +1166,29 @@ destructive option); the error line only ever takes script-written text. Styles 
 <button id="pa-submit" type="button">${label("确认", "Confirm")}</button>
 </div>
 </dialog>
+<!-- 修改后采纳弹窗（#1331，ADR 0020）：照 pause-dlg 的组合——原生 <dialog> + showModal、后果说明、错误行、
+取消 / 保存两钮，autofocus 定在「取消」（默认焦点落在文本框的话一键就改了没确认过的文本；Cancel 在前同样
+按 #1057 评审意见 5 的口径）；文本框照 #dc-text，maxlength 500 照数据层的 LESSON_RULE_MAX（码点上限，
+UTF-16 单元数 ≥ 码点数，前端先卡一道）；标题、说明与保存钮文字由脚本填，提交中 cancel 事件拦下、两钮禁用。
+弹窗在路由区块之外（骨架切片锁「静态没有 <button」的就是那段），样式沿用 .dlg / .dc-cons / .dc-error /
+.dc-btns。 / The adopt-as-edited dialog (#1331, ADR 0020): pause-dlg's composition — a native <dialog> +
+showModal, the consequence sentence, the error line and the Cancel / Save buttons, with autofocus pinned on
+"Cancel" (a default focus in the textbox would let one keystroke edit unconfirmed text; Cancel first follows
+#1057's review note 5 all the same); the textbox follows #dc-text with maxlength 500 after the data layer's
+LESSON_RULE_MAX (a code-point cap; UTF-16 units ≥ code points, so the front end clamps first); title,
+explanation and save-button text are filled by the script, Esc's cancel event is refused mid-submit and both
+buttons disable. The dialog sits outside the route sections (that's the slice whose skeleton locks "no static
+<button"), with styles reusing .dlg / .dc-cons / .dc-error / .dc-btns. -->
+<dialog id="lessons-dlg" class="dlg" aria-labelledby="lx-dlg-h">
+<h2 id="lx-dlg-h"></h2>
+<p class="dc-cons" id="lx-dlg-cons"></p>
+<textarea id="lx-text" maxlength="500" rows="3" aria-label="${label("规则文本", "Rule text")}"></textarea>
+<p class="dc-error" id="lx-dlg-error" hidden></p>
+<div class="dc-btns">
+<button id="lx-dlg-cancel" type="button" autofocus>${label("取消", "Cancel")}</button>
+<button id="lx-dlg-save" type="button">${label("保存", "Save")}</button>
+</div>
+</dialog>
 <!-- 保存名单确认弹窗（#1058）：照 pause-dlg 的组合——原生 <dialog> + showModal、后果说明、差异行、错误行、
 按钮组沿用 decide / pause 的 class；标题、后果与差异由脚本写 textContent（议题标题是 forge 数据，不可信）。
 初始焦点照评审意见 5 落在「取消」上（默认焦点落进卡片里的话，空格键会误触勾选）；确认按钮「确认写入」不叫
@@ -1429,6 +1501,33 @@ var BD = {
   // #1350：标题取不到时卡片标题的回退文案。 / #1350: the fallback copy for an unavailable card title.
   noTitle: label("bd-no-title")
 };
+// 项目经验规则区块（#1331）的文案包：标题、两组标题与空状态、四个操作、四个确认句、超长与两种读失败、次数
+// 模板（{n} 调用处整串替换）与修改后采纳弹窗的标题 / 说明 / 保存。 / The project-lessons section's (#1331)
+// copy bundle: the title, the two groups' headings and empty states, the four actions, the four confirm
+// sentences, over-limit plus the two read failures, the count template ({n} swapped whole at the call site) and
+// the edit dialog's title / explanation / save.
+var LX = {
+  title: label("lx-title"),
+  pendingH: label("lx-pending-h"),
+  rulesH: label("lx-rules-h"),
+  pendingEmpty: label("lx-pending-empty"),
+  rulesEmpty: label("lx-rules-empty"),
+  adopt: label("lx-adopt"),
+  adoptEdit: label("lx-adopt-edit"),
+  reject: label("lx-reject"),
+  del: label("lx-delete"),
+  confirmAdopt: label("lx-confirm-adopt"),
+  confirmEdit: label("lx-confirm-edit"),
+  confirmReject: label("lx-confirm-reject"),
+  confirmDelete: label("lx-confirm-delete"),
+  over: label("lx-over"),
+  errCorrupt: label("lx-err-corrupt"),
+  errUnreadable: label("lx-err-unreadable"),
+  count: label("lx-count"),
+  dlgTitle: label("lx-dlg-title"),
+  dlgCons: label("lx-dlg-cons"),
+  dlgSave: label("lx-dlg-save")
+};
 // 工厂页（#1322）的文案包：五个计数名（卡的格子用）、控制器三态、三种错误说明（err 用无原型对象——错误码
 // 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、空登记引导与登记文件读不了、加载失败。
 // / The factory page's (#1322) copy bundle: the five count names (the cards' cells), the controller's three
@@ -1694,6 +1793,50 @@ function action(path, ask, btn) {
   }
   fetch("/api/nonce").then(function (r) { return r.json(); }).then(function (n) {
     return fetch(path, { method: "POST", headers: { "x-sandpipe-nonce": n.nonce } });
+  }).then(function (r) { return r.json(); }).then(function (out) {
+    msg.textContent = out.message;
+    actNote(card, out.message, out.ok);
+  }).catch(function () {
+    msg.textContent = ACT.failed;
+    actNote(card, ACT.failed, false);
+  }).then(function () {
+    delete actBusy[path];
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+    if (last) show(last);
+  });
+}
+// 项目经验规则的写操作（#1331，照 action 的流程）：教训接口只收表单（content-type 不是
+// application/x-www-form-urlencoded 服务端回 415，#1330），所以这一份带表单头与 body 再发——采纳 / 驳回 /
+// 删除不改文本时 body 是空串，修改后采纳是 text=<encodeURIComponent 过的文本>（弹窗提交构造，见
+// submitLessonsEdit）。其余与 action 一致：ask 传了先 confirm、GET /api/nonce 取一次性 nonce（放
+// x-sandpipe-nonce 头）、结果就近写进所在卡（actNote，教训区块是 section.card）、顶部 action-msg 照旧
+//（role=status 给读屏）、busy 记 actBusy（opButton 建按钮时查同一张表）、返回后（成功 / 失败 / 网络错都要，
+// 网络错不解忙按钮会一直禁用）删账重绘。不改 action 本身——它服务不带 body 的老接口，动签名会波及全部写操作。
+// / The project-lessons write (#1331, action's flow): the lesson routes only take a form (a non-urlencoded
+// content-type answers 415 server-side, #1330), so this one sends the form header plus a body — adopt / reject /
+// delete without an edit send an empty body, an adopt-as-edit sends text=<an encodeURIComponent'd text> (built by
+// the dialog's submit, see submitLessonsEdit). Everything else matches action: confirm() first when ask is
+// given, a one-time nonce from GET /api/nonce (in the x-sandpipe-nonce header), the result landing in the
+// clicked button's card (actNote — the lessons section is a section.card), the top action-msg as is (role=status
+// for screen readers), busy booked into actBusy (opButton consults the same map when building buttons), and the
+// booking dropped with a redraw on return (success, failure or network error alike — an unhandled network error
+// would leave the button disabled forever). action itself stays untouched — it serves the older body-less
+// endpoints, and touching its signature would ripple through every write.
+function lessonPost(path, body, ask, btn) {
+  if (ask && !confirm(ask)) return;
+  var msg = document.getElementById("action-msg");
+  var card = btn && btn.closest ? btn.closest("section.card") : null;
+  var orig = btn ? btn.textContent : null;
+  actBusy[path] = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = ACT.busy;
+  }
+  fetch("/api/nonce").then(function (r) { return r.json(); }).then(function (n) {
+    return fetch(path, { method: "POST", headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }, body: body });
   }).then(function (r) { return r.json(); }).then(function (out) {
     msg.textContent = out.message;
     actNote(card, out.message, out.ok);
@@ -7582,7 +7725,268 @@ function renderBoard(snap) {
       loadBoardCi();
     }
   }
+  // #1331：看板路由区块里还有项目经验规则区块，每帧跟着画（renderLessons 自己兜坏形状）。 / #1331: the board
+  // route also carries the project-lessons section, drawn along every frame (renderLessons guards its own
+  // shapes).
+  renderLessons(snap);
 }
+// 项目经验规则区块（#1331，show 每帧经 renderBoard 调，跟随 2 秒 SSE 快照）：照快照 lessons 画候选与已生效
+// 规则两组。文本、议题号、次数来自 agent 输出或手写文件，一律不可信、只用 textContent，议题号不做成链接、
+// 也从不拼进 HTML 标记（ADR 0018）；id 进 URL 前先过 /^[0-9a-f]{12}$/（与服务端同口径，fail-closed——候选文件
+// 是本地文件但快照是服务端序列化再经网络来的，形状判不过就不画操作）。规则里 id 为 null 的是手写行，没有
+// 删除入口（删手写规则请直接编辑 lessons.md，ADR 0021 的口径是接口只管带标记的采纳行）。overLimit 为真亮
+// 超长提示（快照字段叫 overLimit，不是议题正文写的 lessons.truncated）；error 非空亮读失败提示、绝不当成
+// 空列表静默（fail-closed）——corrupt 是结构坏、unreadable 是整个读不了，各用自己的文案。每组空了亮空态；
+// 列表每帧重建（按钮跟表格同款，busy 查 actBusy），结果提示 actNote 落在静态的 section.card。弹窗开着时
+// 区块照常重画不影响弹窗（弹窗是原生 <dialog>，独立于本节）。 / The project-lessons section (#1331, called
+// by renderBoard every frame riding the 2-second SSE snapshot): draws the candidates and effective rules groups
+// from the snapshot's lessons. Text, issue numbers and counts come from agent output or a hand-written file —
+// all untrusted, textContent only, issue numbers never become links and nothing is ever spliced into markup (ADR 0018);
+// an id passes /^[0-9a-f]{12}$/ before entering a URL (the server's own gate, fail-closed — the candidates file
+// is local but the snapshot was serialized server-side and traveled the network, so a shape failing its check
+// draws no operations). A rule with a null id is a hand-written line and gets no delete entry (delete a
+// hand-written rule by editing lessons.md — ADR 0021 scopes the routes to the marker-carrying adopted lines).
+// A true overLimit lights the over-limit note (the snapshot field is overLimit, not the issue body's
+// lessons.truncated); a non-empty error lights the read-failure note and is never read as a quiet empty list
+// (fail-closed) — corrupt is a broken structure, unreadable can't be read at all, each with its own copy. An
+// empty group lights its empty state; the lists rebuild every frame (buttons ride the tables' pattern, busy
+// consults actBusy) while actNote lands the result in the static section.card. An open dialog doesn't mind the
+// section redrawing (a native <dialog>, independent of it).
+function renderLessons(snap) {
+  var box = snap.lessons && typeof snap.lessons === "object" ? snap.lessons : {};
+  var cands = Array.isArray(box.candidates) ? box.candidates : [];
+  var rules = Array.isArray(box.rules) ? box.rules : [];
+  document.getElementById("lx-heading").textContent = LX.title;
+  document.getElementById("lx-pending-h").textContent = LX.pendingH;
+  document.getElementById("lx-rules-h").textContent = LX.rulesH;
+  var over = document.getElementById("lx-over");
+  over.hidden = box.overLimit !== true;
+  over.textContent = LX.over;
+  var err = document.getElementById("lx-error");
+  var errText = "";
+  if (box.error === "corrupt") errText = LX.errCorrupt;
+  else if (box.error === "unreadable") errText = LX.errUnreadable;
+  err.hidden = errText === "";
+  err.textContent = errText;
+  var cList = document.getElementById("lx-cand-list");
+  cList.textContent = "";
+  var cEmpty = document.getElementById("lx-cand-empty");
+  cEmpty.textContent = LX.pendingEmpty;
+  cEmpty.hidden = cands.length > 0;
+  for (var i = 0; i < cands.length; i++) cList.appendChild(lessonCandItem(cands[i]));
+  var rList = document.getElementById("lx-rule-list");
+  rList.textContent = "";
+  var rEmpty = document.getElementById("lx-rule-empty");
+  rEmpty.textContent = LX.rulesEmpty;
+  rEmpty.hidden = rules.length > 0;
+  for (var j = 0; j < rules.length; j++) rList.appendChild(lessonRuleItem(rules[j]));
+}
+// 一条待批准候选的行（每行一个函数，闭包只捕获本行的局部值——列表循环里直接写回调会全捕获到最后一行的
+// var）。文本与 meta（议题号 #n、次数）只走 textContent；id 合法才有三个操作钮，采纳走 lessonPost 空体 +
+// confirm，修改后采纳开弹窗（不预订 busy——开弹窗本身不发请求，弹窗提交才发）。行上写 data-lx-id（照
+// focusRow 的 data-row-key，只用 setAttribute 写、getAttribute 比，不拼选择器），弹窗关闭后靠它把焦点
+// 还回本行第一个未禁用的按钮。 / One pending-candidate row (a function per row so the closures capture only
+// that row's locals — callbacks written inline in the list loop would all capture the var of the last row).
+// Text and meta (issue numbers #n, the count) go through textContent only; the three action buttons exist only
+// for a valid id, adopt riding lessonPost with an empty body plus a confirm, and adopt-as-edited opening the
+// dialog (no busy booking — opening sends nothing, the dialog's submit does). The row carries data-lx-id (like
+// focusRow's data-row-key, written with setAttribute and compared with getAttribute, never spliced into a
+// selector) so the dialog's close can hand focus back to this row's first enabled button.
+function lessonCandItem(c) {
+  var li = document.createElement("li");
+  li.className = "lx-item";
+  var txt = document.createElement("p");
+  txt.className = "lx-text";
+  txt.textContent = typeof c.text === "string" ? c.text : "";
+  li.appendChild(txt);
+  var issues = Array.isArray(c.issues) ? c.issues : [];
+  var parts = [];
+  for (var i = 0; i < issues.length; i++) {
+    if (typeof issues[i] === "string" && issues[i] !== "") parts.push("#" + issues[i]);
+  }
+  if (typeof c.count === "number" && isFinite(c.count) && c.count >= 0) parts.push(LX.count.split("{n}").join(String(c.count)));
+  if (parts.length > 0) {
+    var meta = document.createElement("p");
+    meta.className = "lx-meta";
+    meta.textContent = parts.join(BD.sep);
+    li.appendChild(meta);
+  }
+  var id = typeof c.id === "string" && /^[0-9a-f]{12}$/.test(c.id) ? c.id : null;
+  if (id !== null) {
+    li.setAttribute("data-lx-id", id);
+    var adoptPath = "/api/lessons/adopt/" + id;
+    var rejectPath = "/api/lessons/reject/" + id;
+    var ops = document.createElement("p");
+    ops.className = "lx-ops";
+    ops.appendChild(opButton(LX.adopt, function (b) { lessonPost(adoptPath, "", LX.confirmAdopt, b); }, adoptPath));
+    ops.appendChild(opButton(LX.adoptEdit, function () { openLessonsEdit(id, c.text); }, null));
+    ops.appendChild(opButton(LX.reject, function (b) { lessonPost(rejectPath, "", LX.confirmReject, b); }, rejectPath));
+    li.appendChild(ops);
+  }
+  return li;
+}
+// 一条已生效规则的行：文本只走 textContent；id 合法（采纳行带标记）才有删除钮（lessonPost 空体 + confirm），
+// 手写行 id 为 null 不画操作。 / One effective-rule row: text through textContent only; the delete button
+// (lessonPost with an empty body plus a confirm) exists only for a valid id (an adopted line carries the
+// marker), while a hand-written line's null id draws no operations.
+function lessonRuleItem(r) {
+  var li = document.createElement("li");
+  li.className = "lx-item";
+  var txt = document.createElement("p");
+  txt.className = "lx-text";
+  txt.textContent = typeof r.text === "string" ? r.text : "";
+  li.appendChild(txt);
+  var id = typeof r.id === "string" && /^[0-9a-f]{12}$/.test(r.id) ? r.id : null;
+  if (id !== null) {
+    var delPath = "/api/lessons/delete/" + id;
+    var ops = document.createElement("p");
+    ops.className = "lx-ops";
+    ops.appendChild(opButton(LX.del, function (b) { lessonPost(delPath, "", LX.confirmDelete, b); }, delPath));
+    li.appendChild(ops);
+  }
+  return li;
+}
+// 修改后采纳弹窗的状态：当前候选 id（已过 12 位 hex 校验）、提交锁与请求序号（照 pause 弹窗——慢的旧响应
+// 回来序号对不上就整份丢弃）。 / The adopt-as-edited dialog's state: the current candidate id (already past the
+// 12-hex check), the submit lock and the request sequence (like the pause dialog — a slow stale response whose
+// number no longer matches is dropped whole).
+var lxId = null;
+var lxBusy = false;
+var lxSeq = 0;
+// 提交进行中的锁：置位后保存、取消两钮禁用——nonce 往返的窗口里改文本改不了发出去的表单（点下那一刻已
+// 捕获）。 / The submitting lock: once set, Save and Cancel both disable — no edit inside the nonce round-trip
+// can change the posted form (captured at the click).
+function setLessonsBusy(busy) {
+  document.getElementById("lx-dlg-save").disabled = busy;
+  document.getElementById("lx-dlg-cancel").disabled = busy;
+}
+// 打开修改后采纳弹窗：id 不过 12 位 hex 不开（fail-closed），文本框预填候选原文、说明与标题回填、错误行清掉
+// 再 showModal。 / Opening the adopt-as-edited dialog: an id failing the 12-hex check never opens; the textbox
+// prefills the candidate's original text, title and explanation refill, the error line clears, then showModal.
+function openLessonsEdit(id, text) {
+  if (typeof id !== "string" || !/^[0-9a-f]{12}$/.test(id)) return;
+  lxSeq++;
+  lxId = id;
+  lxBusy = false;
+  setLessonsBusy(false);
+  document.getElementById("lx-text").value = typeof text === "string" ? text : "";
+  document.getElementById("lx-dlg-h").textContent = LX.dlgTitle;
+  document.getElementById("lx-dlg-cons").textContent = LX.dlgCons;
+  document.getElementById("lx-dlg-save").textContent = LX.dlgSave;
+  var err = document.getElementById("lx-dlg-error");
+  err.textContent = "";
+  err.hidden = true;
+  document.getElementById("lessons-dlg").showModal();
+}
+// 失败收尾（照 pauseBack）：解锁；弹窗已关错误走 toast；开着才写错误行并把焦点放回「取消」按钮。
+// / The failure wrap-up (like pauseBack): unlock; a closed dialog sends the error to the toast; only when open
+// does the error line fill, with focus back on "Cancel".
+function lessonsBack(msg) {
+  lxBusy = false;
+  setLessonsBusy(false);
+  var dlg = document.getElementById("lessons-dlg");
+  if (!dlg.open) { toast(msg); return; }
+  var err = document.getElementById("lx-dlg-error");
+  err.textContent = msg;
+  err.hidden = false;
+  document.getElementById("lx-dlg-cancel").focus();
+}
+// 提交修改后采纳（#1331）：先 GET /api/nonce 取一次性 nonce，再 POST /api/lessons/adopt/<id>（nonce 放
+// x-sandpipe-nonce 头，表单体 text=<encodeURIComponent 过的文本>， lessonPost 的形状在这里拼而不是先 confirm
+// ——弹窗本身就是确认）。点下这一刻定格：subId / subText 先捕获，busy 置位锁死两钮，nonce 回来后拼请求只用
+// 捕获值。成功：关弹窗、立即重绘（候选从「待批准」消失、规则进「已生效」）；失败：弹窗里显示服务端的原因
+//（照 decide 的 r.text() → JSON.parse 模式，服务端在路由之前拒掉的请求回的是 text/plain），busy 清掉；网络
+// 错误显示「操作失败」。 / Submitting the adopt-as-edit (#1331): a one-time nonce from GET /api/nonce first,
+// then POST /api/lessons/adopt/<id> (the nonce in the x-sandpipe-nonce header, the form body
+// text=<an encodeURIComponent'd text> — the shape is built here rather than going through lessonPost's confirm,
+// the dialog itself being the confirmation). Everything freezes at the click: subId / subText captured up front,
+// busy set locking both buttons, and the request built only from the captured values once the nonce returns. On
+// success: the dialog closes and the view redraws at once (the candidate leaves "pending", the rule joins
+// "effective"); on failure the dialog shows the server's reason (decide's r.text() → JSON.parse pattern —
+// requests the server turns away before the route answer text/plain), with busy cleared; a network error shows
+// "action failed".
+function submitLessonsEdit() {
+  if (lxId === null || lxBusy) return;
+  var subId = lxId;
+  var subText = document.getElementById("lx-text").value;
+  var seq = lxSeq;
+  lxBusy = true;
+  setLessonsBusy(true);
+  // 照 decide 的 decideFail：非 ok 响应转成带 shown 的拒绝，让后面的 then 全跳过、直达 catch。 / Like decide's
+  // decideFail: a non-ok response becomes a rejection carrying shown, skipping every later then straight to
+  // catch.
+  function lessonsFail(r) {
+    return r.text().then(function (b) {
+      var msg = b;
+      try {
+        var j = JSON.parse(b);
+        if (j && typeof j.message === "string") msg = j.message;
+      } catch (e) {}
+      throw { shown: msg || ACT.failed };
+    });
+  }
+  fetch("/api/nonce").then(function (r) {
+    if (!r.ok) return lessonsFail(r);
+    return r.json();
+  }).then(function (n) {
+    // 请求行与请求体只用点下时刻捕获的 subId / subText。 / The request line and body only ever use the
+    // click-time subId / subText.
+    return fetch("/api/lessons/adopt/" + subId, {
+      method: "POST",
+      headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" },
+      body: "text=" + encodeURIComponent(subText)
+    });
+  }).then(function (r) {
+    if (!r.ok) return lessonsFail(r);
+    return r.json();
+  }).then(function (out) {
+    if (seq !== lxSeq) return;
+    if (out.ok) {
+      lxSeq++;
+      lxBusy = false;
+      setLessonsBusy(false);
+      document.getElementById("lessons-dlg").close();
+      // 被更新的成功也要重绘：候选照样换组。 / A superseded success still redraws: the candidate moves groups
+      // all the same.
+      if (last) show(last);
+    } else {
+      lessonsBack(typeof out.message === "string" ? out.message : ACT.failed);
+    }
+  }).catch(function (err) {
+    if (seq !== lxSeq) return;
+    lessonsBack(err && typeof err.shown === "string" ? err.shown : ACT.failed);
+  });
+}
+// 弹窗的三个事件：取消钮关弹窗；提交中 Esc 的 cancel 事件拦下（照 pause-dlg）；关闭把焦点还回区块——列表
+// 每帧重建、原按钮已脱离 DOM，按行上的 data-lx-id 现查那一行第一个未禁用的按钮（照 decide 的
+// inboxPrimaryBack，行被重绘换掉也能找回来），找不到就停在原地。 / The dialog's three events: the cancel
+// button closes it; Esc's cancel event is refused mid-submit (like pause-dlg's); closing hands focus back into
+// the section — the lists rebuild every frame and the original button is detached, so the row is looked up
+// fresh by its data-lx-id attribute for the first enabled button (like decide's inboxPrimaryBack, surviving
+// redraws), with nothing found leaving focus alone.
+document.getElementById("lx-dlg-cancel").onclick = function () {
+  document.getElementById("lessons-dlg").close();
+};
+document.getElementById("lx-dlg-save").onclick = function () {
+  submitLessonsEdit();
+};
+document.getElementById("lessons-dlg").addEventListener("cancel", function (e) {
+  if (lxBusy) e.preventDefault();
+});
+document.getElementById("lessons-dlg").addEventListener("close", function () {
+  if (lxId === null) return;
+  var rows = document.getElementById("lx-cand-list").children;
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].getAttribute("data-lx-id") !== lxId) continue;
+    var btns = rows[i].querySelectorAll("button");
+    for (var j = 0; j < btns.length; j++) {
+      if (!btns[j].disabled) {
+        if (document.activeElement !== btns[j]) btns[j].focus();
+        return;
+      }
+    }
+  }
+});
 // 运行环境页（#1113）的执行槽位：格子数照 infra.max（#1155 起不再与在跑数取大；null 只画在跑的格子并在列表
 // 下注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。#1138 起在跑格子之后画遗留记录格子（快照
 // 的 stale，判定在服务端）；#1155 评审决定起格子按控制器写的 slotState 分三类画——working（含旧快照缺字段的，

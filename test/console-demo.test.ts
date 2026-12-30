@@ -24,6 +24,7 @@ import type { Board } from "../src/console/board.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import type { CiConfig, InfraCi } from "../src/console/infra-ci.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
+import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
@@ -161,6 +162,32 @@ describe("控制台演示启动器（#1062）", () => {
     expect(snap.queue.rows[5]?.reason).toBe("和正在做的 #258 都改 src/queue.ts");
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
+    todo.close();
+  });
+
+  // —— #1331 教训沉淀夹具：seedConsoleDemo 落两条待批准候选与一条已采纳规则，看板页「项目经验规则」区块
+  // （候选两组、已生效一组带删除钮的样子）与浏览器验收都有真数据。首帧快照 toEqual 锁整块形状：候选只收
+  // pending、规则文本是剥掉标记后的正文、无超长无读失败。
+  // —— The #1331 lessons fixtures: seedConsoleDemo lands two pending candidates and one adopted rule, giving the
+  // board page's project-lessons section (the pending group, the effective group with its delete button) and the
+  // browser check real data. The first frame's toEqual locks the whole block's shape: candidates take pending
+  // only, a rule's text is the marker-stripped body, no over-limit and no read failure.
+  it("教训沉淀夹具（#1331）：seedConsoleDemo 首帧 lessons 带两条待批准候选与一条已采纳规则，overLimit 与 error 都空", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.lessons).toEqual({
+      candidates: [
+        { id: lessonId("demo:lessons-tests"), text: "提交前先跑通测试（pnpm test）", issues: ["1001"], count: 2 },
+        { id: lessonId("demo:lessons-docs"), text: "改文档要同步中英两份", issues: ["1202"], count: 1 },
+      ],
+      rules: [{ id: lessonId("demo:lessons-merged"), text: "合并前先跑 pnpm typecheck" }],
+      overLimit: false,
+      error: null,
+    });
     todo.close();
   });
 

@@ -689,6 +689,23 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-left, .board-review-sum { color:var(--muted); }
 .board-open { font-weight:600; }
 
+/* ---------- #1331 项目经验规则区块（看板列区下方的一张卡）：两组列表竖排、行是描边卡（照 .board-card 的
+   做法）；规则文本逐字符可换行并保留换行（手写的多行规则按原样显示，长行不撑破卡片）；meta 与空态 muted；
+   超长与读失败提示用 warn 色；操作钮一行排不下就换行（不挤压、不溢出）。 / The #1331 project-lessons section
+   (a card of its own under the board columns): the two groups' lists stack and a row is an outlined card (the
+   .board-card approach); rule text wraps per character and keeps newlines (a hand-written multi-line rule shows
+   as written and a long line never bursts its card); meta and empty states are muted; the over-limit /
+   read-failure notes take the warn colour; a row's action buttons wrap when one line runs out (never squeezed
+   or overflowing). ---------- */
+.lx-list { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
+.lx-item { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; min-width:0; }
+.lx-text { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.lx-meta { margin:0; color:var(--muted); font-size:12px; }
+.lx-ops { margin:0; display:flex; gap:8px; flex-wrap:wrap; }
+.lx-note { margin:0 0 8px; color:var(--warn); font-size:12px; }
+.lx-empty { margin:0; color:var(--muted); font-size:12px; }
+.lx-group-h { font-size:13px; margin:12px 0 8px; }
+
 /* ---------- 工厂页（#1322）：合计一行五格（统计格照 .board-stat 的做法）；卡片网格自适应、卡内路径与命令
    逐字符可换行（长路径在 390 宽的单列卡里也不能把卡撑破，#1284 的教训）。待审 / 卡住两格的数据源还等人决定
    （#1323），标签带 ? 悬停说明。 / The factory page (#1322): one five-cell totals row (the stat cells follow
