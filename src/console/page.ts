@@ -6378,16 +6378,27 @@ function fcCard(p) {
     card.appendChild(en);
     return card;
   }
-  var online = p.controller === "online";
-  var other = p.controller === "otherHost";
   // 认不出的控制器状态退回「未在跑」（关着比开着保守）。 / An unknown controller state falls back to "not
   // running" (off is the conservative read).
-  var ctl = online ? CTRL.online : other ? CTRL.otherHost : CTRL.offline;
+  var ctl, ctlText;
+  switch (p.controller) {
+    case "online":
+      ctl = CTRL.online;
+      ctlText = FC.on;
+      break;
+    case "otherHost":
+      ctl = CTRL.otherHost;
+      ctlText = FC.other;
+      break;
+    default:
+      ctl = CTRL.offline;
+      ctlText = FC.off;
+  }
   var badge = document.createElement("span");
   badge.className = "fc-ctl " + ctl.cls;
   badge.appendChild(icon(ctl.icon));
   var bt = document.createElement("span");
-  bt.textContent = online ? FC.on : other ? FC.other : FC.off;
+  bt.textContent = ctlText;
   badge.appendChild(bt);
   card.appendChild(badge);
   var grid = document.createElement("div");

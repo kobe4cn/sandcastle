@@ -6243,6 +6243,25 @@ describe("startConsole", () => {
     expect(cards2[0]!.kids[2].textContent).toBe("路径不存在");
     expect(cards2[1]!.kids[2].textContent).toBe("不是 sandpipe 项目");
     expect(cards2[2]!.kids[2].textContent).toBe("mystery");
+    // 控制器三态的另外两种：otherHost 画警示徽标「在别的机器」；认不出的值退回「未在跑」（关着比开着保守）。
+    // / The controller's other states: otherHost draws the warn badge "on another host"; an unknown value falls
+    // back to "not running" (off is the conservative read).
+    api.renderFactory({
+      at: "2026-12-30T12:00:00.000Z",
+      empty: false,
+      totals: { running: 0, mergedToday: 0, revertRate: null },
+      projects: [
+        { name: "o", path: "/tmp/o", controller: "otherHost", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 },
+        { name: "x", path: "/tmp/x", controller: "zombie", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 },
+      ],
+    });
+    const cards3 = doc.getElementById("fc-cards").kids;
+    expect(cards3[0]!.kids[2].className).toContain("t-warn");
+    expect(cards3[0]!.kids[2].kids[0].kids[0].getAttribute("href")).toBe("#i-warn");
+    expect(cards3[0]!.kids[2].kids[1].textContent).toBe("在别的机器");
+    expect(cards3[1]!.kids[2].className).toContain("t-action");
+    expect(cards3[1]!.kids[2].kids[0].kids[0].getAttribute("href")).toBe("#i-action");
+    expect(cards3[1]!.kids[2].kids[1].textContent).toBe("未在跑");
     // 空登记：说明块显出来，标题是整句引导。 / An empty registry: the note shows with the guide sentence as its title.
     api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
     expect(doc.getElementById("fc-empty").hidden).toBe(false);
