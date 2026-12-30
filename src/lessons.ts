@@ -246,12 +246,12 @@ export function writeLessonsFile(root: string, file: LessonsFile): void {
 
 /**
  * 记一条失败观测：样本与键都来自 agent 输出（不可信），先过传入的 redact（生产传 redactKnown）再截断；键或
- * 样本洗完是空、或议题号不是安全整数时直接跳过——没有信息的观测不值得写盘。然后马上重读候选文件再归并、
+ * 样本洗完是空、或议题号为空时直接跳过——没有信息的观测不值得写盘。然后马上重读候选文件再归并、
  * 原子写（控制器与 sandpipe ui 并发写的窗口压到最小）；文件损坏时打一行警告、原文件不动、本轮不记
  * （fail-closed）。读写抛出的错误交给调用方的 try/catch——主流程不受影响。
  * Records one failure observation: sample and key both come from agent output (untrusted), so they go through the
- * injected redact (redactKnown in production) before truncation; an empty key or sample after redaction, or a
- * non-safe-integer issue, skips the write — an information-free observation isn't worth a disk write. Then the
+ * injected redact (redactKnown in production) before truncation; an empty key or sample after redaction, or an
+ * empty issue, skips the write — an information-free observation isn't worth a disk write. Then the
  * candidates file is reread immediately, merged and atomically written (keeping the concurrent-writer window with
  * sandpipe ui as small as possible); a corrupt file warns once, stays untouched and skips this round's record
  * (fail-closed). Errors thrown by the read or write go to the caller's try/catch — the main flow is unaffected.
