@@ -6350,6 +6350,102 @@ describe("startConsole", () => {
     expect(live.doc.getElementById("fc-fail").hidden).toBe(true);
   });
 
+  it("总览派活卡与预览弹窗骨架（#1327）：卡片默认 hidden、textarea maxlength=500、dispatch-dlg 骨架 id 齐全、dp-* 中文文案齐全、显隐随帧的 dispatch 开关", () => {
+    const page = consolePage();
+    // 卡片在总览区块里（收件箱之前）、默认 hidden——首帧没到或 dispatch 不是 true 都不出现（fail-closed）。
+    // / The card sits in the overview section (before the inbox), hidden by default — no first frame or a
+    // dispatch other than true keeps it hidden (fail-closed).
+    const overview = page.slice(page.indexOf('<section data-route="overview" id="route-overview">'), page.indexOf('<section data-route="issues"'));
+    expect(overview.length).toBeGreaterThan(0);
+    expect(overview).toContain('<section class="card" id="dispatch-card" hidden>');
+    expect(overview.indexOf('id="dispatch-card"')).toBeLessThan(overview.indexOf('id="inbox"'));
+    expect(overview).toContain('<form id="dispatch-form">');
+    expect(overview).toContain('<textarea id="dispatch-text" name="text" maxlength="500" rows="3"');
+    expect(overview).toContain('<button id="dispatch-preview" type="submit">预览</button>');
+    expect(overview).toContain('<p class="dc-error" id="dispatch-error" hidden></p>');
+    // 预览弹窗骨架：标题、草稿标题、正文 pre、标签区、错误行、提交中提示、结果行（议题号 + https 外链）、
+    // 不限范围附注、取消与确认两颗按钮。 / The preview dialog's skeleton: heading, draft title, the body pre,
+    // the labels block, the error line, the in-flight hint, the result line (issue number plus an https link),
+    // the unrestricted note, and the cancel / confirm buttons.
+    for (const id of ["dp-heading", "dp-title-text", "dp-body", "dp-labels", "dp-error", "dp-busy", "dp-result", "dp-result-num", "dp-result-a", "dp-note", "dp-cancel", "dp-confirm"]) {
+      expect(page, id).toContain(`id="${id}"`);
+    }
+    expect(page).toContain('<dialog id="dispatch-dlg" class="dlg" aria-labelledby="dp-heading">');
+    expect(page).toContain('<pre class="dispatch-body" id="dp-body"');
+    expect(page).toContain('<a id="dp-result-a" target="_blank" rel="noopener" hidden></a>');
+    expect(page.split('id="dp-error"').length).toBe(2);
+    expect(page).toContain('<button id="dp-cancel" type="button" autofocus>取消</button>');
+    expect(page).toContain('<button id="dp-confirm" type="button">确认派活</button>');
+    // 隐藏文案 span（中文表）。 / The hidden copy spans (the Chinese table).
+    for (const [id, zh] of [
+      ["dp-empty", "一句话是空的，写点要做什么再派。"],
+      ["dp-failed", "请求失败，稍后再试。"],
+      ["dp-title", "派活预览"],
+      ["dp-labels-head", "标签："],
+      ["dp-result-fmt", "已创建议题 #{n}"],
+      ["dp-view", "在 GitHub 打开"],
+      ["dp-unrestricted", "当前不限范围，only.txt 保持未写。"],
+    ] as const) {
+      expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
+    }
+    // 显隐随帧：dispatch 不是 true 一律藏（帧里没有该键也一样）。 / Visibility rides the frame: anything but
+    // true hides (a frame missing the key included).
+    expect(page).toContain('document.getElementById("dispatch-card").hidden = snap.dispatch !== true;');
+    // 脚本骨架：预览 / 确认 / 兜底与关闭、表单 submit 拦默认、两段请求都带 nonce 头与表单类型、确认才带
+    // confirm=1 且发预览时刻捕获的同一句话。 / The script's skeleton: preview / confirm / the fallback and
+    // close, the form's submit default refused, both requests carrying the nonce header and the form type, and
+    // only the confirm sending confirm=1 with the very sentence captured at preview time.
+    expect(page).toContain("function dispatchPreview()");
+    expect(page).toContain("function dispatchConfirm()");
+    expect(page).toContain("function closeDispatch()");
+    expect(page).toContain('document.getElementById("dispatch-form").addEventListener("submit"');
+    expect(page).toMatch(/headers: \{ "x-sandpipe-nonce": n\.nonce, "content-type": "application\/x-www-form-urlencoded" \}/g);
+    expect(page).toContain('body: "text=" + encodeURIComponent(text)');
+    expect(page).toContain('body: "text=" + encodeURIComponent(dpText) + "&confirm=1"');
+    // fail-closed：草稿形状判不过不弹窗、议题号过 isIssueNum 才画结果、链接 href 只收 safeUrl 过的 https。
+    // / Fail-closed: a draft failing its shape never opens the dialog, the result draws only past isIssueNum,
+    // and the link's href only ever takes the safeUrl-screened https.
+    const preview = page.slice(page.indexOf("function dispatchPreview()"), page.indexOf("function dispatchConfirm()"));
+    expect(preview).toContain('out.ok !== true || typeof out.title !== "string" || typeof out.body !== "string" || !Array.isArray(out.labels)');
+    const confirm = page.slice(page.indexOf("function dispatchConfirm()"), page.indexOf("function closeDispatch()"));
+    expect(confirm).toContain("isIssueNum(out.number)");
+    expect(confirm).toContain("var url = safeUrl(out.url);");
+    // 样式：输入框满宽不溢出、正文 pre-wrap 逐字符断行、标签可换行、≤600px 按钮换行不挤压。
+    // / Styles: the full-width input never overflowing, the body pre-wrap breaking per character, labels
+    // wrapping, and at ≤600px the buttons wrapping instead of squeezing.
+    const styleLines = consoleStyle().split("\n");
+    const rule = (name: string) => styleLines.find((l) => l.startsWith(name)) ?? "";
+    expect(rule("#dispatch-text {")).toContain("width:100%; box-sizing:border-box");
+    expect(rule(".dispatch-body {")).toContain("white-space:pre-wrap");
+    expect(rule(".dispatch-body {")).toContain("overflow-wrap:anywhere");
+    expect(rule(".dispatch-label {")).toContain("display:inline-block");
+    expect(consoleStyle()).toMatch(/@media \(max-width: 600px\) \{ \.dispatch-btns \{ flex-wrap:wrap; \}/);
+  });
+
+  it("总览派活卡英文文案（#1327）：卡片标题、按钮与 dp-* 隐藏文案都是英文", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain('<div class="card-head"><h2>Dispatch in one sentence</h2></div>');
+      expect(page).toContain('<button id="dispatch-preview" type="submit">Preview</button>');
+      for (const [id, en] of [
+        ["dp-empty", "The sentence is empty; write what should be done before dispatching."],
+        ["dp-failed", "The request failed; try again later."],
+        ["dp-title", "Dispatch preview"],
+        ["dp-labels-head", "Labels: "],
+        ["dp-result-fmt", "Issue #{n} created"],
+        ["dp-view", "Open on GitHub"],
+        ["dp-unrestricted", "The scope is currently unlimited and only.txt stays unwritten."],
+      ] as const) {
+        expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
+      }
+      expect(page).toContain("<button id=\"dp-confirm\" type=\"button\">Confirm dispatch</button>");
+      expect(page).toContain("⟳ Creating…");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("看板页渲染（#1303）：boardStep 六步映射认不出回 0、renderBoard 照服务端 board 画统计与五列、位置条只认非等 CI 的占用格、bad snap 当全空看板", () => {
     const page = consolePage();
     const grab = (name: string) => {

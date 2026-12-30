@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startConsole } from "../src/console/server.ts";
-import type { ManageDeps } from "../src/console/actions.ts";
+import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import type { TodoState } from "../src/console/todo-panel.ts";
 import type { DepsState } from "../src/console/deps-panel.ts";
 import type { Board } from "../src/console/board.ts";
@@ -61,7 +61,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（todo / manage / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number; ci?: CiConfig; now?: () => number; projectsFile?: string }) => {
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number; ci?: CiConfig; now?: () => number; projectsFile?: string; onlyEnv?: string }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -103,7 +103,7 @@ const nonceOf = async (c: { port: number }, cookie: string): Promise<string> => 
 const postForm = (c: { port: number }, cookie: string, path: string, nonce: string, body: string): Promise<{ status: number | undefined; body: string }> =>
   rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, body, contentType: "application/x-www-form-urlencoded" });
 
-type Snap = ConsoleSnapshot & { todo?: TodoState; deps?: DepsState; board?: Board };
+type Snap = ConsoleSnapshot & { todo?: TodoState; deps?: DepsState; board?: Board; dispatch?: boolean };
 
 /** 新开一条 /events 读首帧快照（SSE 间隔是常量，不能在同一连接上等第二帧），读完 cancel。 / Opens a NEW /events connection and reads the first frame's snapshot (the SSE interval is a constant — never wait for a second frame on the same connection), then cancels. */
 const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> => {
@@ -956,4 +956,43 @@ describe("控制台演示启动器（#1062）", () => {
     // 显式 30 秒：起真进程含 tsx 冷启动，整套测试并行跑、机器忙时默认 5 秒不够（#1152）。 / An explicit 30 s: spawning a real
     // process includes a tsx cold start, and the default 5 s isn't enough when the full suite runs in parallel on a busy machine (#1152).
   }, 30_000);
+
+  it("演示夹具带派活（#1327）：demoDeps 起的服务首帧 dispatch 为 true、页面带派活卡；createIssue 从 2001 起自增；演示没预置 only.txt，确认后回 unrestricted:true、不写文件、审计一行 ok:true", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { forge, todo, manage } = demoDeps(root);
+    // onlyEnv 显式传 ""：沙箱可能带着 SANDCASTLE_ONLY，不传会把范围判定变成「来自环境变量」、确认被 409 拒。
+    // / Pass onlyEnv as "" explicitly: the sandbox may carry SANDCASTLE_ONLY, and leaving it out would turn the
+    // scope verdict into "comes from the environment" with the confirm refused as 409.
+    const c = await started({ root, todo, manage, maxParallel: 2, onlyEnv: "" });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.dispatch).toBe(true);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<section class="card" id="dispatch-card" hidden>');
+    // 演示没预置 only.txt：确认创建后范围判定是「不限范围」，only.txt 保持不写、回体带 unrestricted:true。
+    // / The demo seeds no only.txt: after a confirmed create the scope verdict is "unlimited" — only.txt stays
+    // unwritten and the body carries unrestricted:true.
+    const conf = await postForm(c, cookie, "/api/dispatch", await nonceOf(c, cookie), new URLSearchParams({ text: "帮我把登录页的报错修一下", confirm: "1" }).toString());
+    expect(conf.status).toBe(200);
+    const out = JSON.parse(conf.body) as { ok: boolean; number: number; unrestricted: boolean };
+    expect(out.ok).toBe(true);
+    expect(out.unrestricted).toBe(true);
+    // 议题号是演示 forge 的假号：第一个从 2001 起。 / The issue number is the demo forge's fake one: the first starts at 2001.
+    expect(out.number).toBe(2001);
+    expect(existsSync(join(root, "only.txt"))).toBe(false);
+    // 演示的趋势夹具在同一个 jsonl 里埋了坏 JSON 行（#1033），审计读法只挑解析得过、action 是 dispatch 的行。
+    // / The demo's trend fixtures bury bad JSON lines in the same jsonl (#1033); the audit read keeps only lines
+    // that parse and carry action dispatch.
+    const log = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").filter((l) => l !== "").flatMap((l) => {
+      try { return [JSON.parse(l) as { action: string; target: string; ok: boolean }]; } catch { return []; }
+    }).filter((e) => e.action === "dispatch");
+    expect(log.length).toBe(1);
+    expect(log[0]?.action).toBe("dispatch");
+    expect(log[0]?.target).toBe("2001");
+    expect(log[0]?.ok).toBe(true);
+    // 同一个 forge 再要一个号：自增成 2002。 / The same forge hands out the next number: 2002.
+    expect(forge.createIssue({ title: "演示二", body: "", labels: [] })).toBe("2002");
+  });
 });

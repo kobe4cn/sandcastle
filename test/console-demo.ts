@@ -146,6 +146,10 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean; sandbox
   // (review note 7 on #1059): the awaiting-review issue declares Protected paths, the rest have empty bodies.
   const bodies = new Map<number, string>([[Number(PR_OPEN_ISSUE), PR_OPEN_BODY]]);
   const calls = { comments: [] as string[], removed: [] as string[], removedIds: [] as string[], added: [] as string[], addIds: [] as string[], ensured: [] as { name: string; color: string; desc: string }[], prComments: [] as { id: string; body: string }[] };
+  // 派活假议题号从 2001 起递增（#1327）：演示里每次确认都回新号，浏览器里能看到结果行变化。
+  // / Dispatch's fake issue numbers rise from 2001 (#1327): every confirm answers a fresh number, so the result
+  // line visibly changes in the browser.
+  let dispatchSeq = 2001;
   // 卡住行的「已等」要非零（#1224）：updatedAt 在构造时一次算好「当前时刻减 25 分钟」，各议题共用——原来每次
   // issue() 调用取当下，演示 gatherFor 传空事件流、等待起点退回 updatedAt，「已等」恒为 0 秒。演示夹具只动这里，
   // 不改 gatherFor 去读真实事件。
@@ -171,6 +175,16 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean; sandbox
     // full comment on GitHub" rides the url the /api/stuck route returns; the fake forge had no such method, so
     // the dialog's fallback link had no address to take.
     issueUrl: (id: string): string => `https://github.com/example/demo/issues/${id}`,
+    // 一句话派活（#1327）：echo 一个递增的假议题号（从 2001 起），演示控制台的预览 → 确认能在浏览器里走通；
+    // 与 issueUrl 同域，确认后的结果行能画出链接。
+    // / One-line dispatch (#1327): echoes a rising fake issue number (from 2001 on) so the demo console's preview
+    // → confirm walks through in a browser; same domain as issueUrl, so the result line draws its link after a
+    // confirm.
+    createIssue: (draft: { title: string; body: string; labels: string[] }): string => {
+      const n = dispatchSeq++;
+      if (o.echo) console.log(`fake-forge createIssue #${n} ${draft.title}`);
+      return String(n);
+    },
     commentIssue: (id: string, body: string): void => {
       if (o.echo) console.log(`fake-forge commentIssue ${id} ${body}`);
       calls.comments.push(body);
