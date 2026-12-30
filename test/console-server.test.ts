@@ -5152,6 +5152,96 @@ describe("startConsole", () => {
     }
   });
 
+  it("趋势每日产出图 x 轴刻度在窄屏互不重叠、宽屏（1440）刻度不变（#1294）", () => {
+    const page = consolePage();
+    // 从页面字符串切 trMd + trTicks + trDailyChart 真跑（document.createElementNS 打桩，建出的元素收进
+    // created）；x 轴标签取 tag=text 且 y=H-8=212 的元素——纵轴刻度的 y 是 Y(v)+4，撞不上这个值。
+    // / Cut trMd + trTicks + trDailyChart out of the page string and run them for real (createElementNS
+    // stubbed, created elements collected); x-axis labels are tag=text elements with y=H-8=212 — the y-axis
+    // ticks sit at Y(v)+4 and never hit that value.
+    const grab = (name: string) => {
+      const at = page.indexOf("function " + name + "(");
+      expect(at).toBeGreaterThan(0);
+      return page.slice(at, page.indexOf("\n}", at) + 3);
+    };
+    const created: { tag: string; attrs: Record<string, string>; textContent?: string }[] = [];
+    const doc = {
+      createElementNS: (_ns: string, tag: string) => {
+        const el: { tag: string; attrs: Record<string, string>; kids: unknown[]; textContent?: string; setAttribute: (k: string, v: string) => void; appendChild: (c: unknown) => void } = {
+          tag,
+          attrs: {},
+          kids: [],
+          setAttribute(k: string, v: string) { this.attrs[k] = v; },
+          appendChild(c: unknown) { this.kids.push(c); },
+        };
+        created.push(el);
+        return el;
+      },
+    };
+    // 30 / 90 条 daily，最后一天 2026-12-30（对齐议题里 30 天档 12/26 与 12/30、90 天档 12/16 与 12/30 的重叠）。
+    // / 30 / 90 daily rows ending 2026-12-30 (matching the issue's overlapping pairs: 12/26 & 12/30 at 30 days,
+    // 12/16 & 12/30 at 90 days).
+    const mkDaily = (n: number) => {
+      const arr: { date: string; merged: number; failures: number }[] = [];
+      for (let i = n - 1; i >= 0; i--) {
+        const d = new Date(Date.UTC(2026, 11, 30) - i * 86400000);
+        arr.push({ date: d.toISOString().slice(0, 10), merged: 1, failures: 0 });
+      }
+      return arr;
+    };
+    const trDailyChart = new Function("document", "SVGNS", grab("trMd") + "\n" + grab("trTicks") + "\n" + grab("trDailyChart") + "\nreturn trDailyChart;")(
+      doc, "http://www.w3.org/2000/svg",
+    ) as (L: Record<string, unknown>, days: number, daily: Record<string, unknown>[], W: number) => unknown;
+    const L = { dailyAria: "最近 {n} 天每天合并与失败数" };
+    // 标签宽按 7px/字估（12px 字号，测试环境没有 getBBox），按 text-anchor 换算成占用的区间。
+    // / Label widths estimate at 7px per character (12px font, no getBBox in tests) and convert to occupied
+    // intervals via text-anchor.
+    const labels = () => created
+      .filter((e) => e.tag === "text" && e.attrs.y === "212")
+      .map((e) => ({ x: parseFloat(e.attrs.x), anchor: e.attrs["text-anchor"], text: e.textContent ?? "" }))
+      .sort((a, b) => a.x - b.x);
+    const checkNoOverlap = () => {
+      const ls = labels();
+      expect(ls.length).toBeGreaterThan(0);
+      let prevRight = -Infinity;
+      for (const lab of ls) {
+        const w = lab.text.length * 7;
+        let left: number;
+        let right: number;
+        if (lab.anchor === "start") {
+          left = lab.x;
+          right = lab.x + w;
+        } else if (lab.anchor === "end") {
+          left = lab.x - w;
+          right = lab.x;
+        } else {
+          left = lab.x - w / 2;
+          right = lab.x + w / 2;
+        }
+        expect(left).toBeGreaterThan(prevRight);
+        prevRight = right;
+      }
+      return ls;
+    };
+    // 340 / 390（390 视口下卡片内容宽比视口还小，340 更苛刻）与 768（议题点名的三档宽度），30 天与 90 天
+    // 档都要过；最后一个标签永远是最后一天。 / 340 / 390 (at a 390 viewport the card's content box is
+    // narrower still, so 340 is the harsher case) and 768 (the three widths the issue names), both 30- and
+    // 90-day; the last label is always the final day.
+    for (const W of [340, 390, 768]) {
+      for (const days of [30, 90]) {
+        created.length = 0;
+        trDailyChart(L, days, mkDaily(days), W);
+        const ls = checkNoOverlap();
+        expect(ls[ls.length - 1].text).toBe("12/30");
+      }
+    }
+    // 宽屏 1440 的 30 天档刻度不变：索引 [0,5,10,15,20,25,29] 对应的日期。
+    // / The 30-day ticks at a wide 1440 stay as before: the dates at indices [0,5,10,15,20,25,29].
+    created.length = 0;
+    trDailyChart(L, 30, mkDaily(30), 1440);
+    expect(labels().map((l) => l.text)).toEqual(["12/1", "12/6", "12/11", "12/16", "12/21", "12/26", "12/30"]);
+  });
+
   it("趋势页失败分支的空状态标题是「趋势数据暂不可用」，无数据分支仍是「趋势还没有数据」（#1095 验收标准 2）", () => {
     const page = consolePage();
     const s = page.indexOf("function trEmpty(");
