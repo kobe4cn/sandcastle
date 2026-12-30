@@ -7,7 +7,9 @@
 // refresh()）；抛错接住不外传——保留旧 items 和 fetchedAt，原因清洗后截 300 进 error，页面照常显示旧数据加
 // 「拉取失败」。定时器 unref()：面板不挡进程自然退出。
 // #1220：卡住行按注入的 stuck()（按议题号）合并分类标记 decide / error（含归类短标签与卡在的阶段），字段按
-// 固定顺序清洗截 60；注入抛错或结果畸形一律降级成 mode: "error"，脏字段不进快照。
+// 固定顺序清洗截 60；注入抛错或结果畸形一律降级成 mode: "error"，脏字段不进快照。#1304：decide 行另带
+// question（needs-human 问题原文）、error 行另带 excerpt（停评论摘录），同一顺序清洗截 600；pr-open 行另带
+// review.summary（评审摘要，清洗截 300，抛错或畸形只丢这个字段）。
 // The console's (sandpipe ui, ADR 0018) to-do panel: once every 2 minutes (injectable) a background pass calls
 // gather, reusing sandpipe todo's gatherTodoInput / buildTodo (no separate queries), caching the list with its
 // fetch time in the process — state() only reads the cache, so opening the page or refreshing SSE never triggers an
@@ -21,7 +23,10 @@
 // is unref()ed: the panel never keeps the process alive on its own.
 // #1220: a stuck row merges its classification mark decide / error from the injected stuck() (per issue number),
 // with the short category and the stuck stage; the fields are cleaned in the fixed order and clipped at 60; a
-// throwing or malformed injection degrades to mode: "error" and dirty fields never reach the snapshot.
+// throwing or malformed injection degrades to mode: "error" and dirty fields never reach the snapshot. #1304: a
+// decide row also carries question (the needs-human question verbatim) and an error row excerpt (the stop comment's
+// excerpt), cleaned in the same order and clipped at 600; a pr-open row also carries review.summary (the review
+// summary, cleaned and clipped at 300 — a throwing or malformed injection drops just the field).
 // The console's (sandpipe ui, ADR 0018) to-do panel: once every 2 minutes (injectable) a background pass calls
 // gather, reusing sandpipe todo's gatherTodoInput / buildTodo (no separate queries), caching the list with its
 // fetch time in the process — state() only reads the cache, so opening the page or refreshing SSE never triggers an
@@ -47,13 +52,19 @@ const ERROR_LIMIT = 300;
 const TITLE_LIMIT = 200;
 /** 卡住分类字段（归类短标签、阶段名）截断上限（#1220），按码点截。 / The classification field cap (#1220) for the short category and the stage name, clipped by code point. */
 const STUCK_TEXT_LIMIT = 60;
+/** 卡住行的问题原文与摘录截断上限（#1304），按码点截；比分类字段宽，装得下一段评论原文。 / The question and excerpt cap (#1304) for stuck rows, clipped by code point; wider than the classification fields so a comment's verbatim text fits. */
+const STUCK_QUESTION_LIMIT = 600;
+/** 评审摘要截断上限（#1304），按码点截。 / The review summary cap (#1304), clipped by code point. */
+const REVIEW_SUMMARY_LIMIT = 300;
 
 /**
  * 合并卡住行的分类标记（#1220）：注入抛错或结果畸形（mode 不是精确的 "decide"、category / stage 不是非空字符串）
  * 一律降级成 { mode: "error" }——宁可不分类，也不能让脏数据进页面；category / stage 按固定顺序清洗截 60。
+ * #1304：question / excerpt 同一顺序清洗、截 600，不是字符串或为空串时不带字段。
  * Merges a stuck row's classification mark (#1220): a throwing lookup or a malformed result (mode anything but the
  * exact "decide", category / stage not a non-empty string) degrades to { mode: "error" } — better unclassified than
- * dirty data on the page; category / stage are cleaned in the fixed order and clipped at 60.
+ * dirty data on the page; category / stage are cleaned in the fixed order and clipped at 60. #1304: question /
+ * excerpt are cleaned in the same order and clipped at 600, a non-string or empty value leaving the field out.
  */
 const stuckMark = (issue: string, lookup: ((issue: string) => StuckMark) | undefined, redact: (s: string) => string): StuckMark | undefined => {
   if (lookup === undefined) return undefined;
@@ -66,19 +77,42 @@ const stuckMark = (issue: string, lookup: ((issue: string) => StuckMark) | undef
   const mark: StuckMark = { mode: raw?.mode === "decide" ? "decide" : "error" };
   if (typeof raw?.category === "string" && raw.category !== "") mark.category = clipText(redact(sanitizeText(raw.category)), STUCK_TEXT_LIMIT);
   if (typeof raw?.stage === "string" && raw.stage !== "") mark.stage = clipText(redact(sanitizeText(raw.stage)), STUCK_TEXT_LIMIT);
+  if (typeof raw?.question === "string" && raw.question !== "") mark.question = clipText(redact(sanitizeText(raw.question)), STUCK_QUESTION_LIMIT);
+  if (typeof raw?.excerpt === "string" && raw.excerpt !== "") mark.excerpt = clipText(redact(sanitizeText(raw.excerpt)), STUCK_QUESTION_LIMIT);
   return mark;
+};
+
+/**
+ * 合并 pr-open 行的评审摘要（#1304）：注入抛错或结果畸形（summary 不是非空字符串）只丢这个字段——清单照出，
+ * 不带崩 refresh；summary 按固定顺序清洗截 300，洗完空串也不带。
+ * Merges a pr-open row's review summary (#1304): a throwing lookup or a malformed result (summary not a non-empty
+ * string) drops just this field — the list still renders, refresh never blows up; the summary is cleaned in the
+ * fixed order and clipped at 300, an empty cleaned value also left out.
+ */
+const reviewMark = (issue: string, lookup: ((issue: string) => { summary: string } | undefined) | undefined, redact: (s: string) => string): { summary: string } | undefined => {
+  if (lookup === undefined) return undefined;
+  let raw: { summary: string } | undefined;
+  try {
+    raw = lookup(issue);
+  } catch {
+    return undefined;
+  }
+  if (typeof raw?.summary !== "string" || raw.summary === "") return undefined;
+  const summary = clipText(redact(sanitizeText(raw.summary)), REVIEW_SUMMARY_LIMIT);
+  return summary === "" ? undefined : { summary };
 };
 
 /**
  * 建待办面板：refresh() 拉一次（成功整体替换——标题 sanitizeText → redact → clipText 到 200——并清掉 error；
  * 失败保留旧数据、error 记清洗后的原因），state() 只读缓存，close() 清掉定时器。now / every 注入（测试）；
- * gather / redact 必给；stuck 可选（#1220：按议题号取卡住分类，server 接 latestStuck 与事件流）。构造函数不拉、
- * 不抛。
+ * gather / redact 必给；stuck 可选（#1220：按议题号取卡住分类，server 接 latestStuck 与事件流）；review 可选
+ * （#1304：按议题号取 pr-open 行的评审摘要，server 接 reviewed 标记解析）。构造函数不拉、不抛。
  * Builds the panel: refresh() pulls once (a success replaces wholesale — titles through sanitizeText → redact →
  * clipText at 200 — and clears the error; a failure keeps the old data and records the cleaned reason in error),
  * state() only reads the cache, close() clears the timer. now / every are injected (for tests); gather / redact are
  * required; stuck is optional (#1220: the stuck classification per issue number — the server wires latestStuck and
- * the event stream in). The constructor neither pulls nor throws.
+ * the event stream in); review is optional (#1304: the pr-open row's review summary per issue number — the server
+ * wires the reviewed marker parsing in). The constructor neither pulls nor throws.
  */
 export function todoPanel(o: {
   gather: (now: number) => Parameters<typeof buildTodo>[0];
@@ -86,6 +120,7 @@ export function todoPanel(o: {
   now?: () => number;
   every?: number;
   stuck?: (issue: string) => StuckMark;
+  review?: (issue: string) => { summary: string } | undefined;
 }): { state(): TodoState; refresh(): void; close(): void } {
   const now = o.now ?? Date.now;
   let state: TodoState = { items: [], fetchedAt: null };
@@ -100,7 +135,10 @@ export function todoPanel(o: {
       // no stuck field.
       const items = buildTodo(o.gather(at)).map((i) => {
         const stuck = i.kind === "stuck" && /^\d{1,9}$/.test(i.issue) ? stuckMark(i.issue, o.stuck, o.redact) : undefined;
-        return { ...i, title: clipText(o.redact(sanitizeText(i.title)), TITLE_LIMIT), ...(stuck === undefined ? {} : { stuck }) };
+        // 评审摘要（#1304）：只有 pr-open 且纯数字议题号的行查，别的行不带 review 字段。 / The review summary
+        // (#1304): only pr-open rows with a numeric issue look it up, other rows carry no review field.
+        const review = i.kind === "prOpen" && /^\d{1,9}$/.test(i.issue) ? reviewMark(i.issue, o.review, o.redact) : undefined;
+        return { ...i, title: clipText(o.redact(sanitizeText(i.title)), TITLE_LIMIT), ...(stuck === undefined ? {} : { stuck }), ...(review === undefined ? {} : { review }) };
       });
       state = { items, fetchedAt: new Date(at).toISOString() };
     } catch (e) {

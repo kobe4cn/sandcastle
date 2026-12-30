@@ -26,7 +26,7 @@ import type { CiConfig, InfraCi } from "../src/console/infra-ci.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, seedConsoleDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -351,6 +351,23 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
+  // —— #1304 验收标准 3：待办面板的 pr-open 行带评审摘要——reviewed 标记只认可信作者（agent / 宿主机）的评论，
+  // 摘要清洗后截 300；演示里 1001 的评论由假 forge 补一条 agent 身份的标记评论。
+  // —— Acceptance 3 on #1304: the to-do panel's pr-open row carries the review summary — the reviewed marker only
+  // counts from a trusted author's (agent / host) comments, the summary cleaned and clipped at 300; in the demo
+  // issue 1001's comments gain one agent-authored marker comment from the fake forge.
+  it("pr-open 行带评审摘要（#1304 验收标准 3）：1001 的待办行 review.summary 是演示评审摘要", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    const row = snap.todo?.items.find((i) => i.kind === "prOpen" && i.issue === PR_OPEN_ISSUE);
+    expect(row?.review).toEqual({ summary: REVIEWED_SUMMARY });
+    todo.close();
+  });
+
   // —— #1088 浏览器验收：演示的 stuck 议题标题与卡住评论原因带 U+202E 和 BEL，浏览器里能直接验待办标题、
   // 做决定弹窗原因都被剥干净（剥掉后读起来与原先一样，文字顺序不变）。
   // —— Browser check on #1088: the demo's stuck issue title and stuck comment reason carry U+202E and BEL, so the
@@ -394,7 +411,14 @@ describe("控制台演示启动器（#1062）", () => {
     expect(stuck.map((i) => i.issue).sort()).toEqual([ISSUE, SANDBOX_ISSUE].sort());
     const err = stuck.find((i) => i.issue === SANDBOX_ISSUE);
     expect(err?.title).toBe(SANDBOX_TITLE);
-    expect(err?.stuck).toEqual({ mode: "error", category: "\u6c99\u7bb1\u51fa\u9519", stage: "prep" });
+    // #1304\uff1aerror \u884c\u53e6\u5e26 excerpt\u2014\u2014SANDBOX_STOP \u5265\u6389\u300cSandcastle \u505c\u4e0b\u4e86\uff1a\u300d\u524d\u7f00\u7684\u539f\u6587\u3002
+    // #1304: an error row also carries excerpt \u2014 SANDBOX_STOP verbatim minus its "Sandcastle \u505c\u4e0b\u4e86\uff1a" prefix.
+    expect(err?.stuck).toEqual({
+      mode: "error",
+      category: "\u6c99\u7bb1\u51fa\u9519",
+      stage: "prep",
+      excerpt: SANDBOX_STOP.slice("Sandcastle \u505c\u4e0b\u4e86\uff1a".length),
+    });
     // #1224\uff1a\u4e24\u6761\u5361\u4f4f\u884c\u7684\u300c\u5df2\u7b49\u300d\u5728 25 \u5206\u949f\u4e0a\u4e0b\uff0824\u201326 \u5206\u7a97\uff09\u2014\u2014\u6f14\u793a\u7684\u7b49\u5f85\u8d77\u70b9\u53d6 makeForge \u7b97\u597d\u7684 updatedAt
     // \uff0825 \u5206\u949f\u524d\uff09\uff0c\u65e7\u7684\u6bcf\u6b21\u53d6\u5f53\u4e0b\u4f1a\u8ba9\u5b83\u53ea\u5269\u51e0\u6beb\u79d2\uff1b953 \u7684\u300c\u5361\u5728\u300d\u53d6\u672c\u6b21\u4ea4\u4ed8\uff08\u65e0 delivery \u7684 stuck \u4e8b\u4ef6\u7b97\u5728
     // \u5185\uff09\u6700\u8fd1\u4e00\u6761 stuck \u4e8b\u4ef6\u7684 implement\uff0c\u4e0d\u518d\u53d6\u6700\u65b0\u4e00\u6761\u4e8b\u4ef6\uff08\u65f6\u95f4\u7ebf\u5939\u5177\u8ffd\u52a0\u7684 8 \u5929\u524d gate \u4e8b\u4ef6\uff09\u3002
@@ -404,7 +428,14 @@ describe("控制台演示启动器（#1062）", () => {
     // stuck event counts in), no longer the latest event (the timeline fixture's appended 8-days-ago gate event).
     expect(stuck.every((i) => i.waitedMs >= 24 * 60_000 && i.waitedMs <= 26 * 60_000)).toBe(true);
     const row953 = stuck.find((i) => i.issue === ISSUE);
-    expect(row953?.stuck).toEqual({ mode: "decide", stage: "implement" });
+    // #1304：decide 行另带 question——STUCK_BODY 去掉标记行、剥掉 U+202E / BEL 的问题原文（弹窗 reason 同源）。
+    // #1304: a decide row also carries question — STUCK_BODY minus the marker line with U+202E / BEL stripped (the
+    // same source as the popup's reason).
+    expect(row953?.stuck).toEqual({
+      mode: "decide",
+      stage: "implement",
+      question: "要人拍板：接入方式选哪个。\n\n## 选项\n- A：webhook 直连 —— 改动小（推荐）\n- B：先走队列 —— 保守",
+    });
     const raw = await rawApi(c.port, `/api/stuck/${SANDBOX_ISSUE}`, { cookie });
     expect(raw.status).toBe(200);
     const mark = JSON.parse(raw.body) as { mode: string; category: string; options: { key: string }[]; decided: boolean; excerpt: string; url: string };

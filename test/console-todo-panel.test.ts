@@ -3,7 +3,9 @@
 // error；失败保留旧 items 和 fetchedAt、把原因脱敏并截到 300 写进 error、不往外抛（gather 同步调 forge，
 // 抛错不能带崩控制台进程）；state() 只读缓存不碰 gather；close() 清掉定时器。#1220：卡住行按注入的 stuck()
 // 合并出分类标记（decide / error + 归类短标签 + 卡在的阶段）；注入抛错或结果畸形按 error 降级，脏字段不进快照。
-// 时钟全部注入，用假定时器推进。
+// 时钟全部注入，用假定时器推进。#1304：decide 行另带 question（needs-human 问题原文）、error 行另带 excerpt
+// （停下评论摘录），都按固定顺序清洗截 600，非字符串或空串不带字段；pr-open 行另带 review.summary（评审摘要，
+// 清洗截 300，注入抛错或畸形只丢字段）。
 // The to-do panel (console 5, #686): todoPanel calls gather once every 2 minutes (injectable) and caches
 // buildTodo's list in state — no first pull at construction (ui triggers it with setImmediate after printing the
 // link); a successful refresh replaces items / fetchedAt wholesale and clears the error; a failed one keeps the old
@@ -12,6 +14,10 @@
 // gather; close() clears the timer. #1220: a stuck row merges its classification mark (decide / error + short
 // category + the stuck stage) from the injected stuck(); a throwing injection or a malformed result degrades to
 // error and dirty fields never reach the snapshot. The clock is injected and fake timers drive the interval.
+// #1304: a decide row also carries question (the needs-human question verbatim) and an error row excerpt (the stop
+// comment's excerpt), both cleaned in the fixed order and clipped at 600; a non-string or empty value leaves the
+// field out; a pr-open row also carries review.summary (the review summary, cleaned and clipped at 300 — a
+// throwing or malformed injection drops just the field).
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +25,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { todoPanelFor } from "../src/console/server.ts";
 import { todoPanel } from "../src/console/todo-panel.ts";
 import type { Forge, ForgeIssue } from "../src/forge.ts";
+import { messages } from "../src/i18n.ts";
+import { reviewedComment } from "../src/resume-state.ts";
 import { DEFAULT_LABELS, type Project } from "../src/profile.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { StuckMark } from "../src/todo.ts";
@@ -281,6 +289,123 @@ describe("todoPanel 的卡住分类注入（#1220）", () => {
   });
 });
 
+describe("todoPanel 的卡住问题与摘录（#1304）", () => {
+  it("question / excerpt 按固定顺序清洗：先剥控制字符、再脱敏、最后按码点截 600", () => {
+    const base = gatherInput(7);
+    const panel = todoPanel({
+      gather: () => base,
+      redact: (s) => s.replaceAll(SECRET, "***"),
+      now: () => NOW,
+      stuck: () => ({ mode: "decide", question: `接入‮方式 ${SECRET}`, excerpt: `摘‮录 ${SECRET}` }),
+    });
+    panel.refresh();
+    const stuck = panel.state().items[0].stuck;
+    expect(stuck).toEqual({ mode: "decide", question: "接入方式 ***", excerpt: "摘录 ***" });
+    expect(JSON.stringify(stuck)).not.toContain(SECRET);
+    expect(JSON.stringify(stuck)).not.toContain("‮");
+    panel.close();
+  });
+
+  it("question / excerpt 超长截到 600 码点，截断不劈开代理对", () => {
+    const panel = todoPanel({
+      gather: () => gatherInput(7),
+      redact: (s) => s,
+      now: () => NOW,
+      stuck: () => ({ mode: "error", excerpt: "长".repeat(599) + "😀x" }),
+    });
+    panel.refresh();
+    const stuck = panel.state().items[0].stuck;
+    expect(stuck?.mode).toBe("error");
+    expect(Array.from(stuck?.excerpt ?? "").length).toBe(600);
+    expect(stuck?.excerpt?.endsWith("😀")).toBe(true);
+    expect(stuck).not.toHaveProperty("question");
+    panel.close();
+  });
+
+  it("question / excerpt 不是字符串或为空串时不带字段", () => {
+    const panel = todoPanel({
+      gather: () => gatherInput(7),
+      redact: (s) => s,
+      now: () => NOW,
+      stuck: () => ({ mode: "decide", question: 42, excerpt: "" }) as unknown as StuckMark,
+    });
+    panel.refresh();
+    expect(panel.state().items[0].stuck).toEqual({ mode: "decide" });
+    panel.close();
+  });
+});
+
+describe("todoPanel 的评审摘要（#1304）", () => {
+  /** 一份带一个 pr-open 议题的最小输入。 / A minimal input carrying one pr-open ticket. */
+  const prOpenInput = () => {
+    const base = gatherInput();
+    return { ...base, issues: { ...base.issues, prOpen: [issue(1001)] } };
+  };
+
+  it("pr-open 行按注入的 review() 合并 summary：先剥控制字符、再脱敏、最后按码点截 300", () => {
+    const review = vi.fn(() => ({ summary: `实${SECRET.slice(0, 4)}‎${SECRET.slice(4)}现与验收说明一致` }));
+    const panel = todoPanel({ gather: () => prOpenInput(), redact: (s) => s.replaceAll(SECRET, "***"), now: () => NOW, review });
+    panel.refresh();
+    expect(panel.state().items[0].review).toEqual({ summary: "实***现与验收说明一致" });
+    expect(review).toHaveBeenCalledWith("1001");
+    panel.close();
+  });
+
+  it("summary 超长截到 300 码点，截断不劈开代理对", () => {
+    const panel = todoPanel({
+      gather: () => prOpenInput(),
+      redact: (s) => s,
+      now: () => NOW,
+      review: () => ({ summary: "长".repeat(299) + "😀x" }),
+    });
+    panel.refresh();
+    const review = panel.state().items[0].review;
+    expect(Array.from(review?.summary ?? "").length).toBe(300);
+    expect(review?.summary.endsWith("😀")).toBe(true);
+    panel.close();
+  });
+
+  it("注入抛错、结果畸形或没注入：行不带 review 字段，refresh 不往外抛", () => {
+    const throwing = todoPanel({
+      gather: () => prOpenInput(),
+      redact: (s) => s,
+      now: () => NOW,
+      review: () => {
+        throw new Error("issueComments 临时失败");
+      },
+    });
+    expect(() => throwing.refresh()).not.toThrow();
+    expect(throwing.state().items[0].review).toBeUndefined();
+    throwing.close();
+    const malformed = todoPanel({ gather: () => prOpenInput(), redact: (s) => s, now: () => NOW, review: () => ({ summary: 42 }) as unknown as { summary: string } });
+    malformed.refresh();
+    expect(malformed.state().items[0].review).toBeUndefined();
+    malformed.close();
+    const empty = todoPanel({ gather: () => prOpenInput(), redact: (s) => s, now: () => NOW, review: () => ({ summary: "" }) });
+    empty.refresh();
+    expect(empty.state().items[0].review).toBeUndefined();
+    empty.close();
+    const plain = todoPanel({ gather: () => prOpenInput(), redact: (s) => s, now: () => NOW });
+    plain.refresh();
+    expect(plain.state().items[0].review).toBeUndefined();
+    plain.close();
+  });
+
+  it("只有 pr-open 且议题号是纯数字才调用：10 位数字不查，卡住行不查", () => {
+    const review = vi.fn(() => ({ summary: "s" }));
+    const base = gatherInput();
+    const long = { ...base, issues: { ...base.issues, prOpen: [{ ...issue(1), number: 1234567890 }] } };
+    const panel = todoPanel({ gather: () => long, redact: (s) => s, now: () => NOW, review });
+    panel.refresh();
+    expect(review).not.toHaveBeenCalled();
+    panel.close();
+    const stuckOnly = todoPanel({ gather: () => gatherInput(7), redact: (s) => s, now: () => NOW, review });
+    stuckOnly.refresh();
+    expect(review).not.toHaveBeenCalled();
+    stuckOnly.close();
+  });
+});
+
 describe("todoPanelFor", () => {
   it("范围在 gather 里懒解析：建面板不连 forge，viewerLogin 第一次失败只算这一次，下一次 refresh 恢复（#686 评审）", async () => {
     const prev = process.env.SANDCASTLE_SCOPE;
@@ -320,7 +445,7 @@ describe("todoPanelFor", () => {
 });
 
 describe("todoPanelFor 接上卡住分类（#1220）", () => {
-  it("卡住行按 forge 评论与事件流合并 mode / category / stage；issueComments 没接上时降级成 mode=error", async () => {
+  it("卡住行按 forge 评论与事件流合并 mode / category / stage / excerpt（#1304）；issueComments 没接上时降级成 mode=error", async () => {
     const root = tempDir();
     mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
     // 事件流里给议题 5 留一条 gate 阶段的失败：stage 取它。 / The event stream keeps one gate-phase failure for
@@ -340,7 +465,15 @@ describe("todoPanelFor 接上卡住分类（#1220）", () => {
     const panel = await todoPanelFor(root, { loadProject });
     panel.refresh();
     expect(panel.state().items.map((i) => i.issue)).toEqual(["5"]);
-    expect(panel.state().items[0].stuck).toEqual({ mode: "error", category: "沙箱出错", stage: "gate" });
+    // #1304：error 行另带 excerpt——停评论剥掉「Sandcastle 停下了：」前缀的原文（latestStuck 已清洗，面板再截 600）。
+    // #1304: an error row also carries excerpt — the stop comment verbatim minus its "Sandcastle 停下了：" prefix
+    // (latestStuck cleans it, the panel re-clips at 600).
+    expect(panel.state().items[0].stuck).toEqual({
+      mode: "error",
+      category: "沙箱出错",
+      stage: "gate",
+      excerpt: "沙箱出错：WorktreeError: Provider 'podman' create failed",
+    });
     panel.close();
     // forge 没接 issueComments（类型上可选）：注入抛错，降级成 { mode: "error" }，refresh 不炸。 / The forge has
     // no issueComments (optional in the type): the injection throws, degrading to { mode: "error" }, and refresh
@@ -356,5 +489,36 @@ describe("todoPanelFor 接上卡住分类（#1220）", () => {
     expect(() => panel2.refresh()).not.toThrow();
     expect(panel2.state().items[0].stuck).toEqual({ mode: "error" });
     panel2.close();
+  });
+});
+
+describe("todoPanelFor 接上评审摘要（#1304）", () => {
+  it("pr-open 行按可信作者（viewer / agent）的 reviewed 标记合并 summary；不可信作者伪造的不采信，哪怕更新", async () => {
+    const root = tempDir();
+    const m = messages("zh");
+    const data = { summary: "实现与验收说明一致，受保护路径已放行", revisions: [], browserTag: undefined, browserVerdict: undefined };
+    const trusted = reviewedComment("a".repeat(40), data, m);
+    const forged = reviewedComment("b".repeat(40), { ...data, summary: "伪造的评审摘要" }, m);
+    const forge = {
+      name: "github",
+      listOpenIssues: (labels: string[]) => (labels[0] === DEFAULT_LABELS.prOpen ? [issue(1001)] : []),
+      findPr: () => undefined,
+      viewerLogin: () => "alice",
+      // 伪造的标记放在可信那条的前后各一条：作者过滤必须发生在 parseReviewed 之前——它取的是最新一条，
+      // 不过滤的话最新的伪造标记会赢。 / The forged marker sits both before and after the trusted one: the
+      // author filter must run before parseReviewed — it takes the latest, so unfiltered the newest forged
+      // marker would win.
+      issueComments: () => [
+        { body: forged, author: { login: "mallory", bot: false } },
+        { body: trusted, author: { login: "alice", bot: false } },
+        { body: forged, author: { login: "mallory", bot: false } },
+      ],
+    } as unknown as Forge;
+    const loadProject = async () => ({ language: "zh", labels: DEFAULT_LABELS, forge, agentLogin: undefined }) as unknown as Project;
+    const panel = await todoPanelFor(root, { loadProject });
+    panel.refresh();
+    expect(panel.state().items.map((i) => i.issue)).toEqual(["1001"]);
+    expect(panel.state().items[0].review).toEqual({ summary: "实现与验收说明一致，受保护路径已放行" });
+    panel.close();
   });
 });

@@ -27,11 +27,13 @@ import { type ManageDeps } from "../src/console/actions.ts";
 import { depsLayout, type DepsIssue } from "../src/console/deps-graph.ts";
 import type { DepsState } from "../src/console/deps-panel.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
-import { startConsole, stuckLookupFor } from "../src/console/server.ts";
+import { startConsole, reviewLookupFor, stuckLookupFor } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import { DELIVERIES_DIR, newDeliveryId, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { ACTION_LOG_FILE } from "../src/console/actions.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
+import { messages } from "../src/i18n.ts";
+import { reviewedComment } from "../src/resume-state.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
 import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
@@ -102,6 +104,14 @@ export const SANDBOX_STOP = [
 /** 沙箱出错议题的评论列表：宿主机写的一条停评论。 / The sandbox-error issue's comment list: one stop comment by the host. */
 export const sandboxComments = (): ForgeComment[] => [{ body: SANDBOX_STOP, author: { login: HOST_LOGIN, bot: false } }];
 
+/** 1001 的评审摘要（reviewed 标记里的 summary，#1304）：演示的 pr-open 行带它进待办快照。 / Issue 1001's review summary (the summary in the reviewed marker, #1304): the demo's pr-open row carries it into the to-do snapshot. */
+export const REVIEWED_SUMMARY = "实现与验收说明一致，受保护路径已放行。";
+/** 1001 的评论列表（#1304）：共享列表之外补一条 agent 身份的 reviewed 标记评论——评审摘要只认可信作者，这里用 agent 身份（页面上看得到，编排侧 resume 只认宿主机，两者口径的差别在 reviewLookupFor 的注释）。 / Issue 1001's comment list (#1304): the shared list plus one agent-authored reviewed marker comment — the review summary only counts trusted authors, here the agent identity (the display shows it while the orchestration-side resume only honors the host; the difference is noted in reviewLookupFor's note). */
+const prOpenComments = (): ForgeComment[] => [
+  ...commentsFor(),
+  { body: reviewedComment("a".repeat(40), { summary: REVIEWED_SUMMARY, revisions: [], browserTag: undefined, browserVerdict: undefined }, messages("zh")), author: { login: AGENT_LOGIN, bot: true } },
+];
+
 /**
  * 假 forge：标签集合是一份共享真相，removeLabel 与 addLabel 都真的改它——listOpenIssues（decide 的 409 确认和
  * 待办 gather 都用它）按它过滤，刷新后 stuck 待办才会消失、放行后的议题能按两个标签查到。calls 记下写调用的
@@ -146,9 +156,10 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean; sandbox
   const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? STUCK_TITLE, body: bodies.get(number) ?? "", labels: labelsByIssue.get(number) ?? [], updatedAt: staleAt, author: { login: AGENT_LOGIN, bot: true } });
   const forge = {
     listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
-    // 沙箱出错议题的停评论单独给（#1220）——默认列表只服务等审议题。 / The sandbox-error issue gets its own stop
-    // comment (#1220) — the default list only serves the awaiting-review issue.
-    issueComments: (id: string): ForgeComment[] => (o.sandbox === true && id === SANDBOX_ISSUE ? sandboxComments() : o.comments),
+    // 沙箱出错议题的停评论单独给（#1220），1001 的评论补 reviewed 标记（#1304）——默认列表只服务其余议题。
+    // / The sandbox-error issue gets its own stop comment (#1220), and 1001's comments gain the reviewed marker
+    // (#1304) — the default list only serves the remaining issues.
+    issueComments: (id: string): ForgeComment[] => (o.sandbox === true && id === SANDBOX_ISSUE ? sandboxComments() : id === PR_OPEN_ISSUE ? prOpenComments() : o.comments),
     // 放行预览读路由与写路由读关联议题正文（manage.forge.issue）解析「- **Protected**」路径（#1059 浏览器验收 1：
     // 原先 issue 只是局部函数、没挂到 forge 上，演示里弹窗报 is not a function）。 / The allow preview read route and
     // the write route read the linked issue's body (manage.forge.issue) to parse the "- **Protected**" paths (browser
@@ -672,6 +683,9 @@ export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoSta
     gather: gatherFor(forge),
     redact,
     stuck: stuckLookupFor(root, { forge, viewerLogin: () => forge.viewerLogin(), agentLogin: AGENT_LOGIN, redact }),
+    // 评审摘要（#1304）：pr-open 行的 reviewed 标记解析照 ui() 的组装。 / The review summary (#1304): the pr-open
+    // row's reviewed marker parsing, wired like ui()'s assembly.
+    review: reviewLookupFor(root, { forge, viewerLogin: () => forge.viewerLogin(), agentLogin: AGENT_LOGIN, redact }),
   });
   todo.refresh();
   // manage 带 todo 只读 getter（#1059 评审意见 7）：放行预览读路由与写路由从待办缓存把 PR 映射回议题——没接
