@@ -48,12 +48,13 @@ import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.t
 import { splitPicked } from "../src/issue-lists.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
+import { LESSONS_CANDIDATES_FILE, LESSONS_MD_FILE, lessonId, readLessonsFile, writeLessonsFile, type LessonCandidate, type LessonsFile } from "../src/lessons.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
 import { readLimits } from "../src/models.ts";
 import { CANCEL_REQUESTS_DIR } from "../src/ops.ts";
 import { gitlabForge } from "../src/forges/gitlab.ts";
 import { githubForge } from "../src/forges/github.ts";
-import { CONFIG_FILE, DEFAULT_LABELS } from "../src/profile.ts";
+import { CONFIG_FILE, configDir, DEFAULT_LABELS } from "../src/profile.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { reviewContext } from "../src/review-context.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -2944,6 +2945,202 @@ describe("一句话派活（#1310）", () => {
       expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n77\n");
     } finally {
       undo();
+      await c?.close();
+    }
+  });
+});
+
+describe("项目经验规则的采纳 / 驳回 / 删除接口（#1330）", () => {
+  /** 候选文件与 lessons.md 在临时项目里的路径（root 是项目根，configDir 在层内自己拼）。 / The candidates file's and lessons.md's paths inside a temp project (root is the project root; configDir is joined inside the layer). */
+  const candPath = (root: string): string => join(configDir(root), LESSONS_CANDIDATES_FILE);
+  const mdPath = (root: string): string => join(configDir(root), LESSONS_MD_FILE);
+  /** 造一条候选（最小字段集）。 / One candidate (minimal fields). */
+  const cand = (key: string, text: string, status: "pending" | "adopted" | "rejected" = "pending"): LessonCandidate => ({
+    id: lessonId(key),
+    key,
+    text,
+    issues: ["12"],
+    count: 2,
+    status,
+  });
+  /** 种一批候选进候选文件。 / Seeds candidates into the candidates file. */
+  const seed = (root: string, ...cands: LessonCandidate[]): void => {
+    writeLessonsFile(root, { version: 1, observations: [], candidates: cands });
+  };
+  /** 过三道门 POST 一条 lessons 路由。 / POSTs a lessons route past all three gates. */
+  const postLesson = async (c: Awaited<ReturnType<typeof started>>, op: string, id: string, body = ""): Promise<{ status: number | undefined; body: string }> => {
+    const cookie = await cookieFor(c);
+    return postForm(c, cookie, `/api/lessons/${op}/${id}`, await nonceOf(c, cookie), body);
+  };
+  /** 读审计日志（没有文件回空数组）。 / The audit log entries (an empty array when there is no file). */
+  const actionLog = (root: string): { action: string; target: string; ok: boolean; message: string }[] => {
+    const file = join(root, ACTION_LOG_FILE);
+    if (!existsSync(file)) return [];
+    return readFileSync(file, "utf8").trim().split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean; message: string });
+  };
+
+  it("三道门：缺 nonce / 错 Origin / 缺 cookie 一律 403，非表单 415；两份经验文件一个字节不动（验收标准 2）", async () => {
+    const root = tempDir();
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      mkdirSync(configDir(root), { recursive: true });
+      writeFileSync(mdPath(root), "- 已有规则 <!-- lesson:abc123def456 -->\n");
+      const beforeMd = readFileSync(mdPath(root), "utf8");
+      c = await started({ root });
+      const cookie = await cookieFor(c);
+      const nonce = await nonceOf(c, cookie);
+      const form = "application/x-www-form-urlencoded";
+      const path = `/api/lessons/reject/${lessonId("verify:重复失败")}`;
+      // 缺 nonce（表单类型要在服务层 415 门之前带上，403 来自 actions 的第二道门）。 / No nonce (the form type
+      // must come first — the server layer's 415 gate sits ahead of actions' nonce gate).
+      expect((await rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, contentType: form, body: "" })).status).toBe(403);
+      expect((await rawApi(c.port, path, { method: "POST", cookie, origin: "http://127.0.0.1:9", nonce, contentType: form, body: "" })).status).toBe(403);
+      expect((await rawApi(c.port, path, { method: "POST", origin: `http://127.0.0.1:${c.port}`, nonce, contentType: form, body: "" })).status).toBe(403);
+      expect((await rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, contentType: "application/json", body: "" })).status).toBe(415);
+      expect(readFileSync(mdPath(root), "utf8")).toBe(beforeMd);
+      expect(existsSync(candPath(root))).toBe(false);
+      // 进了 handleAction 的两道 403（缺 nonce、错 Origin）走 finish 记 ok:false、target 空；服务层的缺 cookie
+      // 与 415 不进日志。 / The two 403s reaching handleAction (no nonce, wrong Origin) go through finish as
+      // ok:false with an empty target; the server-layer no-cookie refusal and the 415 never reach the log.
+      const log = actionLog(root);
+      expect(log).toHaveLength(2);
+      expect(log.every((e) => e.action === "lesson-reject" && e.ok === false && e.target === "")).toBe(true);
+    } finally {
+      await c?.close();
+    }
+  });
+
+  it("采纳：pending 候选追加进 lessons.md、改 adopted，日志记 ok:true 与 id；没接 manage 也能用（验收标准 1、2）", async () => {
+    const root = tempDir();
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const key = "verify:重复失败";
+      seed(root, cand(key, "提交前先跑通测试"));
+      const id = lessonId(key);
+      // 故意不接 manage：教训接口只碰本地文件，没有项目配置也必须能用，不能 503。
+      // Deliberately no manage: the lesson endpoints only touch local files and must work without a project
+      // config — never 503.
+      c = await started({ root });
+      const r = await postLesson(c, "adopt", id);
+      expect(r.status).toBe(200);
+      const out = JSON.parse(r.body) as { ok: boolean; message: string };
+      expect(out.ok).toBe(true);
+      expect(readFileSync(mdPath(root), "utf8")).toBe(`- 提交前先跑通测试 <!-- lesson:${id} -->\n`);
+      expect((readLessonsFile(root) as LessonsFile).candidates[0]!.status).toBe("adopted");
+      const log = actionLog(root);
+      expect(log).toHaveLength(1);
+      expect(log[0]).toMatchObject({ action: "lesson-adopt", target: id, ok: true });
+    } finally {
+      await c?.close();
+    }
+  });
+
+  it("修改后采纳：text 表单字段替换草稿（换行压平、密钥脱敏），草稿文本在候选文件里不动（验收标准 1）", async () => {
+    const root = tempDir();
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const key = "gate:pnpm lint";
+      seed(root, cand(key, "提交前先跑通 `pnpm lint`"));
+      const id = lessonId(key);
+      c = await started({ root });
+      registerSecret("sk-live-secret");
+      const form = new URLSearchParams({ text: "提交前先跑 pnpm lint\n再跑 typecheck（密钥 sk-live-secret 别写进提交）" }).toString();
+      const r = await postLesson(c, "adopt", id, form);
+      expect(r.status).toBe(200);
+      const md = readFileSync(mdPath(root), "utf8");
+      expect(md).toContain("- 提交前先跑 pnpm lint 再跑 typecheck（密钥 *** 别写进提交） <!-- lesson:");
+      expect(md).not.toContain("sk-live-secret");
+      expect(md.split("\n")).toHaveLength(2);
+      expect((readLessonsFile(root) as LessonsFile).candidates[0]).toMatchObject({ status: "adopted", text: "提交前先跑通 `pnpm lint`" });
+      expect(actionLog(root)[0]).toMatchObject({ action: "lesson-adopt", target: id, ok: true });
+    } finally {
+      await c?.close();
+    }
+  });
+
+  it("驳回与删除：pending 改 rejected、删掉 lessons.md 里的行，各自记 ok:true（验收标准 1）", async () => {
+    const root = tempDir();
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const key = "review:回锅";
+      const other = cand("verify:别的", "别的规则", "adopted");
+      seed(root, cand(key, "评审意见要逐条回应"), other);
+      const id = lessonId(key);
+      mkdirSync(configDir(root), { recursive: true });
+      writeFileSync(mdPath(root), `- 评审意见要逐条回应 <!-- lesson:${id} -->\n- 别的规则 <!-- lesson:${other.id} -->\n`);
+      c = await started({ root });
+      const rj = await postLesson(c, "reject", id);
+      expect(rj.status).toBe(200);
+      expect((readLessonsFile(root) as LessonsFile).candidates.map((x) => x.status)).toEqual(["rejected", "adopted"]);
+      expect(actionLog(root)[0]).toMatchObject({ action: "lesson-reject", target: id, ok: true });
+      // 驳回不动 lessons.md。 / Rejecting leaves lessons.md alone.
+      expect(readFileSync(mdPath(root), "utf8")).toBe(`- 评审意见要逐条回应 <!-- lesson:${id} -->\n- 别的规则 <!-- lesson:${other.id} -->\n`);
+      const del = await postLesson(c, "delete", other.id);
+      expect(del.status).toBe(200);
+      expect(readFileSync(mdPath(root), "utf8")).toBe(`- 评审意见要逐条回应 <!-- lesson:${id} -->\n`);
+      expect((readLessonsFile(root) as LessonsFile).candidates.map((x) => x.status)).toEqual(["rejected", "rejected"]);
+      expect(actionLog(root)[1]).toMatchObject({ action: "lesson-delete", target: other.id, ok: true });
+    } finally {
+      await c?.close();
+    }
+  });
+
+  it("参数与状态：id 不是 12 位 hex 回 400；not-found 404、conflict 409、空文本 400，全部记 ok:false（验收标准 2）", async () => {
+    const root = tempDir();
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const key = "verify:重复失败";
+      seed(root, cand(key, "提交前先跑通测试"));
+      const id = lessonId(key);
+      c = await started({ root });
+      // id 不是 12 位 hex（短了、长了、带路径段）都 400。 / A non-12-hex id (too short, too long, a path segment) is 400.
+      expect((await postLesson(c, "adopt", "abc")).status).toBe(400);
+      expect((await postLesson(c, "adopt", `${id}a`)).status).toBe(400);
+      expect((await postLesson(c, "adopt", "..%2Fetc")).status).toBe(400);
+      expect((await postLesson(c, "adopt", "000000000000")).status).toBe(404);
+      // 采纳两次：第二次 conflict。 / Adopting twice: the second is a conflict.
+      expect((await postLesson(c, "adopt", id)).status).toBe(200);
+      expect((await postLesson(c, "adopt", id)).status).toBe(409);
+      // 空文本（text= 只有空白）400，候选保持 pending。 / An empty text (text= with only spaces) is 400; the candidate stays pending.
+      const root2 = tempDir();
+      seed(root2, cand(key, "草稿"));
+      const id2 = lessonId(key);
+      // root2 的服务另起（候选文件是 root2 的）。 / root2's server starts separately (the candidates file is root2's).
+      const c2 = await started({ root: root2 });
+      try {
+        expect((await postLesson(c2, "adopt", id2, new URLSearchParams({ text: "   " }).toString())).status).toBe(400);
+        expect((readLessonsFile(root2) as LessonsFile).candidates[0]!.status).toBe("pending");
+        // 候选文件坏 JSON 回 409、一个字节不动。 / A corrupt candidates file is 409, not one byte touched.
+        const before = readFileSync(candPath(root2), "utf8");
+        writeFileSync(candPath(root2), "{ not json");
+        expect((await postLesson(c2, "adopt", id2)).status).toBe(409);
+        expect(readFileSync(candPath(root2), "utf8")).toBe("{ not json");
+        expect(existsSync(mdPath(root2))).toBe(false);
+      } finally {
+        await c2.close();
+      }
+      const log = actionLog(root);
+      expect(log.filter((e) => e.ok === false && e.target === "" && e.message.includes("参数格式不对"))).toHaveLength(3);
+      expect(log.find((e) => e.action === "lesson-adopt" && e.ok === false && e.target === "000000000000")).toBeTruthy();
+    } finally {
+      await c?.close();
+    }
+  });
+
+  it("表单上限照旧：超 8 KB 的修改后采纳回 413，lessons.md 不建（验收标准 2）", async () => {
+    const root = tempDir();
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const key = "verify:重复失败";
+      seed(root, cand(key, "草稿"));
+      c = await started({ root });
+      const cookie = await cookieFor(c);
+      const big = new URLSearchParams({ text: "x".repeat(9000) }).toString();
+      const r = await postForm(c, cookie, `/api/lessons/adopt/${lessonId(key)}`, await nonceOf(c, cookie), big);
+      expect(r.status).toBe(413);
+      expect(existsSync(mdPath(root))).toBe(false);
+      expect((readLessonsFile(root) as LessonsFile).candidates[0]!.status).toBe("pending");
+    } finally {
       await c?.close();
     }
   });

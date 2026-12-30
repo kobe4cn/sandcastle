@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
 import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+import { LESSONS_CANDIDATES_FILE, LESSONS_FILE_MAX_BYTES, LESSONS_MD_FILE, lessonId, writeLessonsFile, type LessonCandidate } from "../src/lessons.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
+import { configDir } from "../src/profile.ts";
 import { redactKnown, redactSecrets, registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 
@@ -503,6 +505,64 @@ describe("consoleSnapshot", () => {
     mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
     writeFileSync(join(root, NOTIFY_STATE_FILE), "{not json");
     expect(consoleSnapshot(root, here()).alerts).toEqual([]);
+  });
+});
+
+describe("快照的教训块（#1330）", () => {
+  /** 候选文件与 lessons.md 在临时项目里的路径（与被测代码同一个 configDir 规则）。 / The candidates file's and lessons.md's paths inside a temp project (the same configDir rule as the code under test). */
+  const candPath = (root: string): string => join(configDir(root), LESSONS_CANDIDATES_FILE);
+  const mdPath = (root: string): string => join(configDir(root), LESSONS_MD_FILE);
+  /** 一条候选（最小字段集）。 / One candidate (minimal fields). */
+  const cand = (key: string, text: string, status: "pending" | "adopted" | "rejected"): LessonCandidate => ({ id: lessonId(key), key, text, issues: ["12"], count: 2, status });
+
+  it("两份文件都没有：空列表、overLimit false、error null", () => {
+    const s = consoleSnapshot(tempDir(), here()).lessons;
+    expect(s).toEqual({ candidates: [], rules: [], overLimit: false, error: null });
+  });
+
+  it("正常：只列 pending 候选（adopted / rejected 不出），规则含手写行，文本照 sanitizeText → redact → clipText 清洗", () => {
+    const root = tempDir();
+    registerSecret("sk-snapshot-secret");
+    mkdirSync(configDir(root), { recursive: true });
+    writeLessonsFile(root, { version: 1, observations: [], candidates: [
+      cand("verify:甲", "提交前先跑通测试，密钥是 sk-snapshot-secret", "pending"),
+      cand("verify:乙", "已采纳的不再出现", "adopted"),
+      cand("verify:丙", "已驳回的也不出现", "rejected"),
+    ] });
+    writeFileSync(mdPath(root), `- 已采纳的规则带密钥 sk-snapshot-secret <!-- lesson:abc123def456 -->\n手写行不脱敏来源\n`);
+    const s = consoleSnapshot(root, here(), consoleRedactor(root)).lessons;
+    expect(s.error).toBeNull();
+    expect(s.overLimit).toBe(false);
+    expect(s.candidates).toHaveLength(1);
+    expect(s.candidates[0]).toEqual({ id: lessonId("verify:甲"), text: "提交前先跑通测试，密钥是 ***", issues: ["12"], count: 2 });
+    expect(s.rules).toEqual([
+      { id: "abc123def456", text: "已采纳的规则带密钥 ***" },
+      { id: null, text: "手写行不脱敏来源" },
+    ]);
+  });
+
+  it("候选文件坏 JSON：error corrupt、两份列表为空、不抛异常", () => {
+    const root = tempDir();
+    mkdirSync(configDir(root), { recursive: true });
+    writeFileSync(candPath(root), "{ not json");
+    expect(consoleSnapshot(root, here()).lessons).toEqual({ candidates: [], rules: [], overLimit: false, error: "corrupt" });
+  });
+
+  it("lessons.md 超过 LESSONS_MAX（按原文码点数）：overLimit true；超过文件读上限按 corrupt", () => {
+    const root = tempDir();
+    mkdirSync(configDir(root), { recursive: true });
+    writeFileSync(mdPath(root), `${"长".repeat(4001)}\n`);
+    expect(consoleSnapshot(root, here()).lessons.overLimit).toBe(true);
+    const big = tempDir();
+    mkdirSync(configDir(big), { recursive: true });
+    writeFileSync(mdPath(big), "x".repeat(LESSONS_FILE_MAX_BYTES + 1));
+    expect(consoleSnapshot(big, here()).lessons).toEqual({ candidates: [], rules: [], overLimit: false, error: "corrupt" });
+  });
+
+  it("lessons.md 读不了（路径是个目录）：error unreadable、不抛异常", () => {
+    const root = tempDir();
+    mkdirSync(mdPath(root), { recursive: true });
+    expect(consoleSnapshot(root, here()).lessons).toEqual({ candidates: [], rules: [], overLimit: false, error: "unreadable" });
   });
 });
 
