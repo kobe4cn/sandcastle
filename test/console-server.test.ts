@@ -6383,7 +6383,7 @@ describe("startConsole", () => {
       ["dp-title", "派活预览"],
       ["dp-labels-head", "标签："],
       ["dp-result-fmt", "已创建议题 #{n}"],
-      ["dp-view", "在 GitHub 打开"],
+      ["dp-view", "打开议题"],
       ["dp-unrestricted", "当前不限范围，only.txt 保持未写。"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
@@ -6444,7 +6444,7 @@ describe("startConsole", () => {
         ["dp-title", "Dispatch preview"],
         ["dp-labels-head", "Labels: "],
         ["dp-result-fmt", "Issue #{n} created"],
-        ["dp-view", "Open on GitHub"],
+        ["dp-view", "Open issue"],
         ["dp-unrestricted", "The scope is currently unlimited and only.txt stays unwritten."],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);

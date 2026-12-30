@@ -766,16 +766,16 @@ the span, the script appends the list) and the saved toast; no {n} placeholders.
 <span id="sc-narrow" hidden>${label("这次保存会从不限范围收窄为 {N} 个议题。", "This save narrows the scope from unrestricted to {N} issues.")}</span>
 <span id="sc-narrow-one" hidden>${label("这次保存会从不限范围收窄为 1 个议题。", "This save narrows the scope from unrestricted to 1 issue.")}</span>
 <!-- 一句话派活（#1310）的动态文案：空句就地报错（与服务端空句文案一致）、请求失败兜底、预览弹窗标题、
-结果行（{n} 议题号占位）、GitHub 链接文字、不限范围附注与创建中提示。占位整串换、只用 split().join()。
+结果行（{n} 议题号占位）、议题链接文字（不提平台——GitHub 与 GitLab 都走这里）、不限范围附注与创建中提示。占位整串换、只用 split().join()。
 / One-line dispatch's (#1310) dynamic copy: the inline empty-sentence error (the server's own wording), the
-request-failure fallback, the preview dialog's heading, the result line ({n} = issue number), the GitHub link
-text, the unrestricted note and the in-flight hint. Placeholders swapped whole, split().join() only. -->
+request-failure fallback, the preview dialog's heading, the result line ({n} = issue number), the issue link
+text (platform-neutral — GitHub and GitLab both land here), the unrestricted note and the in-flight hint. Placeholders swapped whole, split().join() only. -->
 <span id="dp-empty" hidden>${label("一句话是空的，写点要做什么再派。", "The sentence is empty; write what should be done before dispatching.")}</span>
 <span id="dp-failed" hidden>${label("请求失败，稍后再试。", "The request failed; try again later.")}</span>
 <span id="dp-title" hidden>${label("派活预览", "Dispatch preview")}</span>
 <span id="dp-labels-head" hidden>${label("标签：", "Labels: ")}</span>
 <span id="dp-result-fmt" hidden>${label("已创建议题 #{n}", "Issue #{n} created")}</span>
-<span id="dp-view" hidden>${label("在 GitHub 打开", "Open on GitHub")}</span>
+<span id="dp-view" hidden>${label("打开议题", "Open issue")}</span>
 <span id="dp-unrestricted" hidden>${label("当前不限范围，only.txt 保持未写。", "The scope is currently unlimited and only.txt stays unwritten.")}</span>
 <!-- 通知目标表（#1060）的文案：四列表头、状态格的「已设置 / 未设置」、签名密钥注明（{e} 整串换）。
 / The notify-targets table's (#1060) copy: the four column headers, the status cell's "set / unset" and the
