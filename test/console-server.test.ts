@@ -5665,7 +5665,12 @@ describe("startConsole", () => {
     const page = consolePage();
     // 导航项在依赖图与趋势之间（顺序数组三处锁：nav 本体、ROUTES、e2e 的导航用例）。 / The nav entry sits between
     // deps and trends (three order locks: the nav itself, ROUTES, and the e2e nav case).
-    expect(page).toContain('<a href="#/board" data-route="board"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>看板</a>');
+    // 浏览器验收打回第二条：「看板」与「议题」共用同一个列表图标，换成外框加分栏线的看板图标。 / Second
+    // browser verify bounce: "Board" shared the list icon with "Issues"; switch to a board icon with an outer
+    // frame and column dividers.
+    expect(page).toContain('<a href="#/issues" data-route="issues"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>议题</a>');
+    expect(page).toContain('<a href="#/board" data-route="board"><svg class="i" aria-hidden="true"><use href="#i-board"/></svg>看板</a>');
+    expect(page).toContain('id="i-board"');
     expect(page).toContain('var ROUTES = ["overview", "issues", "deps", "board", "trends", "infra", "settings"];');
     // 路由区块带顶部四统计、并发位置条与五列容器；列序固定 待开工 / 在做 / 卡住 / 待审 / 已合并。 / The route
     // section carries the top four counters, the parallel slot bar and the five column containers; the column
@@ -5731,6 +5736,19 @@ describe("startConsole", () => {
     expect(metaRule).toContain("overflow-wrap:anywhere");
     expect(metaRule).not.toContain("nowrap");
     expect(metaRule).not.toContain("ellipsis");
+    // 浏览器验收打回第三条：1024 宽五列每列约 149px，标题单行省略号只露 5 个汉字、悬停也看不到全文——
+    // 改成最多 3 行截断（-webkit-line-clamp 配 display:-webkit-box）加逐词换行，中文 ≤20 字、英文 ≤40 字符
+    // 的常规标题在 1024 / 1440 都完整显示，全文进悬停 title。 / Third browser verify bounce: at 1024 each of the
+    // five columns is ~149px and the one-line ellipsis title showed ~5 Chinese characters with no full text on
+    // hover — clamp to 3 lines (-webkit-line-clamp with display:-webkit-box) plus word wrapping, so a normal
+    // title (≤20 Chinese characters, ≤40 latin ones) fits whole at 1024 / 1440 and the full text rides the title.
+    const titleRule = consoleStyle().split("\n").find((l) => l.startsWith(".board-card-title {")) ?? "";
+    expect(titleRule).toContain("display:-webkit-box");
+    expect(titleRule).toContain("-webkit-box-orient:vertical");
+    expect(titleRule).toContain("-webkit-line-clamp");
+    expect(titleRule).toContain("overflow-wrap:anywhere");
+    expect(titleRule).not.toContain("nowrap");
+    expect(titleRule).not.toContain("ellipsis");
   });
 
   it("看板页英文文案（#1303）：列名、空状态、统计名、六步与进度都是英文", () => {
@@ -5783,6 +5801,7 @@ describe("startConsole", () => {
       className = "";
       hidden = false;
       href = "";
+      title = "";
       get textContent(): string {
         return this.#text;
       }
@@ -5892,6 +5911,11 @@ describe("startConsole", () => {
     expect(cardOf("running").href).toBe("#/issue/258");
     expect(cardOf("running").kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "界面"]);
     expect(cardOf("running").kids[1]?.textContent).toBe("在跑卡");
+    // 浏览器验收打回第三条：标题全文进悬停 title（行数截断后悬停仍看得到整句），空标题的占位 — 一样带。 /
+    // Third browser verify bounce: the full title rides the hover title (the whole sentence stays readable after
+    // the line clamp), the — placeholder of an empty title carries it too.
+    expect(cardOf("running").kids[1]?.title).toBe("在跑卡");
+    expect(cardOf("stuck").kids[1]?.title).toBe("—");
     expect(cardOf("running").kids[2]?.textContent).toBe("门槛 · 第 5/6 步 · 已用 1 小时");
     expect(cardOf("review").kids[2]?.textContent).toBe("PR #1042");
     expect(cardOf("merged").kids[2]?.textContent).toBe("PR #60");
