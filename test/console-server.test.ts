@@ -7171,13 +7171,16 @@ describe("startConsole", () => {
     expect(d953.kids[2]?.kids[0]?.textContent).toBe("到议题上回答");
     const d1103 = stuckLis[1]!.kids[0]!.kids[1]!;
     expect(d1103.kids[0]?.textContent).toBe("沙箱出错 · 卡在 准备");
-    // #1344：摘录不足 120 码点时不写悬停 title，正文整段在 .board-q span 里。 / #1344: an excerpt under 120
-    // code points writes no hover title, the whole body sitting in the .board-q span.
+    // #1344 浏览器验收打回：line-clamp 按版面收起，窄列里不足 120 码点的原文也会被收掉几行，JS 量不到——
+    // 所以不足 120 码点也照样写悬停 title（全文），正文整段在 .board-q span 里。 / #1344 browser verify
+    // bounce: line-clamp collapses by layout, so a narrow column hides lines of a body under 120 code points
+    // too, which JS can't measure — the hover title carries the full text under 120 code points as well, the
+    // whole body sitting in the .board-q span.
     expect(d1103.kids[1]?.textContent).toBe("摘录：");
     const q1103 = d1103.kids[1]?.kids[0];
     expect(q1103?.className).toBe("board-q");
     expect(q1103?.textContent).toBe("WorktreeError: Provider 'podman' create failed");
-    expect(q1103?.title).toBe("");
+    expect(q1103?.title).toBe("WorktreeError: Provider 'podman' create failed");
     expect(d1103.kids[2]?.kids[0]?.href).toBe("#/issue/1103");
     // 认不出的阶段落「其他阶段」；没有 question / excerpt 就没有正文行。 / An unknown stage falls to "other
     // phase"; no question / excerpt means no body line.
@@ -7750,6 +7753,23 @@ describe("startConsole", () => {
     expect(richQ2.textContent).toBe(richQ);
     expect(richQ2.title).toBe(richQ);
     expect(richQ2.kids).toHaveLength(0);
+    // #1344 浏览器验收打回：61 码点的多行原文（demo #953 的形状）四行收起后后两行看不到，悬停 title 照样带全文。
+    // / #1344 browser verify bounce: a 61-code-point multi-line question (demo #953's shape) loses its last
+    // lines to the four-line clamp, so the hover title still carries the full text.
+    const shortQ = "要人拍板：接入方式选哪个。\n\n## 选项\n- A：webhook 直连\n- B：轮询";
+    vis.api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 0, stuck: 1 },
+        columns: { todo: [], running: [], stuck: [{ issue: "953", title: "要人拍板", labels: [], stuck: { mode: "decide", stage: "implement", question: shortQ } }], review: [], merged: [] },
+      },
+    });
+    const shortQ2 = vis.doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!.kids[1]!.kids[1]!.kids[0]!;
+    expect(shortQ2.textContent).toBe(shortQ);
+    expect(shortQ2.title).toBe(shortQ);
+    expect(shortQ2.kids).toHaveLength(0);
   });
 
   // —— 看板规则卡渲染（#1342）：renderRules 照入参画（纯函数，DOM 全靠假 document）——全五条五个 li（路径

@@ -7719,7 +7719,7 @@ function boardCard(c, at, col) {
 // 标签，空串按 mode 兜底：待拍板落「等人拍板」BD.decide、其余落「出错停下」IB.stError；带阶段时按 bd-why 模板拼「卡在 泳道名」，泳道名走 tlLaneName、
 // 认不出落「其他阶段」）——正文一行：有问题原文用问题（前缀「问题：」），没有退停下评论摘录（前缀「摘录：」），
 // 都按码点截 120——#1344 起不再在 JS 里截断：前缀照旧、正文整段放进 .board-q 子 span（CSS pre-line 保留
-// 换行、line-clamp 收起），码点超 120 时全文进该 span 的悬停 title（服务端已按固定顺序清洗截 600，这里只管
+// 换行、line-clamp 收起），全文一律进该 span 的悬停 title（收起按版面、不足 120 码点也可能被收；服务端已按固定顺序清洗截 600，这里只管
 // 版面）——末行「到议题上回答」链接（与「等 #n」同样是 meta 行里不带类的 <a>；议题号先过
 // isIssueNum，不合法不拼 href、只留文本，fail-closed）。待开工卡画「等 #n」一行（blockers 每项剥掉 # 再过
 // isIssueNum，合法才有链接；多项用分隔符隔开）与队列快照的没开工原因原句（服务端已本地化，原样画、不另加
@@ -7737,7 +7737,7 @@ function boardCard(c, at, col) {
 // the question prefix when present, the stop comment's excerpt with the excerpt prefix otherwise, both clipped at
 // 120 code points — from #1344 no JS-side clipping anymore: the prefix stays and the whole verbatim body moves
 // into a .board-q child span (CSS pre-line keeps the newlines, line-clamp collapses it), with the full text on
-// that span's hover title past 120 code points (the server cleaned and capped at 600 in the fixed order; this
+// that span's hover title always (the clamp goes by layout, so even under 120 code points lines can hide; the server cleaned and capped at 600 in the fixed order; this
 // side only handles layout) — and a
 // trailing answer-on-the-issue link (a class-less <a> in a meta row like the waiting-on line; the number passes isIssueNum first; an invalid one earns no href, text only,
 // fail-closed). A to-do card draws a "waiting on #n" line (each blockers item loses its # then passes isIssueNum,
@@ -7779,18 +7779,19 @@ function boardDetail(c, col) {
       var line = document.createElement("div");
       line.className = "board-card-meta";
       // #1344：前缀照旧在行上，正文放进 .board-q 子 span——textContent 写整段原文（CSS 的 pre-line 保留换行、
-      // line-clamp 收起，JS 不再截断）；码点数超过 120（clipCp(body,120) !== body）时全文进这个 span 的悬停
-      // title。正文仍只走 textContent，不解析 HTML、不解析 markdown，span 里没有任何子元素。 / #1344: the
-      // prefix stays on the line while the body moves into a .board-q child span — its textContent carries the
-      // whole verbatim text (CSS's pre-line keeps the newlines and line-clamp collapses it, no JS-side clipping
-      // anymore); when the code-point count passes 120 (clipCp(body,120) !== body) the full text rides this
-      // span's hover title. The body still rides textContent only, no HTML or markdown parsing, and the span
-      // never gains child elements.
+      // line-clamp 收起，JS 不再截断）；全文一律进这个 span 的悬停 title——line-clamp 按版面收起，窄列里不足
+      // 120 码点的多行原文也会被收掉后几行，JS 量不到（浏览器验收打回）。正文仍只走 textContent，不解析 HTML、
+      // 不解析 markdown，span 里没有任何子元素。 / #1344: the prefix stays on the line while the body moves into
+      // a .board-q child span — its textContent carries the whole verbatim text (CSS's pre-line keeps the
+      // newlines and line-clamp collapses it, no JS-side clipping anymore); the full text always rides this
+      // span's hover title — line-clamp collapses by layout, so a narrow column hides the last lines of a
+      // multi-line body under 120 code points too, which JS can't measure (browser verify bounce). The body
+      // still rides textContent only, no HTML or markdown parsing, and the span never gains child elements.
       line.textContent = prefix;
       var q = document.createElement("span");
       q.className = "board-q";
       q.textContent = body;
-      if (clipCp(body, 120) !== body) q.title = body;
+      q.title = body;
       line.appendChild(q);
       rows.push(line);
     }
