@@ -610,11 +610,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-cards { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
 .board-cards li { min-width:0; }
 /* #1348 起卡片是两层：外层 div.board-card 出边框、背景、padding 与 hover（只描边不加底，区别于可点行的按钮
-   样式），里面的整卡链接 a.board-card-link 继承正文色、去掉下划线，头部 / 标题 / meta 与详情 div 在它里面
-   自己排。 / From #1348 a card is two layers: the outer div.board-card carries the border, background, padding
+   样式），里面的整卡链接 a.board-card-link 继承正文色、去掉下划线，自己排头部 / 标题 / meta；详情 div 是它在
+   容器里的兄弟。 / From #1348 a card is two layers: the outer div.board-card carries the border, background, padding
    and hover (outline only, no fill — distinct from the clickable-row button look), and the whole-card link
-   a.board-card-link inside inherits the body color, drops the underline, laying out head / title / meta and the
-   detail div itself. */
+   a.board-card-link inside inherits the body color, drops the underline and lays out head / title / meta itself;
+   the detail div is its sibling inside the container. */
 .board-card { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; min-width:0; }
 .board-card-link { display:flex; flex-direction:column; gap:4px; min-width:0; color:inherit; text-decoration:none; }
 .board-card:hover { border-color:var(--muted); }
