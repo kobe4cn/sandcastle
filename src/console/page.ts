@@ -596,6 +596,8 @@ judged from the prHref path shape), and the review-summary / left-PR prefixes. -
 <span id="bd-open-gitlab" hidden>${label("在 GitLab 打开", "Open on GitLab")}</span>
 <span id="bd-review-sum" hidden>${label("评审：", "Review: ")}</span>
 <span id="bd-left" hidden>${label("留 PR：", "Left PR: ")}</span>
+<!-- #1349：autoMergeOff 原因码的映射文案，按终端语言定好藏在页面里，boardLeftText 按码取。 / #1349: the autoMergeOff code's mapped text, decided in the terminal language and hidden in the page for boardLeftText to pick by the code. -->
+<span id="bd-left-automerge" hidden>${label("autoMerge 关着，留给人合并", "autoMerge off, left to a human merge")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
 <span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
 <span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
@@ -1311,7 +1313,8 @@ var BD = {
   openGithub: label("bd-open-github"),
   openGitlab: label("bd-open-gitlab"),
   reviewSum: label("bd-review-sum"),
-  left: label("bd-left")
+  left: label("bd-left"),
+  leftAutoMerge: label("bd-left-automerge")
 };
 // 看板五列的页面顺序（待开工 → 已合并），键名照快照 board.columns。 / The board's five columns in page order
 // (to do → merged), the keys matching the snapshot's board.columns.
@@ -6717,6 +6720,33 @@ function boardLines(row) {
   if (typeof d !== "number" || !isFinite(d) || d < 0 || Math.floor(d) !== d) return "—";
   return "+" + String(a) + " −" + String(d);
 }
+// 留 PR 原因按界面语言只显示一种（#1349）：带认得的原因码（服务端从 prAwaitingMerge 事件派生的
+// autoMergeOff）直接用映射文案——码由服务端按事件类型定，页面不猜；映射文案丢掉控制器出口可能附加的
+// rebase 附注（父票 #1336 的 decided 评论，接受）。没有码时，原因里恰好一个「 / 」（老快照与手写事件的
+// 双语句）按界面语言拆开取一半——两半先 trim，任一半空了不拆（原样显示，避免把半句当完整原因）；没有分隔符、
+// 多于一个（含路径或多段的单语原因）也原样。只用 split 的字面量，不写带反斜杠的正则（整页脚本在模板串里，
+// 反斜杠会被吃）。reason 非字符串回空串（fail-closed；调用处只在字符串非空时画这一行）。
+// The left-PR reason shows only one form per the interface language (#1349): with a recognized reason code (the
+// autoMergeOff the server derives from a prAwaitingMerge event) the mapped text wins — the code is the server's
+// call off the event kind, the page never guesses it; the mapped text drops the rebase note the controller exit
+// may append (the parent #1336's decided comment, accepted). Without a code, a reason holding exactly one " / "
+// (the dual sentence in older snapshots and hand-written events) splits per the interface language — both halves
+// trimmed first, either half empty means no split (shown as-is, a half sentence never stands in for a whole
+// reason); no separator or more than one (a monolingual reason with paths or several segments) also stays as-is.
+// Only a split literal, never a regex with backslashes (the whole page script lives in a template string and
+// backslashes get eaten). A non-string reason reads "" (fail-closed; the caller only draws this row for a
+// non-empty string).
+function boardLeftText(reason, code, lang, map) {
+  if (typeof code === "string" && code !== "" && map && typeof map[code] === "string" && map[code] !== "") return map[code];
+  if (typeof reason !== "string") return "";
+  var halves = reason.split(" / ");
+  if (halves.length === 2) {
+    var zh = halves[0].trim();
+    var en = halves[1].trim();
+    if (zh !== "" && en !== "") return lang === "en" ? en : zh;
+  }
+  return reason;
+}
 // 看板的一张基础卡（#1303）：议题号、类型标签、标题，加上有才画的 meta 行（阶段与「第 n/6 步」进度、已用
 // 时长、PR 号；#1305 起 PR 号旁再接 +/− 行数——CI 数据没到、kind 不是 github、对不上行或行数不合格都是
 // 「—」）。标题最多 3 行截断，全文进悬停 title（浏览器验收打回）。#1348 起整卡是 div.board-card 容器
@@ -6863,7 +6893,10 @@ function boardDetail(c, col) {
     if (typeof c.leftReason === "string" && c.leftReason !== "") {
       var left = document.createElement("div");
       left.className = "board-card-meta board-left";
-      left.textContent = BD.left + tlLaneName(tlLabels(), c.leftPhase) + " · " + c.leftReason;
+      // 原因按界面语言只显示一种（#1349）：leftCode 的映射文案优先，双语句退化为取一半（boardLeftText）。
+      // / The reason shows one form per the interface language (#1349): the leftCode's mapped text wins, the dual
+      // sentence degrades to one half (boardLeftText).
+      left.textContent = BD.left + tlLaneName(tlLabels(), c.leftPhase) + " · " + boardLeftText(c.leftReason, c.leftCode, LANG, { autoMergeOff: BD.leftAutoMerge });
       rows.push(left);
     }
     if (typeof c.reviewSummary === "string" && c.reviewSummary !== "") {

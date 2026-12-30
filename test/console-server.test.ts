@@ -5755,6 +5755,7 @@ describe("startConsole", () => {
       ["bd-open-gitlab", "在 GitLab 打开"],
       ["bd-review-sum", "评审："],
       ["bd-left", "留 PR："],
+      ["bd-left-automerge", "autoMerge 关着，留给人合并"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -5882,6 +5883,7 @@ describe("startConsole", () => {
         ["bd-open-gitlab", "Open on GitLab"],
         ["bd-review-sum", "Review: "],
         ["bd-left", "Left PR: "],
+        ["bd-left-automerge", "autoMerge off, left to a human merge"],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -5958,6 +5960,7 @@ describe("startConsole", () => {
       openGitlab: "在 GitLab 打开",
       reviewSum: "评审：",
       left: "留 PR：",
+      leftAutoMerge: "autoMerge 关着，留给人合并",
     };
     const isIssueNum = new Function("return " + grab("isIssueNum"))() as (n: unknown) => boolean;
     // #1304：细节块用到泳道名与码点截断，真函数从页面切片取出；tlLabels 注入假表（真函数读缓存 DOM，沙箱里没有）。
@@ -5972,6 +5975,7 @@ describe("startConsole", () => {
       boardCiTier(row: unknown): string;
       boardPrHost(href: unknown): string | null;
       boardLines(row: unknown): string;
+      boardLeftText(reason: unknown, code: unknown, lang: unknown, map: unknown): string;
       boardReviewKey(cols: unknown): string;
       renderBoard(snap: Record<string, unknown>): void;
       loadBoardCiCalls(): number;
@@ -5981,12 +5985,12 @@ describe("startConsole", () => {
     // an independent document plus CI data / visible route — the guard assertions count fetches under different
     // routes and data; loadBoardCi is a stub, and renderBoard recording the key before calling it is what keeps
     // the counter meaningful.
-    const mkApi = (ciData: unknown, route: string): { doc: ReturnType<typeof mkDoc>; api: BoardApi } => {
+    const mkApi = (ciData: unknown, route: string, lang = "zh"): { doc: ReturnType<typeof mkDoc>; api: BoardApi } => {
       const els: Map<string, FakeEl> = new Map();
       const doc = mkDoc(els);
       const api = new Function(
         "document", "BD", "INFRA", "elapsed", "isIssueNum", "IB", "tlLabels", "tlLaneName", "clipCp",
-        "safeUrl", "visibleRoute", "boardCiData",
+        "safeUrl", "visibleRoute", "boardCiData", "LANG",
         bdKeys +
           "\n" +
           [
@@ -5996,13 +6000,14 @@ describe("startConsole", () => {
             grab("boardCiTier"),
             grab("boardPrHost"),
             grab("boardLines"),
+            grab("boardLeftText"),
             grab("boardCiRow"),
             grab("boardReviewKey"),
             grab("boardCard"),
             grab("boardDetail"),
             grab("renderBoard"),
           ].join("\n") +
-          "\nvar boardCiKey = null;\nvar loadBoardCiCalls = 0;\nvar loadBoardCi = function () { loadBoardCiCalls++; };\nreturn { boardStep: boardStep, boardCiTier: boardCiTier, boardPrHost: boardPrHost, boardLines: boardLines, boardReviewKey: boardReviewKey, renderBoard: renderBoard, loadBoardCiCalls: function () { return loadBoardCiCalls; } };",
+          "\nvar boardCiKey = null;\nvar loadBoardCiCalls = 0;\nvar loadBoardCi = function () { loadBoardCiCalls++; };\nreturn { boardStep: boardStep, boardCiTier: boardCiTier, boardPrHost: boardPrHost, boardLines: boardLines, boardLeftText: boardLeftText, boardReviewKey: boardReviewKey, renderBoard: renderBoard, loadBoardCiCalls: function () { return loadBoardCiCalls; } };",
       )(
         doc,
         BD,
@@ -6016,6 +6021,7 @@ describe("startConsole", () => {
         safeUrl,
         route,
         ciData,
+        lang,
       ) as BoardApi;
       return { doc, api };
     };
@@ -6272,7 +6278,7 @@ describe("startConsole", () => {
           todo: [],
           running: [],
           stuck: [],
-          review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftPhase: "merge", leftReason: "autoMerge 关，留给人合并", reviewSummary: "实现与验收说明一致，受保护路径已放行。" }],
+          review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftPhase: "merge", leftReason: "autoMerge 关，留给人合并", leftCode: "autoMergeOff", reviewSummary: "实现与验收说明一致，受保护路径已放行。" }],
           merged: [],
         },
       },
@@ -6283,7 +6289,11 @@ describe("startConsole", () => {
     expect(rc.kids[0]?.kids[0]?.kids[2]?.textContent).toBe("PR #1042 · +120 −45");
     const rd = rc.kids[0]!.kids[1]!;
     expect(rd.tag).toBe("div");
-    expect(rd.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关，留给人合并");
+    // #1349：带 leftCode 的卡「留 PR：」行显示映射文案（服务端 hidden 文案），不显示原因原文、也不含「 / 」。
+    // / #1349: a card with leftCode shows the mapped text (the server's hidden copy) on the "Left PR:" row —
+    // never the raw reason, and never a " / ".
+    expect(rd.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关着，留给人合并");
+    expect(rd.kids[0]?.textContent).not.toContain(" / ");
     expect(rd.kids[1]?.textContent).toBe("评审：实现与验收说明一致，受保护路径已放行。");
     expect(rd.kids[2]?.className).toBe("board-card-meta");
     expect(rd.kids[2]?.kids[0]?.className).toBe("board-ci board-ci-fail");
@@ -6342,14 +6352,14 @@ describe("startConsole", () => {
       running: [],
       board: {
         counts: { mergedToday: 0, running: 0, review: 1, stuck: 0 },
-        columns: { todo: [], running: [], stuck: [], review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftReason: "autoMerge 关，留给人合并", leftPhase: "merge" }], merged: [] },
+        columns: { todo: [], running: [], stuck: [], review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftReason: "autoMerge 关，留给人合并", leftCode: "autoMergeOff", leftPhase: "merge" }], merged: [] },
       },
     });
     const bd = bad.doc.getElementById("bd-list-review").kids[0]!;
     expect(bd.kids[0]?.kids[0]?.kids[1]?.textContent).toBe("等审卡");
     expect(bd.kids[0]?.kids[1]?.kids[1]?.kids[0]?.className).toBe("board-ci board-ci-unknown");
     expect(bd.kids[0]?.kids[1]?.kids[1]?.kids[0]?.textContent).toBe("CI 未知");
-    expect(bd.kids[0]?.kids[1]?.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关，留给人合并");
+    expect(bd.kids[0]?.kids[1]?.kids[0]?.textContent).toBe("留 PR：合并 · autoMerge 关着，留给人合并");
     // #1348 验收标准（FakeEl 递归断言）：卡住 / 待开工 / 待审三类卡的详情元素都是该卡 div.board-card 容器的
     // 后代（详情 div 是容器的直接孩子、排在整卡链接后面），整卡链接 a.board-card-link 的子树里没有任何
     // <a>——详情里的链接（到议题上回答 / 等 #n / 在 GitHub 打开）都落在容器内、链接外（嵌套 a 非法 HTML）。
@@ -6369,7 +6379,7 @@ describe("startConsole", () => {
           todo: [{ issue: "40", title: "排队卡", labels: [], blockers: ["#1100"], queueReason: "排在前面的议题还没开工" }],
           running: [],
           stuck: [{ issue: "953", title: "要人拍板", labels: [], stuck: { mode: "decide", stage: "implement", question: "要不要升级依赖" } }],
-          review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftPhase: "merge", leftReason: "autoMerge 关，留给人合并", reviewSummary: "实现与验收说明一致。" }],
+          review: [{ issue: "30", title: "等审卡", labels: [], pr: "1042", prHref: "https://github.com/o/r/pull/1042", leftPhase: "merge", leftReason: "autoMerge 关，留给人合并", leftCode: "autoMergeOff", reviewSummary: "实现与验收说明一致。" }],
           merged: [],
         },
       },
@@ -6420,6 +6430,72 @@ describe("startConsole", () => {
     off.api.renderBoard(guardSnap([{ issue: "30", pr: "1042" }]));
     expect(off.api.loadBoardCiCalls()).toBe(0);
     expect(api.boardReviewKey({ review: [{ pr: "1042" }, { pr: "60" }] })).toBe("1042,60");
+    // #1349 的渲染面：双语句原因不带码 → 中文界面取前半、英文界面取后半，带码 → 映射文案；行里不再出现
+    // 「 / 」（验收标准：中英文界面下都看不到「 / 」拼接的双语句）。LANG 只管原因取哪一半，「留 PR：」前缀
+    // 来自测试注入的 BD（中文份），服务端整页按终端语言渲染时才是英文。 / #1349's render side: a dual-sentence
+    // reason without a code takes the front half in the Chinese interface and the back half in the English one;
+    // with a code the mapped text wins; the row never shows " / " again (the acceptance criterion: neither
+    // interface shows the " / "-joined dual sentence). LANG only picks which reason half; the "Left PR: " prefix
+    // comes from the test-injected BD (the Chinese copy) and reads English only in a full server-rendered page.
+    const dual = "autoMerge 关着，留给人合并 / autoMerge off, left to a human merge";
+    // li → 卡容器 div.board-card → 详情 div → 首行（留 PR 原因行）。 / li → the card container div.board-card →
+    // the detail div → its first row (the left-PR reason row).
+    const leftRow = (li: FakeEl): string => li.kids[0]!.kids[1]!.kids[0]!.textContent;
+    const zhApi2 = mkApi(null, "route-board");
+    zhApi2.api.renderBoard(guardSnap([{ issue: "30", leftPhase: "merge", leftReason: dual }, { issue: "31", leftPhase: "merge", leftReason: dual, leftCode: "autoMergeOff" }]));
+    const zhRows = zhApi2.doc.getElementById("bd-list-review").kids.map((li) => leftRow(li));
+    expect(zhRows[0]).toBe("留 PR：合并 · autoMerge 关着，留给人合并");
+    expect(zhRows[1]).toBe("留 PR：合并 · autoMerge 关着，留给人合并");
+    for (const row of zhRows) expect(row).not.toContain(" / ");
+    const enApi2 = mkApi(null, "route-board", "en");
+    enApi2.api.renderBoard(guardSnap([{ issue: "30", leftPhase: "merge", leftReason: dual }]));
+    const enRow = leftRow(enApi2.doc.getElementById("bd-list-review").kids[0]!);
+    expect(enRow).toBe("留 PR：合并 · autoMerge off, left to a human merge");
+    expect(enRow).not.toContain(" / ");
+  });
+
+  // #1349：留 PR 原因按界面语言只显示一种。boardLeftText 用 new Function 从页面切片抠出来直接调用（照上面
+  // #1303 的写法），渲染用例走 mkApi 画整卡。
+  // #1349: the left-PR reason shows one form per the interface language. boardLeftText is sliced out of the page
+  // with new Function and called directly (following #1303's approach above); the render cases draw whole cards
+  // through mkApi.
+  it("看板留 PR 原因按界面语言只显示一种（#1349）：原因码映射、双语句拆一半、无法拆分原样", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const boardLeftText = new Function("return " + grab("boardLeftText"))() as (reason: unknown, code: unknown, lang: unknown, map: unknown) => string;
+    const dual = "autoMerge 关着，留给人合并 / autoMerge off, left to a human merge";
+    const map = { autoMergeOff: "autoMerge 关着，留给人合并" };
+    // 原因码映射：有码时中文、英文界面都用服务端定好的映射文案（同一份页面按终端语言渲染成对应文案，页面按码取）。
+    // / Code mapping: with a code both the Chinese and English interfaces read the server's mapped copy (the page
+    // renders one of them per the terminal language; the page picks by the code).
+    expect(boardLeftText(dual, "autoMergeOff", "zh", map)).toBe("autoMerge 关着，留给人合并");
+    expect(boardLeftText(dual, "autoMergeOff", "en", { autoMergeOff: "autoMerge off, left to a human merge" })).toBe("autoMerge off, left to a human merge");
+    // 码认不出（页面没这个词）、映射文案为空或 map 不是对象：退回双语句拆分。 / An unrecognized code (the page
+    // lacks that entry), an empty mapped text or a non-object map fall back to the dual-sentence split.
+    expect(boardLeftText(dual, "mergeConflict", "zh", map)).toBe("autoMerge 关着，留给人合并");
+    expect(boardLeftText(dual, "autoMergeOff", "zh", { autoMergeOff: "" })).toBe("autoMerge 关着，留给人合并");
+    expect(boardLeftText(dual, "autoMergeOff", "zh", null)).toBe("autoMerge 关着，留给人合并");
+    // 双语句拆分：zh 取前半、en 取后半，两半 trim。 / The dual sentence splits: zh takes the front half, en the
+    // back half, both trimmed.
+    expect(boardLeftText(dual, undefined, "zh", map)).toBe("autoMerge 关着，留给人合并");
+    expect(boardLeftText(dual, undefined, "en", map)).toBe("autoMerge off, left to a human merge");
+    expect(boardLeftText("  合并冲突留给人 / merge conflict left to a human  ", undefined, "zh", map)).toBe("合并冲突留给人");
+    expect(boardLeftText("  合并冲突留给人 / merge conflict left to a human  ", undefined, "en", map)).toBe("merge conflict left to a human");
+    expect(boardLeftText(dual, undefined, "en", map)).not.toContain(" / ");
+    // 无法拆分原样：没有分隔符、多于一个分隔符（含路径的单语原因）、一半为空、reason 不是字符串回空。
+    // / Unsplittable reasons stay as-is: no separator, more than one (a monolingual reason with a path), an empty
+    // half; a non-string reason reads "".
+    expect(boardLeftText("合并冲突留给人", undefined, "zh", map)).toBe("合并冲突留给人");
+    expect(boardLeftText("路径 a / b / c 都要人确认", undefined, "zh", map)).toBe("路径 a / b / c 都要人确认");
+    expect(boardLeftText(" / ", undefined, "zh", map)).toBe(" / ");
+    expect(boardLeftText("前半 / ", undefined, "zh", map)).toBe("前半 / ");
+    expect(boardLeftText(" / 后半", undefined, "en", map)).toBe(" / 后半");
+    expect(boardLeftText(undefined, undefined, "zh", map)).toBe("");
+    expect(boardLeftText(42, undefined, "zh", map)).toBe("");
   });
 
   it("startConsole 的 maxParallel 进 SSE 首帧快照：传 3 带 3，不传为 null（#1005 验收标准 2）", async () => {

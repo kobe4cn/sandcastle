@@ -241,6 +241,23 @@ describe("boardFor 纯函数", () => {
     expect(b.columns.review[0]).toMatchObject({ leftReason: "等 CI 过了就合", leftPhase: "review" });
   });
 
+  it("原因码（#1349）：最后一条留 PR 事件是 prAwaitingMerge 时卡带 leftCode autoMergeOff（待办与依赖图两个来源都派生），leftForHuman 与没有事件的不带", () => {
+    const both = board({
+      todo: todoState([todoItem("1001", { kind: "prOpen" })]),
+      deps: depsState([dep(803, { state: "review" })]),
+      events: [ev("1001", 1, "merge", "prAwaitingMerge", "autoMerge 关着，留给人合并"), ev("803", 2, "review", "prAwaitingMerge", "等 CI 过了就合")],
+    });
+    expect(both.columns.review.find((c) => c.issue === "1001")).toMatchObject({ leftCode: "autoMergeOff" });
+    expect(both.columns.review.find((c) => c.issue === "803")).toMatchObject({ leftCode: "autoMergeOff" });
+    const human = board({
+      todo: todoState([todoItem("1001", { kind: "prOpen" })]),
+      events: [ev("1001", 1, "land", "leftForHuman", "PR 留给人审")],
+    });
+    expect(human.columns.review[0]).not.toHaveProperty("leftCode");
+    const none = board({ todo: todoState([todoItem("1001", { kind: "prOpen" })]) });
+    expect(none.columns.review[0]).not.toHaveProperty("leftCode");
+  });
+
   it("评审摘要（#1305）：prOpen 待办的 review.summary 走同一套清洗进卡（上游截过 300，这里再按原因上限截），没有 review 的卡与依赖图 review 卡不带这个字段", () => {
     const b = board({
       todo: todoState([todoItem("1001", { kind: "prOpen", pr: { id: "1042" }, review: { summary: `实现与验收说明一致 ${SECRET}` } }), todoItem("1002", { kind: "prOpen", pr: { id: "1043" } })]),
