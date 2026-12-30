@@ -6420,6 +6420,13 @@ describe("startConsole", () => {
     expect(rule(".dispatch-body {")).toContain("overflow-wrap:anywhere");
     expect(rule(".dispatch-label {")).toContain("display:inline-block");
     expect(consoleStyle()).toMatch(/@media \(max-width: 600px\) \{ \.dispatch-btns \{ flex-wrap:wrap; \}/);
+    // 浏览器验收（#1327）：表单照其他卡片的 12px 16px 内边距，输入框 / 错误行 / 按钮不贴卡片边框；成功结果行
+    // 用绿色 .dispatch-result，不借琥珀色 .dc-cons（看着像警告）。 / Browser check (#1327): the form takes the
+    // other cards' 12px 16px padding so the textarea / error line / button never touch the card border; the
+    // success line uses a green .dispatch-result rather than the amber .dc-cons (which reads as a warning).
+    expect(rule("#dispatch-form {")).toContain("padding:12px 16px");
+    expect(rule(".dispatch-result {")).toContain("var(--ok)");
+    expect(page).toContain('<p class="dispatch-result" id="dp-result" hidden>');
   });
 
   it("总览派活卡英文文案（#1327）：卡片标题、按钮与 dp-* 隐藏文案都是英文", () => {

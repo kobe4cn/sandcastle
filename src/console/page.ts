@@ -1165,13 +1165,13 @@ never collides. -->
 标题（含 {n} 占位的结果行）与标签区由脚本写 textContent；正文 <pre> 只收 textContent（草稿正文原样展示，
 不可信），结果行链接的 href 只收 safeUrl 过的 https、过不了只显示议题号文字（fail-closed）；「确认派活」才带
 confirm=1 二次 POST，「取消」关弹窗什么都不建；提交中 Esc 拦下。样式沿用 .dlg / .dc-cons / .dc-error /
-.dc-btns，标题 / 正文 / 标签用 .dispatch-*。 / The one-line dispatch preview dialog (#1310, ADR 0020):
+.dc-btns，标题 / 正文 / 标签 / 成功结果行用 .dispatch-*。 / The one-line dispatch preview dialog (#1310, ADR 0020):
 scope-dlg / pause-dlg's composition — a native <dialog> + showModal, the heading (the result line with its {n}
 placeholder) and the labels block script-written via textContent; the body <pre> only ever takes textContent
 (the draft body verbatim, untrusted), the result link's href only ever the safeUrl-screened https — failing
 that, the bare issue number text (fail-closed); only "confirm" re-POSTs with confirm=1, "cancel" closes without
 creating anything; Esc mid-submit is refused. Styles reuse .dlg / .dc-cons / .dc-error / .dc-btns, with
-.dispatch-* for the title / body / labels. -->
+.dispatch-* for the title / body / labels / success line. -->
 <dialog id="dispatch-dlg" class="dlg" aria-labelledby="dp-heading">
 <h2 id="dp-heading"></h2>
 <p class="dispatch-title" id="dp-title-text"></p>
@@ -1179,7 +1179,7 @@ creating anything; Esc mid-submit is refused. Styles reuse .dlg / .dc-cons / .dc
 <p class="dispatch-labels" id="dp-labels"></p>
 <p class="dc-error" id="dp-error" hidden></p>
 <p class="dispatch-note" id="dp-busy" hidden>${label("⟳ 正在创建…", "⟳ Creating…")}</p>
-<p class="dc-cons" id="dp-result" hidden><span id="dp-result-num"></span> <a id="dp-result-a" target="_blank" rel="noopener" hidden></a></p>
+<p class="dispatch-result" id="dp-result" hidden><span id="dp-result-num"></span> <a id="dp-result-a" target="_blank" rel="noopener" hidden></a></p>
 <p class="dc-decided" id="dp-note" hidden></p>
 <div class="dc-btns">
 <button id="dp-cancel" type="button" autofocus>${label("取消", "Cancel")}</button>
