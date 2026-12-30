@@ -1,6 +1,6 @@
 /**
  * 趋势聚合（#1033，#973 拆出）：请求到来时把本地运行记录（merges.jsonl、events.jsonl、交付历史、
- * console-actions.jsonl、reverts.jsonl）现算成 5 张指标卡、每日折线和按周的失败原因。纯函数 `trendsFor` 可测，
+ * console-actions.jsonl、reverts.json）现算成 5 张指标卡、每日折线和按周的失败原因。纯函数 `trendsFor` 可测，
  * `readTrendsInput` 只读盘不改任何状态；不新增存储、不进每 2 秒的 SSE line()（ADR 0020「可视化不保存
  * 状态」），页面入口由 #1034 接上。口径沿用 #973 的代拍板评论：
  * - 合并的 PR：窗口内 merges.jsonl 的条数（同一议题重开后再合并，每条都按一次合并算）。
@@ -16,9 +16,9 @@
  *   action === "decide" && ok === true 行的 target，按议题去重取个数（同一议题只算一次；没有 issue / target
  *   的行不计）。
  * - 回滚率（#1320）：分母是窗口内控制器合并的 PR（merges.jsonl 条数，同「合并的 PR」口径），分子是其中
- *   后来在默认分支被 revert 的——PR 号在 reverts.jsonl 里（比较前都去 #）且 revert 时间不早于合并时间；
+ *   后来在默认分支被 revert 的——PR 号在 reverts.json 里（比较前都去 #）且 revert 时间不早于合并时间；
  *   窗内零合并是 null（页面显示「—」），越低越好。spark 按天给当天合并中被回滚的比例，当天没合并是 null。
- *   已知缺口：reverts.jsonl 只扫最近 100 天（reverts.ts 的扫描窗口），90 天档的前窗（90–180 天前）里的
+ *   已知缺口：reverts.json 只扫最近 100 天（reverts.ts 的扫描窗口），90 天档的前窗（90–180 天前）里的
  *   revert 可能没记录，prev 会偏低——注明即可，不为此扩扫描窗口。
  * - 环比方向看好坏不看涨跌：合并的 PR 和首次过门槛率越高越好，中位周期、人工介入和回滚率越低越好；
  *   better 为 null 是 value 或 prev 取不到，或者两窗相等。前一窗口里没有任何合并、非等人类失败事件、
@@ -35,7 +35,7 @@
  *   按周汇总，周从本地时间的周一开始，窗口覆盖到的每周都占一行（空周补 0，图上才对得齐）；窗口没盖满
  *   7 天的首周与末周标 partial（#1034 在页面注明）。
  * The trends aggregation (#1033, split out of #973): when a request arrives, local run records (merges.jsonl,
- * events.jsonl, the delivery history, console-actions.jsonl, reverts.jsonl) are computed fresh into five metric
+ * events.jsonl, the delivery history, console-actions.jsonl, reverts.json) are computed fresh into five metric
  * cards, the daily polyline and the weekly failure causes. The pure `trendsFor` is testable; `readTrendsInput` only
  * reads the disk and never mutates state; no new storage, never inside the SSE line() every 2 seconds (ADR 0020
  * "visualization stores no state"); the page wires in via #1034. The rules follow #973's decided comment:
@@ -56,9 +56,9 @@
  *   issue / target don't count).
  * - The revert rate (#1320): the denominator is the controller's PRs merged in the window (merges.jsonl rows, the
  *   same rule as "merged PRs"), the numerator those later reverted on the default branch — the PR appears in
- *   reverts.jsonl (both sides stripped of # before comparing) with a revert time no earlier than the merge; zero
+ *   reverts.json (both sides stripped of # before comparing) with a revert time no earlier than the merge; zero
  *   in-window merges reads null (the page shows "—"), lower is better. The spark gives each day's share of that
- *   day's merges later reverted, null on a day without merges. Known gap: reverts.jsonl only covers the last 100
+ *   day's merges later reverted, null on a day without merges. Known gap: reverts.json only covers the last 100
  *   days (reverts.ts's scan window), so a revert in the 90-day card's previous window (90–180 days back) may be
  *   unrecorded and prev reads low — noted here rather than widening the scan.
  * - The period-over-period direction reads good/bad, not up/down: merged PRs and the first-pass rate are better

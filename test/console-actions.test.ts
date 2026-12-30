@@ -1020,8 +1020,8 @@ describe("人工决定路由（#1004）", () => {
     // prev counts as unavailable, null (#1156).
     expect(out.cards[0]).toMatchObject({ value: 1, prev: null });
     expect(out.cards[2]?.value).toBe(0);
-    // 回滚率（#1320）：窗内一条合并、没有 reverts.jsonl（readReverts 按没有算）→ 值 0、前窗零合并 null。
-    // / The revert rate (#1320): one in-window merge and no reverts.jsonl (readReverts counts that as none) →
+    // 回滚率（#1320）：窗内一条合并、没有 reverts.json（readReverts 按没有算）→ 值 0、前窗零合并 null。
+    // / The revert rate (#1320): one in-window merge and no reverts.json (readReverts counts that as none) →
     // value 0, and null for a merge-less previous window.
     expect(out.cards[4]).toMatchObject({ value: 0, prev: null });
     expect(out.daily).toHaveLength(30);

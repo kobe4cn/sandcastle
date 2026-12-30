@@ -327,7 +327,7 @@ const HOUR_MS = 3_600_000;
 /** 交付 ID：议题号 + 尾部 14 位 UTC 时间戳（deliveryTimestamp 的格式）。 / A delivery id: the issue plus a trailing 14-digit UTC stamp (deliveryTimestamp's format). */
 const deliveryIdAt = (issue: string, ms: number): string => `${issue}-${new Date(ms).toISOString().replace(/[-:T]/g, "").slice(0, 14)}`;
 
-/** 写趋势夹具：merges.jsonl、交付历史、events.jsonl、console-actions.jsonl、reverts.jsonl。 / Writes the trend fixtures: merges.jsonl, the delivery history, events.jsonl, console-actions.jsonl, reverts.jsonl. */
+/** 写趋势夹具：merges.jsonl、交付历史、events.jsonl、console-actions.jsonl、reverts.json。 / Writes the trend fixtures: merges.jsonl, the delivery history, events.jsonl, console-actions.jsonl, reverts.json. */
 export const writeTrendFiles = (root: string, at = Date.now()): void => {
   // 对齐到整秒：交付 ID 只记到秒，中位周期才是整 5h / 11h。 / Aligned to a whole second: delivery ids stop at seconds, so the median cycle comes out at exactly 5h / 11h.
   const now = Math.floor(at / 1000) * 1000;
