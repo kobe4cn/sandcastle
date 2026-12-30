@@ -281,6 +281,12 @@ export const moveDemoToMerged = (root: string, issue = "258", at = Date.now()): 
   appendFileSync(join(root, MERGES_FILE), `${JSON.stringify({ issue, pr: String(Number(issue) + 200), at: new Date(at).toISOString() })}\n`);
 };
 
+/** 演示卡住场景（#1347 浏览器验收）：卡住列来自假 forge 的内存标签，运行中没有文件可改——给议题（默认在跑的 258）补 stuck 标签再刷新待办，下一帧它进卡住列（卡住优先级最高，压过在跑）。演示启动器收到 SIGUSR2 时调它。 / The demo stuck scenario (#1347's browser check): the stuck column comes from the fake forge's in-memory labels, with no file to edit at runtime — this adds the stuck label to the issue (the running 258 by default) and refreshes the to-do panel, so the next frame puts it in the stuck column (stuck ranks highest, above running). The demo launcher calls it on SIGUSR2. */
+export const moveDemoToStuck = (forge: Forge, todo: { refresh(): void }, issue = "258"): void => {
+  forge.addLabel(issue, DEFAULT_LABELS.stuck);
+  todo.refresh();
+};
+
 export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING_DELIVERY): void => {
   saveDeliveryState(root, {
     repo: root, issue: "258", delivery, attempt: 2, attempts: 2,
@@ -1109,7 +1115,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // page's multi-project registry (#1322): passed to startConsole's projectsFile explicitly, XDG_CONFIG_HOME
   // untouched.
   const factoryRegistry = seedFactoryDemo(root);
-  const { todo, manage } = demoDeps(root);
+  const { forge, todo, manage } = demoDeps(root);
   // 「沙箱与服务」（#1121）的假 podman：两个沙箱容器（一个挂议题 953 的 worktree、一个只挂仓库内目录，
   // 议题列写「非议题沙箱」）加三个共享服务——postgres 没配健康检查（演示「未配置健康检查」）、redis 健康
   // （healthy）、minio 启动中（starting），健康列的三种文案各有一行可看（#1230）；输出照 podman ps -a /
@@ -1158,4 +1164,9 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
+  // 浏览器验收的卡住场景（#1347）：`kill -USR2 <pid>` 让在跑的 258 进卡住列（看板抖动红光、卡住计数加一）。
+  // / The browser check's stuck scenario (#1347): `kill -USR2 <pid>` moves the running 258 into the stuck column
+  // (the board's shake and red glow, the stuck count up by one).
+  process.on("SIGUSR2", () => moveDemoToStuck(forge, panels.todo));
+  console.log(`console-demo: pid ${process.pid}（kill -USR2 让 258 进卡住列 / kill -USR2 moves 258 into stuck）`);
 }

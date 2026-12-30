@@ -28,7 +28,7 @@ import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 import { boardSandbox, boardWorld, type MotionEl } from "./console-dom.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
@@ -453,6 +453,58 @@ describe("控制台演示启动器（#1062）", () => {
     expect("transform" in liR.style).toBe(false);
     expect("opacity" in liR.style).toBe(false);
     expect(sr.doc.getElementById("bd-n-merged").textContent).toBe("2");
+    expect(wr.rafQ).toHaveLength(0);
+    todo.close();
+  });
+
+  // —— 看板卡住场景 e2e（#1347 浏览器验收）：演示进程里没有办法让一张卡进卡住列（卡住列来自假 forge 的内存
+  // 标签），moveDemoToStuck 给在跑 258 补 stuck 标签并刷新待办（演示启动器收 SIGUSR2 时调它）；第二帧 258 进
+  // 卡住列、卡住计数 2 → 3，renderBoard 给它挂 board-just-stuck（滑动卡带 board-fx-delay），兜底计时器摘掉；
+  // reduced-motion 不挂 class、计数直落终值。 / —— The board stuck scenario e2e (#1347's browser check): the
+  // demo process had no way to move a card into the stuck column (it comes from the fake forge's in-memory
+  // labels), so moveDemoToStuck gives the running 258 the stuck label and refreshes the to-do panel (the demo
+  // launcher calls it on SIGUSR2); in the second frame 258 enters stuck with the stuck count going 2 → 3,
+  // renderBoard hangs board-just-stuck on it (a sliding card also gets board-fx-delay), and the fallback timer
+  // strips it; reduced-motion hangs no class and the counter lands directly.
+  it("看板卡住场景 e2e（#1347）：moveDemoToStuck 让 258 进卡住列——挂 board-just-stuck、计时器收尾、计数 2 → 3；reduced-motion 直落终值", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { forge, todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    const a = await firstFrame(c, cookie);
+    moveDemoToStuck(forge, todo);
+    const b = await firstFrame(c, cookie);
+    expect(a.board!.columns.running.map((x) => x.issue)).toContain("258");
+    expect(a.board!.counts.stuck).toBe(2);
+    expect(b.board!.columns.stuck.map((x) => x.issue)).toContain("258");
+    expect(b.board!.columns.running.map((x) => x.issue)).not.toContain("258");
+    expect(b.board!.counts).toMatchObject({ running: 0, stuck: 3 });
+    const feed = (sb: ReturnType<typeof boardSandbox>, snap: Snap): void => {
+      const board = snap.board!;
+      sb.draw(board.columns as unknown as Record<string, unknown[]>, board.counts as unknown as Record<string, number>);
+    };
+    const byIssue = (ul: { kids: { attrs: Record<string, string> }[] }, issue: string): unknown =>
+      ul.kids.find((e) => e.attrs["data-issue"] === issue);
+    const w = boardWorld();
+    const sb = boardSandbox(w, "route-board", false);
+    feed(sb, a);
+    feed(sb, b);
+    const li = byIssue(sb.doc.getElementById("bd-list-stuck"), "258") as InstanceType<typeof MotionEl>;
+    expect(li).toBeDefined();
+    expect(li.className).toBe("board-just-stuck board-fx-delay");
+    for (let i = 0; i < 6; i++) w.flushRaf();
+    expect(sb.doc.getElementById("bd-n-stuck").textContent).toBe("3");
+    w.runClock();
+    expect(li.className).toBe("");
+    const wr = boardWorld();
+    const sr = boardSandbox(wr, "route-board", true);
+    feed(sr, a);
+    feed(sr, b);
+    const liR = byIssue(sr.doc.getElementById("bd-list-stuck"), "258") as InstanceType<typeof MotionEl>;
+    expect(liR.className).toBe("");
+    expect("transform" in liR.style).toBe(false);
+    expect(sr.doc.getElementById("bd-n-stuck").textContent).toBe("3");
     expect(wr.rafQ).toHaveLength(0);
     todo.close();
   });
