@@ -1916,13 +1916,13 @@ describe("startConsole", () => {
   });
 
   // 阶段名映射全量锁（#1230 验收标准 1）：以 models.ts 的 PHASES 为准，每个阶段都有一条 tl-lane 隐藏 span
-  // 和 tlLabels 的 lanes 键，中英映射名非空且不等于原始键（prep 泳道照议题明定保留「prep」，列为例外）；
+  // 和 tlLabels 的 lanes 键，中英映射名非空且不等于原始键（#1299 起中文 prep 泳道也改叫「准备」，不再有例外）；
   // 用量表 / 槽位卡 / 等 CI 卡源码锁不再拼原始键。
   // / The stage-name mapping's whole-list lock (#1230 acceptance 1): per models.ts's PHASES, every phase has a
   // tl-lane hidden span and a lanes key in tlLabels, with both languages' names non-empty and different from the
-  // raw key (the prep lane keeps "prep" per the issue's explicit exception); the usage table and the infra
-  // page's slot / CI-wait cards are source-locked off the raw keys.
-  it("阶段名映射全量锁：models.ts 每个阶段都有 tl-lane span 与 lanes 键、中英映射名非空且不等于原始键（prep 例外），三处渲染不再拼原始键（#1230）", () => {
+  // raw key (since #1299 the Chinese prep lane reads "准备" too — no more exceptions); the usage table and the
+  // infra page's slot / CI-wait cards are source-locked off the raw keys.
+  it("阶段名映射全量锁：models.ts 每个阶段都有 tl-lane span 与 lanes 键、中英映射名非空且不等于原始键，三处渲染不再拼原始键（#1230）", () => {
     const page = consolePage();
     const spans = (pg: string): Record<string, string> => {
       const out: Record<string, string> = {};
@@ -1952,10 +1952,10 @@ describe("startConsole", () => {
     for (const p of PHASES) {
       expect(page).toContain(`id="tl-lane-${p}"`);
       expect(Object.prototype.hasOwnProperty.call(zh.lanes, p), p).toBe(true);
-      // 中英映射名非空；除 prep（议题明定的例外）外不等于原始键。 / Both languages' names non-empty; different
-      // from the raw key except prep (the issue's explicit exception).
+      // 中英映射名非空且不等于原始键（#1299 起 prep 也不例外）。 / Both languages' names non-empty and
+      // different from the raw key (prep included since #1299).
       expect(zh.copy[`tl-lane-${p}`].length).toBeGreaterThan(0);
-      if (p !== "prep") expect(zh.copy[`tl-lane-${p}`]).not.toBe(p);
+      expect(zh.copy[`tl-lane-${p}`]).not.toBe(p);
     }
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
@@ -3480,6 +3480,9 @@ describe("startConsole", () => {
       const zh = laneNameOf(consolePage());
       expect(zh("land")).toBe("落地");
       expect(zh("implement")).toBe("实现");
+      // #1299 起中文 prep 泳道叫「准备」，不再是原始键「prep」。 / Since #1299 the Chinese prep lane reads
+      // "准备", no longer the raw key "prep".
+      expect(zh("prep")).toBe("准备");
       // 未知键（含 Object.prototype 上的键）都归「其他阶段」，原始键名不出现在输出里。 / Unknown keys (including
       // Object.prototype's own) read "another stage"; the raw key never shows up in the output.
       expect(zh("sandbox")).toBe("其他阶段");

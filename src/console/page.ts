@@ -730,7 +730,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="run-nolog" hidden>${label("暂无日志", "No log yet")}</span>
 <span id="tl-aria" hidden>${label("议题时间线：七条泳道，横轴从最早到最近", "Issue timeline: seven lanes, earliest to latest across")}</span>
 <span id="tl-none" hidden>${label("无记录", "No record")}</span>
-<span id="tl-lane-prep" hidden>${label("prep", "Prep")}</span>
+<span id="tl-lane-prep" hidden>${label("准备", "Prep")}</span>
 <span id="tl-lane-implement" hidden>${label("实现", "Implement")}</span>
 <span id="tl-lane-review" hidden>${label("审查", "Review")}</span>
 <span id="tl-lane-gate" hidden>${label("门槛", "Gate")}</span>
