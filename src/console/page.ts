@@ -335,37 +335,64 @@ one sentence each for the cycle stroke and the cross-layer badge. -->
 </section>
 <section data-route="board" id="route-board" hidden>
 <h1>${label("看板", "Board")}</h1>
-<!-- 看板规则卡（#1342，父票 #1307，ADR 0018 只画不判）：页顶只读卡，进看板路由拉一次 GET /api/rules（不进
+<!-- 看板规则卡（#1342，父票 #1307，ADR 0018 只画不判）：页顶卡，放行规则那一段只读——进看板路由拉一次 GET /api/rules（不进
 2 秒 SSE、不轮询），按条目逐句列出当前生效的放行规则；条目由 renderRules 生成，文字只用 textContent
-（ADR 0020），失败亮 #bd-rules-fail、绝不画成空卡冒充「没有规则」。静态 HTML 里没有按钮、表单或动作标记
-（只读扫描直接扫看板切片，注释里也不出现那些字样）；#1332 会把项目经验规则区块挂进这个容器，section 的 id
-不要改。可见节点的 id 与隐藏文案 span 的 id 错开（getElementById 取先出现的那个）：标题是 bd-rules-title、
-文案 span 是 bd-rules-h，失败提示与说明小字照 lx-over / lx-over-text 的做法带 -text 后缀。
-/ The board rules card (#1342, parent #1307, ADR 0018 draws-never-judges): a read-only card at the top of the
-page; entering the board route fetches GET /api/rules once (never the 2-second SSE, no polling) and lists the
-currently effective merge rules sentence by sentence; renderRules builds the entries, all text goes through
-textContent (ADR 0020), and on failure #bd-rules-fail lights up — never an empty card posing as "no rules". The
-static HTML carries no button, form or action mark (the read-only scans sweep the board slice, so the comment
-itself avoids those literals); #1332 will move the project-lessons section into this container, so the section's
-id must not change. The visible nodes' ids stay apart from the hidden copy spans' (getElementById returns
-whichever comes first): the title is bd-rules-title while the copy span is bd-rules-h, and the failure note and
-small print take the -text suffix like lx-over / lx-over-text. -->
+（ADR 0020），失败亮 #bd-rules-fail、绝不画成空卡冒充「没有规则」。放行规则那段的静态 HTML 里没有按钮、表单或动作标记
+（只读扫描直接扫看板切片，注释里也不出现那些字样）；#1332 已把项目经验规则区块挪进这个容器（bd-rules-note
+之后的 board-rules-lessons 子容器），section 的 id 不要改。可见节点的 id 与隐藏文案 span 的 id 错开
+（getElementById 取先出现的那个）：标题是 bd-rules-title、文案 span 是 bd-rules-h，失败提示与说明小字照
+lx-over / lx-over-text 的做法带 -text 后缀。
+/ The board rules card (#1342, parent #1307, ADR 0018 draws-never-judges): a card at the top of the page whose
+merge-rules part is read-only; entering the board route fetches GET /api/rules once (never the 2-second SSE, no
+polling) and lists the currently effective merge rules sentence by sentence; renderRules builds the entries, all
+text goes through textContent (ADR 0020), and on failure #bd-rules-fail lights up — never an empty card posing
+as "no rules". That part's static HTML carries no button, form or action mark (the read-only scans sweep the
+board slice, so the comment itself avoids those literals); #1332 has moved the project-lessons section into this
+container (the board-rules-lessons sub-container after bd-rules-note), so the section's id must not change. The
+visible nodes' ids stay apart from the hidden copy spans' (getElementById returns whichever comes first): the
+title is bd-rules-title while the copy span is bd-rules-h, and the failure note and small print take the -text
+suffix like lx-over / lx-over-text. -->
 <section class="board-rules" id="board-rules">
 <h2 class="board-rules-h" id="bd-rules-title"></h2>
 <ul class="board-rules-list" id="bd-rules-list"></ul>
 <p id="bd-rules-fail" class="board-rules-fail" hidden></p>
 <p id="bd-rules-note" class="board-rules-note"></p>
+<!-- 项目经验规则区块（#1331，父票 #1311，ADR 0021；#1332 起挪进规则卡，放在放行规则下面）：分「待批准的候选」（采纳 /
+修改后采纳 / 驳回）与「已生效规则」（删除）两组，候选永不自动生效、只经这里批准。这段静态 HTML 里没有按钮——
+四个操作全由 renderLessons 照快照 lessons 生成；文本、议题号、次数一律 textContent，超长与读失败各占一行
+提示（lx-over / lx-error），结果提示 actNote 落在本卡（section.board-rules）。规则卡失败时（#bd-rules-fail
+亮起）这两组照常画——它们跟 SSE 快照走，和 /api/rules 互不影响。
+/ The project-lessons section (#1331, parent #1311, ADR 0021; living inside the rules card since #1332, under
+the merge rules): split into "candidates pending approval" (adopt / adopt-as-edited / reject) and "effective
+rules" (delete) — a candidate never becomes a rule on its own, only through this section. This part's static
+HTML carries no buttons — renderLessons builds all four from the snapshot's lessons; text, issue numbers and
+counts only ever take textContent, with one hint line each for over-limit and read failure (lx-over /
+lx-error), and actNote lands the result inside this card (a section.board-rules). When the rules card fails
+(#bd-rules-fail lit) these two groups still draw — they ride the SSE snapshot and share nothing with /api/rules. -->
+<div class="board-rules-lessons">
+<h3 id="lx-heading"></h3>
+<p id="lx-over" class="lx-note" hidden></p>
+<p id="lx-error" class="lx-note" hidden></p>
+<h3 id="lx-pending-h" class="lx-group-h"></h3>
+<ul id="lx-cand-list" class="lx-list"></ul>
+<p id="lx-cand-empty" class="lx-empty" hidden></p>
+<h3 id="lx-rules-h" class="lx-group-h"></h3>
+<ul id="lx-rule-list" class="lx-list"></ul>
+<p id="lx-rule-empty" class="lx-empty" hidden></p>
+</div>
 </section>
 <!-- 看板页（#1303，父票 #1301）的骨架：顶部四个统计（数字照服务端 board.counts）、并发位置条（格数照
 snap.infra.max，占用格 = running 里 slotState !== "ci-waiting" 的交付）与五列容器（列序固定，卡片由
 renderBoard 按 board.columns 填）。五列只读：列区里没有按钮，整卡是跳 #/issue/<n> 的链接，列归类与计数页面
-不重算（ADR 0018 只画不判）；列区下方的项目经验规则区块（#1331）是这张页面上唯一的写操作入口。
+不重算（ADR 0018 只画不判）；项目经验规则区块（#1331）已挪进页顶的规则卡（#1332），仍是这张页面上唯一的
+写操作入口。
 / The board page's (#1303, parent #1301) skeleton: the top four counters (numbers from the server's
 board.counts), the parallel slot bar (cell count from snap.infra.max, occupied cells = running deliveries with
 slotState !== "ci-waiting") and the five column containers (fixed order, renderBoard fills the cards from
 board.columns). The columns are read-only: no buttons in the column area, a whole card is one link to
 #/issue/<n>, and classification and counts are never recomputed here (ADR 0018 draws, never judges); the
-project-lessons section (#1331) under the columns is this page's only write entry. -->
+project-lessons section (#1331) has moved into the rules card at the top (#1332) and stays this page's only
+write entry. -->
 <div class="board-stats">
 <div class="board-stat"><span class="board-stat-n" id="bd-n-merged">0</span><span class="board-stat-l" id="bd-l-merged"></span></div>
 <div class="board-stat"><span class="board-stat-n" id="bd-n-running">0</span><span class="board-stat-l" id="bd-l-running"></span></div>
@@ -385,28 +412,6 @@ at least 200px and overflow scrolls inside the wrapper, the page itself never sc
 <section class="board-col"><h2 class="board-col-h" id="bd-h-merged"></h2><p class="board-empty" id="bd-e-merged" hidden></p><ul class="board-cards" id="bd-list-merged"></ul></section>
 </div>
 </div>
-<!-- 项目经验规则区块（#1331，父票 #1311，ADR 0021）：看板列区下方的一张独立卡，分「待批准的候选」（采纳 /
-修改后采纳 / 驳回）与「已生效规则」（删除）两组，候选永不自动生效、只经这里批准。静态 HTML 里没有按钮——
-四个操作全由 renderLessons 照快照 lessons 生成；文本、议题号、次数一律 textContent，超长与读失败各占一行
-提示（lx-over / lx-error），结果提示 actNote 落在本节（section.card）。之后由父议题的最后一个子议题迁进
-#1307 的规则卡。 / The project-lessons section (#1331, parent #1311, ADR 0021): one card of its own under the
-board columns, split into "candidates pending approval" (adopt / adopt-as-edited / reject) and "effective rules"
-(delete) — a candidate never becomes a rule on its own, only through this section. The static HTML carries no
-buttons — renderLessons builds all four from the snapshot's lessons; text, issue numbers and counts only ever
-take textContent, with one hint line each for over-limit and read failure (lx-over / lx-error), and actNote
-lands the result inside this section (a section.card). A later sub-issue of the parent moves it into #1307's
-rules card. -->
-<section id="lessons" class="card">
-<h2 id="lx-heading"></h2>
-<p id="lx-over" class="lx-note" hidden></p>
-<p id="lx-error" class="lx-note" hidden></p>
-<h3 id="lx-pending-h" class="lx-group-h"></h3>
-<ul id="lx-cand-list" class="lx-list"></ul>
-<p id="lx-cand-empty" class="lx-empty" hidden></p>
-<h3 id="lx-rules-h" class="lx-group-h"></h3>
-<ul id="lx-rule-list" class="lx-list"></ul>
-<p id="lx-rule-empty" class="lx-empty" hidden></p>
-</section>
 </section>
 <section data-route="trends" id="route-trends" hidden>
 <h1>${label("趋势", "Trends")}</h1>
@@ -1867,7 +1872,8 @@ function action(path, ask, btn) {
 // application/x-www-form-urlencoded 服务端回 415，#1330），所以这一份带表单头与 body 再发——采纳 / 驳回 /
 // 删除不改文本时 body 是空串，修改后采纳是 text=<encodeURIComponent 过的文本>（弹窗提交构造，见
 // submitLessonsEdit）。其余与 action 一致：ask 传了先 confirm、GET /api/nonce 取一次性 nonce（放
-// x-sandpipe-nonce 头）、结果就近写进所在卡（actNote，教训区块是 section.card）、顶部 action-msg 照旧
+// x-sandpipe-nonce 头）、结果就近写进所在卡（actNote，教训区块在规则卡里，是 section.board-rules——规则卡
+// 没有 .card 类，closest 只认 section.card 会拿 null）、顶部 action-msg 照旧
 //（role=status 给读屏）、busy 记 actBusy（opButton 建按钮时查同一张表）、返回后（成功 / 失败 / 网络错都要，
 // 网络错不解忙按钮会一直禁用）删账重绘。不改 action 本身——它服务不带 body 的老接口，动签名会波及全部写操作。
 // / The project-lessons write (#1331, action's flow): the lesson routes only take a form (a non-urlencoded
@@ -1875,7 +1881,9 @@ function action(path, ask, btn) {
 // delete without an edit send an empty body, an adopt-as-edit sends text=<an encodeURIComponent'd text> (built by
 // the dialog's submit, see submitLessonsEdit). Everything else matches action: confirm() first when ask is
 // given, a one-time nonce from GET /api/nonce (in the x-sandpipe-nonce header), the result landing in the
-// clicked button's card (actNote — the lessons section is a section.card), the top action-msg as is (role=status
+// clicked button's card (actNote — the lessons section lives in the rules card, a section.board-rules; the rules
+// card carries no .card class, so a closest looking only for section.card would come back null), the top
+// action-msg as is (role=status
 // for screen readers), busy booked into actBusy (opButton consults the same map when building buttons), and the
 // booking dropped with a redraw on return (success, failure or network error alike — an unhandled network error
 // would leave the button disabled forever). action itself stays untouched — it serves the older body-less
@@ -1883,7 +1891,7 @@ function action(path, ask, btn) {
 function lessonPost(path, body, ask, btn) {
   if (ask && !confirm(ask)) return;
   var msg = document.getElementById("action-msg");
-  var card = btn && btn.closest ? btn.closest("section.card") : null;
+  var card = btn && btn.closest ? btn.closest("section.card, section.board-rules") : null;
   var orig = btn ? btn.textContent : null;
   actBusy[path] = true;
   if (btn) {
@@ -7784,9 +7792,10 @@ function renderBoard(snap) {
       loadBoardCi();
     }
   }
-  // #1331：看板路由区块里还有项目经验规则区块，每帧跟着画（renderLessons 自己兜坏形状）。 / #1331: the board
-  // route also carries the project-lessons section, drawn along every frame (renderLessons guards its own
-  // shapes).
+  // #1331：看板路由区块里还有项目经验规则区块（#1332 起住在规则卡的 board-rules-lessons 子容器里），每帧跟着
+  // 画（renderLessons 自己兜坏形状）。 / #1331: the board route also carries the project-lessons section (since
+  // #1332 living in the rules card's board-rules-lessons sub-container), drawn along every frame (renderLessons
+  // guards its own shapes).
   renderLessons(snap);
 }
 // 项目经验规则区块（#1331，show 每帧经 renderBoard 调，跟随 2 秒 SSE 快照）：照快照 lessons 画候选与已生效
@@ -7796,7 +7805,8 @@ function renderBoard(snap) {
 // 删除入口（删手写规则请直接编辑 lessons.md，ADR 0021 的口径是接口只管带标记的采纳行）。overLimit 为真亮
 // 超长提示（快照字段叫 overLimit，不是议题正文写的 lessons.truncated）；error 非空亮读失败提示、绝不当成
 // 空列表静默（fail-closed）——corrupt 是结构坏、unreadable 是整个读不了，各用自己的文案。每组空了亮空态；
-// 列表每帧重建（按钮跟表格同款，busy 查 actBusy），结果提示 actNote 落在静态的 section.card。弹窗开着时
+// 列表每帧重建（按钮跟表格同款，busy 查 actBusy），结果提示 actNote 落在静态的规则卡（section.board-rules，
+// #1332 起教训区块住在里面）。弹窗开着时
 // 区块照常重画不影响弹窗（弹窗是原生 <dialog>，独立于本节）。 / The project-lessons section (#1331, called
 // by renderBoard every frame riding the 2-second SSE snapshot): draws the candidates and effective rules groups
 // from the snapshot's lessons. Text, issue numbers and counts come from agent output or a hand-written file —
@@ -7809,7 +7819,8 @@ function renderBoard(snap) {
 // lessons.truncated); a non-empty error lights the read-failure note and is never read as a quiet empty list
 // (fail-closed) — corrupt is a broken structure, unreadable can't be read at all, each with its own copy. An
 // empty group lights its empty state; the lists rebuild every frame (buttons ride the tables' pattern, busy
-// consults actBusy) while actNote lands the result in the static section.card. An open dialog doesn't mind the
+// consults actBusy) while actNote lands the result in the static rules card (a section.board-rules, hosting the
+// lessons section since #1332). An open dialog doesn't mind the
 // section redrawing (a native <dialog>, independent of it).
 function renderLessons(snap) {
   var box = snap.lessons && typeof snap.lessons === "object" ? snap.lessons : {};
