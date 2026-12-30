@@ -638,22 +638,43 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-stat-review { color:var(--warn); }
 .board-stat-stuck { color:var(--action); }
 .board-stat-l { color:var(--muted); font-size:12px; }
-/* 位置条：占用格与空格的状态不只靠颜色——占用格带 surface-2 底，空格虚线边框加 muted（.slot 同款做法）。 /
-   The slot bar: occupied vs idle never rides color alone — occupied cells carry the surface-2 fill, idle cells a
-   dashed border plus muted (the .slot cells' own trick). */
-.board-slots { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 16px; }
-.board-slot { display:inline-block; padding:3px 10px; border:1px solid var(--border); border-radius:999px; font-size:12px; min-width:0; }
-.board-slot-busy { background:var(--surface-2); }
-.board-slot-idle { border-style:dashed; color:var(--muted); }
-/* #1343：忙碌位置展开日志（<details>）：summary 去原生三角、加指针；展开态收圆角、加内边距；日志 pre 的
-   pre-wrap / anywhere / max-width 放基础样式不进媒体查询——日志行没有空格、可达 2000 码点，任何宽度都要
-   逐字符折行不撑破。 / #1343: a busy slot's log expansion (<details>): the summary loses its native marker and
-   gains the pointer; the open state rounds the corners and pads; the log pre's pre-wrap / anywhere / max-width
-   live in the base styles, not the media query — log lines carry no spaces and reach 2000 code points, every
-   width must fold character by character instead of bursting. */
-.board-slot summary { list-style:none; cursor:pointer; }
+/* 位置条（#1346）：每格一个圆环（不再胶囊格）——忙碌环带 --running 进度弧、外圈真实光晕层呼吸（@keyframes
+   只动 opacity / transform，样式锁），空闲格灰色空环；占用与否不只靠颜色（环里的字不同：议题号 vs 空闲）。
+   底环走 --border、空闲底环由 .board-slot-idle 压到 --idle；进度弧不设 stroke-dashoffset 过渡（弧长跟 2 秒
+   快照瞬时变化，过渡会被样式锁拦）。 / The slot bar (#1346): every cell is one ring (no more pill cells) — a
+   busy ring carries the --running progress arc with a real glow layer breathing around it (the @keyframes touch
+   opacity / transform only, the style lock), an idle cell a gray empty ring; occupied or not never rides color
+   alone (the words inside differ: issue number vs idle). The track strokes --border, an idle cell's track drops
+   to --idle via .board-slot-idle; the arc gets no stroke-dashoffset transition (the arc length jumps with each
+   2-second snapshot, and a transition would trip the style lock). */
+.board-slots { display:flex; flex-wrap:wrap; gap:10px; margin:0 0 16px; }
+.board-slot { display:inline-block; font-size:12px; min-width:0; }
+.board-ring { display:inline-flex; flex-direction:column; align-items:center; gap:2px; }
+.board-ring-disc { position:relative; display:inline-block; line-height:0; }
+.board-ring-disc svg { display:block; position:relative; }
+.board-ring-glow { position:absolute; inset:-3px; border-radius:999px; background:var(--running); opacity:.3; pointer-events:none; animation:board-breathe 2.4s ease-in-out infinite; }
+@keyframes board-breathe {
+  0%, 100% { opacity:.3; transform:scale(1); }
+  50% { opacity:.08; transform:scale(1.18); }
+}
+.board-ring-track { stroke:var(--border); fill:none; }
+.board-ring-arc { stroke:var(--running); fill:none; }
+.board-ring-text { fill:var(--fg); font-size:12px; font-weight:600; }
+.board-slot-idle .board-ring-track { stroke:var(--idle); }
+.board-slot-idle .board-ring-text { fill:var(--muted); }
+.board-ring-phase { color:var(--muted); font-size:12px; line-height:1.2; max-width:72px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* #1343：忙碌位置展开日志（<details>）：summary 去原生三角、加指针、环与提示词横排（提示词行高对齐环的
+   36px）；展开态收圆角、加内边距与 surface-2 底，日志 pre 与环拉开；日志 pre 的 pre-wrap / anywhere /
+   max-width 放基础样式不进媒体查询——日志行没有空格、可达 2000 码点，任何宽度都要逐字符折行不撑破。 /
+   #1343: a busy slot's log expansion (<details>): the summary loses its native marker and gains the pointer,
+   the ring and the hint laid out in a row (the hint's line height matching the ring's 36px); the open state
+   rounds the corners and pads over a surface-2 fill so the log pre clears the ring; the log pre's pre-wrap /
+   anywhere / max-width live in the base styles, not the media query — log lines carry no spaces and reach 2000
+   code points, every width must fold character by character instead of bursting. */
+.board-slot summary { list-style:none; cursor:pointer; display:flex; align-items:flex-start; gap:6px; }
 .board-slot summary::-webkit-details-marker { display:none; }
-.board-slot[open] { border-radius:8px; padding:6px 10px; }
+.board-slot-hint { color:var(--muted); line-height:36px; }
+.board-slot[open] { border-radius:8px; padding:2px 6px 6px; background:var(--surface-2); }
 .board-slot-log { margin:6px 0 0; padding:8px; border:1px dashed var(--border); border-radius:6px; color:var(--muted); font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; }
 /* #1350：宽屏五列各最小 200px（minmax 的下限），列区装进横向滚动容器——放不下时在容器里滚、页面本身不出
    横向滚动条（main 已 min-width:0 能收窄）；列总宽小于可用宽度时 minmax(…,1fr) 照常平分。≤900px 媒体查询里
@@ -910,6 +931,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   /* #1344 看板进度条的流动条纹同属伪元素动画，* 停不掉、要单独关。 / #1344's board progress stripes are a
      pseudo-element animation too — * can't stop it, so it turns off separately. */
   .board-prog-fill::after { animation:none; }
+  /* #1346 的呼吸光晕是真实元素、全局 * 本就停得掉，这里单独点名给读者与样式锁一个明确锚点；停后光晕按
+     基础 opacity:.3 静止亮着（不闪、仍区分忙碌）。 / #1346's breathing glow is a real element the global *
+     already stops; naming it separately gives readers and the style lock a clear anchor. Stopped, the glow sits
+     still at its base opacity:.3 (no pulsing, busy still distinguishable). */
+  .board-ring-glow { animation:none; }
 }
 
 /* ---------- 中间宽度（≤1100px）：顶栏换行，页面主体照旧 / Mid widths (≤1100px): the top bar wraps, the page
@@ -984,6 +1010,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
      容器宽。 / #1343: an expanded busy slot takes the whole row on narrow screens (the bar is a wrapping flex,
      flex-basis:100% claims one), giving the log pre the container's width. */
   .board-slots .board-slot[open] { flex-basis:100%; }
+  /* #1346：窄屏环缩到 28px（CSS width 盖过 SVG 的 width 属性，viewBox 等比缩、弧长比例不变），提示词行高
+     跟着对齐。 / #1346: narrow screens shrink the ring to 28px (the CSS width overrides the SVG width
+     attribute, the viewBox scales proportionally and the arc ratio holds), the hint's line height follows. */
+  .board-slots .board-ring-disc svg { width:28px; height:28px; }
+  .board-slots .board-slot-hint { line-height:28px; }
   /* #1344：窄屏取消列内卡片区限高——列改纵向堆叠后每列全额展开，页面自然滚。 / #1344: narrow screens lift
      the card-area height cap — columns stack vertically and each expands in full, the page scrolls naturally. */
   .board-cards { max-height:none; overflow:visible; }
