@@ -68,14 +68,16 @@ export interface Notification {
 export type Notifier = (e: Notification) => Promise<void>;
 
 /**
- * 通知 webhook 的 URL：.env（sandcastleFile 按 configDir 解析，设了 SANDCASTLE_PROJECT_DIR 就是那个目录）里 envKey 的值，
- * 文件里为空时取宿主机同名环境变量；文件不存在返回 undefined。
+ * 通知 webhook 的 URL：.env（sandcastleFile 按 configDir 解析，env 里设了 SANDCASTLE_PROJECT_DIR 就是那个目录）里
+ * envKey 的值，文件里为空时取宿主机同名环境变量；文件不存在返回 undefined。env 只决定找哪份文件，缺省
+ * process.env；工厂总览（#1321）传 `{}` 按项目根读 `<root>/.sandcastle/.env`。
  * The notification webhook URL: envKey's value in .env (resolved by sandcastleFile through configDir; with
- * SANDCASTLE_PROJECT_DIR set, that directory), falling back to the same-named host environment variable when empty
- * there; undefined when the file doesn't exist.
+ * SANDCASTLE_PROJECT_DIR set in env, that directory), falling back to the same-named host environment variable when
+ * empty there; undefined when the file doesn't exist. env only decides which file is found and defaults to
+ * process.env; the factory overview (#1321) passes `{}` to read `<root>/.sandcastle/.env` by project root.
  */
-export function readNotifyUrl(envKey: string, cwd = process.cwd()): string | undefined {
-  const path = sandcastleFile(".env", cwd);
+export function readNotifyUrl(envKey: string, cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const path = sandcastleFile(".env", cwd, env);
   if (!existsSync(path)) return undefined;
   const vars = parseEnv(readFileSync(path, "utf8"));
   return vars[envKey] || process.env[envKey] || undefined;

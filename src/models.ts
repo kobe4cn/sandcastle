@@ -262,7 +262,25 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  * the valued entries as redaction secrets (#236).
  */
 export function sandcastleEnv(): Record<string, string> {
-  const path = sandcastleFile(".env");
+  return sandcastleEnvAt(process.cwd());
+}
+
+/**
+ * sandcastleEnv 的按项目根版本：读 `<cwd>`（传的是项目根）下 sandcastleFile(".env", cwd, env) 解析的那份，键与
+ * 取值口径完全一致（文件里的值优先、空的退宿主机同名变量）。env 只决定找哪份文件（经 configDir 读其中的
+ * SANDCASTLE_PROJECT_DIR），缺省 process.env，行为不变；工厂总览（#1321）给每个登记项目建自己的脱敏集合时传
+ * `{}`，直接读 `<root>/.sandcastle/.env`，不让控制台进程自己的 SANDCASTLE_PROJECT_DIR 把每个项目都指到同一份。
+ * 单项目控制台与报告仍走进程 cwd 的 sandcastleEnv()，行为不变。
+ * The per-project-root version of sandcastleEnv: reads the file sandcastleFile(".env", cwd, env) resolves under
+ * `<cwd>` (pass the project root), with the exact same keys and value rules (the file's value first, empty ones
+ * falling back to the same-named host variable). env only decides which file is found (configDir reads its
+ * SANDCASTLE_PROJECT_DIR) and defaults to process.env, unchanged; the factory overview (#1321) passes `{}` when
+ * building each registered project's own redaction set, reading `<root>/.sandcastle/.env` directly so the console
+ * process's own SANDCASTLE_PROJECT_DIR can't point every project at the same file. The single-project console and
+ * the report keep using the process-cwd sandcastleEnv(), unchanged.
+ */
+export function sandcastleEnvAt(cwd: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const path = sandcastleFile(".env", cwd, env);
   if (!existsSync(path)) return {};
   const vars = parseEnv(readFileSync(path, "utf8"));
   const resolved: Record<string, string> = {};

@@ -7,7 +7,7 @@ import { readFileSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { DELIVERIES_DIR, listCurrentDeliveries } from "../delivery-state.ts";
-import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
+import { leaseValid, readLease, sameMachine, type Lease, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { levelOf, readNotifyState } from "../notify-policy.ts";
 import { infraView, type InfraView } from "./infra-slots.ts";
@@ -20,6 +20,17 @@ import type { DepsState } from "./deps-panel.ts";
 
 /** 控制进程状态：online（租约有效且同机）、offline（没有租约、解析不出或租约失效）、otherHost（租约有效但来自其他机器）。 / The controller's state: online (a valid lease on this machine), offline (no lease, unparseable, or an invalid one), otherHost (a valid lease from another machine). */
 export type ControllerState = "online" | "offline" | "otherHost";
+
+/**
+ * 租约折成控制器三态（快照与工厂总览共用）：没有租约或租约失效 offline，有效且同机 online，有效但不同机 otherHost。
+ * Folds a lease into the controller's three states (shared by the snapshot and the factory overview): no lease or an
+ * invalid one is offline, valid on this machine online, valid from another machine otherHost.
+ */
+export function controllerState(lease: Lease | null, deps: LeaseDeps = {}): ControllerState {
+  if (!lease || !leaseValid(lease, deps)) return "offline";
+  if (sameMachine(lease, deps)) return "online";
+  return "otherHost";
+}
 
 /** 快照里最近的一条需要动作级通知（#1016）：id 由 at、event、issue 拼出（recent 里没有独立 id 字段），text 是剥控制字符后脱敏、再按码点截断的 reason（sanitizeText → redact → clipText，#1088），只当纯文本渲染。 / One recent action-level notification in the snapshot (#1016): the id is assembled from at, event and issue (recent carries no separate id field), and text is the reason with control characters stripped, redacted, then clipped by code point (sanitizeText → redact → clipText, #1088) — rendered as plain text only. */
 export type ConsoleAlert = {
@@ -94,7 +105,7 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
   const alerts = recentAlerts(root, redact);
-  const controller: ControllerState = !lease || !leaseValid(lease, deps) ? "offline" : sameMachine(lease, deps) ? "online" : "otherHost";
+  const controller = controllerState(lease, deps);
   // 在跑与遗留分开（isStaleRecord，#1138 的 old 加 #1161 的 restarted）：owner 记着已失效控制器的与控制器不在线
   // 且超过 24 小时的记录不再算在跑；控制器在线（含其他机器上的有效租约）且 owner 对得上的记录照旧为准（收尾由
   // 控制器自己负责，#1137）。拆分挪在队列面板之前：以遗留交付为占用方的文件冲突行要按 stale 改文案（#1161）。

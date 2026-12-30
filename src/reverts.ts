@@ -132,14 +132,16 @@ export function parseReverts(log: string): RevertRecord[] {
 }
 
 /**
- * 时间窗内的回滚率：分母是 `at` 落在 `[start, now]` 的控制器合并记录（时间解析不了的按不在窗内），分子是
- * 其中 PR 号出现在 reverts 里、且 revert 时间不早于合并时间的；窗内零合并没法算，返回 null；返回 0–1 小数。
- * The revert rate over a time window: the denominator counts controller merge records whose `at` falls in
- * `[start, now]` (unparseable times count as outside), the numerator those whose PR appears in the reverts with a
- * revert time no earlier than the merge; zero in-window merges can't produce a rate and return null; the return is
- * a 0-1 fraction.
+ * 时间窗内的合并与被回滚计数（回滚率的分子与分母，#1321 工厂总览四要跨项目把分子分母相加后再除，比率
+ * 不能先除后加）：分母是 `at` 落在 `[start, now]` 的控制器合并记录（时间解析不了的按不在窗内），分子是
+ * 其中 PR 号出现在 reverts 里、且 revert 时间不早于合并时间的。
+ * The merged and reverted counts inside a time window (the revert rate's numerator and denominator — #1321,
+ * factory-overview part 4, must sum numerators and denominators across projects before dividing, and a rate
+ * cannot be divided first and summed after): the denominator counts controller merge records whose `at` falls
+ * in `[start, now]` (unparseable times count as outside), the numerator those whose PR appears in the reverts
+ * with a revert time no earlier than the merge.
  */
-export function revertRate(merges: MergeRecord[], reverts: RevertRecord[], start: number, now: number): number | null {
+export function revertCounts(merges: MergeRecord[], reverts: RevertRecord[], start: number, now: number): { merged: number; reverted: number } {
   // PR 号比较前都去掉 #（MergeRecord.pr 历史上带不带都有）。 / Strip a leading # before comparing (MergeRecord.pr has historically come both ways).
   const norm = (pr: string): string => (pr.startsWith("#") ? pr.slice(1) : pr);
   const revertTimes = new Map<string, number[]>();
@@ -151,16 +153,26 @@ export function revertRate(merges: MergeRecord[], reverts: RevertRecord[], start
     if (list) list.push(t);
     else revertTimes.set(key, [t]);
   }
-  let denominator = 0;
+  let merged = 0;
   let reverted = 0;
   for (const m of merges) {
     const at = Date.parse(m.at);
     if (!Number.isFinite(at) || at < start || at > now) continue;
-    denominator += 1;
+    merged += 1;
     const times = revertTimes.get(norm(m.pr));
     if (times?.some((t) => t >= at)) reverted += 1;
   }
-  return denominator === 0 ? null : reverted / denominator;
+  return { merged, reverted };
+}
+
+/**
+ * 时间窗内的回滚率：`revertCounts` 的 reverted / merged；窗内零合并没法算，返回 null；返回 0–1 小数。
+ * The revert rate over a time window: `revertCounts`' reverted / merged; zero in-window merges can't produce a
+ * rate and return null; the return is a 0-1 fraction.
+ */
+export function revertRate(merges: MergeRecord[], reverts: RevertRecord[], start: number, now: number): number | null {
+  const c = revertCounts(merges, reverts, start, now);
+  return c.merged === 0 ? null : c.reverted / c.merged;
 }
 
 /**
