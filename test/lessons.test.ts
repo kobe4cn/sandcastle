@@ -369,6 +369,33 @@ describe("采纳 / 驳回 / 删除（#1330）", () => {
     expect(readFileSync(mdPath(root), "utf8")).toBe(`- 维护者改过的文本 <!-- lesson:${id} -->\n`);
     expect((readLessonsFile(root) as LessonsFile).candidates[0]).toMatchObject({ id, status: "adopted" });
   });
+  it("采纳：lessons.md 有空行和手写段落时原有各行原样保留，只在末尾追加新规则行（#1360）", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    mkdirSync(configDir(root), { recursive: true });
+    const original = [
+      "# 教训",
+      "",
+      "手写段落第一行",
+      "  手写段落第二行  ",
+      "",
+      "",
+      "- 旧规则 <!-- lesson:abcdef123456 -->",
+    ].join("\n") + "\n";
+    writeFileSync(mdPath(root), original);
+    expect(adoptCandidate(root, id, undefined, idRedact)).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(`${original}- 维护者改过的文本 <!-- lesson:${id} -->\n`);
+    expect((readLessonsMd(root) as LessonsMd).raw).toBe(`${original}- 维护者改过的文本 <!-- lesson:${id} -->\n`);
+    expect((readLessonsFile(root) as LessonsFile).candidates[0]).toMatchObject({ id, status: "adopted" });
+  });
+  it("采纳：原文末尾没有换行时先补一个，新规则另起一行；原文是空串（文件原先没有）不补（#1360）", () => {
+    const root = tempDir();
+    const id = seedPending(root);
+    mkdirSync(configDir(root), { recursive: true });
+    writeFileSync(mdPath(root), "# 教训\n手写段落");
+    expect(adoptCandidate(root, id, undefined, idRedact)).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root), "utf8")).toBe(`# 教训\n手写段落\n- 维护者改过的文本 <!-- lesson:${id} -->\n`);
+  });
   it("修改后采纳：文本用表单给的，候选文件里的草稿文本不动；纯空白洗完是空回 empty、什么都不写", () => {
     const root = tempDir();
     const id = seedPending(root);
@@ -480,6 +507,26 @@ describe("采纳 / 驳回 / 删除（#1330）", () => {
     expect(deleteRule(root2, "abcdef123456")).toEqual({ ok: true });
     expect(readFileSync(mdPath(root2), "utf8")).toBe("");
     expect(existsSync(filePath(root2))).toBe(false);
+  });
+  it("删除：lessons.md 有空行和手写段落时只去掉带这个 id 的行，空行与手写行原样保留、末尾换行不补不删（#1360）", () => {
+    const root = tempDir();
+    const c = cand("gate:pnpm lint", "adopted");
+    writeLessonsFile(root, { ...empty(), candidates: [c] });
+    mkdirSync(configDir(root), { recursive: true });
+    const original = [
+      "# 教训",
+      "",
+      "手写段落第一行",
+      "",
+      "",
+      `- 要删的规则 <!-- lesson:${c.id} -->`,
+      "",
+      "结尾手写行",
+    ].join("\n") + "\n";
+    writeFileSync(mdPath(root), original);
+    expect(deleteRule(root, c.id)).toEqual({ ok: true });
+    expect(readFileSync(mdPath(root), "utf8")).toBe("# 教训\n\n手写段落第一行\n\n\n\n结尾手写行\n");
+    expect((readLessonsFile(root) as LessonsFile).candidates[0]).toMatchObject({ id: c.id, status: "rejected" });
   });
 });
 
