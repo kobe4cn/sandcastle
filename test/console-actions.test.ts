@@ -3127,6 +3127,36 @@ describe("项目经验规则的采纳 / 驳回 / 删除接口（#1330）", () =>
     }
   });
 
+  it("数据层抛错（候选文件 / lessons.md 读成目录 EISDIR）回 500，审计日志恰好多一行 ok:false（验收标准 2）", async () => {
+    const root = tempDir();
+    let c: Awaited<ReturnType<typeof started>> | undefined;
+    try {
+      const id = lessonId("verify:重复失败");
+      // 候选文件建成目录：读它抛 EISDIR。 / The candidates file is a directory: reading it throws EISDIR.
+      mkdirSync(candPath(root), { recursive: true });
+      c = await started({ root });
+      const r = await postLesson(c, "adopt", id);
+      expect(r.status).toBe(500);
+      const out = JSON.parse(r.body) as { ok: boolean; message: string };
+      expect(out.ok).toBe(false);
+      expect(out.message).toContain("lessons.md");
+      let log = actionLog(root);
+      expect(log).toHaveLength(1);
+      expect(log[0]).toMatchObject({ action: "lesson-adopt", target: id, ok: false });
+      // lessons.md 建成目录、候选文件正常：删除照样 500 记一行。 / lessons.md is a directory with a sane
+      // candidates file: a delete is likewise a 500 with one log line.
+      rmSync(candPath(root), { recursive: true });
+      seed(root, cand("verify:重复失败", "提交前先跑通测试"));
+      mkdirSync(mdPath(root), { recursive: true });
+      expect((await postLesson(c, "delete", id)).status).toBe(500);
+      log = actionLog(root);
+      expect(log).toHaveLength(2);
+      expect(log[1]).toMatchObject({ action: "lesson-delete", target: id, ok: false });
+    } finally {
+      await c?.close();
+    }
+  });
+
   it("表单上限照旧：超 8 KB 的修改后采纳回 413，lessons.md 不建（验收标准 2）", async () => {
     const root = tempDir();
     let c: Awaited<ReturnType<typeof started>> | undefined;

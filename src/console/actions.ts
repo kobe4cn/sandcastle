@@ -27,7 +27,7 @@ import { safeDelivery } from "../artifacts.ts";
 import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge, IssueState } from "../forge.ts";
 import { errorLine, onlyTicketNumbers } from "../lifecycle.ts";
-import { adoptCandidate, deleteRule, rejectCandidate } from "../lessons.ts";
+import { adoptCandidate, deleteRule, rejectCandidate, type LessonWriteResult } from "../lessons.ts";
 import { messages } from "../i18n.ts";
 import { parseOnly, renderOnly, resolveOnlyRoots, writeOnlyAtomic } from "../only-scope.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
@@ -902,16 +902,17 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
   // 其他形状一律 400 到不了数据层）；只碰本地两份经验文件，不依赖 manage——没接项目配置的控制台也能用，
   // 绝不 503。修改后采纳的 text 在表单里，清洗（换行压平、脱敏、截断、marker 中和）全在数据层
   // adoptCandidate；四种 not-ok：corrupt 409（fail-closed）、not-found 404、conflict 409、empty 400。
-  // 读写抛出的异常（权限、写不进等）交给 serveAction 的 catch 回 500（finish 没跑就没有审计日志——结果没
-  // 落地，不记「成功」也不记「失败原因」，避免半截事实）。
+  // 读写抛出的异常（权限、读成目录、写不进等）在这里接住回 500 并经 finish 记审计日志（验收标准 2，照
+  // handleScope）；adopt / delete 先写 lessons.md 再写候选，抛错时 lessons.md 可能已经改了，文案请人核对。
   // The lesson rules' adopt / reject / delete (#1330): the id is a candidate's 12 hex chars (a server-generated
   // shape, not decodeSegment — anything else is 400 before the data layer); these only touch the two local lesson
   // files and need no manage — a console without a project config can still use them, never 503. A modified
   // adopt's text rides in the form, and its cleaning (newlines flattened, redaction, clip, marker neutralization)
   // lives entirely in the data layer's adoptCandidate; the four not-ok reasons: corrupt 409 (fail-closed),
-  // not-found 404, conflict 409, empty 400. A read or write throw (permissions, unwritable…) goes to serveAction's
-  // catch for a 500 (finish never ran, so no audit line — with no result on disk, logging neither a "success" nor
-  // a failure reason keeps the log free of half-facts).
+  // not-found 404, conflict 409, empty 400. A read or write throw (permissions, a directory in place of a file,
+  // unwritable…) is caught here as a 500 and logged through finish (acceptance criterion 2, like handleScope);
+  // adopt / delete write lessons.md before the candidates, so on a throw lessons.md may already have changed —
+  // the message asks for a check.
   if (call.action === "lesson-adopt" || call.action === "lesson-reject" || call.action === "lesson-delete") {
     const id = /^[0-9a-f]{12}$/.test(call.rawTarget ?? "") ? call.rawTarget! : null;
     if (id === null) {
@@ -919,11 +920,17 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
     }
     const form = call.action === "lesson-adopt" && call.form !== undefined ? new URLSearchParams(call.form) : undefined;
     const text = form !== undefined && form.has("text") ? form.get("text") ?? "" : undefined;
-    const out = call.action === "lesson-adopt"
-      ? adoptCandidate(root, id, text, redact)
-      : call.action === "lesson-reject"
-        ? rejectCandidate(root, id)
-        : deleteRule(root, id);
+    let out: LessonWriteResult;
+    try {
+      out = call.action === "lesson-adopt"
+        ? adoptCandidate(root, id, text, redact)
+        : call.action === "lesson-reject"
+          ? rejectCandidate(root, id)
+          : deleteRule(root, id);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      return finish(500, id, false, t(`项目经验规则没写成（lessons.md 可能已经写入，请核对后再操作）：${message}`, `The lesson rule write failed (lessons.md may already have been written; check it before retrying): ${message}`));
+    }
     if (out.ok) {
       return finish(200, id, true, call.action === "lesson-adopt"
         ? t(`已采纳候选 ${id}，规则写进 .sandcastle/lessons.md。`, `Candidate ${id} adopted; the rule was written to .sandcastle/lessons.md.`)
