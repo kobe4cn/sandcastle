@@ -9058,7 +9058,8 @@ function slotPre(issue, file) {
 // would be off by one float ulp). Self-contained: no DOM, no label(); tests lift the source out and run it.
 function boardRingDash(step, r) {
   var c = 2 * Math.PI * r;
-  var s = typeof step === "number" && step >= 0 && step === Math.floor(step) ? (step > 6 ? 6 : step) : 0;
+  var s = 0;
+  if (typeof step === "number" && step >= 0 && step === Math.floor(step)) s = Math.min(step, 6);
   return { len: c * (s / 6), gap: c - c * (s / 6) };
 }
 // 并发位置的圆环（#1346）：span.board-ring 里装一层 span.board-ring-disc（忙碌格先放真实的光晕层
