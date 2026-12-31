@@ -3,7 +3,8 @@
 // （internal 网络时另接普通网络 sandpipe-egress，端口映射才通），只在宿主机 127.0.0.1 的随机端口上映射出来，
 // 校验一次性 token 后把请求转给沙箱里的应用。
 // - 鉴权：token 是 32 字节随机数，只打印给运行命令的人一次；网关只拿到它的 sha256（容器 env 里只有哈希）。
-//   第一次带 ?sandpipe_token= 访问时换成 HttpOnly cookie，之后每个请求（含 WebSocket 升级）都校验；转给应用前去掉这个 cookie。
+//   第一次带 ?sandpipe_token= 访问时换成 HttpOnly cookie，之后每个请求（含 WebSocket 升级）都校验；转给应用前去掉这个 cookie，
+//   以及控制台的会话 cookie sandpipe_ui_*（浏览器的 cookie 不分端口，沙箱里的应用不可信，#1398）。
 // - 有效期：ttlMinutes（默认 60，最多 1440）。到期后所有请求回 410 并记 EXPIRED，宽限 5 分钟后网关自己退出（--rm，容器随之删除）。
 // - 撤销：`sandpipe preview <议题号> --close` 删掉网关，token 立即失效。
 // - 任务结束：沙箱关闭时（podman.ts 的 close 和进程退出钩子）连同它的预览网关一起删——应用本来就在沙箱里，沙箱没了预览也就没了。
@@ -25,7 +26,8 @@
 // the host's 127.0.0.1, and forwards to the app once a one-time token checks out.
 // - Auth: the token is 32 random bytes printed once to whoever ran the command; the gateway only gets its sha256 (only the
 //   hash is in the container env). The first visit with ?sandpipe_token= swaps it for an HttpOnly cookie, checked on every
-//   later request (WebSocket upgrades too); the cookie is stripped before forwarding to the app.
+//   later request (WebSocket upgrades too); the cookie is stripped before forwarding to the app, and so is the console's session
+//   cookie sandpipe_ui_* (browser cookies ignore ports and the app in the sandbox is untrusted, #1398).
 // - Lifetime: ttlMinutes (default 60, at most 1440). After expiry every request gets 410 and logs EXPIRED; after a 5-minute
 //   grace the gateway exits on its own (--rm removes the container).
 // - Revocation: `sandpipe preview <issue> --close` removes the gateway and the token stops working at once.
@@ -121,6 +123,12 @@ const HASH = process.env.TOKEN_SHA256 || "";
 const EXP = Number(process.env.EXPIRES_AT);
 const [TH, TP] = (process.env.TARGET || "").split(":");
 const C = "sandpipe_preview";
+// 控制台的会话 cookie 叫 sandpipe_ui_<端口>（src/console/server.ts 的 cookieName，#1381）：浏览器的 cookie 不分端口，开过控制台的浏览器会把它一起带到这里；
+// 沙箱里的应用不可信，转发前按前缀把这类 cookie 整段剥掉，控制台 token 不交给它（#1398）。这段脚本跑在网关容器里、引不到那个模块，名字在这里写死。
+// The console's session cookie is sandpipe_ui_<port> (cookieName in src/console/server.ts, #1381): browser cookies ignore ports, so a browser that
+// has opened the console sends it here too. The app in the sandbox is untrusted, so every cookie under that prefix is dropped before forwarding
+// and the console token never reaches it (#1398). This script runs inside the gateway container and cannot import that module, hence the literal name.
+const UI = "sandpipe_ui_";
 const log = (s) => console.log(new Date().toISOString() + " " + s);
 const ok = (tok) => {
   if (!tok || !HASH) return false;
@@ -129,7 +137,10 @@ const ok = (tok) => {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 const cookieOf = (h) => { const m = /(?:^|;\\s*)sandpipe_preview=([^;]+)/.exec(h || ""); return m ? m[1] : ""; };
-const strip = (h) => { const v = (h || "").split(/;\\s*/).filter((p) => p && !p.startsWith(C + "=")).join("; "); return v || undefined; };
+// 转给应用前按「;」拆开、每段去掉首尾空白，再丢掉预览 cookie 和控制台会话 cookie；剩下的拼回去，一个不剩回 undefined（调用方据此不带 cookie 头）。
+// Before forwarding to the app: split on ";", trim each piece, drop the preview cookie and the console session cookies; join what is left,
+// or return undefined when nothing remains (the callers then send no cookie header).
+const strip = (h) => { const v = (h || "").split(";").map((p) => p.trim()).filter((p) => p && !p.startsWith(C + "=") && !p.startsWith(UI)).join("; "); return v || undefined; };
 const expired = () => !(Date.now() < EXP);
 const pathOf = (url) => (url || "/").split("?")[0];
 const server = http.createServer((req, res) => {

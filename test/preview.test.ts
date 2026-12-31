@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -25,6 +25,7 @@ import { shellQuote } from "../src/shell.ts";
 import { writeEcsToken } from "../src/sandbox/ecs-token-file.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { ecsServiceEnv, resolveServices } from "../src/services.ts";
+import { startConsole } from "../src/console/server.ts";
 
 beforeEach(() => {
   setTermLanguage("zh", {});
@@ -583,12 +584,39 @@ describe("网关脚本（真实 node 进程）", () => {
       req.end();
     });
 
+  // 裸 TCP：把 lines（一行一个请求头，不带结尾的 CRLF）原样发给网关，连接关掉后交回回包的全部字节。http.request 发不出的请求
+  // （升级请求、带 TAB 或控制字符的头、同名头出现多行、Latin-1 以外的字节）走这里。
+  // Bare TCP: sends lines (one header per line, no trailing CRLF) to the gateway as written and resolves with every response
+  // byte once the connection closes. Requests http.request cannot issue (upgrades, headers with TAB or control characters, a header
+  // split over several lines, bytes beyond Latin-1) go this way.
+  const raw = (lines: string[]) =>
+    new Promise<Buffer>((resolve, reject) => {
+      const sock = connect({ port: Number(new URL(base).port), host: "127.0.0.1" }, () => {
+        sock.write(lines.join("\r\n") + "\r\n\r\n");
+      });
+      const chunks: Buffer[] = [];
+      sock.on("data", (c: Buffer) => chunks.push(c));
+      sock.on("close", () => resolve(Buffer.concat(chunks)));
+      sock.on("error", reject);
+      sock.setTimeout(3_000, () => sock.destroy(new Error("网关没有关连接 / the gateway never closed the connection")));
+    });
+
+  // 手写的 WebSocket 升级请求，交回网关转回来的原始文本。 / A hand-written WebSocket upgrade request; resolves with the raw text the gateway relays back.
+  const upgrade = (cookie: string) =>
+    raw(["GET /ws HTTP/1.1", `Host: ${new URL(base).host}`, "Connection: Upgrade", "Upgrade: websocket", `Cookie: ${cookie}`]).then((b) => b.toString());
+
   beforeAll(async () => {
-    upstream = createServer((q, r) => r.end(`APP ${q.url} cookie=[${q.headers.cookie ?? ""}]`));
+    // 上游把网关转过来的 cookie 头回显进正文：<none> 表示没有这个头（和空值分开）。
+    // The upstream echoes the cookie header the gateway forwarded into its body: <none> means the header is absent (apart from an empty value).
+    const seen = (cookie: string | undefined) => (cookie === undefined ? "<none>" : `[${cookie}]`);
+    upstream = createServer((q, r) => r.end(`APP ${q.url} cookie=${seen(q.headers.cookie)}`));
+    // 升级请求不进 request 事件：回 101 后在正文里回显，然后关连接。
+    // Upgrade requests never reach the request event: answer 101, echo in the body, then close.
+    upstream.on("upgrade", (q, sock) => sock.end(`HTTP/1.1 101 Switching Protocols\r\n\r\nUP ${q.url} cookie=${seen(q.headers.cookie)}`));
     await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
     const up = (upstream.address() as AddressInfo).port;
     const port = 20_000 + Math.floor(Math.random() * 20_000);
-    expireAt = Date.now() + 3_000;
+    expireAt = Date.now() + 5_000;
     gw = spawn(process.execPath, ["-e", GATEWAY_SOURCE], { env: { TOKEN_SHA256: hash, EXPIRES_AT: String(expireAt), TARGET: `127.0.0.1:${up}`, PORT: String(port) } });
     gw.stdout!.on("data", (d) => logs.push(...String(d).trim().split("\n")));
     await new Promise<void>((resolve) => {
@@ -620,6 +648,99 @@ describe("网关脚本（真实 node 进程）", () => {
     expect(r.status).toBe(200);
     expect(r.body).toBe("APP /page?a=1 cookie=[other=1]");
     expect(await logged("ALLOW GET /page")).toBe(true);
+  });
+
+  it("转发前也去掉控制台的会话 cookie sandpipe_ui_*：只看前缀不管端口，应用自己的 cookie 照旧转（HTTP，#1398）", async () => {
+    const r = await get("/page?a=1", { cookie: `sandpipe_preview=${token}; sandpipe_ui_4100=a; sandpipe_ui_5200=b; app=1` });
+    expect(r.status).toBe(200);
+    expect(r.body).toBe("APP /page?a=1 cookie=[app=1]");
+  });
+
+  it("除了预览 cookie 只带 sandpipe_ui_* 时，转发给应用的请求不带 cookie 头（HTTP，#1398）", async () => {
+    const r = await get("/page", { cookie: `sandpipe_ui_4100=a; sandpipe_preview=${token}; sandpipe_ui_5200=b` });
+    expect(r.status).toBe(200);
+    expect(r.body).toBe("APP /page cookie=<none>");
+  });
+
+  it("WebSocket 升级请求转发前同样去掉 sandpipe_ui_*，上游只收到应用自己的 cookie（#1398）", async () => {
+    const res = await upgrade(`sandpipe_preview=${token}; sandpipe_ui_4100=a; app=1; sandpipe_ui_5200=b`);
+    expect(res).toBe("HTTP/1.1 101 Switching Protocols\r\n\r\nUP /ws cookie=[app=1]");
+  });
+
+  it("WebSocket 升级请求只带预览 cookie 和 sandpipe_ui_* 时，上游收不到 cookie 头（#1398）", async () => {
+    const res = await upgrade(`sandpipe_ui_4100=a; sandpipe_preview=${token}; sandpipe_ui_5200=b`);
+    expect(res).toBe("HTTP/1.1 101 Switching Protocols\r\n\r\nUP /ws cookie=<none>");
+  });
+
+  it("控制台真实发出来的会话 cookie 过网关也被剥掉、不转给应用（#1398）：网关脚本引不到控制台的模块，前缀两边各写一份，哪一边改名漏了另一边这条就红", async () => {
+    // 起一个真的控制台，照浏览器第一次打开链接的样子换出会话 cookie，原样带给网关。
+    // Start a real console, take the session cookie the way a browser gets it on first opening the link, and hand it to the gateway as is.
+    const root = mkdtempSync(join(tmpdir(), "sandpipe-preview-ui-"));
+    const c = await startConsole({ root, port: 0 });
+    try {
+      const consoleToken = new URL(c.url).searchParams.get("token");
+      const auth = await fetch(`http://127.0.0.1:${c.port}/?token=${consoleToken}`, { redirect: "manual" });
+      const session = (auth.headers.get("set-cookie") ?? "").split(";")[0];
+      expect(session).not.toBe("");
+      const r = await get("/page", { cookie: `sandpipe_preview=${token}; ${session}` });
+      expect(r.status).toBe(200);
+      expect(r.body).toBe("APP /page cookie=<none>");
+    } finally {
+      await c.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("奇形怪状的 Cookie 头也不漏：TAB 和多余空白分隔、空段、反斜杠、近形字符、超长都不影响剥离；前缀带下划线、大小写敏感，不相干的 cookie 不误删（#1398）", async () => {
+    // 上游按「一个字节一个字符」读请求头、再按 UTF-8 写回正文：请求里的多字节字符到了回显里就是这副样子。
+    // The upstream reads request headers one byte per char and writes the body back as UTF-8: multi-byte chars from the request look like this in the echo.
+    // 长得像的名字不是控制台那枚 cookie：浏览器按存下来的名字原样发，一枚 cookie 占一段，所以只认前缀，不认「像」。
+    // A look-alike name is not the console's cookie: the browser sends each stored name verbatim, one cookie per segment, so only the
+    // exact prefix counts, never a resemblance.
+    const echoed = (s: string) => Buffer.from(s, "utf8").toString("latin1");
+    const keep = "app=1; sandpipe_uix=2; sandpipe_ui=3; Sandpipe_ui_4100=4; ѕandpipe_ui_4100=5";
+    const long = `${Array.from({ length: 200 }, (_, i) => `sandpipe_ui_${i}=${"x".repeat(40)}`).join("; ")}; app=1`;
+    const cases: [string, string][] = [
+      [`sandpipe_preview=${token};\t sandpipe_ui_4100=a ;\t app=1  ;\tsandpipe_ui_5200=b\t`, "cookie=[app=1]"],
+      [`sandpipe_preview=${token}; ; sandpipe_ui_4100=a; `, "cookie=<none>"],
+      [`app=a\\b; sandpipe_preview=${token}; sandpipe_ui_4100=\\x`, "cookie=[app=a\\b]"],
+      [`sandpipe_preview=${token}; ${keep}`, `cookie=[${echoed(keep)}]`],
+      [`sandpipe_preview=${token}; ${long}`, "cookie=[app=1]"],
+    ];
+    for (const [cookie, want] of cases) {
+      const res = (await raw(["GET /page HTTP/1.1", `Host: ${new URL(base).host}`, "Connection: close", `Cookie: ${cookie}`])).toString();
+      expect(res.slice(0, 60), cookie.slice(0, 60)).toMatch(/^HTTP\/1\.1 200/);
+      expect(res, cookie.slice(0, 60)).toContain(`APP /page ${want}`);
+    }
+  });
+
+  it("Cookie 头分成两行也剥：控制台 cookie 单独在一行、应用自己的 cookie 在另一行，HTTP 和升级两条路径都只转应用自己的（#1398）", async () => {
+    const host = new URL(base).host;
+    const http = (
+      await raw(["GET /page HTTP/1.1", `Host: ${host}`, "Connection: close", "Cookie: sandpipe_ui_4100=a; sandpipe_ui_5200=b", `Cookie: sandpipe_preview=${token}`, "Cookie: app=1"])
+    ).toString();
+    expect(http).toContain("APP /page cookie=[app=1]");
+    const ws = (
+      await raw(["GET /ws HTTP/1.1", `Host: ${host}`, "Connection: Upgrade", "Upgrade: websocket", `Cookie: sandpipe_preview=${token}`, "Cookie: sandpipe_ui_4100=a", "Cookie: app=1"])
+    ).toString();
+    expect(ws).toBe("HTTP/1.1 101 Switching Protocols\r\n\r\nUP /ws cookie=[app=1]");
+  });
+
+  it("Cookie 头里夹控制字符（CRLF 折行、NUL、DEL）、想把 sandpipe_ui_* 藏过去的请求过不了网关：回 400，不转发给应用（#1398）", async () => {
+    // TAB 和空格以外的 C0 控制字符、还有 DEL，在解析请求头这一步就被拒了（网关用的是 Node 的 HTTP 解析器，没开宽松选项），
+    // 到不了 strip。这条守住的就是这一点——哪天解析放宽，这里先红。
+    // C0 control characters other than TAB and SP, plus DEL, are refused while the request headers are parsed (the gateway runs Node's
+    // HTTP parser with no lenient option) and never reach strip. This case pins exactly that — if parsing is ever loosened, it goes red first.
+    const cases: string[][] = [
+      [`Cookie: sandpipe_preview=${token};`, " sandpipe_ui_4100=a; app=1"],
+      [`Cookie: sandpipe_preview=${token};\u0000 sandpipe_ui_4100=a; app=1`],
+      [`Cookie: sandpipe_preview=${token};\u007f sandpipe_ui_4100=a; app=1`],
+    ];
+    for (const cookie of cases) {
+      const res = (await raw(["GET /page HTTP/1.1", `Host: ${new URL(base).host}`, "Connection: close", ...cookie])).toString();
+      expect(res.slice(0, 40)).toMatch(/^HTTP\/1\.1 400/);
+      expect(res).not.toContain("APP ");
+    }
   });
 
   it("到期后带 cookie 或 token 都回 410 并记 EXPIRED", async () => {
