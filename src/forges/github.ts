@@ -343,6 +343,14 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       if (etag !== undefined) issueEtags.set(url, { etag, rows });
       return rows;
     },
+    // 清掉 ETag 缓存（#1393）：本进程给某张票打过 needs-triage，之后有写权限的人改了标签，304 复用的旧行里它还带着
+    // needs-triage，调度就一直静默滤掉它。只有这里够得着缓存；只清缓存，listOpenIssues 的行为不变。
+    // Clears the ETag cache (#1393): this process labelled a ticket needs-triage, someone with write access later
+    // fixed the labels, and the old rows a 304 reuses still carry needs-triage on it, so scheduling kept filtering it
+    // out silently. Only this closure can reach the cache; nothing but the cache is touched — listOpenIssues is unchanged.
+    forgetListEtags() {
+      issueEtags.clear();
+    },
     repoPermission(login) {
       return gh(["api", `repos/{owner}/{repo}/collaborators/${login}/permission`, "--jq", ".permission"]);
     },
