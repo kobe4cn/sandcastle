@@ -425,6 +425,14 @@ const zh = {
     `这个议题的作者 @${login} 对本仓库没有写权限，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，打上 \`${trusted}\`、去掉 \`${triage}\` 就会照常调度。`,
   untrustedLabelActor: (num: number, triage: string, trusted: string) =>
     `  跳过 #${num}：\`${trusted}\` 标签不是宿主机身份或有 admin / write 权限的人打的，打 \`${triage}\` 等人确认`,
+  skipNeedsTriage: (num: number, triage: string) =>
+    `  ⏭ 跳过 #${num}：带 \`${triage}\` 标签（作者不可信，等人确认），不 prep、不调度`,
+  skipStuck: (num: number, stuck: string) =>
+    `  ⏭ 跳过 #${num}：带 \`${stuck}\` 标签（卡住了，等人处理），不 prep、不调度`,
+  skipUntrustedPlan: (num: number, trusted: string) =>
+    `  ⏭ 跳过 #${num}：plan 判作者不可信（没有 \`${trusted}\` 标签，或标签不是宿主机身份 / 有写权限的人打的），不开工`,
+  skipCancelled: (num: number) =>
+    `  ⏭ 跳过 #${num}：本地交付记录是已取消，不开工（重试或恢复后记录被换掉才再调度）`,
   untrustedLabelComment: (triage: string, trusted: string) =>
     `这个议题的 \`${trusted}\` 标签不是宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打的，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，去掉 \`${trusted}\` 再由本人重新打上、并去掉 \`${triage}\`，就会照常调度。`,
   needsTriageLabelDesc: "议题的作者没有写权限，等有写权限的人确认",
@@ -924,6 +932,14 @@ const en: Messages = {
     `This ticket's author @${login} doesn't have write access to this repository, so Sandcastle won't prep or implement it. Once someone with write access has reviewed it and confirmed it can go to Sandcastle, add \`${trusted}\` and remove \`${triage}\`, and it will be scheduled as usual.`,
   untrustedLabelActor: (num, triage, trusted) =>
     `  Skipping #${num}: the \`${trusted}\` label wasn't applied by the host identity or someone with admin / write; labelling \`${triage}\` for a maintainer to confirm`,
+  skipNeedsTriage: (num, triage) =>
+    `  ⏭ Skipping #${num}: labelled \`${triage}\` (untrusted author, waiting for a maintainer); not prepped or scheduled`,
+  skipStuck: (num, stuck) =>
+    `  ⏭ Skipping #${num}: labelled \`${stuck}\` (stuck, waiting for a human); not prepped or scheduled`,
+  skipUntrustedPlan: (num, trusted) =>
+    `  ⏭ Skipping #${num}: plan judged the author untrusted (no \`${trusted}\` label, or it wasn't applied by the host identity / someone with write access); not started`,
+  skipCancelled: (num) =>
+    `  ⏭ Skipping #${num}: the local delivery record says cancelled; not started (scheduled again once retry / resume replaces the record)`,
   untrustedLabelComment: (triage, trusted) =>
     `This ticket's \`${trusted}\` label wasn't applied by the host identity (the login running the pipeline) or someone with admin / write, so Sandcastle won't prep or implement it. Once someone with write access has reviewed it and confirmed it can go to Sandcastle, remove \`${trusted}\`, re-apply it themselves and remove \`${triage}\`, and it will be scheduled as usual.`,
   needsTriageLabelDesc: "Ticket author lacks write access; waiting for a maintainer",

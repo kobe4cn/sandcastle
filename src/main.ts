@@ -145,6 +145,7 @@ import { markSlotOnStart, queueWithSlot, SlotMarkingSet } from "./slot-state.ts"
 import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
+import { entersPrep, heldByLabel, pruneSkips, skipOnce } from "./skip-log.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
 // 时间线的开工时刻与日志观测（#1200）：deliveryStartMs / readTimelineInput 是纯读取，console/ 不回导入 main.ts，无环。
@@ -281,6 +282,16 @@ for (const { url, secret } of notifyTargets) {
 // session (the sandbox agent writes with gh directly, bypassing this layer) — see issue-list-cache.ts.
 const issueListCache = createIssueListCache();
 const forge = invalidatingForge(redactingForge(project.forge, redactKnown), () => issueListCache.clear());
+// 跳过原因的去重表（#1393，skip-log.ts）：进程内、不随每轮清空——同一张票同一个原因只打一次（原因换了再打一行），
+// 这一轮没出现的票由 pruneSkips 删掉、再出现重新打。只在内存、不落盘（ADR 0009）。
+// The skip-reason dedupe table (#1393, skip-log.ts): process-wide, never cleared per pass — one reason prints once
+// per ticket (a changed reason prints again), and pruneSkips drops tickets absent this pass so they print again when
+// they reappear. Memory-only (ADR 0009).
+const skipSeen = new Map<number, Set<string>>();
+/** 打一行跳过原因：同一张票同一个原因只打一次（#1393）。 / Prints a skip reason, once per ticket per reason (#1393). */
+function skipLog(n: number, line: string): void {
+  if (skipOnce(skipSeen, n, line)) console.log(line);
+}
 /**
  * 主动通知（可选 webhook，notify.ts）：没配 URL 时是空操作；发送失败只警告、不阻塞。URL 是凭据，不进日志；
  * 消息里的 reason 先过脱敏（可能带命令输出）。策略包装器（notify-policy.ts，#1011）在入口再脱敏一次才做分级 /
@@ -1456,7 +1467,15 @@ function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
     return true;
   }
   if (!check.value) return false;
-  if (quiet) return true;
+  if (quiet) {
+    // 安静模式（plan 的预检：prep 循环里数够不够可开工的议题）不打标签、不评论，但原因要留一行（#1393）：
+    // 以前这里直接 return，被挡下时终端上什么都没有。经去重，同一张票只打一次。
+    // Quiet mode (plan's pre-check counting startable tickets for the prep loop) labels and comments nothing, but
+    // the reason still gets a line (#1393): this used to return outright, leaving nothing on the terminal when a
+    // ticket was held. Deduped, so once per ticket.
+    skipLog(issue.number, M.skipUntrustedPlan(issue.number, LABEL.trusted));
+    return true;
+  }
   console.log(
     labelledTrusted
       ? M.untrustedLabelActor(issue.number, LABEL.needsTriage, LABEL.trusted)
@@ -1893,9 +1912,16 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     rec?.skip(n, reason, v.issue.title); // 没开工的议题进快照，标题一并带上（#1110） / the skipped ticket goes into the snapshot with its title (#1110)
     switch (reason.kind) {
       case "untrusted":
+        // 原因由 holdUntrusted 自己打：安静模式经 skipLog 去重打一行，非安静模式打的是带作者、打标签动作的那行（#1393）。
+        // holdUntrusted prints the reason itself: a deduped skipLog line in quiet mode, the line naming the author and the labelling otherwise (#1393).
+        break;
       case "cancelledLocally":
+        // 本地交付记录是已取消（#1393）：以前不出声，现在经去重打一行。
+        // The local delivery record says cancelled (#1393): silent before, now one deduped line.
+        skipLog(v.issue.number, M.skipCancelled(v.issue.number));
+        break;
       case "noSlot":
-        break; // 原本就没有日志 / never logged
+        break; // 满员是正常状态，不打 / a full board is normal, never logged
       case "missingBlockers": {
         // reason 里的 #n 是 missingBlockers 判定的结果，拆回编号给 stuckOnMissing；不重跑判定——它会再查一轮 forge。
         // The #n strings in reason are missingBlockers' verdict; split them back into numbers for stuckOnMissing
@@ -6659,6 +6685,29 @@ let lastClosedSweepAt: number | undefined;
 // never counts a fully busy pass as idle, #1015).
 type ScheduleResult = { started: number; ready: number; split: boolean; prepLimitedUntil?: number };
 
+/**
+ * 带 picked、在范围内（allowed），却因为 needs-triage 或 stuck 标签进不了 prep、也进不了 plan 的议题，打一行
+ * 原因（#1393）：以前这两类在 toPrep 的 exclude 和 plan 的 candidates 里被静默滤掉，控制器空转时终端上
+ * 什么都没有。pr-open 的票在等人审，不算被挡。同一张票同一原因只打一次（skipLog）；这一轮没出现的票从
+ * 去重表里删掉，下次再出现重新打。picked 是这一轮带 picked 标签、过完范围过滤和 closedThisRun 的列表（只在真查了
+ * 列表的轮次调）。
+ * Logs a reason for picked, in-scope (allowed) tickets kept out of both prep and plan by the needs-triage or stuck
+ * label (#1393): both used to drop out silently — from toPrep's exclude list and from plan's candidates — so an
+ * idling controller printed nothing at all. A pr-open ticket awaits review and isn't held. One reason prints once per
+ * ticket (skipLog); a ticket absent this pass leaves the dedupe table and prints again when it reappears. picked is
+ * this pass's picked listing after the scope filters and closedThisRun (called only on passes that really listed).
+ */
+function noteLabelHolds(picked: ListedIssue[]): void {
+  pruneSkips(skipSeen, new Set(picked.map((issue) => issue.number)));
+  for (const issue of picked) {
+    const hold = heldByLabel(issue.labels, LABEL);
+    // 范围外的议题照旧不出声（#370、ADR 0014：不 prep、不评论，也不为它打日志）。
+    // Out-of-scope tickets stay silent as before (#370, ADR 0014: no prep, no comment, and no log line either).
+    if (hold === undefined || !allowed(issue.number)) continue;
+    skipLog(issue.number, hold === "needsTriage" ? M.skipNeedsTriage(issue.number, LABEL.needsTriage) : M.skipStuck(issue.number, LABEL.stuck));
+  }
+}
+
 /** 一次调度：整理 → prep → plan，把空位补满。在 withHost 里跑。 / One pass: tidy → prep → plan, filling the slots. Runs inside withHost. */
 async function schedule(): Promise<ScheduleResult> {
   // 运行中途 podman 挂掉又恢复后，留下的 Exited 容器库不会再删：每次调度清一次本仓库已退出的容器（在跑的可能是正在用的沙箱，不碰）。
@@ -6726,11 +6775,20 @@ async function schedule(): Promise<ScheduleResult> {
   // prep 基线没重置好（#844）时候选置空：下面的 prep 循环零次、一个议题都不会开工；循环本身不动，列表查询也不浪费。
   // With prep's baseline unset (#844) the candidate list is empty: the prep loop below runs zero times and starts
   // nothing; the loop stays as is and the listing isn't wasted either.
-  const toPrep = prepBase.ok
-    ? listIssues([LABEL.picked], [LABEL.prepped, LABEL.prOpen, LABEL.stuck, LABEL.needsTriage])
-        .filter((issue) => allowed(issue.number))
-        .sort(byUrgency)
-    : [];
+  // 带 picked 的全部议题（#1393）：同一轮同一组 include 标签只查一次 forge，toPrep 和 noteLabelHolds 的跳过说明
+  // 共用这一份。基线没重置好（#844）时置空，不多查。
+  // Every picked ticket (#1393): one forge query per include-label set per pass, shared by toPrep and noteLabelHolds's
+  // skip lines. Empty when the baseline reset failed (#844), so nothing extra is queried.
+  const picked = prepBase.ok ? listIssues([LABEL.picked]) : [];
+  // 这一轮没查列表（prep 暂停）就没有可报的，去重表也不动：拿空列表去清表，下一轮恢复查询时每张被挡的票都会
+  // 重打一遍。
+  // No listing this pass (prep paused) means nothing to report, and the dedupe table is left alone: pruning it with
+  // an empty list would make every held ticket print again once listing resumes.
+  if (prepBase.ok) noteLabelHolds(picked);
+  const toPrep = picked
+    .filter((issue) => entersPrep(issue.labels, LABEL))
+    .filter((issue) => allowed(issue.number))
+    .sort(byUrgency);
   let prepLimitedUntil: number | undefined;
   const slots = MAX_PARALLEL - busy();
   for (const issue of toPrep) {

@@ -92,6 +92,37 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("回归（#1393）：bot 建的票先被挡下（带 needs-triage），有写权限的人改好标签后，同一个 forge、不重启，下一轮列表就拿到改好的行；之后再 304 复用的也是新行", () => {
+    // 宿主机实测：列表接口在标签改了之后对条件请求回 200（新 ETag），不是 304——控制器不需要为 #1393 改调度。
+    // Measured on the host: after labels change the listing answers a conditional request with 200 (a new ETag), not
+    // 304 — the controller needed no scheduling change for #1393.
+    let fixed = false;
+    let throw304 = false;
+    const calls: string[][] = [];
+    const forge = githubForge((args) => {
+      calls.push(args);
+      if (throw304) throw gh304();
+      const row = { number: 1387, title: "t", body: "", labels: fixed ? ["Sandcastle", "sandcastle:trusted"] : ["Sandcastle", "needs-triage"], updatedAt: "u", login: "sandcastle-agent[bot]", bot: true, assignees: [] };
+      return rest200([`Etag: ${fixed ? 'W/"def"' : 'W/"abc"'}`], JSON.stringify(row));
+    });
+    // 第一轮：票带 needs-triage，被挡在调度外。
+    // First pass: the ticket carries needs-triage and is held out of scheduling.
+    expect(forge.listOpenIssues(["Sandcastle"])[0]?.labels).toEqual(["Sandcastle", "needs-triage"]);
+    // 有写权限的人打上 sandcastle:trusted、去掉 needs-triage：第二轮是条件请求，平台回 200 和新行，同一个进程直接拿到。
+    // Someone with write access adds sandcastle:trusted and removes needs-triage: the second pass is a conditional
+    // request, the platform answers 200 with the new row, and the same process gets it right away.
+    fixed = true;
+    const next = forge.listOpenIssues(["Sandcastle"]);
+    expect(calls[1]).toContain('If-None-Match: W/"abc"');
+    expect(next[0]?.labels).toEqual(["Sandcastle", "sandcastle:trusted"]);
+    // 之后的 304 复用的是改好后的行（200 已经换掉缓存的行和 ETag），不是第一轮的旧行。
+    // A later 304 reuses the fixed rows (the 200 replaced both the cached rows and the ETag), not the first pass's old ones.
+    throw304 = true;
+    expect(forge.listOpenIssues(["Sandcastle"])).toEqual(next);
+    expect(calls[2]).toContain('If-None-Match: W/"def"');
+    expect(calls).toHaveLength(3);
+  });
+
   it("listOpenIssues 从没带过 ETag 的标签组合不发 If-None-Match；304 且无上次结果时照原样抛错（#872）", () => {
     const calls: string[][] = [];
     const forge = githubForge((args) => {
