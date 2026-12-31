@@ -5,10 +5,11 @@
 // and controller state), an errored card (missing / notProject / broken) touches only itself, the totals sum the
 // good cards and divide the revert rate's summed numerator and denominator, the ok:false and empty-registry
 // branches, lease-injected online / offline / otherHost, and name / path cleaning.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { BOARD_FORGE_JSON, writeBoardForge, type BoardForge, type BoardForgeCard } from "../src/board-forge.ts";
 import { emptyFactory, factoryFor, type Factory } from "../src/console/factory.ts";
 import { CONSOLE_RECORD_MAX_BYTES, consoleRecordPath, writeConsoleRecord } from "../src/console/console-record.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
@@ -34,6 +35,7 @@ const tempDir = (): string => {
 };
 
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
 const NOW = Date.parse("2026-12-30T12:00:00.000Z");
 const sha = (n: number): string => n.toString(16).padStart(40, "0");
 
@@ -66,6 +68,19 @@ const seedMerges = (root: string, rows: { issue: string; pr: string; at: string 
 const seedRevert = (root: string, pr: string, at: string): void => {
   const r: RevertRecord = { pr, at, sha: sha(1) };
   writeRevertsFile(root, [r]);
+};
+
+/** 写一份工厂快照（board-forge.json）：`at` 缺省是 NOW 时刻、间隔缺省 10 分钟；卡住数按卡片的张数写。 / Writes a factory snapshot (board-forge.json): `at` defaults to NOW, the interval to 10 minutes; the stuck count follows the cards. */
+const seedForge = (root: string, o: { at?: string; pollIntervalMs?: number; review?: number; cards?: BoardForgeCard[] } = {}): BoardForge => {
+  const snap: BoardForge = { at: o.at ?? new Date(NOW).toISOString(), pollIntervalMs: o.pollIntervalMs ?? 10 * MINUTE, review: o.review ?? 0, stuck: o.cards?.length ?? 0, stuckCards: o.cards ?? [] };
+  writeBoardForge(root, snap);
+  return snap;
+};
+
+/** 直接往 board-forge.json 写一段文本（造坏文件用）。 / Writes raw text to board-forge.json (for planting a bad file). */
+const plantForge = (root: string, text: string): void => {
+  mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+  writeFileSync(join(root, BOARD_FORGE_JSON), text);
 };
 
 /** 写一个有效租约（本进程、本机名，默认探测判有效）。 / Writes a valid lease (this process, this host — valid under the default probes). */
@@ -110,7 +125,8 @@ describe("factoryFor 项目卡", () => {
     expect(c.merged30).toBe(3);
     expect(c.reverted30).toBe(1);
     expect(c.revertRate).toBe(1 / 3);
-    expect(f.totals).toEqual({ running: 1, mergedToday: 2, revertRate: 1 / 3 });
+    // 合计：好卡没有工厂快照，待审 / 卡住是 null（不是 0）并标出不全。 / Totals: the good card has no factory snapshot, so review / stuck are null (never 0) and flagged incomplete.
+    expect(f.totals).toEqual({ running: 1, mergedToday: 2, revertRate: 1 / 3, review: null, stuck: null, forgeIncomplete: true });
   });
 
   it("控制器：无租约 offline、有效本机租约 online、其他主机租约 otherHost；注入 deps 时按注入的 machineId 比对", () => {
@@ -142,13 +158,146 @@ describe("factoryFor 项目卡", () => {
   });
 });
 
+describe("factoryFor 读工厂快照（验收标准 1）", () => {
+  /** 没有 / 坏 / 过期的快照：三项都是 null（不是 0）。 / No / broken / stale snapshot: all three null (never 0). */
+  const none = { counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null };
+
+  it("新鲜的 board-forge.json：待审 / 卡住两个数与卡住票前 5 张（议题号、标题、原因、阶段）来自快照，卡上带数据时间 forgeAt", () => {
+    const root = mkProject();
+    const cards: BoardForgeCard[] = [51, 42, 63, 34, 25, 16].map((n, i) => ({ issue: n, title: `卡住的票 ${n}`, ...(i % 2 === 0 ? { reason: `原因 ${n}`, phase: "land" } : {}) }));
+    const at = new Date(NOW - 5 * MINUTE).toISOString();
+    seedForge(root, { at, review: 4, cards });
+    const c = cardOf(factoryFor(reg(root), { now: NOW }), root);
+    expect(c.error).toBeUndefined();
+    // 待审 4、卡住 6：数字是快照里的；卡住票只取前 5 张（照文件顺序），第 6 张不出卡，原因 / 阶段有才带。
+    // Review 4, stuck 6: the numbers come from the snapshot; only the first 5 stuck tickets (file order) reach the
+    // card, the 6th stays off, reason / phase ride when present.
+    expect(c.counts).toEqual({ running: 0, mergedToday: 0, review: 4, stuck: 6 });
+    expect(c.stuckCards).toEqual(cards.slice(0, 5));
+    expect(c.forgeAt).toBe(at);
+  });
+
+  it("真没有待审 / 卡住的快照是 0 和空列表（算出来的 0，和「没有数据」的 null 分得开）", () => {
+    const root = mkProject();
+    seedForge(root);
+    expect(cardOf(factoryFor(reg(root), { now: NOW }), root)).toMatchObject({ counts: { review: 0, stuck: 0 }, stuckCards: [], forgeAt: new Date(NOW).toISOString() });
+  });
+
+  it("标题与原因再过一遍卡片的清洗链：剥控制字符 → 该项目自己的 .env 脱敏 → 截 200 / 300 码点，阶段截 60；清洗后是空串的原因 / 阶段不带键", () => {
+    const token = "ghp-forge-card-7777";
+    const root = mkProject();
+    writeFileSync(join(root, ".sandcastle", ".env"), `GH_TOKEN=${token}\n`);
+    // 秘密值夹在控制字符之间：先剥控制字符 redact 才认得（#1089 的顺序）。61 的标题 / 原因正好 200 / 300 码点，
+    // 62 的超长（读端先截到 200 / 300，这里再过一遍链），阶段读端不截、由卡片截到 60。
+    // The secret sits between control characters: stripping them first is what lets redact match (the #1089 order).
+    // 61's title / reason are exactly 200 / 300 code points, 62's are oversized (the reader clips them to 200 / 300
+    // and the chain runs again here), and the phase is unclipped by the reader and clipped to 60 by the card.
+    seedForge(root, {
+      cards: [
+        { issue: 61, title: `标\u0007题 ${token} ${"字".repeat(176)}`, reason: `原\u0007因 ${token} ${"因".repeat(276)}`, phase: `land\u202e${"段".repeat(70)}` },
+        { issue: 62, title: "字".repeat(500), reason: "因".repeat(500), phase: "gate" },
+        { issue: 63, title: "", reason: "\u0007", phase: "" },
+      ],
+    });
+    const f = factoryFor(reg(root), { now: NOW });
+    const c = cardOf(f, root);
+    expect(c.counts.stuck).toBe(3);
+    expect(c.stuckCards).toEqual([
+      // 控制字符是剥掉、不补空格。 / Control characters are stripped, never replaced by a space.
+      { issue: 61, title: `标题 *** ${"字".repeat(176)}`, reason: `原因 *** ${"因".repeat(276)}`, phase: `land${"段".repeat(56)}` },
+      { issue: 62, title: "字".repeat(200), reason: "因".repeat(300), phase: "gate" },
+      { issue: 63, title: "" },
+    ]);
+    expect(JSON.stringify(f)).not.toContain(token);
+  });
+
+  it("文件缺失、坏 JSON、超字节上限：三项都是 null（不是 0）、forgeAt 也是 null，卡不标错", () => {
+    const missing = mkProject();
+    const f1 = factoryFor(reg(missing), { now: NOW });
+    expect(cardOf(f1, missing)).toMatchObject({ ...none, forgeAt: null });
+    expect(cardOf(f1, missing).error).toBeUndefined();
+    const bad = mkProject();
+    for (const text of ["{ 坏的 JSON", "", "null", '{"at":"昨天","pollIntervalMs":600000,"review":1,"stuck":1,"stuckCards":[]}', '{"at":"2026-12-30T11:55:00.000Z","pollIntervalMs":600000,"review":1}']) {
+      plantForge(bad, text);
+      const c = cardOf(factoryFor(reg(bad), { now: NOW }), bad);
+      expect(c, JSON.stringify(text)).toMatchObject({ ...none, forgeAt: null });
+      expect(c.error, JSON.stringify(text)).toBeUndefined();
+    }
+    // maxBytes 夹的是文件大小：差 1 个字节整份读不出（不给上限读得出，证明变红出自上限）。
+    // maxBytes caps the file size: one byte short the whole file reads as none (uncapped it reads, so the red comes from the cap).
+    const capped = mkProject();
+    seedForge(capped, { review: 3, cards: [{ issue: 71, title: "票" }] });
+    const size = statSync(join(capped, BOARD_FORGE_JSON)).size;
+    expect(cardOf(factoryFor(reg(capped), { now: NOW, maxBytes: size }), capped).counts).toMatchObject({ review: 3, stuck: 1 });
+    expect(cardOf(factoryFor(reg(capped), { now: NOW, maxBytes: size - 1 }), capped)).toMatchObject({ ...none, forgeAt: null });
+  });
+
+  it("过期：|now − at| 超过 max(10 分钟, 2 × pollIntervalMs) 三项都是 null、forgeAt 照带；恰好等于阈值还算新鲜", () => {
+    const root = mkProject();
+    const cards: BoardForgeCard[] = [{ issue: 71, title: "票" }];
+    // 间隔 10 分钟 → 阈值 20 分钟：恰好 20 分钟新鲜。
+    // A 10-minute interval → a 20-minute threshold: exactly 20 minutes is still fresh.
+    seedForge(root, { at: new Date(NOW - 20 * MINUTE).toISOString(), review: 2, cards });
+    expect(cardOf(factoryFor(reg(root), { now: NOW }), root)).toMatchObject({ counts: { review: 2, stuck: 1 }, stuckCards: cards });
+    // 多 1 毫秒就过期。 / One millisecond more is stale.
+    const staleAt = new Date(NOW - 20 * MINUTE - 1).toISOString();
+    seedForge(root, { at: staleAt, review: 2, cards });
+    expect(cardOf(factoryFor(reg(root), { now: NOW }), root)).toMatchObject({ ...none, forgeAt: staleAt });
+    // 阈值跟着文件里的间隔走：间隔 30 分钟 → 阈值 60 分钟，30 分钟前的快照新鲜；间隔 0 → 阈值落回 10 分钟，11 分钟前就过期。
+    // The threshold follows the file's interval: 30 minutes → a 60-minute threshold, so a 30-minute-old snapshot is
+    // fresh; an interval of 0 → the threshold falls back to 10 minutes, 11 minutes old is already stale.
+    const half = new Date(NOW - 30 * MINUTE).toISOString();
+    seedForge(root, { at: half, pollIntervalMs: 30 * MINUTE, review: 1, cards });
+    expect(cardOf(factoryFor(reg(root), { now: NOW }), root).counts.review).toBe(1);
+    seedForge(root, { at: new Date(NOW - 11 * MINUTE).toISOString(), pollIntervalMs: 0, review: 1, cards });
+    expect(cardOf(factoryFor(reg(root), { now: NOW }), root)).toMatchObject(none);
+  });
+
+  it("at 在未来按绝对差判（时钟偏差）：阈值以内算新鲜，超过就过期——远在未来的戳不当成永远新鲜", () => {
+    const root = mkProject();
+    const cards: BoardForgeCard[] = [{ issue: 81, title: "票" }];
+    const soon = new Date(NOW + 20 * MINUTE).toISOString();
+    seedForge(root, { at: soon, review: 1, cards });
+    expect(cardOf(factoryFor(reg(root), { now: NOW }), root)).toMatchObject({ counts: { review: 1, stuck: 1 }, stuckCards: cards, forgeAt: soon });
+    const far = new Date(NOW + 20 * MINUTE + 1).toISOString();
+    seedForge(root, { at: far, review: 1, cards });
+    expect(cardOf(factoryFor(reg(root), { now: NOW }), root)).toMatchObject({ ...none, forgeAt: far });
+  });
+
+  it("forgeAt 是归一后的 ISO 时刻：文件里的 at 夹着控制字符也解析得出时，原串不进总览", () => {
+    const root = mkProject();
+    // Date.parse 认得这种旧写法（控制字符夹在中间也照解析）：原串带 BEL，不能原样交给页面。
+    // Date.parse accepts this legacy form (control character in the middle and all): the raw string carries BEL and
+    // must not reach the page verbatim.
+    const weird = `Dec 30, 2026\u0007 12:00 GMT`;
+    expect(Date.parse(weird)).toBe(NOW);
+    writeBoardForge(root, { at: weird, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 0, stuckCards: [] });
+    const c = cardOf(factoryFor(reg(root), { now: NOW }), root);
+    expect(c.forgeAt).toBe(new Date(NOW).toISOString());
+    expect(c.counts.review).toBe(1);
+  });
+
+  it("错卡（missing / notProject / broken）不读快照：三项与 forgeAt 保持 null，哪怕目录里躺着一份新鲜的", () => {
+    const root = mkProject();
+    seedForge(root, { review: 5, cards: [{ issue: 91, title: "票" }] });
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    writeFileSync(join(root, QUEUE_JSON), "队列快照坏了");
+    const broken = factoryFor(reg(root, join(root, "gone")), { now: NOW });
+    expect(cardOf(broken, root)).toMatchObject({ error: "broken", ...none, forgeAt: null });
+    expect(cardOf(broken, join(root, "gone"))).toMatchObject({ error: "missing", ...none, forgeAt: null });
+    const plain = mkPlainDir();
+    writeBoardForge(plain, { at: new Date(NOW).toISOString(), pollIntervalMs: 10 * MINUTE, review: 5, stuck: 0, stuckCards: [] });
+    expect(cardOf(factoryFor(reg(plain), { now: NOW }), plain)).toMatchObject({ error: "notProject", ...none, forgeAt: null });
+  });
+});
+
 describe("factoryFor 错卡只影响自己", () => {
   it("路径不存在 → missing；相对路径 → missing；目录没有 sandpipe 配置 → notProject；坏卡数字全 0、revertRate null、controller offline", () => {
     const gone = join(tempDir(), "gone");
     const relative = "relative/path";
     const plain = mkPlainDir();
     const f = factoryFor(reg(gone, relative, plain), { now: NOW });
-    expect(cardOf(f, gone)).toMatchObject({ error: "missing", controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 });
+    expect(cardOf(f, gone)).toMatchObject({ error: "missing", controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, stuckCards: null, forgeAt: null, revertRate: null, merged30: 0, reverted30: 0 });
     expect(cardOf(f, relative).error).toBe("missing");
     expect(cardOf(f, plain)).toMatchObject({ error: "notProject", controller: "offline", revertRate: null });
   });
@@ -168,7 +317,7 @@ describe("factoryFor 错卡只影响自己", () => {
     expect(cardOf(f, badQueue).error).toBe("broken");
     // 合计只加好卡（好卡窗内 1 次合并、没有被回滚 → 0 而不是 null）。 / The totals sum the good card only
     // (1 in-window merge, none reverted → 0 rather than null).
-    expect(f.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0 });
+    expect(f.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0, review: null, stuck: null, forgeIncomplete: true });
     expect(f.projects).toHaveLength(3);
   });
 
@@ -270,9 +419,56 @@ describe("factoryFor 合计与登记两支", () => {
     const f = factoryFor(reg({ path: a, name: "甲" }, { path: b, name: "乙" }), { now: NOW });
     // 甲 1/2，乙 0/1 → 合计 1/3，不是 (0.5 + 0) / 2。
     // A 1/2, B 0/1 → totals 1/3, not the average of the two rates.
-    expect(f.totals).toEqual({ running: 1, mergedToday: 3, revertRate: 1 / 3 });
+    expect(f.totals).toEqual({ running: 1, mergedToday: 3, revertRate: 1 / 3, review: null, stuck: null, forgeIncomplete: true });
     expect(cardOf(f, a).name).toBe("甲");
     expect(cardOf(f, b).name).toBe("乙");
+  });
+
+  it("合计：待审 / 卡住是各好卡快照里的数之和，都有数据时 forgeIncomplete false；真没有卡住的好卡出 0、不算缺（验收标准 2）", () => {
+    const a = mkProject();
+    seedForge(a, { review: 3, cards: [{ issue: 11, title: "甲" }, { issue: 12, title: "乙" }] });
+    const b = mkProject();
+    seedForge(b, { review: 1, cards: [{ issue: 21, title: "丙" }] });
+    const quiet = mkProject();
+    seedForge(quiet);
+    const f = factoryFor(reg(a, b, quiet), { now: NOW });
+    // 3 + 1 + 0 与 2 + 1 + 0；第三张卡快照里真没有卡住 / 待审，是算出来的 0。
+    // 3 + 1 + 0 and 2 + 1 + 0; the third card's snapshot truly holds none, a computed 0.
+    expect(f.totals).toEqual({ running: 0, mergedToday: 0, revertRate: null, review: 4, stuck: 3, forgeIncomplete: false });
+  });
+
+  it("有好卡缺这两项数据（快照过期 / 缺失 / 坏文件）时合计是已有之和、forgeIncomplete: true（验收标准 2）", () => {
+    const a = mkProject();
+    seedForge(a, { review: 3, cards: [{ issue: 11, title: "甲" }, { issue: 12, title: "乙" }] });
+    const stale = mkProject();
+    seedForge(stale, { at: new Date(NOW - HOUR).toISOString(), review: 9, cards: [{ issue: 31, title: "旧的" }] });
+    const corrupt = mkProject();
+    plantForge(corrupt, "{ 坏的 JSON");
+    const missing = mkProject();
+    const f = factoryFor(reg(a, stale, corrupt, missing), { now: NOW });
+    // 只加有数据的好卡：过期的 9 / 1 不进和，合计标出不全。 / Only the good card with data sums in: the stale 9 / 1 stay out, and the totals are flagged incomplete.
+    expect(f.totals).toMatchObject({ review: 3, stuck: 2, forgeIncomplete: true });
+  });
+
+  it("全缺时合计两项是 null（不是 0）、forgeIncomplete: true（验收标准 2）", () => {
+    const stale = mkProject();
+    seedForge(stale, { at: new Date(NOW - HOUR).toISOString(), review: 9, cards: [{ issue: 31, title: "旧的" }] });
+    const missing = mkProject();
+    expect(factoryFor(reg(stale, missing), { now: NOW }).totals).toMatchObject({ review: null, stuck: null, forgeIncomplete: true });
+  });
+
+  it("错卡不计入合计：错卡目录里躺着新鲜快照也不加进去、不算缺、不标不全；只有错卡时两项 null、forgeIncomplete false（验收标准 2）", () => {
+    const a = mkProject();
+    seedForge(a, { review: 3, cards: [{ issue: 11, title: "甲" }] });
+    const broken = mkProject();
+    seedForge(broken, { review: 7, cards: [{ issue: 41, title: "坏项目里的" }, { issue: 42, title: "第二张" }] });
+    writeFileSync(join(broken, QUEUE_JSON), "队列快照坏了");
+    const f = factoryFor(reg(a, broken), { now: NOW });
+    expect(cardOf(f, broken).error).toBe("broken");
+    expect(f.totals).toMatchObject({ review: 3, stuck: 1, forgeIncomplete: false });
+    // 只剩错卡：没有好卡可加，两项 null、不算不全（错卡本来就不归合计管）。
+    // Only an errored card left: no good card to sum, so both null and not incomplete (an errored card was never the totals' to cover).
+    expect(factoryFor(reg(broken), { now: NOW }).totals).toMatchObject({ review: null, stuck: null, forgeIncomplete: false });
   });
 
   it("登记 ok:false → 整体 error 带可打印错误、empty:false、没有卡；空登记表 → empty:true", () => {
@@ -289,7 +485,7 @@ describe("factoryFor 合计与登记两支", () => {
     const f = factoryFor(reg(a), { now: NOW });
     expect(cardOf(f, a).revertRate).toBeNull();
     expect(f.totals.revertRate).toBeNull();
-    expect(f.totals).toEqual({ running: 0, mergedToday: 0, revertRate: null });
+    expect(f.totals).toEqual({ running: 0, mergedToday: 0, revertRate: null, review: null, stuck: null, forgeIncomplete: true });
   });
 });
 
@@ -315,8 +511,8 @@ describe("卡上文本清洗与 emptyFactory", () => {
     }
   });
 
-  it("emptyFactory：at 是现算时刻、empty:true、合计 0 / 0 / null、没有卡", () => {
-    expect(emptyFactory(NOW)).toEqual({ at: new Date(NOW).toISOString(), empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
+  it("emptyFactory：at 是现算时刻、empty:true、合计 0 / 0 / null、待审 / 卡住 null 且不标不全（没有卡就没有缺的）、没有卡", () => {
+    expect(emptyFactory(NOW)).toEqual({ at: new Date(NOW).toISOString(), empty: true, totals: { running: 0, mergedToday: 0, revertRate: null, review: null, stuck: null, forgeIncomplete: false }, projects: [] });
   });
 });
 
@@ -392,9 +588,11 @@ describe("factoryFor 的 consoleUrl（#1381）", () => {
       expect(c.error, name).toBeUndefined();
       expect("consoleUrl" in c, name).toBe(false);
       expect({ ...c, name: "", path: "" }, name).toEqual({ ...before, name: "", path: "" });
-      // 合计照常是两张好卡之和（坏记录不是错卡，照常计入）。 / The totals are still the sum of two good cards
-      // (a bad record is not an errored card, so it still counts).
-      expect(f.totals, name).toEqual({ running: 2, mergedToday: 2, revertRate: 0 });
+      // 合计照常是两张好卡之和（坏记录不是错卡，照常计入）；这里没写工厂快照，待审 / 卡住两项照 #1379 是 null、
+      // 标不全。 / The totals are still the sum of two good cards (a bad record is not an errored card, so it still
+      // counts); no factory snapshot is written here, so per #1379 review / stuck read null and the totals are marked
+      // incomplete.
+      expect(f.totals, name).toEqual({ running: 2, mergedToday: 2, revertRate: 0, review: null, stuck: null, forgeIncomplete: true });
     }
   });
 

@@ -23,7 +23,9 @@
 // 卡片与顶部统计，不绑当前控制台进程的内存状态；后续跨项目的「工厂总览」会对多个项目目录复用这个函数）：
 // 自己读交付记录（runningDeliveries 剥 owner）、队列快照（queuePanel，带依赖图快照做「可能已关闭」反推）、
 // merges.jsonl、events.jsonl（均夹单文件字节上限），坏文件按没有处理、不往外抛；待办与依赖图快照仍由
-// 调用方以普通数据传入（它们缓存自 forge，目录里没有对应文件）。
+// 调用方以普通数据传入（它们缓存自 forge，目录里没有对应文件）。两份都没传时卡住列改读工厂快照
+// board-forge.json（#1378 的 src/board-forge.ts，控制进程每轮写；#1379）：新鲜（isBoardForgeFresh）才把卡住票
+// 合成待办项，过期 / 缺失 / 损坏照旧为空；快照里没有待审票清单，待审列照旧为空（#1387 接）。
 // Board data aggregation (#1302): fold the five state sources into five columns by a fixed priority — stuck (a
 // stuck to-do or a deps action) > review (a prOpen to-do or a deps review) > running (delivery records) > to-do
 // (queue rows scheduled / skipped) > merged (merges.jsonl with at inside the last 24 hours, exactly 24 included).
@@ -57,15 +59,20 @@
 // it reads the delivery records itself (runningDeliveries with the owner stripped), the queue snapshot (queuePanel,
 // with the deps snapshot for the "possibly closed" back-inference), merges.jsonl and events.jsonl (each capped by
 // a per-file byte limit), treating a broken file as none and never rethrowing; the to-do and deps snapshots still
-// arrive from the caller as plain data (they are forge caches, no file behind them in the directory).
-import { clipText, sanitizeText } from "./redact.ts";
+// arrive from the caller as plain data (they are forge caches, no file behind them in the directory). With neither
+// passed the stuck column reads the factory snapshot board-forge.json instead (#1378's src/board-forge.ts, written
+// by the control process every pass; #1379): only a fresh one (isBoardForgeFresh) turns its stuck tickets into
+// to-do items, a stale / missing / corrupt one leaves the column empty as before; the snapshot carries no list of
+// in-review tickets, so the review column stays empty (#1387 wires it).
+import { clipText, consoleProjectRedactor, sanitizeText } from "./redact.ts";
+import { isBoardForgeFresh, readBoardForge, type BoardForge } from "../board-forge.ts";
 import { readEvents, type FailureEvent } from "../events.ts";
 import { readMerges, type MergeRecord } from "../metrics.ts";
 import { FALLBACK_POLL_MS, queuePanel, repoWebBase, type QueuePanel } from "./queue-panel.ts";
 import { runningDeliveries, stripOwner, type RunningDelivery } from "./run-panel.ts";
 import type { DepsState } from "./deps-panel.ts";
 import type { TodoState } from "./todo-panel.ts";
-import type { StuckMark } from "../todo.ts";
+import type { StuckMark, TodoItem } from "../todo.ts";
 
 /** 看板的五列键：待开工（队列待开工行）、在跑、卡住、待审、已合并（列名按页面顺序排，键名照快照字段）。 / The board's five column keys: to-do (queue rows waiting to start), running, stuck, review, merged (names in page order, keys matching the snapshot fields). */
 export type BoardColumn = "todo" | "running" | "stuck" | "review" | "merged";
@@ -274,17 +281,64 @@ export function boardFor(o: {
 }
 
 /**
+ * 工厂快照折成卡住列的待办（#1379）：每张卡住票合成一条 kind stuck 的待办项。boardFor 对 stuck 标记原样带、
+ * 不清洗，所以清洗在这里做完：标题走本模块的固定顺序（标题 200），原因 / 阶段清洗后放进标记的 excerpt / stage
+ * （原因 300、阶段 60；没有、或清洗后是空串就不带键，卡上只有「出错停下」一行、没有摘录正文）。mode 取 error——快照不记是等人拍板
+ * 还是出错停下，页面对 error 画出「出错停下」与原因摘录。waitedMs / overdue 快照里没有，置 0 / false（看板卡片
+ * 不带它们）。redactFor 只在真有卡要清洗时才调（没快照时不白建 redactor）。快照缺失或过期（isBoardForgeFresh）
+ * 回 undefined——卡住列照旧为空，不拿旧文件充数。
+ * The factory snapshot folded into the stuck column's to-do (#1379): each stuck ticket becomes one kind-stuck to-do
+ * item. boardFor carries the stuck mark verbatim without cleaning, so the cleaning finishes here: the title goes
+ * through this module's fixed order (title 200), and the reason / phase, cleaned, land in the mark's excerpt / stage
+ * (reason 300, phase 60; absent, or cleaning to an empty string, leaves the key out and the card shows only the
+ * "stopped on error" line, no excerpt body). mode is error — the snapshot doesn't record whether a ticket awaits a decision or stopped on an error,
+ * and the page draws an error mark as "stopped on error" with the reason excerpt. waitedMs / overdue aren't in the
+ * snapshot and sit at 0 / false (a board card never carries them). redactFor is only called once there really is a
+ * card to clean (no redactor is built for nothing when there's no snapshot). A missing or stale snapshot
+ * (isBoardForgeFresh) returns undefined — the stuck column stays empty as before, old numbers never pose as current.
+ */
+function forgeTodo(snap: BoardForge | undefined, now: number, redactFor: () => (s: string) => string): TodoState | undefined {
+  if (snap === undefined || !isBoardForgeFresh(snap, now)) return undefined;
+  const redact = redactFor();
+  // 与 boardFor 的 clean 同一条链。 / The same chain as boardFor's clean.
+  const clean = (s: string, max: number): string => clipText(redact(sanitizeText(s)), max);
+  const items = snap.stuckCards.map((c): TodoItem => {
+    const excerpt = c.reason === undefined ? "" : clean(c.reason, REASON_LIMIT);
+    const stage = c.phase === undefined ? "" : clean(c.phase, PHASE_LIMIT);
+    return {
+      kind: "stuck",
+      issue: String(c.issue),
+      title: clean(c.title, TITLE_LIMIT),
+      waitedMs: 0,
+      overdue: false,
+      stuck: { mode: "error", ...(excerpt === "" ? {} : { excerpt }), ...(stage === "" ? {} : { stage }) },
+    };
+  });
+  // at 归一成 ISO 时刻：isBoardForgeFresh 刚验过它解析得出时刻；原串不往外带（Date.parse 认夹着控制字符的旧写法）。
+  // `at` normalized to an ISO instant: isBoardForgeFresh just verified it parses; the raw string never leaves
+  // (Date.parse accepts legacy forms with control characters inside).
+  return { items, fetchedAt: new Date(Date.parse(snap.at)).toISOString() };
+}
+
+/**
  * 目录入口（可信作者的确定评论）：输入一个项目目录（状态文件、队列快照、配置），输出五列卡片与顶部统计。
  * 交付记录、队列快照、merges.jsonl、events.jsonl 自己读（坏文件按没有，不往外抛；merges / events 夹单文件
- * 字节上限）；待办与依赖图快照由调用方以普通数据传入（可选）。`now` 缺省取当前时刻（测试注入），`redact`
- * 透传给交付记录的日志尾与队列面板。给后续跨项目的「工厂总览」复用：一个项目目录一次调用。
+ * 字节上限）；待办与依赖图快照由调用方以普通数据传入（可选）。两份都没传时卡住列读工厂快照 board-forge.json
+ * （#1378，夹同一个字节上限）：新鲜才用，过期 / 缺失 / 损坏照旧为空；快照里的文本是本机文件里的不可信输入，
+ * 过本模块的固定清洗，没传 `redact` 时用这个项目自己的 .sandcastle/.env 脱敏。快照里没有待审票清单，待审列
+ * 照旧为空（#1387）。`now` 缺省取当前时刻（测试注入），`redact` 透传给交付记录的日志尾、队列面板与快照文本。
+ * 给后续跨项目的「工厂总览」复用：一个项目目录一次调用。
  * The directory entry (the trusted author's decision comment): the input is a project directory (state files, the
  * queue snapshot, the config), the output the five columns plus the top counters. It reads the delivery records,
  * queue snapshot, merges.jsonl and events.jsonl itself (a broken file counts as none, never rethrown; merges /
- * events capped per file); the to-do and deps snapshots arrive from the caller as plain data (optional). `now`
- * defaults to the current instant (injected in tests) and `redact` rides through to the delivery records' log
- * tails and the queue panel. Built for the future cross-project "factory overview" to reuse: one call per project
- * directory.
+ * events capped per file); the to-do and deps snapshots arrive from the caller as plain data (optional). With
+ * neither passed the stuck column reads the factory snapshot board-forge.json (#1378, under the same byte cap):
+ * only a fresh one is used, a stale / missing / corrupt one leaves it empty as before; the snapshot's text is
+ * untrusted input from a local file and goes through this module's fixed cleaning, redacted by the project's own
+ * .sandcastle/.env when no `redact` is passed. The snapshot carries no list of in-review tickets, so the review
+ * column stays empty (#1387). `now` defaults to the current instant (injected in tests) and `redact` rides
+ * through to the delivery records' log tails, the queue panel and the snapshot text. Built for the future
+ * cross-project "factory overview" to reuse: one call per project directory.
  */
 export function boardForDir(root: string, o: { todo?: TodoState; deps?: DepsState; now?: number; redact?: (s: string) => string; maxBytes?: number; pollIntervalMs?: number } = {}): Board {
   const now = o.now ?? Date.now();
@@ -316,10 +370,24 @@ export function boardForDir(root: string, o: { todo?: TodoState; deps?: DepsStat
   // poll intervals, the 20-minute fallback when injected default); the deps snapshot rides in for the "possibly
   // closed" back-inference.
   const queue = queuePanel(root, new Date(now), repoWebBase(root), o.redact, undefined, undefined, 2 * (o.pollIntervalMs ?? FALLBACK_POLL_MS), o.deps);
+  // 待办、依赖图都没传才读工厂快照：传了任一份，调用方给的就是 forge 的现况，比落盘的快照新，不再混进快照里的
+  // 卡住票。快照读不了、清洗时抛错都只当没有快照（目录入口永不外抛）。
+  // The factory snapshot is read only when neither the to-do nor the deps snapshot was passed: with either one the
+  // caller hands over the live forge state, newer than the snapshot on disk, and the snapshot's stuck tickets never
+  // mix in. An unreadable snapshot or a throw while cleaning both count as no snapshot (the directory entry never
+  // rethrows).
+  let todo: TodoState | undefined = o.todo;
+  if (o.todo === undefined && o.deps === undefined) {
+    try {
+      todo = forgeTodo(readBoardForge(root, o.maxBytes ?? MAX_BYTES), now, () => o.redact ?? consoleProjectRedactor(root));
+    } catch {
+      todo = undefined;
+    }
+  }
   return boardFor({
     running,
     queue,
-    ...(o.todo === undefined ? {} : { todo: o.todo }),
+    ...(todo === undefined ? {} : { todo }),
     ...(o.deps === undefined ? {} : { deps: o.deps }),
     merges,
     events,

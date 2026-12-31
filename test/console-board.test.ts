@@ -9,7 +9,8 @@
 // mergedAt。标题与留 PR 原因按 sanitizeText → redact → clipText 清洗（标题 200、原因 300、phase 60）。
 // boardForDir 是目录入口（可信作者的确定评论：输入是项目目录、不绑控制台进程内存，给后续跨项目的「工厂总览」
 // 复用）：自己读交付记录、队列快照、merges.jsonl、events.jsonl（坏文件按没有处理，不往外抛），待办与依赖图
-// 仍由调用方以普通数据传入。纯函数测试覆盖每条优先级冲突与 24 小时边界（#1302 验收标准 1）。
+// 仍由调用方以普通数据传入；两份都没传时卡住列读工厂快照 board-forge.json（#1379：新鲜才用，过期 / 缺失 /
+// 损坏照旧为空，待审列照旧为空）。纯函数测试覆盖每条优先级冲突与 24 小时边界（#1302 验收标准 1）。
 // Board data aggregation (#1302): boardFor, a pure function, folds the five state sources (running deliveries, the
 // queue snapshot, to-dos, the deps graph, merge records + events) into five columns by a fixed priority — stuck
 // (a stuck to-do or a deps action) > review (a prOpen to-do or a deps review) > running (delivery records) > to-do
@@ -25,12 +26,15 @@
 // boardForDir is the directory entry (the trusted author's decision comment: the input is a project directory, not
 // bound to the console process's memory, reusable by the future cross-project "factory overview"): it reads the
 // delivery records, queue snapshot, merges.jsonl and events.jsonl itself (a broken file counts as none, never
-// rethrown), while to-dos and the deps graph still arrive from the caller as plain data. The pure-function tests
+// rethrown), while to-dos and the deps graph still arrive from the caller as plain data; with neither passed the
+// stuck column reads the factory snapshot board-forge.json (#1379: only a fresh one is used, a stale / missing /
+// corrupt one leaves it empty as before, and the review column stays empty). The pure-function tests
 // cover every priority conflict and the 24-hour boundary (#1302's acceptance criterion 1).
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { BOARD_FORGE_JSON, writeBoardForge, type BoardForge, type BoardForgeCard } from "../src/board-forge.ts";
 import { boardFor, boardForDir } from "../src/console/board.ts";
 import type { Board } from "../src/console/board.ts";
 import type { DepsIssue } from "../src/console/deps-graph.ts";
@@ -398,6 +402,168 @@ describe("boardForDir 目录入口", () => {
         columns: { todo: [], running: [], stuck: [], review: [], merged: [] },
         counts: { mergedToday: 0, running: 0, review: 0, stuck: 0 },
       });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("boardForDir 读工厂快照填卡住列（验收标准 3）", () => {
+  const MINUTE = 60_000;
+  /** 往目录里种上交付记录、队列快照、merges、events（同上一个 describe 的种子）。 / Seeds delivery records, the queue snapshot, merges and events (the previous describe's seed). */
+  const seed = (root: string): void => {
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    saveDeliveryState(root, {
+      repo: root,
+      issue: "300",
+      delivery: "d-300",
+      attempt: 1,
+      attempts: 1,
+      phase: "gate",
+      phaseResult: "running",
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+      slotState: "working",
+      resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date(NOW).toISOString() },
+    });
+    writeQueueSnapshot(root, { at: new Date(NOW).toISOString(), tickets: [{ issue: "301", state: "scheduled" }] });
+    writeFileSync(join(root, MERGES_FILE), `${JSON.stringify({ issue: "901", pr: "1101", at: new Date(NOW - 2 * HOUR).toISOString() })}\n`);
+  };
+  /** 写一份工厂快照：缺省 5 分钟前写、轮询间隔 1 分钟（过期阈值落回 10 分钟的下限）。 / Writes a factory snapshot: by default written 5 minutes ago with a 1-minute poll interval (the staleness threshold falls back to the 10-minute floor). */
+  const seedForge = (root: string, o: { at?: string; pollIntervalMs?: number; review?: number; cards?: BoardForgeCard[] } = {}): BoardForge => {
+    const snap: BoardForge = {
+      at: o.at ?? new Date(NOW - 5 * MINUTE).toISOString(),
+      pollIntervalMs: o.pollIntervalMs ?? MINUTE,
+      review: o.review ?? 0,
+      stuck: o.cards?.length ?? 0,
+      stuckCards: o.cards ?? [],
+    };
+    writeBoardForge(root, snap);
+    return snap;
+  };
+  const tempRoot = (): string => mkdtempSync(join(tmpdir(), "sandcastle-board-forge-"));
+  const stuckOf = (root: string, o: Parameters<typeof boardForDir>[1] = {}): Board["columns"]["stuck"] => boardForDir(root, { now: NOW, ...o }).columns.stuck;
+
+  it("新鲜快照：卡住票逐张成卡（标题、原因在 stuck.excerpt、阶段在 stuck.stage、mode 是 error），待审列照旧为空（快照里的待审数不出卡），其他列与计数照旧", () => {
+    const root = tempRoot();
+    try {
+      seed(root);
+      seedForge(root, { review: 2, cards: [{ issue: 953, title: "卡住的票 953", reason: "测试挂了", phase: "gate" }, { issue: 951, title: "卡住的票 951" }] });
+      const b = boardForDir(root, { now: NOW });
+      // 照快照里的顺序列出；原因 / 阶段有才带键。 / Listed in snapshot order; reason / phase ride only when present.
+      expect(b.columns.stuck).toEqual([
+        { issue: "953", title: "卡住的票 953", labels: [], stuck: { mode: "error", excerpt: "测试挂了", stage: "gate" } },
+        { issue: "951", title: "卡住的票 951", labels: [], stuck: { mode: "error" } },
+      ]);
+      expect(b.columns.review).toEqual([]);
+      expect(b.columns.todo.map((c) => c.issue)).toEqual(["301"]);
+      expect(b.columns.running.map((c) => c.issue)).toEqual(["300"]);
+      expect(b.columns.merged.map((c) => c.issue)).toEqual(["901"]);
+      expect(b.counts).toEqual({ mergedToday: 1, running: 1, review: 0, stuck: 2 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("不传 now 按当前时刻判新鲜：刚写的快照出卡住卡", () => {
+    const root = tempRoot();
+    try {
+      seedForge(root, { at: new Date().toISOString(), cards: [{ issue: 953, title: "卡住的票 953" }] });
+      expect(boardForDir(root).columns.stuck.map((c) => c.issue)).toEqual(["953"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("过期（超过阈值；恰好等于阈值算新鲜）、at 在未来超过阈值、缺失、坏 JSON、超字节上限：卡住列照旧为空、不抛错，其他列照常", () => {
+    const root = tempRoot();
+    try {
+      seed(root);
+      // 恰好 10 分钟：新鲜。 / Exactly 10 minutes: fresh.
+      seedForge(root, { at: new Date(NOW - 10 * MINUTE).toISOString(), cards: [{ issue: 953, title: "卡住的票 953" }] });
+      expect(stuckOf(root).map((c) => c.issue)).toEqual(["953"]);
+      // 过期 1 毫秒 / 在未来 10 分钟又 1 毫秒：都按过期（isBoardForgeFresh 取绝对差）。 / One millisecond too old / one
+      // millisecond over 10 minutes in the future: both stale (isBoardForgeFresh judges by absolute difference).
+      seedForge(root, { at: new Date(NOW - 10 * MINUTE - 1).toISOString(), cards: [{ issue: 953, title: "卡住的票 953" }] });
+      expect(stuckOf(root)).toEqual([]);
+      seedForge(root, { at: new Date(NOW + 10 * MINUTE + 1).toISOString(), cards: [{ issue: 953, title: "卡住的票 953" }] });
+      expect(stuckOf(root)).toEqual([]);
+      // 间隔 1 小时：阈值是 2 小时，11 分钟前的快照仍新鲜（阈值跟着文件里的间隔走）。 / A 1-hour interval: the
+      // threshold is 2 hours, so a snapshot 11 minutes old is still fresh (the threshold follows the file's interval).
+      seedForge(root, { at: new Date(NOW - 11 * MINUTE).toISOString(), pollIntervalMs: 60 * MINUTE, cards: [{ issue: 953, title: "卡住的票 953" }] });
+      expect(stuckOf(root).map((c) => c.issue)).toEqual(["953"]);
+      // 坏 JSON：整份按没有。 / Broken JSON: the whole file reads as none.
+      writeFileSync(join(root, BOARD_FORGE_JSON), "{ 坏的 JSON");
+      expect(stuckOf(root)).toEqual([]);
+      // 缺失：按没有。 / Missing: none.
+      rmSync(join(root, BOARD_FORGE_JSON));
+      const b = boardForDir(root, { now: NOW });
+      expect(b.columns.stuck).toEqual([]);
+      expect(b.counts).toEqual({ mergedToday: 1, running: 1, review: 0, stuck: 0 });
+      // maxBytes 夹的是文件大小：差 1 个字节整份读不出（不给上限读得出，证明变红出自上限）。 / maxBytes caps the file
+      // size: one byte short the whole file reads as none (uncapped it reads, so the red comes from the cap).
+      seedForge(root, { cards: [{ issue: 953, title: "卡住的票 953" }] });
+      const size = statSync(join(root, BOARD_FORGE_JSON)).size;
+      expect(stuckOf(root, { maxBytes: size }).map((c) => c.issue)).toEqual(["953"]);
+      expect(stuckOf(root, { maxBytes: size - 1 })).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("传了待办或依赖图时不读快照：卡住列只来自传入的数据（空待办也是传了）", () => {
+    const root = tempRoot();
+    try {
+      seedForge(root, { cards: [{ issue: 953, title: "快照里的卡住票 953" }] });
+      expect(stuckOf(root, { todo: todoState([]) })).toEqual([]);
+      expect(stuckOf(root, { deps: depsState([]) })).toEqual([]);
+      expect(stuckOf(root, { todo: todoState([todoItem("960", { kind: "stuck", stuck: { mode: "decide" } })]), deps: depsState([]) }).map((c) => c.issue)).toEqual(["960"]);
+      expect(stuckOf(root, { deps: depsState([dep(970, { state: "action" })]) }).map((c) => c.issue)).toEqual(["970"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("清洗顺序 sanitizeText → redact → clipText：控制字符先剥、秘密遮掉，标题截 200、原因截 300、阶段截 60；清洗成空串的原因 / 阶段不带键", () => {
+    const root = tempRoot();
+    try {
+      // 秘密值夹在控制字符之间：先剥控制字符 redact 才认得（#1089 的顺序）。61 的标题 / 原因正好 200 / 300 码点，
+      // 62 的超长（读端先截到 200 / 300，这里再过一遍链），阶段读端不截、由这里截到 60。
+      // The secret sits between control characters: stripping them first is what lets redact match (the #1089 order).
+      // 61's title / reason are exactly 200 / 300 code points, 62's are oversized (the reader clips them to 200 / 300
+      // and the chain runs again here), and the phase is unclipped by the reader and clipped to 60 here.
+      seedForge(root, {
+        cards: [
+          { issue: 61, title: `标\u0007题 ${SECRET} ${"字".repeat(176)}`, reason: `原\u0007因 ${SECRET} ${"因".repeat(276)}`, phase: `land\u202e${"段".repeat(70)}` },
+          { issue: 62, title: "字".repeat(500), reason: "因".repeat(500), phase: "gate" },
+          { issue: 63, title: "", reason: "\u0007", phase: "" },
+        ],
+      });
+      const b = boardForDir(root, { now: NOW, redact: (s) => s.replaceAll(SECRET, "***") });
+      // 控制字符是剥掉、不补空格。 / Control characters are stripped, never replaced by a space.
+      expect(b.columns.stuck).toEqual([
+        { issue: "61", title: `标题 *** ${"字".repeat(176)}`, labels: [], stuck: { mode: "error", excerpt: `原因 *** ${"因".repeat(276)}`, stage: `land${"段".repeat(56)}` } },
+        { issue: "62", title: "字".repeat(200), labels: [], stuck: { mode: "error", excerpt: "因".repeat(300), stage: "gate" } },
+        { issue: "63", title: "", labels: [], stuck: { mode: "error" } },
+      ]);
+      expect(JSON.stringify(b)).not.toContain(SECRET);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("不传 redact 时用这个项目自己的 .sandcastle/.env 脱敏（与工厂总览读同一个文件时同一条链）", () => {
+    const root = tempRoot();
+    // 不像任何已知令牌格式的值：遮掉它只能出自项目 .env，不是 redactKnown 的通用样式。 / A value shaped like no
+    // known token format: only the project .env can mask it, never redactKnown's generic patterns.
+    const token = "board-forge-token-7777";
+    try {
+      mkdirSync(join(root, ".sandcastle"), { recursive: true });
+      writeFileSync(join(root, ".sandcastle", ".env"), `GH_TOKEN=${token}\n`);
+      seedForge(root, { cards: [{ issue: 64, title: `标题 ${token}`, reason: `原因 ${token}`, phase: "land" }] });
+      const b = boardForDir(root, { now: NOW });
+      expect(b.columns.stuck).toEqual([{ issue: "64", title: "标题 ***", labels: [], stuck: { mode: "error", excerpt: "原因 ***", stage: "land" } }]);
+      expect(JSON.stringify(b)).not.toContain(token);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

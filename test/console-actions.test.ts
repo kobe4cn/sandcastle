@@ -1096,7 +1096,7 @@ describe("人工决定路由（#1004）", () => {
     expect(r.status).toBe(200);
     const out = JSON.parse(r.body) as {
       empty: boolean; error?: string;
-      totals: { running: number; mergedToday: number; revertRate: number | null };
+      totals: { running: number; mergedToday: number; review: number | null; stuck: number | null; revertRate: number | null; forgeIncomplete: boolean };
       projects: { name: string; path: string; error?: string; controller: string; counts: { running: number; mergedToday: number }; revertRate: number | null }[];
     };
     expect(out.empty).toBe(false);
@@ -1106,8 +1106,8 @@ describe("人工决定路由（#1004）", () => {
     // running, 1 merged today, 1 merge in 30 days with 0 reverts → rate 0; no lease → offline.
     expect(out.projects[0]).toMatchObject({ name: "工厂 ***", path: good, controller: "offline", counts: { running: 1, mergedToday: 1 }, revertRate: 0, merged30: 1, reverted30: 0 });
     expect(out.projects[1]?.error).toBe("missing");
-    // 合计只加好卡。 / The totals sum the good cards only.
-    expect(out.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0 });
+    // 合计只加好卡；好项目没有工厂快照，待审 / 卡住是 null（不是 0）并标出不全。 / The totals sum the good cards only; the good project has no factory snapshot, so review / stuck are null (never 0) and flagged incomplete.
+    expect(out.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0, review: null, stuck: null, forgeIncomplete: true });
     expect(r.body).not.toContain(secret);
     expectNoSecretPrefix(r.body, secret);
     expect(r.body.endsWith("\n")).toBe(true);
