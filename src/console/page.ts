@@ -486,7 +486,7 @@ registered project; all rendering and judging happens in the data layer factoryF
 draws); the failure line (shown when the fetch fails); and the empty-registry guide (hidden by default).
 loadFactory fills it from /api/factory. -->
 <div class="fc-stats">
-<span class="fc-stat"><span class="fc-stat-n" id="fc-n-running">—</span><span class="fc-stat-l">${label("在做", "In flight")}</span></span>
+<span class="fc-stat"><span class="fc-stat-n" id="fc-n-running">—</span><span class="fc-stat-l">${label("在做", "In progress")}</span></span>
 <span class="fc-stat"><span class="fc-stat-n" id="fc-n-merged">—</span><span class="fc-stat-l">${label("今日合并", "Merged today")}</span></span>
 <span class="fc-stat"><span class="fc-stat-n" id="fc-n-revert">—</span><span class="fc-stat-l">${label("回滚率 30 天", "Revert rate 30d")}</span></span>
 <span class="fc-stat"><span class="fc-stat-n" id="fc-n-review">—</span><span class="fc-stat-l">${label("待审", "In review")}</span></span>

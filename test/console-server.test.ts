@@ -6700,6 +6700,11 @@ describe("startConsole", () => {
       const factorySection = page.slice(page.indexOf('<section data-route="factory" id="route-factory" hidden>'), page.indexOf('<section data-route="infra" id="route-infra" hidden>'));
       expect(factorySection.length).toBeGreaterThan(0);
       expect(factorySection).toContain('<span class="fc-stat-l">In review</span>');
+      // 合计行「在做」的英文与项目卡格子一致写「In progress」（#1382 追加，和看板用词一致），不再是「In flight」。
+      // / The totals row's in-progress label matches the card cells' "In progress" (#1382 follow-up, the board's
+      // wording), no longer "In flight".
+      expect(factorySection).toContain('<span class="fc-stat-n" id="fc-n-running">—</span><span class="fc-stat-l">In progress</span>');
+      expect(factorySection).not.toContain("In flight");
       expect(factorySection).toContain(
         '<span class="fc-stat-l">Stuck<span class="fc-part" id="fc-incomplete" hidden title="Some projects carry no in-review / stuck data (factory snapshot missing, corrupt or stale); the two cells sum only the projects that have it">Incomplete</span></span>',
       );
