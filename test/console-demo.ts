@@ -19,7 +19,7 @@
 // covers it) while scripts/ is protected and outside it; it is not a sandpipe ui --demo (nothing in dist, no CLI
 // surface change). The fixture writing (the fake forge's shared label set, the fresh / stale lease criteria) is
 // shared with console-e2e.test.ts through this file.
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -285,6 +285,80 @@ export const moveDemoToMerged = (root: string, issue = "258", at = Date.now()): 
 export const moveDemoToStuck = (forge: Forge, todo: { refresh(): void }, issue = "258"): void => {
   forge.addLabel(issue, DEFAULT_LABELS.stuck);
   todo.refresh();
+};
+
+/** 演示的已合并列抽干场景（#1372 浏览器验收）：把 merges.jsonl 的原文按此刻拆成两阶段。one 只留窗内（最近 24 小时，
+ * 含恰好 24 小时，与 boardFor 同口径）最新的一条合并记录，其余窗内记录整行拿掉；none 连它也拿掉。窗外记录、坏 JSON
+ * 行、字段类型不对的行逐字保留（读侧照常逐行跳过），趋势页的数字基本不动。窗内一条都没有时两阶段相同（都是 none）。
+ * now 可注入给测试。 / The demo's merged-column drain (#1372's browser check): the merges.jsonl text splits by
+ * "now" into two phases. one keeps only the newest in-window (last 24 hours, exactly 24 included — the same rule as
+ * boardFor) merge record and drops every other in-window line whole; none drops that one too. Out-of-window records,
+ * the broken-JSON line and the wrong-typed line stay byte for byte (the readers still skip them line by line), so
+ * the trends page barely moves. With no in-window record at all both phases are the same (none). now is injectable
+ * for tests. */
+export const demoMergedPhases = (text: string, now = Date.now()): { one: string; none: string } => {
+  const lines = text.split("\n");
+  const inWindow: number[] = [];
+  let newest = -1;
+  let newestMs = Number.NEGATIVE_INFINITY;
+  lines.forEach((line, i) => {
+    let v: unknown;
+    // 坏行（截断的 JSON）解析失败就跳过，原样留在两阶段里。 / A broken (truncated JSON) line fails to parse and
+    // is skipped, staying as is in both phases.
+    try {
+      v = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (typeof v !== "object" || v === null) return;
+    const r = v as Record<string, unknown>;
+    if (typeof r.issue !== "string" || typeof r.pr !== "string" || typeof r.at !== "string") return;
+    const ms = Date.parse(r.at);
+    if (!Number.isFinite(ms) || now - ms > 24 * HOUR_MS) return;
+    inWindow.push(i);
+    if (ms > newestMs) {
+      newestMs = ms;
+      newest = i;
+    }
+  });
+  const drop = (keep: number): string => lines.filter((_, i) => !inWindow.includes(i) || i === keep).join("\n");
+  return { one: drop(newest), none: drop(-1) };
+};
+
+/** 抽干循环的默认周期（毫秒）：启动时已合并列 1 张，之后每个周期在 1 张 / 0 张之间来回切，淡出看得见也来得及看。 / The drain loop's default period (ms): the merged column starts with one card, then flips between one and none every period — the fade is visible and there is time to watch it. */
+export const DEMO_DRAIN_PERIOD_MS = 8_000;
+
+/** 抽干循环（演示启动器的 --merged-drain 与 e2e 共用）：先把 merges.jsonl 整份写成 one，之后每个周期在 one / none 之间
+ * 来回切，返回停表函数（会把文件写回原文）。merges.jsonl 读不到就抛错（夹具没铺好，宁可炸也不画假场景）。整份写走
+ * 临时文件加 rename：控制台每 2 秒读一次这个文件，不会读到半截。periodMs 可调，e2e 用短周期。 / The drain loop (the
+ * demo launcher's --merged-drain and the e2e share it): merges.jsonl is rewritten whole as one first, then flips
+ * between one and none every period; the returned stop function restores the original text. An unreadable
+ * merges.jsonl throws (the fixture was never laid down — better to blow up than draw a fake scenario). Each write
+ * goes through a temp file plus rename: the console reads this file every 2 seconds and never sees a half write.
+ * periodMs is tunable — the e2e uses a short one. */
+export const startDemoMergedDrain = (root: string, periodMs: number = DEMO_DRAIN_PERIOD_MS): (() => void) => {
+  const file = join(root, MERGES_FILE);
+  let base: string;
+  try {
+    base = readFileSync(file, "utf8");
+  } catch {
+    throw new Error(`startDemoMergedDrain: ${MERGES_FILE} 读不到 / unreadable`);
+  }
+  const phases = demoMergedPhases(base);
+  const write = (text: string): void => {
+    writeFileSync(`${file}.tmp-${process.pid}`, text);
+    renameSync(`${file}.tmp-${process.pid}`, file);
+  };
+  let live = true;
+  write(phases.one);
+  const timer = setInterval(() => {
+    write(live ? phases.none : phases.one);
+    live = !live;
+  }, periodMs);
+  return () => {
+    clearInterval(timer);
+    write(base);
+  };
 };
 
 export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING_DELIVERY): void => {
@@ -1084,8 +1158,8 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
   return { forge: kind.startsWith("gitlab") ? "gitlab" : "github", checks: "required", run, now };
 };
 
-// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] ——
-// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] ——
+// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] ——
+// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] ——
 
 /** 端口默认 5190（PROJECT.md 的浏览器验收步骤写死它）；--url-file 默认 /tmp/console-url。 / The port defaults to 5190 (the PROJECT.md browser steps pin it); --url-file defaults to /tmp/console-url. */
 const DEFAULT_PORT = 5190;
@@ -1111,6 +1185,14 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // 夹具全部写进临时 root，不碰仓库自己的 .sandcastle。 / All fixtures go into the temp root, never the repo's own .sandcastle.
   const root = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-"));
   seedConsoleDemo(root, { stale: args.includes("--stale") });
+  // --merged-drain [<毫秒 / ms>]（#1372 浏览器验收）：已合并列唯一的那张 #902 每个周期离场一次、再回来——淡出期间
+  // 列保高、卡在原位可见，节点移除后空态才出现。周期不写或不是正整数就用默认值。 / --merged-drain [<ms>] (#1372's
+  // browser check): the merged column's only card, #902, leaves once per period and comes back — the column keeps its
+  // height and the card stays visible in place through the fade, and the empty state shows only once the node is gone.
+  // Without a period, or with anything but a positive integer, the default applies.
+  const drainArg = flagValue("--merged-drain");
+  const drainMs = drainArg !== undefined && /^\d+$/.test(drainArg) && Number(drainArg) > 0 ? Number(drainArg) : DEMO_DRAIN_PERIOD_MS;
+  const stopDrain = args.includes("--merged-drain") ? startDemoMergedDrain(root, drainMs) : null;
   // 工厂页的多项目登记（#1322）：显式传给 startConsole 的 projectsFile，不碰 XDG_CONFIG_HOME。 / The factory
   // page's multi-project registry (#1322): passed to startConsole's projectsFile explicitly, XDG_CONFIG_HOME
   // untouched.
@@ -1160,6 +1242,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   const shutdown = (): void => {
     // close() 连面板定时器一起关（todo 传了进去），进程随即退出。 / close() also clears the panel's timer (todo went
     // in), and the process exits right after.
+    stopDrain?.();
     void console_.close().then(() => process.exit(0));
   };
   process.on("SIGTERM", shutdown);
@@ -1169,4 +1252,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // (the board's shake and red glow, the stuck count up by one).
   process.on("SIGUSR2", () => moveDemoToStuck(forge, panels.todo));
   console.log(`console-demo: pid ${process.pid}（kill -USR2 让 258 进卡住列 / kill -USR2 moves 258 into stuck）`);
+  if (stopDrain) {
+    console.log(`console-demo: --merged-drain 开着 / on：已合并列每 ${drainMs < 1000 ? drainMs + " 毫秒 / ms" : drainMs / 1000 + " 秒 / s"}在 1 张 / 0 张之间切 / the merged column flips between 1 and 0 cards every ${drainMs}ms`);
+  }
 }

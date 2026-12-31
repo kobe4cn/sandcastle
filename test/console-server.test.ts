@@ -8047,7 +8047,7 @@ describe("startConsole", () => {
   // mid-animation settles every in-flight card first so nothing stacks, and reduced-motion or another route
   // stays instant (no inline styles, no classes). The repo has no real-browser test framework, so per the
   // decided comment on #1316 an in-process fake DOM calls renderBoard twice on the same document to lock it.
-  it("看板动效（#1345）：li[data-issue] 跨帧复用、换列 FLIP 与进出场淡入淡出、中途打断跳终态、reduced-motion 与别的路由不设内联样式不挂 class", async () => {
+  it("看板动效（#1345）：li[data-issue] 跨帧复用、换列 FLIP 与进出场淡入淡出、中途打断跳终态、reduced-motion 与别的路由不设内联样式不挂 class；最后一张卡离场时列保高、空态等节点移除后才出现（#1372）", async () => {
     const page = consolePage();
     const grab = (name: string) => {
       const s = page.indexOf("function " + name + "(");
@@ -8188,7 +8188,10 @@ describe("startConsole", () => {
         const COLS = ["todo", "running", "stuck", "review", "merged"];
         const colOf = (e: MotionEl | null): number => (e !== null && e.id.indexOf("bd-list-") === 0 ? COLS.indexOf(e.id.slice(8)) : -1);
         const cu = colOf(this);
-        if (cu >= 0) return { left: 1000 + cu * 500, top: 10000, width: 200, height: 0 };
+        // 列 ul 的高度 = 在流的卡数 × 50（#1372：renderBoard 改动 DOM 前量它，离场淡出期间写进 min-height）。
+        // / A column ul's height = in-flow cards × 50 (#1372: renderBoard measures it before touching the DOM and
+        // writes it into min-height for the leave fade).
+        if (cu >= 0) return { left: 1000 + cu * 500, top: 10000, width: 200, height: this.kids.length * 50 };
         const p = this.parentNode;
         if (p === null) return { left: 0, top: 0, width: 120, height: 40 };
         const cp = colOf(p);
@@ -8783,6 +8786,187 @@ describe("startConsole", () => {
     flushRaf();
     flushRaf();
     expect(skN()).toBe("2");
+    expect(rafQ).toHaveLength(0);
+    // ⑫（#1372，验收标准 1）：一列最后一张卡离场。列 ul 是 overflow-y:auto 的滚动容器，卡一绝对定位、流里
+    // 没有别的卡，ul 就塌到 0 高把淡出中的卡整个裁掉，空态还在第一帧冒出来。修法：淡出期间 ul 挂离场前量到的
+    // min-height、空态藏到节点移除之后。两次快照——第二帧清空已合并列，淡出中途断言 min-height、卡还在、空态
+    // 没出现；收尾后断言 min-height 清空、卡移除、空态出现。 / ⑫ (#1372, acceptance 1): the last card of a
+    // column leaves. The column ul is an overflow-y:auto scroll container — once the card goes absolute with
+    // nothing left in flow, the ul collapses to height 0 and clips the whole fading card, while the empty state
+    // pops in on the very first frame. The fix: the ul carries the min-height measured before the leave for the
+    // duration of the fade, and the empty state stays hidden until the node is removed. Two snapshots — the
+    // second empties the merged column; mid-fade assert the min-height, the card still there and no empty state;
+    // after the finish assert the min-height cleared, the card removed and the empty state shown.
+    const lv = mkApi("route-board", false);
+    const lvUl = lv.doc.getElementById("bd-list-merged");
+    const lvEmpty = lv.doc.getElementById("bd-e-merged");
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("902")] });
+    const lvLi = lvUl.kids[0]!;
+    expect("minHeight" in lvUl.style).toBe(false);
+    expect(lvEmpty.hidden).toBe(true);
+    // 探针：给淡出卡定位的那一次量 rect（本帧最后一次读）必须在空态藏着的时候发生——空态露着时 ul 整体下移
+    // 一行字高，绝对定位的卡会被顶出 ul 上沿、裁掉卡头。 / Probe: the rect read that positions the fading
+    // card (the frame's last read) must happen with the empty state hidden — with it showing, the ul sits a text
+    // line lower and the absolute card is pushed past the ul's top edge, its header clipped.
+    const lvSeen: boolean[] = [];
+    layoutProbe = () => {
+      lvSeen.push(lvEmpty.hidden);
+    };
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] });
+    layoutProbe = null;
+    expect(lvSeen.length).toBeGreaterThan(1);
+    expect(lvSeen[lvSeen.length - 1]).toBe(true);
+    expect(lvUl.style.minHeight).toBe("50px");
+    expect(lvUl.kids).toEqual([lvLi]);
+    expect(lvLi.style.position).toBe("absolute");
+    expect(lvLi.classList.contains("board-leave")).toBe(false);
+    expect(lvEmpty.hidden).toBe(true);
+    expect(lvEmpty.textContent).toBe("最近 24 小时没有合并");
+    flushRaf();
+    expect(lvLi.classList.contains("board-leave")).toBe(true);
+    expect(lvUl.style.minHeight).toBe("50px");
+    expect(lvEmpty.hidden).toBe(true);
+    runClock();
+    expect(lvUl.style.minHeight).toBe("");
+    expect(lvUl.kids).toHaveLength(0);
+    expect(lvLi.parentNode).toBeNull();
+    expect(lvEmpty.hidden).toBe(false);
+    expect(clock).toHaveLength(0);
+    // transitionend 路径同样收尾（不靠 450ms 兜底）：待开工列最后一张卡离场；这一帧没有卡离场的已合并列
+    // 不碰。 / The transitionend path finishes the same way (no 450ms fallback needed): the last card of the
+    // to-do column leaves, while the merged column with no leaving card this frame stays untouched.
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("902")] });
+    flushRaf();
+    runClock();
+    lv.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("902")] });
+    const lvTodo = lv.doc.getElementById("bd-list-todo");
+    const lvLi40 = lvTodo.kids[0]!;
+    expect(lvTodo.style.minHeight).toBe("50px");
+    expect(lv.doc.getElementById("bd-e-todo").hidden).toBe(true);
+    expect(lvUl.style.minHeight).toBe("");
+    flushRaf();
+    (lvLi40.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(lvTodo.style.minHeight).toBe("");
+    expect(lvTodo.kids).toHaveLength(0);
+    expect(lv.doc.getElementById("bd-e-todo").hidden).toBe(false);
+    expect(lv.doc.getElementById("bd-e-merged").hidden).toBe(true);
+    runClock();
+    expect(clock).toHaveLength(0);
+    // ⑬（#1372）：同一列两张卡同一帧离场——min-height 用离场前的列高（100px），一张先收尾不清，等最后一张
+    // 收尾才清、空态才出现。 / ⑬ (#1372): two cards of one column leave in the same frame — the min-height is
+    // the pre-leave column height (100px); the first one to finish does not clear it, only the last one does, and
+    // only then does the empty state show.
+    const l2 = mkApi("route-board", false);
+    const l2Ul = l2.doc.getElementById("bd-list-review");
+    l2.draw({ todo: [], running: [], stuck: [], review: [cd("1001"), cd("1002")], merged: [] });
+    const l2A = l2Ul.kids[0]!;
+    const l2B = l2Ul.kids[1]!;
+    l2.draw({ todo: [], running: [], stuck: [], review: [], merged: [] });
+    expect(l2Ul.style.minHeight).toBe("100px");
+    expect(l2Ul.kids).toEqual([l2A, l2B]);
+    expect(l2.doc.getElementById("bd-e-review").hidden).toBe(true);
+    flushRaf();
+    (l2A.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(l2Ul.style.minHeight).toBe("100px");
+    expect(l2Ul.kids).toEqual([l2B]);
+    expect(l2.doc.getElementById("bd-e-review").hidden).toBe(true);
+    (l2B.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(l2Ul.style.minHeight).toBe("");
+    expect(l2Ul.kids).toHaveLength(0);
+    expect(l2.doc.getElementById("bd-e-review").hidden).toBe(false);
+    runClock();
+    expect(clock).toHaveLength(0);
+    // ⑭（#1372）：列里还有别的卡时也设 min-height（离场卡留在原位不被挤），收尾后照常清空；空态从头到尾
+    // 不出现。 / ⑭ (#1372): with other cards left in the column the min-height is set too (the leaving card keeps
+    // its spot uncrushed) and clears on the finish as usual; the empty state never shows.
+    l2.draw({ todo: [], running: [], stuck: [], review: [cd("1001"), cd("1002")], merged: [] });
+    const l2C = l2Ul.kids[0]!;
+    const l2D = l2Ul.kids[1]!;
+    l2.draw({ todo: [], running: [], stuck: [], review: [cd("1002")], merged: [] });
+    expect(l2Ul.style.minHeight).toBe("100px");
+    expect(l2Ul.kids).toEqual([l2D, l2C]);
+    expect(l2.doc.getElementById("bd-e-review").hidden).toBe(true);
+    runClock();
+    expect(l2Ul.style.minHeight).toBe("");
+    expect(l2Ul.kids).toEqual([l2D]);
+    expect(l2.doc.getElementById("bd-e-review").hidden).toBe(true);
+    // ⑮（#1372，验收标准 2）：淡出中途来常规帧（打断）——照旧立即摘节点、不设 min-height、空态立即出现，
+    // 哪怕新帧的数据与上一帧相同。 / ⑮ (#1372, acceptance 2): a regular frame lands mid-fade (interrupt) — the
+    // node still drops at once, no min-height is set and the empty state shows immediately, even when the new frame
+    // carries the same data as the last one.
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("902")] });
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] });
+    flushRaf();
+    expect(lvUl.style.minHeight).toBe("50px");
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] });
+    expect(lvUl.style.minHeight).toBe("");
+    expect(lvUl.kids).toHaveLength(0);
+    expect(lvEmpty.hidden).toBe(false);
+    runClock();
+    expect(clock).toHaveLength(0);
+    // 打断的同时卡回到别的列：离场过的节点不复用（回列的是新 li，不带离场的内联样式、class 与
+    // aria-hidden），min-height 清空、空态出现。 / The interrupt brings the card back in another column: a node
+    // that has left is never reused (the returning card is a fresh li, free of the leave's inline styles, class
+    // and aria-hidden), the min-height clears and the empty state shows.
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("902")] });
+    flushRaf();
+    runClock();
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] });
+    const lvLi902 = lvUl.kids[0]!;
+    flushRaf();
+    lv.draw({ todo: [cd("40"), cd("902")], running: [], stuck: [], review: [], merged: [] });
+    const lvBack = lv.doc.getElementById("bd-list-todo").kids[1]!;
+    expect(lvBack).not.toBe(lvLi902);
+    expect(lvBack.getAttribute("data-issue")).toBe("902");
+    expect("position" in lvBack.style).toBe(false);
+    expect(lvBack.classList.contains("board-leave")).toBe(false);
+    expect(lvBack.getAttribute("aria-hidden")).toBeNull();
+    expect(lvUl.style.minHeight).toBe("");
+    expect(lvEmpty.hidden).toBe(false);
+    runClock();
+    expect(clock).toHaveLength(0);
+    // ⑯（#1372）：淡出中途来软帧（CI 回包 / 日志展开，同一帧数据）——尾部清理照旧把淡出中的节点摘掉，
+    // 离场档案必须当场收尾：min-height 不留到 450ms 兜底才清，空态立即出现。 / ⑯ (#1372): a soft frame lands
+    // mid-fade (CI reply / log expansion, the same frame data) — the tail cleanup still detaches the fading node,
+    // so the leave record must finish right there: no min-height lingering until the 450ms fallback, and the
+    // empty state shows at once.
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("902")] });
+    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] });
+    flushRaf();
+    expect(lvUl.style.minHeight).toBe("50px");
+    expect(lvUl.kids).toEqual([lvBack]);
+    expect(lvBack.classList.contains("board-leave")).toBe(true);
+    (lv.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(snap({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] }), true);
+    expect(lvUl.kids).toHaveLength(0);
+    expect(lvBack.parentNode).toBeNull();
+    expect(lvUl.style.minHeight).toBe("");
+    expect(lvEmpty.hidden).toBe(false);
+    runClock();
+    expect(clock).toHaveLength(0);
+    // 两张卡同帧离场后来软帧：两个档案一起收尾，min-height 才清。 / Two cards leave in one frame, then a soft
+    // frame: both records finish together before the min-height clears.
+    l2.draw({ todo: [], running: [], stuck: [], review: [cd("1001"), cd("1002")], merged: [] });
+    l2.draw({ todo: [], running: [], stuck: [], review: [], merged: [] });
+    flushRaf();
+    expect(l2Ul.style.minHeight).toBe("100px");
+    (l2.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(snap({ todo: [], running: [], stuck: [], review: [], merged: [] }), true);
+    expect(l2Ul.kids).toHaveLength(0);
+    expect(l2Ul.style.minHeight).toBe("");
+    expect(l2.doc.getElementById("bd-e-review").hidden).toBe(false);
+    runClock();
+    expect(clock).toHaveLength(0);
+    // ⑰（#1372，验收标准 2）：reduced-motion 下一列最后一张卡离场——不设 min-height、节点立即移除、空态立即
+    // 出现。 / ⑰ (#1372, acceptance 2): the last card of a column leaves under reduced-motion — no min-height,
+    // the node drops at once and the empty state shows immediately.
+    const lrm = mkApi("route-board", true);
+    const lrmUl = lrm.doc.getElementById("bd-list-merged");
+    lrm.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("902")] });
+    lrm.draw({ todo: [], running: [], stuck: [], review: [], merged: [] });
+    expect("minHeight" in lrmUl.style).toBe(false);
+    expect(lrmUl.kids).toHaveLength(0);
+    expect(lrm.doc.getElementById("bd-e-merged").hidden).toBe(false);
+    runClock();
+    expect(clock).toHaveLength(0);
     expect(rafQ).toHaveLength(0);
   });
 

@@ -7986,6 +7986,46 @@ function boardMeasure() {
   for (var i = 0; i < nums.length; i++) out[nums[i]] = boardPool[nums[i]].getBoundingClientRect();
   return out;
 }
+// #1372：量列高——同样在 DOM 更新之前，五列的 ul（bd-list-<键>）各取一次高度，离场淡出期间由 boardFadeOut
+// 写进 ul 的 min-height。ul 是 overflow-y:auto 的滚动容器，一列最后一张卡转成绝对定位、流里没有别的卡时列
+// 塌到 0 高，淡出中的卡被整个裁掉（#1345 验收发现）。必须在改动 DOM 之前量：卡摘掉再量已经是 0。
+// / #1372: measuring column heights — also before the DOM changes, each of the five uls (bd-list-<key>) gets
+// one height reading, which boardFadeOut writes into the ul's min-height for the leave fade. The ul is an
+// overflow-y:auto scroll container: when a column's last card turns absolute with no other card left in flow,
+// the column collapses to height 0 and clips the whole fading card (found in #1345's acceptance). It must be
+// measured before the DOM changes — read after the card is detached, it is already 0.
+function boardHeights() {
+  var out = {};
+  for (var i = 0; i < BD_COL_KEYS.length; i++) {
+    var ul = document.getElementById("bd-list-" + BD_COL_KEYS[i]);
+    if (ul) out[BD_COL_KEYS[i]] = ul.getBoundingClientRect().height;
+  }
+  return out;
+}
+// ul → 列键（看板的列 ul，id 形如 bd-list-<键>）；不是看板的 ul（旧测试替身没有 id）回空串。
+// / ul → column key (a board column ul, ids look like bd-list-<key>); anything else (older test doubles carry
+// no id) yields an empty string.
+function boardKeyOf(ul) {
+  return ul && typeof ul.id === "string" && ul.id.indexOf("bd-list-") === 0 ? ul.id.slice(8) : "";
+}
+// #1372：离场收尾时的列侧释放。同一个 ul 上还有没收尾的离场档案（一帧里多张卡离场，别的还在淡）就先不动；
+// 最后一张收尾才清 min-height，并按这一列此刻还有没有卡决定空态露不露——空态平时照数据画（cards.length），
+// 离场那一帧被 boardFadeOut 藏了起来，节点摘掉后在这里补判，数据与画面始终对得上。
+// / #1372: the column-side release when a leave finishes. While the same ul still holds an unfinished leave
+// record (several cards leave in one frame, others still fading) nothing happens; only the last one to finish
+// clears the min-height and decides the empty state by whether the column holds any card right now — the empty
+// state normally follows the data (cards.length) and boardFadeOut hid it on the leaving frame, so it is
+// re-judged here once the node is gone, keeping data and picture in step.
+function boardRelease(a) {
+  if (!a.ul) return;
+  for (var i = 0; i < boardAnim.length; i++) {
+    if (boardAnim[i].leaving && boardAnim[i].ul === a.ul && !boardAnim[i].done) return;
+  }
+  a.ul.style.minHeight = "";
+  var key = boardKeyOf(a.ul);
+  var empty = key !== "" ? document.getElementById("bd-e-" + key) : null;
+  if (empty) empty.hidden = a.ul.children != null && a.ul.children.length > 0;
+}
 // 把一张卡直接跳到终态：清内联 transform / transition / opacity、摘 enter / leave class（#1347 的 fx 档案
 // 再摘 board-just-merged / board-just-stuck 与延迟用的 board-fx-delay）、正在淡出的节点从 DOM 移除、兜底计时
 // 器一并清。结束事件与计时器共用这一个收尾（done 幂等，不重复跑）。 / Jumping one card straight to its end
@@ -8013,7 +8053,13 @@ function boardFinish(a) {
       a.el.classList.remove("board-fx-delay");
     }
   }
-  if (a.leaving && a.el.parentNode) a.el.parentNode.removeChild(a.el);
+  // 离场节点摘掉之后才轮到列侧释放（#1372：清 min-height、空态露面），档案自己已标 done，不算「还没收尾」。
+  // / The column-side release comes only after the leaving node is gone (#1372: clear the min-height, show the
+  // empty state); this record is already marked done, so it never counts as unfinished.
+  if (a.leaving) {
+    if (a.el.parentNode) a.el.parentNode.removeChild(a.el);
+    boardRelease(a);
+  }
   var i = boardAnim.indexOf(a);
   if (i >= 0) boardAnim.splice(i, 1);
 }
@@ -8111,7 +8157,27 @@ function boardEnterLi(el) {
 // (no flow slot while it fades, the column height never jumps), the next frame adds .board-leave and it
 // transitions to opacity 0; aria-hidden and tabIndex=-1 on the card's links (href untouched) go on at once, so
 // nothing inside stays focusable during the fade.
-function boardFadeOut(el, ul, rect) {
+// #1372：列侧（heights 是 renderBoard 改动 DOM 前量的列高）。这一列的空态这一帧按数据已经露出，先藏回去——
+// 露着时 ul 整体下移一行字高，绝对定位的卡会被顶出 ul 上沿裁掉卡头；再给 ul 挂离场前量到的 min-height
+// （同一个 ul 已经有就不覆盖，一帧里多张卡离场用第一次量的值），ul 是 overflow-y:auto 的滚动容器，最后
+// 一张卡一转绝对定位列就塌到 0 高、把淡出中的卡整个裁掉。两样都记在档案上，boardFinish 摘掉节点后经
+// boardRelease 清回来；打断与 reduced-motion 不走这里，照旧立即移除、空态立即出现。
+// / #1372: the column side (heights holds the column heights renderBoard measured before touching the DOM).
+// This column's empty state already came out with this frame's data — hide it first: with it showing the ul
+// sits a text line lower and the absolute card is pushed past the ul's top edge, its header clipped; then hang
+// the pre-leave min-height on the ul (never overwriting one already there — several cards leaving in one frame
+// share the first reading), because the ul is an overflow-y:auto scroll container and collapses to height 0 once
+// its last card turns absolute, clipping the whole fading card. Both ride on the record, and boardFinish clears
+// them through boardRelease once the node is removed; interrupts and reduced-motion never come here and still
+// drop the node at once with the empty state shown immediately.
+function boardFadeOut(el, ul, rect, heights) {
+  var key = boardKeyOf(ul);
+  var empty = key !== "" ? document.getElementById("bd-e-" + key) : null;
+  if (empty && !empty.hidden) empty.hidden = true;
+  if (!ul.style.minHeight) {
+    var h = heights !== null && key !== "" ? heights[key] : 0;
+    if (typeof h === "number" && h > 0) ul.style.minHeight = h + "px";
+  }
   ul.appendChild(el);
   var u = ul.getBoundingClientRect();
   el.style.position = "absolute";
@@ -8124,13 +8190,20 @@ function boardFadeOut(el, ul, rect) {
     var as = el.querySelectorAll("a");
     for (var i = 0; i < as.length; i++) as[i].tabIndex = -1;
   }
-  var a = { el: el, timer: null, done: false, leaving: true };
+  var a = { el: el, timer: null, done: false, leaving: true, ul: ul };
   boardAnim.push(a);
   requestAnimationFrame(function () {
     if (a.done) return;
     a.el.classList.add("board-leave");
   });
   boardWait(a);
+}
+// 这张卡还有没收尾的离场档案吗（#1372）。 / Does this card still hold an unfinished leave record (#1372)?
+function boardLeavingLive(el) {
+  for (var i = 0; i < boardAnim.length; i++) {
+    if (boardAnim[i].leaving && boardAnim[i].el === el && !boardAnim[i].done) return boardAnim[i];
+  }
+  return null;
 }
 // #1347 状态动效（单卡）：刚合并 / 刚卡住的收尾档案。fx 标记让 boardFinish 顺手摘掉状态 class；动画画在
 // 内层 .board-card 与它的伪元素上，收尾等最长的光（1.2s）：animationend 从内层冒泡到 li，但抖动 .6s 先结束，
@@ -8291,6 +8364,9 @@ function renderBoard(snap, soft) {
   // simply gone.
   if (!soft) boardSettle();
   var prev = motion ? boardMeasure() : null;
+  // #1372：同一时刻（也在改动 DOM 之前）量五列的列高，离场淡出期间撑住列。 / #1372: the five column heights
+  // measured at the same moment (also before the DOM changes) hold the columns up during a leave fade.
+  var heights = motion ? boardHeights() : null;
   var present = {};
   var nextPool = {};
   var nextHome = {};
@@ -8385,8 +8461,7 @@ function renderBoard(snap, soft) {
         // (bd-list-<key>); when unreadable (older test doubles lack ids) treat it as no column change —
         // better still than sorry.
         if (motion && boardSeen !== null && boardSeen[num] && (k === "merged" || k === "stuck") && boardHome[num]) {
-          var wasUl = boardHome[num];
-          var wasKey = wasUl && typeof wasUl.id === "string" && wasUl.id.indexOf("bd-list-") === 0 ? wasUl.id.slice(8) : "";
+          var wasKey = boardKeyOf(boardHome[num]);
           if (wasKey !== "" && wasKey !== k) fxLater.push({ li: li, num: num, merged: k === "merged" });
         }
       }
@@ -8399,7 +8474,17 @@ function renderBoard(snap, soft) {
   for (var q = 0; q < lists.length; q++) {
     var ul = lists[q].ul;
     if (ul.children == null) continue;
-    while (ul.children.length > lists[q].n) ul.removeChild(ul.children[ul.children.length - 1]);
+    while (ul.children.length > lists[q].n) {
+      var tail = ul.children[ul.children.length - 1];
+      ul.removeChild(tail);
+      // 软帧（CI 回包 / 日志展开）跳过了开头的 boardSettle，刚摘掉的这张可能还在淡出：离场档案当场收尾，
+      // #1372 的 min-height 不留到 450ms 兜底才清、空态立即出现（常规帧开头已经收尾，走不到这里）。
+      // / A soft frame (CI reply / log expansion) skipped the opening boardSettle, so the node just detached may
+      // still be fading out: finish its leave record on the spot, so #1372's min-height does not linger until the
+      // 450ms fallback and the empty state shows at once (a regular frame settled up front and never gets here).
+      var live = boardLeavingLive(tail);
+      if (live) boardFinish(live);
+    }
   }
   // FLIP 的 L-I-P：Last 量新 rect，Invert 按旧 rect 算位移把 transform 摆回起点，Play 交给 boardFly 的下一帧。
   // 先把所有 rect 读完再写 transform，读写不交错。只动位置变了的卡。 / FLIP's L-I-P: Last reads the new rect,
@@ -8436,14 +8521,17 @@ function renderBoard(snap, soft) {
     boardFx(fc.li, fxWait);
   }
   // #1345：离板淡出：上一帧有、这一帧没有的议题号。motion 开着就放回原列、绝对定位在旧 rect 上淡出（列高
-  // 不跳），450ms 后 boardFinish 把节点摘掉；motion 关着时上面的尾部清理已把节点摘走。
+  // 不跳），450ms 后 boardFinish 把节点摘掉；motion 关着时上面的尾部清理已把节点摘走。#1372：淡出期间那一列
+  // 挂离场前量到的 min-height、空态藏着，节点摘掉后才清、才露（见 boardFadeOut）。
   // / #1345: the leaving fade: numbers the last frame had and this one hasn't. With motion on the li returns
   // to its old column, absolutely positioned at the old rect while it fades (the column height never jumps),
   // and boardFinish drops the node after 450ms; with motion off the tail cleanup above already detached it.
+  // #1372: for the fade that column carries the pre-leave min-height with its empty state hidden, both released
+  // only once the node is gone (see boardFadeOut).
   if (motion) {
     for (var num2 in boardPool) {
       if (!Object.prototype.hasOwnProperty.call(boardPool, num2) || present[num2]) continue;
-      if (prev !== null && prev[num2] && boardHome[num2]) boardFadeOut(boardPool[num2], boardHome[num2], prev[num2]);
+      if (prev !== null && prev[num2] && boardHome[num2]) boardFadeOut(boardPool[num2], boardHome[num2], prev[num2], heights);
     }
   }
   boardPool = nextPool;
