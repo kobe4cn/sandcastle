@@ -105,7 +105,7 @@ _Avoid_: 平均耗时、交付时长
 _Avoid_: 队列文件、排队记录
 
 **工厂快照**:
-控制进程每轮（含空位全满、不调 plan 的轮次）写出的 `.sandcastle/logs/board-forge.json`（`src/board-forge.ts`，#1378，工厂总览六-1）：本项目当前的「卡住」（带 picked 且带 stuck 标签的议题，每张带议题号、标题和可选的原因、阶段——取该议题最后一条 `notify:"stuck"` 事件，没有事件就不带原因）和「待审」（带 pr-open 标签的议题数），外加写入时刻 `at` 和控制器当前的轮询间隔 `pollIntervalMs`（读端据此判过期：超过 `max(10 分钟, 2 × pollIntervalMs)` 或文件读不出来就显示「—」，不拿旧数字冒充）。只看带 picked 标签的议题，`ready-for-human` 不算卡住——这一点和控制台看板不同（看板的依赖图把它算进卡住）。工厂总览和 `boardForDir` 只读这个文件、不连 forge（ADR 0018）。
+控制进程每轮（含空位全满、不调 plan 的轮次）写出的 `.sandcastle/logs/board-forge.json`（`src/board-forge.ts`，#1378，工厂总览六-1）：本项目当前的「卡住」（带 picked 且带 stuck 标签的议题，每张带议题号、标题和可选的原因、阶段——取该议题最后一条 `notify:"stuck"` 事件，没有事件就不带原因）和「待审」（带 pr-open 标签的议题数；#1387 起每张待审票也列在 `reviewCards` 里，带议题号和标题），外加写入时刻 `at` 和控制器当前的轮询间隔 `pollIntervalMs`（读端据此判过期：超过 `max(10 分钟, 2 × pollIntervalMs)` 或文件读不出来就显示「—」，不拿旧数字冒充）。只看带 picked 标签的议题，`ready-for-human` 不算卡住——这一点和控制台看板不同（看板的依赖图把它算进卡住）。工厂总览和 `boardForDir` 只读这个文件、不连 forge（ADR 0018）。
 _Avoid_: 看板数据（控制台看板另有自己的口径）、卡住列表（文件里还有待审和轮询间隔）
 
 **已结束（快照未更新）（ended）**:

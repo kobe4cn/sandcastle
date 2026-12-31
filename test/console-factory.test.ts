@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs
 import { hostname, tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BOARD_FORGE_JSON, writeBoardForge, type BoardForge, type BoardForgeCard } from "../src/board-forge.ts";
+import { BOARD_FORGE_JSON, writeBoardForge, type BoardForge, type BoardForgeCard, type BoardForgeReviewCard } from "../src/board-forge.ts";
 import { emptyFactory, factoryFor, type Factory } from "../src/console/factory.ts";
 import { CONSOLE_RECORD_MAX_BYTES, consoleRecordPath, writeConsoleRecord } from "../src/console/console-record.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
@@ -70,9 +70,10 @@ const seedRevert = (root: string, pr: string, at: string): void => {
   writeRevertsFile(root, [r]);
 };
 
-/** 写一份工厂快照（board-forge.json）：`at` 缺省是 NOW 时刻、间隔缺省 10 分钟；卡住数按卡片的张数写。 / Writes a factory snapshot (board-forge.json): `at` defaults to NOW, the interval to 10 minutes; the stuck count follows the cards. */
+/** 写一份工厂快照（board-forge.json）：`at` 缺省是 NOW 时刻、间隔缺省 10 分钟；卡住数按卡片的张数写，`review: N` 合成 N 张待审票（议题 901 起）——读端以清单的张数为准，光写数不写清单读回是 0（#1387）。 / Writes a factory snapshot (board-forge.json): `at` defaults to NOW, the interval to 10 minutes; the stuck count follows the cards, and `review: N` synthesizes N in-review cards (from issue 901) — the reader goes by the list's length, so a count without a list reads back as 0 (#1387). */
 const seedForge = (root: string, o: { at?: string; pollIntervalMs?: number; review?: number; cards?: BoardForgeCard[] } = {}): BoardForge => {
-  const snap: BoardForge = { at: o.at ?? new Date(NOW).toISOString(), pollIntervalMs: o.pollIntervalMs ?? 10 * MINUTE, review: o.review ?? 0, stuck: o.cards?.length ?? 0, stuckCards: o.cards ?? [] };
+  const reviewCards: BoardForgeReviewCard[] = Array.from({ length: o.review ?? 0 }, (_, i) => ({ issue: 901 + i, title: `等人审的 PR ${901 + i}` }));
+  const snap: BoardForge = { at: o.at ?? new Date(NOW).toISOString(), pollIntervalMs: o.pollIntervalMs ?? 10 * MINUTE, review: reviewCards.length, stuck: o.cards?.length ?? 0, stuckCards: o.cards ?? [], reviewCards };
   writeBoardForge(root, snap);
   return snap;
 };
@@ -271,7 +272,7 @@ describe("factoryFor 读工厂快照（验收标准 1）", () => {
     // must not reach the page verbatim.
     const weird = `Dec 30, 2026\u0007 12:00 GMT`;
     expect(Date.parse(weird)).toBe(NOW);
-    writeBoardForge(root, { at: weird, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 0, stuckCards: [] });
+    writeBoardForge(root, { at: weird, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 0, stuckCards: [], reviewCards: [{ issue: 71, title: "票" }] });
     const c = cardOf(factoryFor(reg(root), { now: NOW }), root);
     expect(c.forgeAt).toBe(new Date(NOW).toISOString());
     expect(c.counts.review).toBe(1);
@@ -286,7 +287,7 @@ describe("factoryFor 读工厂快照（验收标准 1）", () => {
     expect(cardOf(broken, root)).toMatchObject({ error: "broken", ...none, forgeAt: null });
     expect(cardOf(broken, join(root, "gone"))).toMatchObject({ error: "missing", ...none, forgeAt: null });
     const plain = mkPlainDir();
-    writeBoardForge(plain, { at: new Date(NOW).toISOString(), pollIntervalMs: 10 * MINUTE, review: 5, stuck: 0, stuckCards: [] });
+    writeBoardForge(plain, { at: new Date(NOW).toISOString(), pollIntervalMs: 10 * MINUTE, review: 1, stuck: 0, stuckCards: [], reviewCards: [{ issue: 71, title: "票" }] });
     expect(cardOf(factoryFor(reg(plain), { now: NOW }), plain)).toMatchObject({ error: "notProject", ...none, forgeAt: null });
   });
 });
