@@ -28,7 +28,8 @@ import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_FORGE_REVIEW, DEMO_STUCK_CARDS, DEMO_FORGE_STALE_MS, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
+import type { BoardForgeCard } from "../src/board-forge.ts";
 import { MERGES_FILE, readMerges } from "../src/metrics.ts";
 import { boardSandbox, boardWorld, BOARD_BD, type MotionEl } from "./console-dom.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
@@ -846,11 +847,14 @@ describe("控制台演示启动器（#1062）", () => {
 
   // —— 工厂页（#1322）：演示登记 3 个项目（A = 演示 root、B 只有合并与回滚、C 的 run.lock 坏）→ /api/factory
   // 出 3 张卡：损坏卡只影响自己（数字全 0、不进合计）、合计只含 A+B；登记为空 → empty:true，页面带空登记
-  // 的引导文字 span。页面级（溢出、重叠）留给浏览器验收。
+  // 的引导文字 span。待审 / 卡住两个数出自工厂快照（#1380 夹具：A 新鲜、B 过期），卡住票列表、数据时间与合计
+  // 的「不全」锁在下一个用例。页面级（溢出、重叠）留给浏览器验收。
   // —— The factory page (#1322): the demo registry holds 3 projects (A = the demo root, B merges-and-reverts
   // only, C with a broken run.lock) → /api/factory answers 3 cards: the broken card touches only itself (all
   // zeros, out of the totals), the totals carry A+B only; an empty registry → empty:true and the page carries
-  // the empty-registry guide span. Page-level checks (overflow, overlap) stay with the browser check.
+  // the empty-registry guide span. The in-review / stuck numbers come from the factory snapshot (the #1380
+  // fixture: A fresh, B stale); the stuck list, the data time and the totals' "incomplete" are locked by the next
+  // case. Page-level checks (overflow, overlap) stay with the browser check.
   it("演示页面带工厂区块（#1322）：三张项目卡、损坏卡只影响自己、合计只含 A+B、空登记出引导文字", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
@@ -888,6 +892,10 @@ describe("控制台演示启动器（#1062）", () => {
     expect(a!.controller).toBe("online");
     expect(a!.counts.running).toBe(3);
     expect(a!.counts.mergedToday).toBeGreaterThanOrEqual(1);
+    // A 的工厂快照新鲜（#1380 夹具）：待审 / 卡住两个数照快照出，不是 null。 / A's factory snapshot is fresh (the
+    // #1380 fixture): the in-review / stuck numbers follow the snapshot, never null.
+    expect(a!.counts.review).toBe(DEMO_FORGE_REVIEW);
+    expect(a!.counts.stuck).toBe(DEMO_STUCK_CARDS.length);
     // A 的 30 天回滚率：1101（60h 前）与 1105（200h 前）都在 30 天窗内，2/6。 / A's 30-day revert rate: 1101
     // (60h back) and 1105 (200h back) both sit inside the 30-day window, 2/6.
     expect(a!.revertRate).toBeCloseTo(2 / 6, 9);
@@ -895,8 +903,9 @@ describe("控制台演示启动器（#1062）", () => {
     // / A's console is this demo process itself (#1381): the run record is valid with a live pid, so the card
     // carries consoleUrl (no token).
     expect(a!.consoleUrl).toBe(`http://127.0.0.1:${c.port}/`);
-    // B：只有合并与回滚 → 今日合并 1、回滚率 0.5、无租约未在跑。 / B: merges and a revert only → merged today 1,
-    // revert rate 0.5, no lease so not running.
+    // B：只有合并与回滚 → 今日合并 1、回滚率 0.5、无租约未在跑；快照过期（#1380 夹具）→ 待审 / 卡住是 null，
+    // 不是 0。 / B: merges and a revert only → merged today 1, revert rate 0.5, no lease so not running; its
+    // snapshot is stale (the #1380 fixture) → in-review / stuck read null, never 0.
     const b = byName("demo-b");
     expect(b.error).toBeUndefined();
     expect(b.counts).toEqual({ running: 0, mergedToday: 1, review: null, stuck: null });
@@ -914,6 +923,93 @@ describe("控制台演示启动器（#1062）", () => {
     // never enters.
     expect(f.totals.running).toBe(3);
     expect(f.totals.revertRate).toBeCloseTo(0.375, 9);
+    todo.close();
+  });
+
+  // —— 工厂页卡住列表（#1380）：演示夹具给 A 写一份此刻的工厂快照（真实时钟；卡住 6 张，一张没有原因、一张标题带
+  // 假秘密、一张长标题配长原因），给 B 写一份 45 分钟前的（过期）→ /api/factory：A 卡带待审 / 卡住两个数和前 5 张
+  // （数据层截到 5、无原因那行不带 reason 键、假秘密遮成 ***），B 卡两个数与 stuckCards 都是 null 但带数据时间
+  // forgeAt（过期不冒充 0，也不冒充没卡住），合计只含 A 且 forgeIncomplete: true，损坏卡 C 照旧只影响自己。页面
+  // 怎么画（— 加数据时间、「卡住的票」列表、「不全」小标）锁在 console-server 的工厂页渲染用例。
+  // —— The factory page's stuck list (#1380): the demo fixture writes project A a snapshot dated this moment (real
+  // clock; 6 stuck tickets — one without a reason, one title carrying the fake secret, one long title with a long
+  // reason) and project B one dated 45 minutes back (stale) → /api/factory: A's card carries its in-review / stuck
+  // numbers and the first 5 tickets (capped at 5 by the data layer, the reasonless row leaving the reason key out,
+  // the fake secret masked to ***), B's card has both numbers and stuckCards null yet carries the data instant
+  // forgeAt (stale never poses as 0, nor as nothing stuck), the totals carry A only with forgeIncomplete: true, and
+  // broken C still touches only itself. How the page draws (— plus the data time, the stuck list, the "incomplete"
+  // tag) is locked by console-server's factory render case.
+  it("演示页面工厂卡住票 e2e（#1380）：A 卡带待审 / 卡住数与前 5 张（无原因那行不带 reason、假秘密脱敏成 ***）、B 卡过期为 null 且带数据时间、合计只含 A 且标不全、损坏卡 C 照旧", async () => {
+    const root = tempDir();
+    const seededAt = Date.now();
+    seedConsoleDemo(root);
+    const registry = seedFactoryDemo(root);
+    const seededBy = Date.now();
+    // 假秘密与演示 .env 同值：e2e 进程里 registerSecret 登记同一值（照 #1343 的展开日志用例）。
+    // / The fake secret shares the demo .env's value: the e2e process registers it via registerSecret (as the
+    // #1343 log-expansion case does).
+    registerSecret(DEMO_WEBHOOK_URL);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel(), projectsFile: registry });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/factory", { cookie });
+    expect(r.status).toBe(200);
+    type Stuck = { issue: number; title: string; reason?: string; phase?: string };
+    type Card = { path: string; error?: string; counts: { running: number; mergedToday: number; review: number | null; stuck: number | null }; stuckCards: Stuck[] | null; forgeAt: string | null };
+    const f = JSON.parse(r.body) as { totals: { review: number | null; stuck: number | null; forgeIncomplete: boolean }; projects: Card[] };
+    expect(f.projects).toHaveLength(3);
+    const byPath = (p: string): Card => {
+      const card = f.projects.find((x) => x.path === p);
+      expect(card, p).toBeDefined();
+      return card!;
+    };
+    // A：快照是夹具落盘的那一刻（真实时钟，夹具调用前后各取一次 now 夹住它）；两个数照快照出。
+    // / A: the snapshot dates to the instant the fixture wrote it (the real clock, bracketed by a now taken
+    // either side of the fixture call); both numbers follow the snapshot.
+    const a = byPath(root);
+    expect(a.error).toBeUndefined();
+    expect(a.counts.running).toBe(3);
+    expect(a.counts.review).toBe(DEMO_FORGE_REVIEW);
+    expect(a.counts.stuck).toBe(DEMO_STUCK_CARDS.length);
+    expect(Date.parse(a.forgeAt!)).toBeGreaterThanOrEqual(seededAt);
+    expect(Date.parse(a.forgeAt!)).toBeLessThanOrEqual(seededBy);
+    // 列表只有前 5 张：夹具写 6 张（少了就验不出「截到 5」），议题号升序，字段照夹具原样透传，标题里的假秘密
+    // 换成 ***。 / The list holds only the first 5: the fixture writes 6 (any fewer and "capped at 5" goes
+    // unverified), issue numbers ascending, fields passed through as the fixture wrote them, the fake secret in a
+    // title swapped for ***.
+    expect(DEMO_STUCK_CARDS).toHaveLength(6);
+    const masked = ({ issue, title, reason, phase }: BoardForgeCard): Stuck => ({ issue, title: title.split(DEMO_WEBHOOK_URL).join("***"), ...(reason === undefined ? {} : { reason }), ...(phase === undefined ? {} : { phase }) });
+    expect(a.stuckCards).toEqual(DEMO_STUCK_CARDS.slice(0, 5).map(masked));
+    expect(a.stuckCards!.map((x) => x.issue)).toEqual([1310, 1311, 1312, 1313, 1314]);
+    // 两行点名：没有原因的那行不带 reason 键（页面画「原因未知」）；标题里的假秘密按 A 自己 .env 里的值遮成
+    // ***，原文不出现在整包响应的任何字节里。 / Two rows by name: the reasonless row leaves the reason key
+    // out (the page draws "reason unknown"); the fake secret in a title is masked to *** against A's own .env, and
+    // the raw value appears in no byte of the whole response.
+    expect(a.stuckCards![3]).toEqual({ issue: 1313, title: "依赖图拖拽节点后连线不跟随" });
+    expect(a.stuckCards![2]!.title).toBe("沙箱健康检查探针超时，通知发到 *** 失败");
+    expect(a.stuckCards![2]!.reason).toBe("门槛连挂 3 次：单测超时");
+    expect(r.body).not.toContain(DEMO_WEBHOOK_URL);
+    // B：快照过期 → 两个数与列表都是 null（不冒充 0、不冒充没卡住），数据时间照带，就是夹具落盘那一刻往前
+    // 45 分钟。 / B: a stale snapshot → both numbers and the list read null (never posing as 0 or as nothing
+    // stuck) while the data instant still rides, exactly 45 minutes before the instant the fixture wrote it.
+    const b = byPath(join(root, "factory-demo-b"));
+    expect(b.error).toBeUndefined();
+    expect(b.counts).toEqual({ running: 0, mergedToday: 1, review: null, stuck: null });
+    expect(b.stuckCards).toBeNull();
+    expect(Date.parse(b.forgeAt!) + DEMO_FORGE_STALE_MS).toBeGreaterThanOrEqual(seededAt);
+    expect(Date.parse(b.forgeAt!) + DEMO_FORGE_STALE_MS).toBeLessThanOrEqual(seededBy);
+    // 合计只含 A（B 缺数据不进和）：待审 2、卡住 6，并标出不全。 / The totals carry A only (dataless B stays
+    // out of the sum): in review 2, stuck 6, flagged incomplete.
+    expect(f.totals.review).toBe(DEMO_FORGE_REVIEW);
+    expect(f.totals.stuck).toBe(DEMO_STUCK_CARDS.length);
+    expect(f.totals.forgeIncomplete).toBe(true);
+    // 损坏的 C 只影响自己：错卡不读快照，三项都没有。 / Broken C touches only itself: an errored card never
+    // reads the snapshot, so all three fields are absent.
+    const broken = byPath(join(root, "factory-demo-c"));
+    expect(broken.error).toBe("broken");
+    expect(broken.counts).toEqual({ running: 0, mergedToday: 0, review: null, stuck: null });
+    expect(broken.stuckCards).toBeNull();
+    expect(broken.forgeAt).toBeNull();
     todo.close();
   });
 

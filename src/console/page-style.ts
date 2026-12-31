@@ -935,11 +935,14 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .lx-group-h { font-size:13px; margin:12px 0 8px; }
 
 /* ---------- 工厂页（#1322）：合计一行五格（统计格照 .board-stat 的做法）；卡片网格自适应、卡内路径与命令
-   逐字符可换行（长路径在 390 宽的单列卡里也不能把卡撑破，#1284 的教训）。待审 / 卡住两格的数据源还等人决定
-   （#1323），标签带 ? 悬停说明。 / The factory page (#1322): one five-cell totals row (the stat cells follow
+   逐字符可换行（长路径在 390 宽的单列卡里也不能把卡撑破，#1284 的教训）。待审 / 卡住两格来自工厂快照（#1380）：
+   缺数据画 —，过期卡在计数格下标一行小字「数据时间」；合计行「卡住」标签后跟「不全」小标（.fc-part，默认隐藏，
+   有的项目缺数据时才显）。 / The factory page (#1322): one five-cell totals row (the stat cells follow
    .board-stat's approach); the card grid auto-fills and paths / commands inside a card break anywhere (a long
    path must not burst its card even in a 390-wide single column — the #1284 lesson). The in-review / stuck
-   cells' data source awaits a decision (#1323), their labels carrying the ? hover note. ---------- */
+   cells come from the factory snapshot (#1380): no data draws —, a stale card marks a small "data as of" line
+   under its count cells; the totals row's "stuck" label is followed by the "incomplete" tag (.fc-part, hidden
+   by default, shown only when some project lacks the data). ---------- */
 .fc-stats { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:12px; margin:0 0 12px; }
 .fc-stat { display:flex; flex-direction:column; gap:2px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; min-width:0; }
 .fc-stat-n { font-size:20px; font-weight:600; }
@@ -957,6 +960,20 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .fc-cell-n { font-size:14px; font-weight:600; }
 .fc-cell-l { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .fc-card-cmd { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+/* 卡住票列表与数据时间（#1380）：列表去掉符号；整块逐字符可换行、最小宽 0——200 码点的标题、300 码点的原因在
+   390 宽的单列卡里也要折行，不能把卡撑破；议题号与原因用 muted，和标题分得开；「不全」小标照 .ib-badge-rem 的
+   琥珀做法，不换行（劈成两行就认不出是一个标记）。 / The stuck list and the data time (#1380): the list drops
+   its markers; the whole block breaks anywhere at a zero minimum width — a 200-code-point title or 300-code-point
+   reason must wrap even in a 390-wide single-column card instead of bursting it; the issue number and the reason
+   read muted to stand apart from the title; the "incomplete" tag follows .ib-badge-rem's amber approach and
+   never wraps (split over two lines it stops reading as one tag). */
+.fc-stuck { display:flex; flex-direction:column; gap:2px; min-width:0; overflow-wrap:anywhere; }
+.fc-stuck-h { color:var(--muted); font-size:12px; }
+.fc-stuck-list { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:2px; min-width:0; }
+.fc-stuck-no { color:var(--muted); }
+.fc-stuck-reason { color:var(--muted); }
+.fc-stale { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.fc-part { display:inline-block; margin-left:6px; padding:0 6px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:8px; background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:12px; line-height:16px; white-space:nowrap; cursor:help; }
 
 /* ---------- 运行环境页 CI 卡片（#1126）：刷新按钮推到卡头右侧（卡头是 flex，seg-ctl 同款做法）；排队超
    10 分钟的 PR 行整行标黄。 / The infra page's CI card (#1126): the refresh button pushes to the card head's

@@ -474,21 +474,23 @@ an aria-label and their own data table. -->
 </section>
 <section data-route="factory" id="route-factory" hidden>
 <h1>${label("工厂", "Factory")}</h1>
-<!-- 工厂页（#1322，§5）的骨架：五个合计格（在做、今日合并、回滚率 30 天 + 待审、卡住两个留占位）——
-待审 / 卡住的数据源还等人决定（#1323），现在只画 — 占位并带 title 说明；卡片列表（每个登记项目一张卡，
-渲染与判定全在数据层 factoryFor，#1321，本页只画）；失败行（拉取失败时显示）；空登记的引导块（默认隐藏）。
-数据由 loadFactory 拉 /api/factory 后填。 / The factory page's (#1322, §5) skeleton: five totals cells (in
-flight, merged today, 30-day revert rate plus in-review and stuck placeholders) — the review / stuck data
-sources await a decision (#1323), so they draw — placeholders with title notes for now; the card list (one
-card per registered project; all rendering and judging happens in the data layer factoryFor, #1321, and this
-page only draws); the failure line (shown when the fetch fails); and the empty-registry guide (hidden by
-default). loadFactory fills it from /api/factory. -->
+<!-- 工厂页（#1322，§5）的骨架：五个合计格（在做、今日合并、回滚率 30 天、待审、卡住，数字全由 renderFactory
+填）；待审 / 卡住来自各项目的工厂快照（#1380），有的项目缺数据时「卡住」格里显一个默认隐藏的「不全」小标（title
+说明合计只是已有的项目之和）；卡片列表（每个登记项目一张卡，渲染与判定全在数据层 factoryFor，#1321，本页只画）；
+失败行（拉取失败时显示）；空登记的引导块（默认隐藏）。数据由 loadFactory 拉 /api/factory 后填。
+/ The factory page's (#1322, §5) skeleton: five totals cells (in flight, merged today, 30-day revert rate, in
+review and stuck — every number filled by renderFactory); in-review / stuck come from each project's factory
+snapshot (#1380), and when some project lacks the data a hidden-by-default "incomplete" tag shows inside the
+"stuck" cell (its title explains the totals sum only the projects that have it); the card list (one card per
+registered project; all rendering and judging happens in the data layer factoryFor, #1321, and this page only
+draws); the failure line (shown when the fetch fails); and the empty-registry guide (hidden by default).
+loadFactory fills it from /api/factory. -->
 <div class="fc-stats">
 <span class="fc-stat"><span class="fc-stat-n" id="fc-n-running">—</span><span class="fc-stat-l">${label("在做", "In flight")}</span></span>
 <span class="fc-stat"><span class="fc-stat-n" id="fc-n-merged">—</span><span class="fc-stat-l">${label("今日合并", "Merged today")}</span></span>
 <span class="fc-stat"><span class="fc-stat-n" id="fc-n-revert">—</span><span class="fc-stat-l">${label("回滚率 30 天", "Revert rate 30d")}</span></span>
-<span class="fc-stat"><span class="fc-stat-n">—</span><span class="fc-stat-l" title="${label("待审的数据源还等人决定（#1323）", "In review's data source awaits a decision (#1323)")}" aria-label="${label("待审的数据源还等人决定（#1323）", "In review's data source awaits a decision (#1323)")}" tabindex="0">${label("待审", "In review")}<span class="kpi-help" aria-hidden="true">?</span></span></span>
-<span class="fc-stat"><span class="fc-stat-n">—</span><span class="fc-stat-l" title="${label("卡住的数据源还等人决定（#1323）", "Stuck's data source awaits a decision (#1323)")}" aria-label="${label("卡住的数据源还等人决定（#1323）", "Stuck's data source awaits a decision (#1323)")}" tabindex="0">${label("卡住", "Stuck")}<span class="kpi-help" aria-hidden="true">?</span></span></span>
+<span class="fc-stat"><span class="fc-stat-n" id="fc-n-review">—</span><span class="fc-stat-l">${label("待审", "In review")}</span></span>
+<span class="fc-stat"><span class="fc-stat-n" id="fc-n-stuck">—</span><span class="fc-stat-l">${label("卡住", "Stuck")}<span class="fc-part" id="fc-incomplete" hidden title="${label("有的项目没有待审 / 卡住数据（工厂快照缺失、损坏或过期），这两格只是已有数据的项目之和", "Some projects carry no in-review / stuck data (factory snapshot missing, corrupt or stale); the two cells sum only the projects that have it")}">${label("不全", "Incomplete")}</span></span></span>
 </div>
 <p class="lease t-warn" id="fc-fail" hidden></p>
 <div class="fc-cards" id="fc-cards"></div>
@@ -787,9 +789,11 @@ hence the -title / -text suffixes on the group headings, the over-limit note and
 <span id="lx-dlg-title" hidden>${label("修改后采纳", "Adopt as edited")}</span>
 <span id="lx-dlg-cons-text" hidden>${label("保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。", "Saving writes the textbox's content into .sandcastle/lessons.md as a project lesson for coming sessions.")}</span>
 <span id="lx-dlg-save-text" hidden>${label("保存", "Save")}</span>
-<!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记引导与登记文件读不了、加载失败。
+<!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记引导与登记文件读不了、加载失败，
+以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」。
 / The factory page's (#1322) copy: the five count names on the cards, the controller's three states, the three error
-notes, the launch command, the empty-registry guide, the unreadable registry and the load failure. -->
+notes, the launch command, the empty-registry guide, the unreadable registry and the load failure, plus the review /
+stuck side texts (#1380): the stale card's data time, the stuck list's heading and "reason unknown". -->
 <span id="fc-c-running" hidden>${label("在做", "In progress")}</span>
 <span id="fc-c-merged" hidden>${label("今日合并", "Merged today")}</span>
 <span id="fc-c-review" hidden>${label("待审", "In review")}</span>
@@ -805,6 +809,9 @@ notes, the launch command, the empty-registry guide, the unreadable registry and
 <span id="fc-empty-guide" hidden>${label("还没登记项目：运行 sandpipe projects add <路径>", "No projects registered yet: run sandpipe projects add <path>")}</span>
 <span id="fc-regfail" hidden>${label("登记文件读不出来", "Can't read the project registry")}</span>
 <span id="fc-fail-msg" hidden>${label("工厂数据加载失败，稍后再试。", "Factory data failed to load; try again later.")}</span>
+<span id="fc-as-of" hidden>${label("数据时间", "Data as of")}</span>
+<span id="fc-no-reason" hidden>${label("原因未知", "Reason unknown")}</span>
+<span id="fc-stuck-list" hidden>${label("卡住的票", "Stuck tickets")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
 <span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
 <span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
@@ -1651,11 +1658,15 @@ var LX = {
   dlgSave: label("lx-dlg-save-text")
 };
 // 工厂页（#1322）的文案包：五个计数名（卡的格子用）、控制器三态、三种错误说明（err 用无原型对象——错误码
-// 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、空登记引导与登记文件读不了、加载失败。
+// 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、空登记引导与登记文件读不了、加载失败，
+// 以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」。合计行
+// 的「不全」小标是静态文字，照合计行其他标签由服务端语言直接内联，不进这里。
 // / The factory page's (#1322) copy bundle: the five count names (the cards' cells), the controller's three
 // states, the three error notes (err is a prototype-less object — the code comes from the server's response, and
 // __proto__ / constructor-like keys must not read inherited values), the launch command, the empty-registry
-// guide, the unreadable registry and the load failure.
+// guide, the unreadable registry and the load failure, plus the review / stuck side texts (#1380): the stale
+// card's data time, the stuck list's heading and "reason unknown". The totals row's "incomplete" tag is static
+// text inlined in the server's language like the row's other labels, so it stays out of here.
 var FC = {
   c: { running: label("fc-c-running"), merged: label("fc-c-merged"), review: label("fc-c-review"), stuck: label("fc-c-stuck"), revert: label("fc-c-revert") },
   on: label("fc-on"),
@@ -1665,7 +1676,10 @@ var FC = {
   cmd: label("fc-cmd"),
   emptyGuide: label("fc-empty-guide"),
   regfail: label("fc-regfail"),
-  fail: label("fc-fail-msg")
+  fail: label("fc-fail-msg"),
+  asOf: label("fc-as-of"),
+  noReason: label("fc-no-reason"),
+  stuckList: label("fc-stuck-list")
 };
 // 看板五列的页面顺序（待开工 → 已合并），键名照快照 board.columns。 / The board's five columns in page order
 // (to do → merged), the keys matching the snapshot's board.columns.
@@ -6856,33 +6870,40 @@ function loadTrends(days) {
 }
 // 工厂页（#1322，§5）：进 #/factory 拉一次 GET /api/factory（数据层 factoryFor 在服务端算好，#1321，本页只画
 // 不判，ADR 0018 / 0020）。null 与非有限数画 —（0 是合法值画 0）；比率四舍五入到百分比；错误卡只画错误说明；
-// 待审 / 卡住两格的数据源还等人决定（#1323），跟着 counts 里的 null 画 —。递增序号 + 可见路由双守卫：离开
-// #/factory 后到的响应不画，fetch 失败进失败行、不抛。 / The factory page (#1322, §5): entering #/factory
+// 待审 / 卡住两格与卡住票列表来自工厂快照 board-forge.json（#1380）——新鲜才画数，缺失 / 损坏 / 过期时数据层给
+// null、页面画 —（不冒充 0），过期的卡另标数据时间；页面不判新鲜，只照数据层给的画。递增序号 + 可见路由双守卫：
+// 离开 #/factory 后到的响应不画，fetch 失败进失败行、不抛。 / The factory page (#1322, §5): entering #/factory
 // fetches GET /api/factory once (the data layer factoryFor computes it server-side, #1321, and this page only
 // draws, never judges — ADR 0018 / 0020). null and non-finite draw — (0 is a legal value drawing 0); rates
-// round to a percentage; an error card draws only its error note; the in-review / stuck cells' data source
-// awaits a decision (#1323), so they ride the nulls in counts. A rising sequence plus the visible-route guard:
-// a response arriving after leaving #/factory never draws, and a fetch failure lands in the failure line
-// without throwing.
+// round to a percentage; an error card draws only its error note; the in-review / stuck cells and the stuck list
+// come from the factory snapshot board-forge.json (#1380) — only a fresh snapshot yields numbers, and a missing /
+// corrupt / stale one reads null in the data layer and draws — here (never posing as 0), a stale card adding its
+// data time; the page never judges freshness, it draws what the data layer hands over. A rising sequence plus
+// the visible-route guard: a response arriving after leaving #/factory never draws, and a fetch failure lands in
+// the failure line without throwing.
+function fcIsNum(v) {
+  return typeof v === "number" && Number.isFinite(v);
+}
 function fcNum(v) {
-  return typeof v === "number" && Number.isFinite(v) ? String(v) : "—";
+  return fcIsNum(v) ? String(v) : "—";
 }
 function fcPct(v) {
-  return typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) + "%" : "—";
+  return fcIsNum(v) ? Math.round(v * 100) + "%" : "—";
 }
 function fcOk(d) {
   // 形状判不过就整页进失败行，不给画一半：totals 三格（running / mergedToday 必须是有限数，revertRate 还可以
-  // 是 null）加 projects 数组，每张卡至少要有字符串 name / path。 / A shape that fails goes into the failure
-  // line wholesale, never half-drawn: the three totals cells (running / mergedToday must be finite numbers,
-  // revertRate may also be null) plus the projects array, and every card at least a string name / path.
+  // 是 null）加 projects 数组，每张卡至少要有字符串 name / path。待审 / 卡住的数、forgeIncomplete、stuckCards
+  // 与 forgeAt（#1380）判得宽松——缺字段或类型不对只是画 — / 不画列表，不让整页进失败行。
+  // / A shape that fails goes into the failure line wholesale, never half-drawn: the three totals cells
+  // (running / mergedToday must be finite numbers, revertRate may also be null) plus the projects array, and
+  // every card at least a string name / path. The review / stuck numbers, forgeIncomplete, stuckCards and
+  // forgeAt (#1380) are judged loosely — a missing field or a wrong type only draws — / no list and never sends
+  // the whole page into the failure line.
   if (!d || typeof d !== "object" || Array.isArray(d)) return false;
   if (!d.totals || typeof d.totals !== "object" || Array.isArray(d.totals)) return false;
   if (!Array.isArray(d.projects)) return false;
-  var num = function (v) {
-    return typeof v === "number" && Number.isFinite(v);
-  };
-  if (!num(d.totals.running) || !num(d.totals.mergedToday)) return false;
-  if (!num(d.totals.revertRate) && d.totals.revertRate !== null) return false;
+  if (!fcIsNum(d.totals.running) || !fcIsNum(d.totals.mergedToday)) return false;
+  if (!fcIsNum(d.totals.revertRate) && d.totals.revertRate !== null) return false;
   var i;
   for (i = 0; i < d.projects.length; i++) {
     var p = d.projects[i];
@@ -6955,22 +6976,85 @@ function fcCard(p) {
   grid.appendChild(cell(fcNum(p.counts && p.counts.stuck), FC.c.stuck));
   grid.appendChild(cell(fcPct(p.revertRate), FC.c.revert));
   card.appendChild(grid);
+  // 过期（#1380）：快照文件读得出、只是过了新鲜窗——数据层把两项数收回 null、forgeAt 留着，这里说清这份 — 有多
+  // 旧（同一天只出 HH:MM，跨天补 MM/DD，完整 ISO 放 title 悬停）。文件缺失或损坏时 forgeAt 是 null，没有时间可
+  // 标，两格只画 —。 / Stale (#1380): the snapshot file reads but sits past the freshness window — the data layer
+  // hands both numbers back as null and keeps forgeAt, so this line says how old that — is (HH:MM on the same
+  // day, an MM/DD prefix across days, the full ISO on the hover title). With the file missing or corrupt forgeAt
+  // is null: there is no instant to show and both cells draw — only.
+  if (p.counts && p.counts.review === null && typeof p.forgeAt === "string" && p.forgeAt !== "") {
+    var stale = document.createElement("span");
+    stale.className = "fc-stale";
+    stale.textContent = FC.asOf + " " + fmtShort(Date.parse(p.forgeAt), Date.now());
+    stale.title = p.forgeAt;
+    card.appendChild(stale);
+  }
+  // 卡住票（#1380）：数据层已经截到前 5 张、剥了控制字符、脱了敏、按码点截了长度，页面不再截、不再判，只用
+  // textContent 画「#号 标题 · 原因」，没有原因写「原因未知」（ADR 0020）；三段之间的空格写在文字里、不靠外边距，
+  // 复制出来和读屏念出来的都是同一句。stuckCards 是 null 表示没有数据（不能当成没卡住）、空数组表示真没有卡住，
+  // 两种都不画列表；条目不是对象、议题号不是正整数、标题不是字符串的跳过。
+  // / Stuck tickets (#1380): the data layer already capped the list at 5, stripped control characters, redacted
+  // and clipped by code points — the page neither truncates nor judges again, only drawing "#no title · reason"
+  // through textContent, "reason unknown" when there is none (ADR 0020); the spaces between the three parts sit
+  // in the text itself, not in margins, so a copy and a screen reader get the same sentence. stuckCards null
+  // means no data (it must never read as nothing stuck) and an empty array means nothing stuck; neither draws a
+  // list. An entry that is not an object, lacks a positive-integer issue number or lacks a string title skips.
+  if (Array.isArray(p.stuckCards) && p.stuckCards.length > 0) {
+    var ul = document.createElement("ul");
+    ul.className = "fc-stuck-list";
+    var rows = 0;
+    var i;
+    for (i = 0; i < p.stuckCards.length; i++) {
+      var row = p.stuckCards[i];
+      if (!row || typeof row !== "object" || !Number.isSafeInteger(row.issue) || row.issue < 1 || typeof row.title !== "string") continue;
+      var li = document.createElement("li");
+      li.className = "fc-stuck-row";
+      var noEl = document.createElement("span");
+      noEl.className = "fc-stuck-no";
+      noEl.textContent = "#" + String(row.issue) + " ";
+      li.appendChild(noEl);
+      var titleEl = document.createElement("span");
+      titleEl.className = "fc-stuck-title";
+      titleEl.textContent = row.title;
+      li.appendChild(titleEl);
+      var reasonEl = document.createElement("span");
+      reasonEl.className = "fc-stuck-reason";
+      reasonEl.textContent = " · " + (typeof row.reason === "string" && row.reason !== "" ? row.reason : FC.noReason);
+      li.appendChild(reasonEl);
+      ul.appendChild(li);
+      rows++;
+    }
+    // 条目全是坏的就不留一个光杆标题。 / All-bad entries leave no bare heading behind.
+    if (rows > 0) {
+      var box = document.createElement("div");
+      box.className = "fc-stuck";
+      var head = document.createElement("span");
+      head.className = "fc-stuck-h";
+      head.textContent = FC.stuckList;
+      box.appendChild(head);
+      box.appendChild(ul);
+      card.appendChild(box);
+    }
+  }
   var cmd = document.createElement("code");
   cmd.className = "fc-card-cmd";
   cmd.textContent = FC.cmd.split("{p}").join(p.path);
   card.appendChild(cmd);
   return card;
 }
-// 整页进失败行（形状判不过与 fetch 失败共用）：清掉上一次画的卡片与合计三格、藏起说明块，只留失败提示——
-// 不让旧数和失败提示同屏被当成新数（不画一半）。待审 / 卡住两格本来就固定画 —，不用动。 / The whole page
-// lands in the failure line (shared by a failed shape check and a failed fetch): the last render's cards and
-// three totals clear and the note hides, leaving only the failure note — stale numbers never share the screen
-// with it to be read as fresh (never half-drawn). The review / stuck cells always draw — and stay untouched.
+// 整页进失败行（形状判不过与 fetch 失败共用）：清掉上一次画的卡片与合计五格、藏起说明块与「不全」小标，只留
+// 失败提示——不让旧数和失败提示同屏被当成新数（不画一半）。 / The whole page lands in the failure line (shared
+// by a failed shape check and a failed fetch): the last render's cards and five totals clear, the note and the
+// "incomplete" tag hide, leaving only the failure note — stale numbers never share the screen with it to be read
+// as fresh (never half-drawn).
 function fcFail() {
   document.getElementById("fc-cards").textContent = "";
   document.getElementById("fc-n-running").textContent = "—";
   document.getElementById("fc-n-merged").textContent = "—";
   document.getElementById("fc-n-revert").textContent = "—";
+  document.getElementById("fc-n-review").textContent = "—";
+  document.getElementById("fc-n-stuck").textContent = "—";
+  document.getElementById("fc-incomplete").hidden = true;
   document.getElementById("fc-empty").hidden = true;
   var f = document.getElementById("fc-fail");
   f.hidden = false;
@@ -6984,6 +7068,17 @@ function renderFactory(data) {
   document.getElementById("fc-n-running").textContent = fcNum(data.totals.running);
   document.getElementById("fc-n-merged").textContent = fcNum(data.totals.mergedToday);
   document.getElementById("fc-n-revert").textContent = fcPct(data.totals.revertRate);
+  // 合计的待审 / 卡住（#1380）：各好卡快照里数之和；没有一张好卡有数据时数据层给 null，画 — 不冒充 0。
+  // 「不全」小标只在「有好卡缺数据（forgeIncomplete）且至少一格有数」时显——两格都是 — 就是所有好卡都没有文件，
+  // 没有半个数可标。小标是骨架里的静态文字，这里只切显隐。
+  // / The totals' in-review / stuck (#1380): the sum of the good cards' snapshot numbers; when no good card
+  // carries data the data layer hands null and they draw —, never posing as 0. The "incomplete" tag shows only
+  // when some good card lacks the data (forgeIncomplete) and at least one cell holds a number — both cells at —
+  // means no good card has a file, so there is no partial number to flag. The tag is static text in the skeleton;
+  // only its visibility toggles here.
+  document.getElementById("fc-n-review").textContent = fcNum(data.totals.review);
+  document.getElementById("fc-n-stuck").textContent = fcNum(data.totals.stuck);
+  document.getElementById("fc-incomplete").hidden = !(data.totals.forgeIncomplete === true && (fcIsNum(data.totals.review) || fcIsNum(data.totals.stuck)));
   var wrap = document.getElementById("fc-cards");
   wrap.textContent = "";
   var i;

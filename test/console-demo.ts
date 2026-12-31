@@ -30,6 +30,7 @@ import { consoleRedactor } from "../src/console/redact.ts";
 import type { BoardRule } from "../src/console/rules.ts";
 import { startConsole, reviewLookupFor, stuckLookupFor } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
+import { writeBoardForge, type BoardForgeCard } from "../src/board-forge.ts";
 import { DELIVERIES_DIR, newDeliveryId, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { ACTION_LOG_FILE } from "../src/console/actions.ts";
 import { LESSONS_MD_FILE, lessonId, writeLessonsFile } from "../src/lessons.ts";
@@ -865,17 +866,48 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
 };
 
 /**
+ * 工厂页待审 / 卡住票的演示数据（#1380）：项目 A 的工厂快照里待审 2 张、卡住 6 张（议题号升序）。数据层只给页面
+ * 前 5 张，第 6 张看不到，正好演示「前 5 张」；第 4 张没有 reason（页面画「原因未知」）；第 3 张的标题带假秘密
+ * DEMO_WEBHOOK_URL（A 自己的 .env 里有它，服务端遮成 ***）；第 5 张是长标题配长原因（390 / 768 / 1440 三种宽度
+ * 的换行验收用）。模块级导出：演示入口与场景 e2e（#1380 的 /api/factory 用例）共用同一份数据。
+ * / The in-review / stuck-ticket demo data for the factory page (#1380): project A's factory snapshot holds 2 in
+ * review and 6 stuck (issue numbers ascending). The data layer hands the page only the first 5, the sixth never
+ * shows, which is exactly the "first 5" demo; the fourth carries no reason (the page draws "reason unknown"); the
+ * third's title carries the fake secret DEMO_WEBHOOK_URL (A's own .env holds it, the server masks it to ***); the
+ * fifth is a long title with a long reason (for the wrapping check at 390 / 768 / 1440). A module-level export: the
+ * demo entry and the scenario e2e (#1380's /api/factory case) share one copy.
+ */
+export const DEMO_FORGE_REVIEW = 2;
+export const DEMO_STUCK_CARDS: readonly BoardForgeCard[] = [
+  { issue: 1310, title: "看板卡片标签去重后进度环错位", reason: "等 #1308 合并", phase: "review" },
+  { issue: 1311, title: "趋势页七天切换后坐标轴不刷新", reason: "评审意见 3 等人拍板", phase: "verify" },
+  { issue: 1312, title: `沙箱健康检查探针超时，通知发到 ${DEMO_WEBHOOK_URL} 失败`, reason: "门槛连挂 3 次：单测超时", phase: "gate" },
+  { issue: 1313, title: "依赖图拖拽节点后连线不跟随" },
+  {
+    issue: 1314,
+    title: "工厂页画待审 / 卡住数与卡住票列表：卡住票的长标题在 390 / 768 / 1440 三种宽度下都要折行，原因里的长句子也一样，页面不出横向滚动条",
+    reason: "复现步骤不全：只说了窄屏下看不全，没写设备宽度与浏览器，等人补 390 宽的截图和系统字体大小",
+  },
+  { issue: 1315, title: "设置页保存后提示不消失", reason: "等 #1379 合并" },
+];
+/** 项目 B 的工厂快照写在多久之前（#1380）：45 分钟，早于它 20 分钟的新鲜窗。 / How far back project B's factory snapshot is dated (#1380): 45 minutes, past its 20-minute freshness window. */
+export const DEMO_FORGE_STALE_MS = 45 * 60_000;
+
+/**
  * 在演示 root 里种工厂页的多项目夹具（#1322）：演示 root 自己当项目 A（在跑交付与趋势夹具的合并记录 +
  * seedConsoleDemo 的新鲜租约 → 在跑 / 在线），B、C 建在 base 里随临时 root 一起清理——B 只有合并与回滚记录
  * （无租约 → 离线），C 的 run.lock 写垃圾 → broken（状态文件损坏卡）；登记文件写进
  * base/.sandcastle/factory-projects.json，调用方把它显式传给 startConsole 的 projectsFile，绝不读宿主机
- * 真实的 ~/.config/sandpipe/projects.json。返回登记文件路径。
+ * 真实的 ~/.config/sandpipe/projects.json。返回登记文件路径。工厂快照（#1380）：A 的此刻写（新鲜）、B 的写
+ * 在 45 分钟前（过期），都要在 seedConsoleDemo 之后调——A 的 .env 由它落盘，快照里标题的假秘密才认得。
  * / Seeds the factory page's multi-project fixtures (#1322) inside the demo root: the demo root itself is project
  * A (running deliveries plus the trend fixtures' merge records and seedConsoleDemo's fresh lease → running /
  * online), while B and C are created inside base and cleaned up with the temp root — B carries only merge and
  * revert records (no lease → offline), C's run.lock holds garbage → broken (the broken-state-files card); the
  * registry lands at base/.sandcastle/factory-projects.json and the caller passes it to startConsole's
  * projectsFile explicitly, never the host's real ~/.config/sandpipe/projects.json. Returns the registry's path.
+ * The factory snapshots (#1380): A's is dated this moment (fresh) and B's 45 minutes back (stale); call this after
+ * seedConsoleDemo — it lays down A's .env, the only way the fake secret in a snapshot title is recognized.
  */
 export const seedFactoryDemo = (base: string): string => {
   const agoIso = (h: number): string => new Date(Date.now() - h * HOUR_MS).toISOString();
@@ -885,6 +917,15 @@ export const seedFactoryDemo = (base: string): string => {
   // reverts all land via seedConsoleDemo).
   mkdirSync(join(base, ".sandcastle"), { recursive: true });
   writeFileSync(join(base, ".sandcastle", CONFIG_FILE), "// 工厂演示项目 A\n");
+  // A 的工厂快照（#1380）：此刻写、间隔写 1 小时 → 新鲜窗 2 小时（isBoardForgeFresh 取 max(10 分钟, 2×间隔)；按
+  // 默认的 10 分钟只有 20 分钟，演示控制台常一开半天，A 卡很快也过期成 —，新鲜的样例就看不到了）。at 必须相对
+  // Date.now()：演示项目 A 走真实时钟，写死一个时刻页面就读成过期。
+  // / A's factory snapshot (#1380): dated this moment with a one-hour interval → a two-hour freshness window
+  // (isBoardForgeFresh takes max(10 min, 2 × interval); the default 10 minutes gives only 20, and a demo console
+  // often stays open half a day — A's card would soon go stale to — too and the fresh example would vanish). `at`
+  // must be relative to Date.now(): demo project A runs on the real clock, and a hard-coded instant would read
+  // stale.
+  writeBoardForge(base, { at: new Date(Date.now()).toISOString(), pollIntervalMs: HOUR_MS, review: DEMO_FORGE_REVIEW, stuck: DEMO_STUCK_CARDS.length, stuckCards: [...DEMO_STUCK_CARDS] });
   // B（demo-b）：两条合并（3h、72h 前，30 天窗内都在）与一条回滚（回滚掉 3h 前那条）——今日合并 1、
   // 30 天 2/1、回滚率 0.5；没有租约与在跑交付 → 未在跑。 / B (demo-b): two merges (3h and 72h back, both inside
   // the 30-day window) and one revert (of the 3h one) — merged today 1, 30-day 2/1, revert rate 0.5; no lease
@@ -894,6 +935,13 @@ export const seedFactoryDemo = (base: string): string => {
   writeFileSync(join(b, ".sandcastle", CONFIG_FILE), "// 工厂演示项目 B\n");
   writeFileSync(join(b, MERGES_FILE), `${JSON.stringify({ issue: "800", pr: "1080", at: agoIso(3) })}\n${JSON.stringify({ issue: "801", pr: "1081", at: agoIso(72) })}\n`);
   writeJsonAtomic(join(b, REVERTS_FILE), [{ pr: "1080", at: agoIso(2), sha: "b".repeat(40) }]);
+  // B 的工厂快照（#1380）：45 分钟前写的、间隔 10 分钟 → 过期（新鲜窗 20 分钟）。文件里的数和两张票照写——过期的
+  // 是文件不是内容，数据层读得到、只是不采信：卡上两个数与列表收回 null、留下数据时间，页面画 — 加「数据时间」。
+  // / B's factory snapshot (#1380): dated 45 minutes back with a 10-minute interval → stale (a 20-minute window).
+  // The numbers and two tickets are still written — it is the file that is stale, not its contents: the data layer
+  // reads it and declines to trust it, handing both numbers and the list back as null and keeping the data
+  // instant, so the page draws — plus "data as of".
+  writeBoardForge(b, { at: new Date(Date.now() - DEMO_FORGE_STALE_MS).toISOString(), pollIntervalMs: 10 * 60_000, review: 1, stuck: 2, stuckCards: [{ issue: 820, title: "demo-b 的旧卡住票：这份快照已经过期", reason: "等上游发新版本" }, { issue: 821, title: "demo-b 的第二张旧卡住票" }] });
   // C（demo-c）：run.lock 写垃圾 → broken 卡（其他项目不受影响）。 / C (demo-c): garbage in run.lock → a broken
   // card (no other project affected).
   const c = join(base, "factory-demo-c");
