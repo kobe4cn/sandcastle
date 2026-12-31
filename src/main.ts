@@ -151,6 +151,7 @@ import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRe
 // The timeline's start moment and log observations (#1200): deliveryStartMs / readTimelineInput are pure reads, and
 // console/ never imports main.ts back, so no cycle.
 import { deliveryStartMs, readTimelineInput } from "./console/timeline.ts";
+import { writeBoardForgePass } from "./board-forge.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { scanReverts } from "./reverts.ts";
@@ -8053,6 +8054,25 @@ function writeMetricsPass(): void {
   } catch (e) {
     console.warn(t("  ⚠ 写回滚记录失败，沿用旧文件：", "  ⚠ Couldn't write the revert records, keeping the old file: ") + String(e).slice(0, 300));
   }
+  // 写工厂快照（#1378，工厂总览六-1）：列带 picked 的议题、读事件，算出本项目当前的卡住 / 待审和轮询间隔，原子写
+  // board-forge.json，工厂总览只读它（ADR 0018）。写在 writeMetricsPass 而不是 plan 里：quiet 探测一轮跑多次、空位
+  // 全满的轮次又不调 plan，写在这里才是每轮一次。列议题 / 读事件 / 构造抛错只警告、不写盘、沿用旧文件（旧了读端
+  // 按时刻判过期），写盘失败它自己警告；不影响本轮其他动作。
+  // Write the factory snapshot (#1378, factory overview part 6-1): list the picked issues, read the events, work out
+  // this project's current stuck / review tickets and poll interval, and atomically write board-forge.json, which the
+  // factory overview only reads (ADR 0018). It lives in writeMetricsPass, not plan: quiet probes run plan many times
+  // a pass and slots-all-full passes never call plan, so only here is it once per pass. A throw from listing, reading
+  // events, or building only warns, writes nothing, and keeps the old file (once stale the reader ages it out by its
+  // timestamp), and a write failure is warned about inside; the rest of the pass is unaffected.
+  writeBoardForgePass({
+    listPicked: () => listIssues([LABEL.picked]),
+    events: () => readEvents(process.cwd()),
+    root: process.cwd(),
+    now: Date.now,
+    pollIntervalMs,
+    labels: LABEL,
+    warn: (e) => console.warn(t("  ⚠ 写工厂快照失败，沿用旧文件：", "  ⚠ Couldn't write the factory snapshot, keeping the old file: ") + String(e).slice(0, 300)),
+  });
 }
 for (let pass = 1; ; pass++) {
   // #875 优雅退出：停领中不再 schedule——等 running 里除 ciWaiting 外的议题清空（ciWaiting 只是等 forge 检查，
