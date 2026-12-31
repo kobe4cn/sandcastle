@@ -17,7 +17,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LESSONS_MAX } from "./lessons.ts";
+import { LESSONS_FILE_MAX_BYTES, LESSONS_MAX, statLessonsFile } from "./lessons.ts";
 import { configDir } from "./profile.ts";
 import { fenced } from "./review-context.ts";
 import { t } from "./term.ts";
@@ -69,19 +69,31 @@ export function lessonsSection(text: string): { section: string; truncated: bool
 /**
  * 每次开会话现读 lessons.md（main.ts 三处 promptArgs 调，root 传项目根 process.cwd()，配置目录由
  * configDir 自己拼——传 configDir() 会套两层 .sandcastle，#1328 的 9341faf 同一个坑）。没有文件当空；
- * 其他读错误（权限、读成目录等）打一行中英警告后也当空——缺经验规则不该挡住开会话。超长截断时再打一行
- * 警告请维护者精简。warn 可注入供测试，默认 console.warn。
+ * 其他读错误（权限、读成目录等）打一行中英警告后也当空——缺经验规则不该挡住开会话。文件先 stat 再读（#1399）：
+ * 超过 LESSONS_FILE_MAX_BYTES（字节，和 lessons.ts 同一个上限）就不读，打一行中英警告、本轮不注入。超长截断时
+ * 再打一行警告请维护者精简。warn 可注入供测试，默认 console.warn。
  * Reads lessons.md fresh at each session (called from main.ts's three promptArgs; root is the project root,
  * process.cwd(), with the config directory joined by configDir itself — passing configDir() nests .sandcastle
  * twice, the same pit as #1328's 9341faf). No file counts as empty; any other read error (permissions, a
  * directory…) warns one bilingual line and also counts as empty — missing lessons must never block opening a
- * session. A truncation warns another line asking the maintainer to trim. warn is injectable for tests and
- * defaults to console.warn.
+ * session. The file is stat'ed before reading (#1399): over LESSONS_FILE_MAX_BYTES (bytes — the same cap as
+ * lessons.ts) it isn't read at all, one bilingual line warns, and this round injects nothing. A truncation warns
+ * another line asking the maintainer to trim. warn is injectable for tests and defaults to console.warn.
  */
 export function lessonsPrompt(root: string, warn: (s: string) => void = (s) => console.warn(s)): string {
+  const path = join(configDir(root), LESSONS_FILE);
   let raw: string;
   try {
-    raw = readFileSync(join(configDir(root), LESSONS_FILE), "utf8");
+    const size = statLessonsFile(path);
+    if (size === "missing") return "";
+    if (size === "oversized") {
+      warn(t(
+        `  ⚠ ${LESSONS_FILE} 超过 ${LESSONS_FILE_MAX_BYTES} 字节上限，本轮提示词不带项目经验规则，请精简`,
+        `  ⚠ ${LESSONS_FILE} exceeds the ${LESSONS_FILE_MAX_BYTES}-byte limit; this round's prompts carry no project lessons — please trim it`,
+      ));
+      return "";
+    }
+    raw = readFileSync(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
       warn(t(

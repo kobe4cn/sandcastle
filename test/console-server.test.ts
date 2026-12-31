@@ -6420,6 +6420,8 @@ describe("startConsole", () => {
       ["lx-err-unreadable", "经验规则文件读不了，暂不显示。"],
       ["lx-count", "出现 {n} 次"],
       ["lx-count-one", "出现 1 次"],
+      // 候选行下的提示（#1399）：文本来自 agent 输出。 / The hint under each candidate row (#1399): the text comes from agent output.
+      ["lx-agent-text", "文本来自 agent 输出，建议改写后再采纳"],
       ["lx-dlg-title", "修改后采纳"],
       ["lx-dlg-cons-text", "保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。"],
       ["lx-dlg-save-text", "保存"],
@@ -6447,6 +6449,7 @@ describe("startConsole", () => {
     expect(page).toContain('over: label("lx-over-text")');
     expect(page).toContain("errCorrupt: label(");
     expect(page).toContain("errUnreadable: label(");
+    expect(page).toContain('agentText: label("lx-agent-text")');
     // show 每帧调 renderBoard、renderBoard 末尾调 renderLessons：跟现有 2 秒 SSE 快照自动刷新，不新增轮询。
     // / show calls renderBoard every frame and renderBoard ends in renderLessons: the refresh rides the existing
     // 2-second snapshot, no new polling.
@@ -6483,6 +6486,12 @@ describe("startConsole", () => {
     expect(rule(".lx-list {")).toContain("flex-direction:column");
     expect(rule(".lx-note {")).toContain("var(--warn)");
     expect(rule(".lx-ops {")).toContain("flex-wrap:wrap");
+    // 候选行下的提示（#1399）是浅色小字，单独一个 class（不复用 .lx-meta——按 class 取 meta 的地方别取到两个）。
+    // / The hint under a candidate row (#1399) is small muted text under its own class (not .lx-meta, so nothing
+    // fetching the meta by class picks up two).
+    expect(rule(".lx-meta {")).toContain("color:var(--muted)");
+    expect(rule(".lx-hint {")).toContain("color:var(--muted)");
+    expect(rule(".lx-hint {")).toContain("font-size:12px");
     // 子容器在规则卡里：卡已有内边距（.board-rules），子容器不叠内边距，只拿上间距和一条上分隔线把两组和
     // 放行规则分开。 / The sub-container sits inside the rules card: the card already has padding (.board-rules),
     // so the sub-container stacks none of its own — just a top margin and one top border line parting the two
@@ -6517,6 +6526,9 @@ describe("startConsole", () => {
         ["lx-err-unreadable", "The lessons files can&#39;t be read; nothing is shown for now."],
         ["lx-count", "seen {n} times"],
         ["lx-count-one", "seen once"],
+        // 候选行下的提示（#1399）：英文界面是英文，这句中文不出现在页面里。 / The hint under each candidate row
+        // (#1399): English on the English interface, and the Chinese sentence is nowhere on the page.
+        ["lx-agent-text", "Text comes from agent output — consider editing before adopting"],
         ["lx-dlg-title", "Adopt as edited"],
         ["lx-dlg-cons-text", "Saving writes the textbox&#39;s content into .sandcastle/lessons.md as a project lesson for coming sessions."],
         ["lx-dlg-save-text", "Save"],
@@ -6525,6 +6537,7 @@ describe("startConsole", () => {
       }
       expect(page).toContain("<button id=\"lx-dlg-cancel\" type=\"button\" autofocus>Cancel</button>");
       expect(page).toContain("<button id=\"lx-dlg-save\" type=\"button\">Save</button>");
+      expect(page).not.toContain("文本来自 agent 输出");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
@@ -10479,6 +10492,7 @@ describe("startConsole", () => {
       errUnreadable: "经验规则文件读不了，暂不显示。",
       count: "出现 {n} 次",
       countOne: "出现一次",
+      agentText: "文本来自 agent 输出，建议改写后再采纳",
     };
     // opButton 与两个行构造函数从页面切片取出（真函数，busy 查 actBusy），renderLessons 连同它们一起在沙箱里跑。
     // / opButton and the two row builders are sliced out of the page (real ones, busy consulting actBusy);
@@ -10518,12 +10532,28 @@ describe("startConsole", () => {
     expect(cand.className).toBe("lx-item");
     expect(cand.kids[0]?.textContent).toBe("提交前先跑通测试");
     expect(cand.kids[1]?.textContent).toBe("#12、#13、出现 2 次");
+    // meta 下、三钮之上有一行提示（#1399）：文本来自 agent 输出，建议改写后再采纳；提示是单独的 class，不挂在
+    // meta 上。 / Between the meta line and the three buttons sits the hint (#1399): the text comes from agent
+    // output — consider editing before adopting; it carries its own class, never the meta's.
+    expect(cand.kids[2]?.className).toBe("lx-hint");
+    expect(cand.kids[2]?.textContent).toBe("文本来自 agent 输出，建议改写后再采纳");
+    expect(cand.kids[1]?.className).toBe("lx-meta");
     // 次数为 1 走单数文案（英文 "seen once"，不是 "seen 1 times"）。 / A count of 1 takes the singular copy
     // (English "seen once", not "seen 1 times").
     const one = mkApi();
     one.api.renderLessons({ lessons: { candidates: [{ id: "b1b2c3d4e5f6", text: "x", issues: ["7"], count: 1 }], rules: [], overLimit: false, error: null } });
     expect(one.doc.getElementById("lx-cand-list").kids[0]?.kids[1]?.textContent).toBe("#7、出现一次");
-    const candBtns = cand.kids[2]?.kids ?? [];
+    // meta 整段省略的候选（没有议题号、没有次数）：文本下面照样是这一行提示（文本总来自 agent 输出）。 / A
+    // candidate whose meta is omitted entirely (no issue numbers, no count) still gets the hint right under its text
+    // (the text always comes from agent output).
+    const bare = mkApi();
+    bare.api.renderLessons({ lessons: { candidates: [{ id: "c1b2c3d4e5f6", text: "y" }, { id: "../evil", text: "z" }], rules: [], overLimit: false, error: null } });
+    const bareKids = bare.doc.getElementById("lx-cand-list").kids;
+    expect(bareKids.map((k) => k.className)).toEqual(["lx-item", "lx-item"]);
+    expect(bareKids[0]?.kids.map((k) => k.className)).toEqual(["lx-text", "lx-hint", "lx-ops"]);
+    expect(bareKids[0]?.kids[1]?.textContent).toBe("文本来自 agent 输出，建议改写后再采纳");
+    expect(bareKids[1]?.kids.map((k) => k.className)).toEqual(["lx-text", "lx-hint"]);
+    const candBtns = cand.kids[3]?.kids ?? [];
     expect(candBtns.map((b) => b.textContent)).toEqual(["采纳", "修改后采纳", "驳回"]);
     // 候选行上写 data-lx-id（弹窗关闭后按它把焦点还回本行）。 / A candidate row carries data-lx-id (the dialog's
     // close uses it to hand focus back to the row).
@@ -10561,7 +10591,9 @@ describe("startConsole", () => {
     const bad = mkApi();
     bad.api.renderLessons({ lessons: { candidates: [{ id: "../evil", text: 5, issues: "12", count: "many" }], rules: [{ id: 7 }], overLimit: true, error: null } });
     expect(bad.doc.getElementById("lx-cand-list").kids[0]?.kids[0]?.textContent).toBe("");
-    expect(bad.doc.getElementById("lx-cand-list").kids[0]?.kids).toHaveLength(1);
+    // 文本下面只有那一行提示（#1399）：没有 meta（议题号 / 次数形状不对）、id 不合法没有操作钮。 / Under the text
+    // only the hint (#1399): no meta (a malformed issues / count) and no buttons (an invalid id).
+    expect(bad.doc.getElementById("lx-cand-list").kids[0]?.kids.map((k) => k.className)).toEqual(["lx-text", "lx-hint"]);
     expect(bad.doc.getElementById("lx-rule-list").kids[0]?.kids[0]?.textContent).toBe("");
     expect(bad.doc.getElementById("lx-rule-list").kids[0]?.kids).toHaveLength(1);
   });

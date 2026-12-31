@@ -1,17 +1,21 @@
 // 教训沉淀（2/5，#1329，父议题 #1311）注入的测试：lessonsSection 的拼装（标题、说明、围栏）、空内容不留标题、
 // 先中和再按码点截到 LESSONS_MAX（截断点落在零宽空格上也不留活的 !` / {{）、lessonsPrompt 的读文件兜底
-// （缺失当空、读失败警告、超长警告一次）、main.ts 恰好三处接线且传项目根。
+// （缺失当空、读失败警告、超长警告一次、超过 LESSONS_FILE_MAX_BYTES 不注入并告警一行——中英各一例，#1399；
+// 「没有读进来」的断言在 test/lessons-size.test.ts）、main.ts 恰好三处接线且传项目根。
 // Injection tests for lesson learning part 2 (#1329, parent #1311): lessonsSection assembly (heading, intro, fence),
 // no heading for empty content, neutralize before the code-point truncation to LESSONS_MAX (a cut landing on a
 // zero-width space still leaves no live !` / {{), lessonsPrompt's read fallbacks (missing counts as empty, a read
-// failure warns, over-long warns once), and main.ts wired at exactly three sites with the project root.
+// failure warns, over-long warns once, over LESSONS_FILE_MAX_BYTES injects nothing and warns once — one case per
+// language, #1399; the "never read" assertions live in test/lessons-size.test.ts), and main.ts wired at exactly
+// three sites with the project root.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { configDir } from "../src/profile.ts";
-import { LESSONS_MAX } from "../src/lessons.ts";
+import { LESSONS_FILE_MAX_BYTES, LESSONS_MAX } from "../src/lessons.ts";
 import { LESSONS_FILE, lessonsPrompt, lessonsSection, neutralizeLessons } from "../src/lessons-prompt.ts";
+import { setTermLanguage } from "../src/term.ts";
 
 // 零宽空格 U+200B：中和只往 !` 与 {{ 的两个字符之间插它，断言里写显式码点不写不可见字符
 // Zero-width space U+200B: neutralization inserts it only between the two chars of !` / {{; assertions spell the code point instead of an invisible char.
@@ -140,10 +144,45 @@ describe("lessonsPrompt", () => {
     expect(out).toContain("（已截断，请维护者精简 lessons.md / truncated, please trim lessons.md）");
   });
 
+  it("lessons.md 超过 LESSONS_FILE_MAX_BYTES（#1399）：不注入，warn 一行写明上限、不是截断提示", () => {
+    const warn = vi.fn();
+    const root = withLessons("x".repeat(LESSONS_FILE_MAX_BYTES + 1));
+    expect(lessonsPrompt(root, warn)).toBe("");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toContain(`lessons.md 超过 ${LESSONS_FILE_MAX_BYTES} 字节上限`);
+    expect(warn.mock.calls[0]![0]).toContain("不带项目经验规则");
+    expect(warn.mock.calls[0]![0]).not.toContain("已截断");
+  });
+
+  it("超上限告警的英文文案：英文界面是英文、不带中文", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const warn = vi.fn<(s: string) => void>();
+      const root = withLessons("x".repeat(LESSONS_FILE_MAX_BYTES + 1));
+      expect(lessonsPrompt(root, warn)).toBe("");
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = warn.mock.calls[0]![0];
+      expect(line).toContain(`lessons.md exceeds the ${LESSONS_FILE_MAX_BYTES}-byte limit`);
+      expect(line).toContain("carry no project lessons");
+      expect(line).not.toMatch(/[一-鿿]/);
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("lessons.md 读成目录（EISDIR）：warn 一行并回空串", () => {
     const warn = vi.fn();
     const root = tempDir();
     mkdirSync(join(configDir(root), LESSONS_FILE), { recursive: true });
+    expect(lessonsPrompt(root, warn)).toBe("");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toContain("lessons.md");
+  });
+
+  it("路径上某段不是目录（.sandcastle 是个文件，ENOTDIR）：warn 一行并回空串，不静默当成没有文件（#1399）", () => {
+    const warn = vi.fn();
+    const root = tempDir();
+    writeFileSync(join(root, ".sandcastle"), "不是目录");
     expect(lessonsPrompt(root, warn)).toBe("");
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]![0]).toContain("lessons.md");

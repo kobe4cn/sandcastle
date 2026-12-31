@@ -244,6 +244,11 @@ describe("readLessonsFile / writeLessonsFile", () => {
     mkdirSync(filePath(root), { recursive: true });
     expect(() => readLessonsFile(root)).toThrow();
   });
+  it("路径上某段不是目录（.sandcastle 是个文件，ENOTDIR）：stat 抛的错照旧抛出，不当成没有文件回 null（#1399）", () => {
+    const root = tempDir();
+    writeFileSync(configDir(root), "不是目录");
+    expect(() => readLessonsFile(root)).toThrow("ENOTDIR");
+  });
 });
 
 describe("recordLesson", () => {
@@ -347,6 +352,11 @@ describe("lessons.md 的读写（#1330）", () => {
     mkdirSync(configDir(big), { recursive: true });
     writeFileSync(mdPath(big), "x".repeat(LESSONS_FILE_MAX_BYTES + 1));
     expect(readLessonsMd(big)).toBe("corrupt");
+  });
+  it("readLessonsMd：.sandcastle 是个文件（ENOTDIR）照旧抛出，不当成没有文件回 null（#1399）", () => {
+    const root = tempDir();
+    writeFileSync(configDir(root), "不是目录");
+    expect(() => readLessonsMd(root)).toThrow("ENOTDIR");
   });
   it("renderRuleLine：有 id 渲染成 `- 文本 <!-- lesson:id -->`，没有 id 原样返回（手写行重写时不动）", () => {
     expect(renderRuleLine("abc123def456", "先跑 typecheck")).toBe("- 先跑 typecheck <!-- lesson:abc123def456 -->");
