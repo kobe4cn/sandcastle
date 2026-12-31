@@ -13,11 +13,16 @@ export const GIT_REMOTE_TIMEOUT_MS = 5 * 60_000;
 /** 超时报错的开头，中英两种都算（被 REMOTE_TRANSIENT 认作临时错误）。 / Start of a timeout error in either language (REMOTE_TRANSIENT treats it as transient). */
 export const TIMEOUT_TEXT = "命令超时|command timed out";
 
-export const sh = (cmd: string, args: string[], timeout = SH_TIMEOUT_MS, env?: NodeJS.ProcessEnv) => {
+// 输出上限（#1400）：不传 maxBuffer 就是 Node 默认的 1 MiB（超过报 ENOBUFS）。这个键只在有值时才带——显式传 undefined
+// （或 0）在 Node 22 上是「不限」（实测），写死 `maxBuffer: maxBuffer` 会让所有不传的调用都失去上限。
+// Output cap (#1400): with no maxBuffer it is Node's default 1 MiB (going over fails with ENOBUFS). The key is added
+// only when a value is given — an explicit undefined (or 0) means "unlimited" on Node 22 (measured), so a literal
+// `maxBuffer: maxBuffer` would lift the cap for every call that passes none.
+export const sh = (cmd: string, args: string[], timeout = SH_TIMEOUT_MS, env?: NodeJS.ProcessEnv, maxBuffer?: number) => {
   try {
     // stderr 不透传到终端：trySh 探测时的预期失败（如 `gh pr view` 的 no pull requests found）每轮会刷屏；
     // 失败时 stderr 仍在抛出的错误里（e.stderr / message），调用方照常拿得到。
-    return execFileSync(cmd, args, { encoding: "utf8", timeout, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"], env }).trim();
+    return execFileSync(cmd, args, { encoding: "utf8", timeout, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"], env, ...(maxBuffer ? { maxBuffer } : {}) }).trim();
   } catch (e) {
     if ((e as { code?: unknown }).code === "ETIMEDOUT") throw new Error(`${t(`命令超时（${timeout / 1000} 秒）：`, `command timed out (${timeout / 1000}s): `)}${cmd} ${args.join(" ").slice(0, 200)}`);
     throw e;
@@ -28,9 +33,10 @@ export type TryResult = { ok: true; out: string } | { ok: false; out: string };
 
 const errorText = (e: unknown) => String((e as { stderr?: unknown }).stderr || e);
 
-export const trySh = (cmd: string, args: string[], timeout?: number): TryResult => {
+/** 同 sh、不抛错；maxBuffer 与 sh 的第 5 个参数同一个意思，没传时行为不变。 / Same as sh without throwing; maxBuffer means what sh's 5th parameter means, and passing none keeps the behavior unchanged. */
+export const trySh = (cmd: string, args: string[], timeout?: number, maxBuffer?: number): TryResult => {
   try {
-    return { ok: true as const, out: sh(cmd, args, timeout) };
+    return { ok: true as const, out: sh(cmd, args, timeout, undefined, maxBuffer) };
   } catch (e) {
     return { ok: false as const, out: errorText(e) };
   }

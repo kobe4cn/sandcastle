@@ -25,6 +25,9 @@ export type RevertRecord = { pr: string; at: string; sha: string };
 /** 扫 git 的超时：比 shell.ts 的默认 10 分钟短——回滚扫描不值得挂住调度。 / The git-scan timeout: shorter than shell.ts's 10-minute default — a revert scan must never hold up scheduling. */
 export const REVERT_SCAN_TIMEOUT_MS = 30_000;
 
+/** 扫 git 的输出上限 64 MiB（#1400）：shell.ts 默认只有 1 MiB，提交正文很长的仓库 100 天的 git log 就有 1.6 MB，每轮都 ENOBUFS、回滚记录停在旧数（同 main.ts readDiff 的先例）；超过它照旧算 git 失败、沿用旧文件。 / The output cap for the git scan, 64 MiB (#1400): shell.ts defaults to 1 MiB, and in a repo with long commit bodies 100 days of git log came to 1.6 MB — every pass hit ENOBUFS and the revert records stayed stale (the same precedent as main.ts's readDiff); going over it still counts as a git failure and keeps the old file. */
+export const REVERT_SCAN_MAX_BUFFER = 64 * 1024 * 1024;
+
 /** 扫描窗口 100 天：覆盖趋势页最长的 90 天窗口。 / The scan window of 100 days covers the trends page's longest window, 90 days. */
 const SCAN_WINDOW_DAYS = 100;
 
@@ -234,7 +237,7 @@ export function scanReverts(root: string, baseRef: string, lastHead: string | un
   const head = trySh("git", ["-C", root, "rev-parse", baseRef], REVERT_SCAN_TIMEOUT_MS);
   if (!head.ok) return head;
   if (head.out === lastHead) return { ok: true, head: head.out, skipped: true };
-  const log = trySh("git", ["-C", root, "log", baseRef, `--since=${SCAN_WINDOW_DAYS} days ago`, "--format=%H%x00%cI%x00%B%x1e"], REVERT_SCAN_TIMEOUT_MS);
+  const log = trySh("git", ["-C", root, "log", baseRef, `--since=${SCAN_WINDOW_DAYS} days ago`, "--format=%H%x00%cI%x00%B%x1e"], REVERT_SCAN_TIMEOUT_MS, REVERT_SCAN_MAX_BUFFER);
   if (!log.ok) return log;
   writeRevertsFile(root, parseReverts(log.out));
   return { ok: true, head: head.out, skipped: false };

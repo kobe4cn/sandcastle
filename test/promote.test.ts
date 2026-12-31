@@ -185,6 +185,31 @@ describe("promote", () => {
     noWrites(forge);
   });
 
+  // #1400：集成分支会攒很多长提交正文，读提交列表的 git log 会超过 shell.ts 默认的 1 MiB 输出上限。
+  // #1400: an integration branch accumulates many long commit bodies, and the git log reading the commit list can exceed shell.ts's default 1 MiB output cap.
+  it("集成分支的提交正文合计超过 1 MiB：读提交列表不撞 1 MiB 上限，照常开 PR", async () => {
+    // 三条各约 400 KB 的提交（正文写进文件、`-F` 提交）加一条带议题号的提交，推回远端。
+    // Three commits of about 400 KB each (body via a file with `-F`) plus one carrying ticket refs, pushed back.
+    git(work, "checkout", "-qb", B, "origin/main");
+    const bodyFile = join(root, "body.txt");
+    for (let n = 1; n <= 3; n++) {
+      writeFileSync(bodyFile, `长提交 ${n}\n\n${`${"x".repeat(99)}\n`.repeat(4100)}`, "utf8");
+      git(work, "commit", "-q", "--allow-empty", "-F", bodyFile);
+    }
+    commitMsg(work, "f1", "实现 A（#12）");
+    git(work, "push", "-q", "origin", B);
+    git(work, "checkout", "-q", "main");
+    // 夹具前提：promote 要读的这段 git log 不设上限读出来确实超过 1 MiB。
+    // Fixture precondition: read without a cap, the git log promote reads really is over 1 MiB.
+    const raw = execFileSync("git", ["log", "--format=%s%n%b", `origin/main..origin/${B}`], { cwd: work, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    expect(Buffer.byteLength(raw)).toBeGreaterThan(1024 * 1024);
+    const forge = fakeForge({ merged: { "sandcastle/issue-12": "34" }, prs: { "34": { base: B } }, issues: { "12": { title: "议题十二", body: "" } } });
+    const r = await promote([B], { forge, loadProject: fakeLoad({}) });
+    expect(r).toEqual({ ok: true, pr: "901", updated: false });
+    expect(forge.calls.createPr[0].body).toContain("- #12 议题十二（PR #34）");
+    noWrites(forge);
+  }, 30_000);
+
   it("已有同一分支的 open PR（base 是 baseBranch）：只更新正文，不新开（AC1）", async () => {
     integration();
     const forge = fakeForge({

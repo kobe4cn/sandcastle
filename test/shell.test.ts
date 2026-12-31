@@ -1,6 +1,38 @@
 // stdinEnv（S05d2，#254）：凭据值不进命令行的 env 注入——前缀只有 read / export 和键名，值全部在 stdin 里。
+// trySh / sh 的输出上限（#1400）：默认还是 Node 的 1 MiB，只有传了 maxBuffer 才放宽。
 import { describe, expect, it } from "vitest";
-import { gateCredentialCommand, gatedShellCommand, stdinEnv } from "../src/shell.ts";
+import { gateCredentialCommand, gatedShellCommand, sh, stdinEnv, trySh } from "../src/shell.ts";
+
+// trySh / sh 的输出上限（#1400）：不传 maxBuffer 的调用行为不变；Node 里显式传 undefined 或 0 是「不限」，所以这两种都按没传处理。
+// The output cap of trySh / sh (#1400): calls passing no maxBuffer behave as before; in Node an explicit undefined or 0 means
+// "unlimited", so both are treated as not passed.
+describe("trySh / sh 的输出上限", () => {
+  const MB = 1024 * 1024;
+  /** 往 stdout 写 2 MiB 的命令。 / A command that writes 2 MiB to stdout. */
+  const big = ["-e", "process.stdout.write('x'.repeat(2 * 1024 * 1024))"];
+
+  it("不传 maxBuffer：超过 1 MiB 的输出照旧失败，out 带 ENOBUFS", () => {
+    const r = trySh("node", big);
+    expect(r.ok).toBe(false);
+    expect(r.out).toContain("ENOBUFS");
+  });
+
+  it("显式传 undefined 或 0 都按没传处理：上限还是 1 MiB", () => {
+    for (const v of [undefined, 0]) expect(trySh("node", big, undefined, v).ok).toBe(false);
+  });
+
+  it("传 64 MiB：2 MiB 的输出原样读回；超时照旧由第 3 个参数管", () => {
+    expect(trySh("node", big, undefined, 64 * MB)).toEqual({ ok: true, out: "x".repeat(2 * MB) });
+    const slow = trySh("node", ["-e", "setTimeout(() => process.stdout.write('x'), 10_000)"], 200, 64 * MB);
+    expect(slow.ok).toBe(false);
+    expect(slow.out).toContain("命令超时");
+  });
+
+  it("sh：第 4 个参数还是 env，第 5 个才是 maxBuffer", () => {
+    const out = sh("node", ["-e", "process.stdout.write((process.env.SANDPIPE_SHELL_TEST ?? 'none') + 'y'.repeat(2 * 1024 * 1024))"], undefined, { ...process.env, SANDPIPE_SHELL_TEST: "env" }, 64 * MB);
+    expect(out).toBe(`env${"y".repeat(2 * MB)}`);
+  });
+});
 
 describe("stdinEnv", () => {
   it("前缀里只有 read / export 和键名，不出现任何值", () => {
