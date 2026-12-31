@@ -7994,13 +7994,45 @@ function boardMeasure() {
 // overflow-y:auto scroll container: when a column's last card turns absolute with no other card left in flow,
 // the column collapses to height 0 and clips the whole fading card (found in #1345's acceptance). It must be
 // measured before the DOM changes — read after the card is detached, it is already 0.
+// 验收补修：连同 ul 的视口 rect 与列内 scrollTop 一起记下——离场卡的位移按离场前同一时刻量的卡与 ul 算，
+// 与之后的页面滚动无关（390 宽滚到页底时，摘节点让页面变矮、浏览器夹小 scrollY，拿「此刻 ul 的 rect」算会把
+// 被夹的那段算进去，卡跑到 ul 上沿外）。 / Acceptance fix: the ul's viewport rect and in-column scrollTop are
+// recorded too — the leaving card's offset comes from the card and ul read at the same pre-leave moment,
+// independent of any later page scroll (at 390 wide scrolled to the bottom, detaching a node shortens the page
+// and the browser clamps scrollY; computing from "the ul's rect now" takes the clamped stretch in and parks the
+// card outside the ul's top edge).
 function boardHeights() {
   var out = {};
   for (var i = 0; i < BD_COL_KEYS.length; i++) {
     var ul = document.getElementById("bd-list-" + BD_COL_KEYS[i]);
-    if (ul) out[BD_COL_KEYS[i]] = ul.getBoundingClientRect().height;
+    if (!ul) continue;
+    var r = ul.getBoundingClientRect();
+    out[BD_COL_KEYS[i]] = { left: r.left, top: r.top, height: r.height, scroll: typeof ul.scrollTop === "number" ? ul.scrollTop : 0 };
   }
   return out;
+}
+// 验收补修：摘节点之前先给这一帧要离场的卡所在的列挂上离场前的 min-height——等到 boardFadeOut 再挂已经晚了：
+// 尾部清理摘掉节点、FLIP 量 rect 强制排版的那一刻列已塌、页面变矮，滚到页底时浏览器当场把 scrollY 夹小，整页
+// 跳一下。shown 是这一帧数据里所有过校验的议题号；与 renderBoard 末尾离场循环的条件一致，挂上的都会由
+// boardFadeOut 记进离场档案、收尾时清掉。 / Acceptance fix: before any node is detached, the columns holding
+// this frame's leaving cards get their pre-leave min-height — boardFadeOut is too late: by then the tail cleanup
+// detached the node and the FLIP rect read forced a layout with the column collapsed, the page shorter, and when
+// scrolled to the bottom the browser clamps scrollY on the spot, jolting the page. shown holds every checked issue
+// number in this frame's data; the condition matches renderBoard's closing leave loop, so every hold set here is
+// recorded by boardFadeOut on a leave record and cleared at the finish.
+function boardHold(cols, prev, heights) {
+  var shown = {};
+  for (var i = 0; i < BD_COL_KEYS.length; i++) {
+    var cards = Array.isArray(cols[BD_COL_KEYS[i]]) ? cols[BD_COL_KEYS[i]] : [];
+    for (var m = 0; m < cards.length; m++) if (isIssueNum(cards[m].issue)) shown[String(cards[m].issue)] = true;
+  }
+  for (var num in boardPool) {
+    if (!Object.prototype.hasOwnProperty.call(boardPool, num) || shown[num]) continue;
+    var ul = boardHome[num];
+    if (!prev[num] || !ul || ul.style.minHeight) continue;
+    var h = heights[boardKeyOf(ul)];
+    if (h && h.height > 0) ul.style.minHeight = h.height + "px";
+  }
 }
 // ul → 列键（看板的列 ul，id 形如 bd-list-<键>）；不是看板的 ul（旧测试替身没有 id）回空串。
 // / ul → column key (a board column ul, ids look like bd-list-<key>); anything else (older test doubles carry
@@ -8174,17 +8206,21 @@ function boardFadeOut(el, ul, rect, heights) {
   var key = boardKeyOf(ul);
   var empty = key !== "" ? document.getElementById("bd-e-" + key) : null;
   if (empty && !empty.hidden) empty.hidden = true;
-  if (!ul.style.minHeight) {
-    var h = heights !== null && key !== "" ? heights[key] : 0;
-    if (typeof h === "number" && h > 0) ul.style.minHeight = h + "px";
-  }
+  var h = heights !== null && key !== "" ? heights[key] : null;
+  if (!ul.style.minHeight && h && h.height > 0) ul.style.minHeight = h.height + "px";
   ul.appendChild(el);
-  var u = ul.getBoundingClientRect();
+  // 位移 = 离场前卡与 ul 的差（同一时刻量，与页面滚动无关）+ 当时的列内 scrollTop（绝对定位的卡随列内容滚动）；
+  // 量不到列（旧测试替身没有 id）才退回此刻的 ul rect。 / Offset = the pre-leave card-to-ul difference (read at
+  // the same moment, independent of page scroll) + the in-column scrollTop back then (an absolute card scrolls
+  // with the column's content); only when the column wasn't measured (older doubles lack ids) fall back to the
+  // ul's rect now.
+  var u = h ? h : ul.getBoundingClientRect();
+  var sy = h ? h.scroll : 0;
   el.style.position = "absolute";
   el.style.left = "0px";
   el.style.top = "0px";
   el.style.width = rect.width + "px";
-  el.style.transform = "translate(" + (rect.left - u.left) + "px," + (rect.top - u.top) + "px)";
+  el.style.transform = "translate(" + (rect.left - u.left) + "px," + (rect.top - u.top + sy) + "px)";
   boardAttr(el, "aria-hidden", "true");
   if (typeof el.querySelectorAll === "function") {
     var as = el.querySelectorAll("a");
@@ -8367,6 +8403,7 @@ function renderBoard(snap, soft) {
   // #1372：同一时刻（也在改动 DOM 之前）量五列的列高，离场淡出期间撑住列。 / #1372: the five column heights
   // measured at the same moment (also before the DOM changes) hold the columns up during a leave fade.
   var heights = motion ? boardHeights() : null;
+  if (motion) boardHold(cols, prev, heights);
   var present = {};
   var nextPool = {};
   var nextHome = {};
@@ -8386,8 +8423,13 @@ function renderBoard(snap, soft) {
     document.getElementById("bd-cnt-" + k).textContent = String(cards.length);
     var empty = document.getElementById("bd-e-" + k);
     empty.textContent = BD.empty[k];
-    empty.hidden = cards.length > 0;
     var list = document.getElementById("bd-list-" + k);
+    // 验收补修：列上挂着离场 min-height（boardHold 刚挂的，或软帧里还在淡出的）就先藏着空态，等离场节点移除后由
+    // boardRelease 补判——不让后面 FLIP 量 rect 的强制排版在空态露着时进行。 / Acceptance fix: while the
+    // column carries a leave min-height (just hung by boardHold, or a fade still running in a soft frame) the empty
+    // state stays hidden, re-judged by boardRelease once the leaving node is gone — the forced layout of the FLIP
+    // rect reads below never runs with it showing.
+    empty.hidden = cards.length > 0 || (motion && !!list.style.minHeight);
     // #1345 验收补修：列不再先清空再挂回——清空会让节点每帧被摘下（MutationObserver 每帧见全部 li 移除再加回），
     // 也让清空后的强制排版把列内 scrollTop 截到 0。真浏览器就地对齐（insertBefore），只有缺 insertBefore 的旧
     // 测试替身才退回清空重挂。 / #1345 acceptance fix: a column no longer empties then re-mounts — emptying

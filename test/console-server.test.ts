@@ -8089,6 +8089,8 @@ describe("startConsole", () => {
     // so the test can assert no column sits half-emptied at that moment.
     let detachLog: string[] = [];
     let layoutProbe: (() => void) | null = null;
+    let scrollShift = 0;
+    let pageClamp: MotionEl | null = null;
     class MotionEl {
       kids: MotionEl[] = [];
       id = "";
@@ -8191,12 +8193,20 @@ describe("startConsole", () => {
         // 列 ul 的高度 = 在流的卡数 × 50（#1372：renderBoard 改动 DOM 前量它，离场淡出期间写进 min-height）。
         // / A column ul's height = in-flow cards × 50 (#1372: renderBoard measures it before touching the DOM and
         // writes it into min-height for the leave fade).
-        if (cu >= 0) return { left: 1000 + cu * 500, top: 10000, width: 200, height: this.kids.length * 50 };
+        // #1372 验收补修：pageClamp 开着时模拟「页面滚到底、看板变矮、浏览器把 scrollY 夹小」——任何一次量
+        // rect 时已合并列流里没卡、也没挂 min-height，页面就算变矮了，此后所有视口坐标整体下移 87px（scrollY
+        // 夹小 87）。scrollShift 也可由用例直接改（别的列变矮引起的夹滚动）。 / #1372 acceptance fix: with
+        // pageClamp on, model "page scrolled to the bottom, the board shrinks, the browser clamps scrollY" — if
+        // at any rect read the merged column has no in-flow card and no min-height, the page got shorter and every
+        // viewport coordinate from then on shifts down by 87px (scrollY clamped by 87). scrollShift may also be set
+        // directly by a case (a clamp caused by another column shrinking).
+        if (pageClamp !== null && scrollShift === 0 && !pageClamp.style.minHeight && pageClamp.kids.length === 0) scrollShift = 87;
+        if (cu >= 0) return { left: 1000 + cu * 500, top: 10000 + scrollShift, width: 200, height: this.kids.length * 50 };
         const p = this.parentNode;
         if (p === null) return { left: 0, top: 0, width: 120, height: 40 };
         const cp = colOf(p);
         if (cp < 0) return { left: 0, top: 0, width: 120, height: 40 };
-        return { left: 1000 + cp * 500, top: 10010 + 50 * p.kids.indexOf(this), width: 120, height: 40 };
+        return { left: 1000 + cp * 500, top: 10010 + 50 * p.kids.indexOf(this) + scrollShift, width: 120, height: 40 };
       }
       querySelectorAll(sel: string): MotionEl[] {
         const out: MotionEl[] = [];
@@ -8804,18 +8814,26 @@ describe("startConsole", () => {
     const lvLi = lvUl.kids[0]!;
     expect("minHeight" in lvUl.style).toBe(false);
     expect(lvEmpty.hidden).toBe(true);
-    // 探针：给淡出卡定位的那一次量 rect（本帧最后一次读）必须在空态藏着的时候发生——空态露着时 ul 整体下移
-    // 一行字高，绝对定位的卡会被顶出 ul 上沿、裁掉卡头。 / Probe: the rect read that positions the fading
-    // card (the frame's last read) must happen with the empty state hidden — with it showing, the ul sits a text
-    // line lower and the absolute card is pushed past the ul's top edge, its header clipped.
-    const lvSeen: boolean[] = [];
+    // 验收补修（390 宽滚到页底）：已合并列是单列布局的最后一列，节点摘掉让页面变矮、浏览器把 scrollY 夹小，
+    // 旧写法拿「离场前的卡 rect − 此刻 ul 的 rect」算位移，被夹的 87px 算进去，卡跑到 ul 上沿上方 87px。
+    // 现在：min-height 在摘节点之前就挂上（页面不变矮、不夹滚动），位移按离场前同一时刻量的卡与 ul 的 rect
+    // 算（与滚动无关）。卡在 ul 内下标 0 → 位移 (0, 10)。 / Acceptance fix (390 wide, scrolled to the page
+    // bottom): the merged column is the last one in the single-column layout; detaching the node shortened the
+    // page and the browser clamped scrollY, and the old "pre-leave card rect − the ul's rect now" offset took the
+    // clamped 87px in, parking the card 87px above the ul's top. Now the min-height goes on before any node is
+    // detached (the page never shrinks, no clamp), and the offset uses the card and ul rects read at the same
+    // pre-leave moment (scroll-independent). The card sat at index 0 → offset (0, 10).
+    const lvMin: string[] = [];
     layoutProbe = () => {
-      lvSeen.push(lvEmpty.hidden);
+      if (lvUl.kids.length === 0) lvMin.push(String(lvUl.style.minHeight));
     };
+    pageClamp = lvUl;
     lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] });
+    pageClamp = null;
     layoutProbe = null;
-    expect(lvSeen.length).toBeGreaterThan(1);
-    expect(lvSeen[lvSeen.length - 1]).toBe(true);
+    expect(lvMin.every((x) => x === "50px")).toBe(true);
+    expect(scrollShift).toBe(0);
+    expect(lvLi.style.transform).toBe("translate(0px,10px)");
     expect(lvUl.style.minHeight).toBe("50px");
     expect(lvUl.kids).toEqual([lvLi]);
     expect(lvLi.style.position).toBe("absolute");
@@ -8852,6 +8870,27 @@ describe("startConsole", () => {
     expect(lv.doc.getElementById("bd-e-merged").hidden).toBe(true);
     runClock();
     expect(clock).toHaveLength(0);
+    // ⑫b（#1372 验收补修）：别的原因夹了滚动（摘节点之后视口坐标整体下移 87px）——位移照样按离场前同一时刻
+    // 量的卡与 ul 算，卡停在列内原位 (0, 10)，不跟着夹滚动跑到 ul 外。 / ⑫b (#1372 acceptance fix): scroll
+    // clamped for some other reason (every viewport coordinate shifts by 87px once nodes are detached) — the
+    // offset still comes from the card and ul read at the same pre-leave moment, so the card stays at its
+    // in-column slot (0, 10) instead of drifting outside the ul with the clamp.
+    const cl = mkApi("route-board", false);
+    const clUl = cl.doc.getElementById("bd-list-merged");
+    cl.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("902")] });
+    const clLi = clUl.kids[0]!;
+    layoutProbe = () => {
+      if (clUl.kids.length === 0) scrollShift = 87;
+    };
+    cl.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] });
+    layoutProbe = null;
+    scrollShift = 0;
+    expect(clLi.style.transform).toBe("translate(0px,10px)");
+    expect(clUl.style.minHeight).toBe("50px");
+    flushRaf();
+    runClock();
+    expect(clUl.style.minHeight).toBe("");
+    expect(cl.doc.getElementById("bd-e-merged").hidden).toBe(false);
     // ⑬（#1372）：同一列两张卡同一帧离场——min-height 用离场前的列高（100px），一张先收尾不清，等最后一张
     // 收尾才清、空态才出现。 / ⑬ (#1372): two cards of one column leave in the same frame — the min-height is
     // the pre-leave column height (100px); the first one to finish does not clear it, only the last one does, and
