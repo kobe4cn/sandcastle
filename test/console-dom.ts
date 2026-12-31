@@ -151,7 +151,10 @@ export class MotionEl {
     const COLS = ["todo", "running", "stuck", "review", "merged"];
     const colOf = (e: MotionEl | null): number => (e !== null && e.id.indexOf("bd-list-") === 0 ? COLS.indexOf(e.id.slice(8)) : -1);
     const cu = colOf(this);
-    if (cu >= 0) return { left: 1000 + cu * 500, top: 10000, width: 200, height: 0 };
+    // 列 ul 的高度 = 在流的卡数 × 50（#1372：renderBoard 改动 DOM 前量它，离场淡出期间写进 min-height）。
+    // / A column ul's height = in-flow cards × 50 (#1372: renderBoard measures it before touching the DOM and
+    // writes it into min-height for the leave fade).
+    if (cu >= 0) return { left: 1000 + cu * 500, top: 10000, width: 200, height: this.kids.length * 50 };
     const p = this.parentNode;
     if (p === null) return { left: 0, top: 0, width: 120, height: 40 };
     const cp = colOf(p);

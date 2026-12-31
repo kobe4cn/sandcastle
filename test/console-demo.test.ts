@@ -28,7 +28,8 @@ import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { MERGES_FILE, readMerges } from "../src/metrics.ts";
 import { boardSandbox, boardWorld, type MotionEl } from "./console-dom.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
@@ -507,6 +508,153 @@ describe("控制台演示启动器（#1062）", () => {
     expect(sr.doc.getElementById("bd-n-stuck").textContent).toBe("3");
     expect(wr.rafQ).toHaveLength(0);
     todo.close();
+  });
+
+  // —— 抽干两阶段（#1372）：merges.jsonl 的原文拆成 one / none——窗内（最近 24 小时，含恰好 24 小时）最新的一条
+  // 留下、其余窗内记录整行拿掉 / 连它也拿掉；窗外记录、坏 JSON 行与类型不对的行逐字保留，读侧 readMerges 照常跳过
+  // 坏行。 —— The drain's two phases (#1372): the merges.jsonl text splits into one / none — the newest in-window
+  // (last 24 hours, exactly 24 included) record stays while the other in-window lines go / it goes too;
+  // out-of-window records, the broken-JSON line and the wrong-typed line stay byte for byte, and the reader
+  // readMerges still skips the broken ones.
+  it("抽干两阶段（#1372）：merges.jsonl 拆成「窗内只留最新一条」与「窗内清空」——窗外记录、坏行逐字保留，恰好 24 小时算窗内、未来时刻也算窗内", () => {
+    const root = tempDir();
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    writeTrendFiles(root, now);
+    const text = readFileSync(join(root, MERGES_FILE), "utf8");
+    const lines = text.split("\n");
+    const row = (issue: string, pr: string): string => {
+      const hit = lines.find((l) => l.startsWith(`{"issue":"${issue}","pr":"${pr}"`));
+      expect(hit, issue + "/" + pr).toBeDefined();
+      return hit!;
+    };
+    // 夹具里合法记录 6 条，其中窗内两条：恰好 24 小时的 903 与 2 小时前的 902 跟进 PR，最新的是后者。 / The
+    // fixture holds 6 valid records, two of them in-window: 903 at exactly 24 hours and 902's follow-up PR 2 hours
+    // back — the latter is the newest.
+    const valid = lines.filter((l) => /^\{"issue":"\d+","pr":"\d+","at":"[^"]*"\}$/.test(l));
+    expect(valid).toHaveLength(6);
+    expect(valid.map((l) => JSON.parse(l).at)).toEqual([72, 48, 24, 240, 216, 2].map((h) => new Date(now - h * 3_600_000).toISOString()));
+    const p = demoMergedPhases(text, now);
+    expect(p.one.split("\n")).toEqual(lines.filter((l) => l !== row("903", "1103")));
+    expect(p.none.split("\n")).toEqual(lines.filter((l) => l !== row("903", "1103") && l !== row("902", "1202")));
+    // 坏 JSON 行（带原始换行，拆开后落在 902/1202 之后那一行）与类型不对的行在两阶段里都逐字保留。 / The
+    // broken-JSON line (it carries a raw newline, so it lands on the line after 902/1202 once split) and the
+    // wrong-typed line survive byte for byte in both phases.
+    const broken = lines.find((l) => l.includes("坏行 / broken line"))!;
+    const wrongTyped = lines.find((l) => l.startsWith('{"issue":901,'))!;
+    expect(broken).toBeDefined();
+    expect(wrongTyped).toBeDefined();
+    for (const phase of [p.one, p.none]) {
+      expect(phase.split("\n")).toContain(broken);
+      expect(phase.split("\n")).toContain(wrongTyped);
+    }
+    // 原文末尾的换行照旧。 / The trailing newline of the original stays.
+    expect(p.one.endsWith("\n")).toBe(true);
+    expect(p.none.endsWith("\n")).toBe(true);
+    // 读侧：两阶段都只剩合法记录，坏行与类型不对的行（1 小时前的数字号 901）照样跳过。 / The reader's view:
+    // both phases leave only valid records, the broken line and the wrong-typed one (the numeric 901 an hour back) skipped as ever.
+    writeFileSync(join(root, MERGES_FILE), p.one);
+    expect(readMerges(root).map((m) => [m.issue, m.pr])).toEqual([["901", "1101"], ["902", "1102"], ["904", "1104"], ["905", "1105"], ["902", "1202"]]);
+    writeFileSync(join(root, MERGES_FILE), p.none);
+    expect(readMerges(root).map((m) => [m.issue, m.pr])).toEqual([["901", "1101"], ["902", "1102"], ["904", "1104"], ["905", "1105"]]);
+    // 晚 1 秒再量：恰好 24 小时的 903 出窗，one 与原文相同。 / A second later: 903 at exactly 24 hours falls out
+    // of the window, and one equals the original.
+    const later = demoMergedPhases(text, now + 1000);
+    expect(later.one).toBe(text);
+    expect(later.none.split("\n")).toEqual(lines.filter((l) => l !== row("902", "1202")));
+    // 窗内一条都没有：两阶段相同，原文不动。 / No in-window record at all: both phases are the same and the
+    // original is untouched.
+    const old = `{"issue":"901","pr":"1101","at":"2000-01-01T00:00:00.000Z"}\n`;
+    expect(demoMergedPhases(old, now)).toEqual({ one: old, none: old });
+    expect(demoMergedPhases("", now)).toEqual({ one: "", none: "" });
+    // 未来时刻（时钟偏差）与 boardFor 同口径算窗内，更新的那条留下。 / A future instant (clock skew) counts as
+    // in-window just like boardFor, and the newer of the two stays.
+    const iso = (ms: number): string => new Date(ms).toISOString();
+    const skewed = `{"issue":"7","pr":"707","at":"${iso(now - 3_600_000)}"}\n{"issue":"8","pr":"808","at":"${iso(now + 3_600_000)}"}\n`;
+    expect(demoMergedPhases(skewed, now)).toEqual({ one: `{"issue":"8","pr":"808","at":"${iso(now + 3_600_000)}"}\n`, none: "" });
+  });
+
+  // —— 抽干场景 e2e（#1372）：startDemoMergedDrain 把 merges.jsonl 在「窗内 1 条 / 0 条」之间来回切（演示启动器的
+  // --merged-drain 用它，e2e 给短周期）。快照面：已合并列 1 张、今日合并 1 → 0 张、0 → 1 张；两帧真实快照喂页面
+  // 的 renderBoard：淡出期间列的 min-height 是离场前的列高、卡还在、空态藏着，收尾后清空、空态出现；reduced-motion
+  // 不设 min-height、空态立即出现；停表后文件写回原文。 —— The drain scenario e2e (#1372): startDemoMergedDrain flips
+  // merges.jsonl between "one in-window record" and "none" (the demo launcher's --merged-drain uses it, the e2e passes a
+  // short period). Snapshots: the merged column goes 1 card, merged today 1 → 0 cards, 0 → 1; the two real snapshots
+  // feed the page's renderBoard: through the fade the column's min-height is its pre-leave height with the card still
+  // there and the empty state hidden, then it clears and the empty state shows; reduced-motion sets no min-height and
+  // shows the empty state at once; stopping restores the original file.
+  it("抽干场景 e2e（#1372）：已合并列 1 张、今日合并 1 → 0 张、0 → 1 张；两帧真实快照喂 renderBoard——淡出期间列保高、空态等节点移除后才出现", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    const mergesFile = join(root, MERGES_FILE);
+    const original = readFileSync(mergesFile, "utf8");
+    const a = (await firstFrame(c, cookie)).board!;
+    const stop = startDemoMergedDrain(root, 300);
+    try {
+      // 轮询到抽干的那一帧，再轮询到卡回来的那一帧。 / Poll to the drained frame, then to the frame where the card returns.
+      const waitBoard = async (pred: (b: Board) => boolean): Promise<Board> => {
+        const dead = Date.now() + 15_000;
+        for (;;) {
+          const b = (await firstFrame(c, cookie)).board;
+          if (b && pred(b)) return b;
+          if (Date.now() > dead) throw new Error("轮询超时 / poll timed out");
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      };
+      const drained = await waitBoard((b) => b.columns.merged.length === 0);
+      const back = await waitBoard((b) => b.columns.merged.length === 1);
+      expect(a.columns.merged.map((x) => x.issue)).toEqual(["902"]);
+      expect(a.counts.mergedToday).toBe(1);
+      expect(drained.columns.merged).toEqual([]);
+      expect(drained.counts.mergedToday).toBe(0);
+      expect(back.columns.merged.map((x) => x.issue)).toEqual(["902"]);
+      expect(back.counts.mergedToday).toBe(1);
+      const feed = (sb: ReturnType<typeof boardSandbox>, b: Board): void => {
+        sb.draw(b.columns as unknown as Record<string, unknown[]>, b.counts as unknown as Record<string, number>);
+      };
+      // 动效开：A 帧已合并列一张卡；抽干帧它离场——淡出期间 ul 的 min-height 是离场前的列高（假 DOM 里
+      // 1 张卡 = 50px）、卡还在列里、空态藏着；rAF 后挂 board-leave，计时器收尾后清空、节点移除、空态出现。
+      // / Motion on: frame A holds one card in merged; the drained frame makes it leave — through the fade the
+      // ul's min-height is its pre-leave height (50px for one card in the fake DOM), the card is still in the
+      // column and the empty state stays hidden; board-leave hangs after the rAF, and once the timer finishes the
+      // min-height clears, the node drops and the empty state shows.
+      const w = boardWorld();
+      const sb = boardSandbox(w, "route-board", false);
+      feed(sb, a);
+      const ul = sb.doc.getElementById("bd-list-merged");
+      const li = ul.kids[0]!;
+      expect(li.attrs["data-issue"]).toBe("902");
+      expect("minHeight" in ul.style).toBe(false);
+      feed(sb, drained);
+      expect(ul.style.minHeight).toBe("50px");
+      expect(ul.kids).toEqual([li]);
+      expect(li.style.position).toBe("absolute");
+      expect(sb.doc.getElementById("bd-e-merged").hidden).toBe(true);
+      w.flushRaf();
+      expect(li.className).toContain("board-leave");
+      expect(ul.style.minHeight).toBe("50px");
+      w.runClock();
+      expect(ul.style.minHeight).toBe("");
+      expect(ul.kids).toHaveLength(0);
+      expect(sb.doc.getElementById("bd-e-merged").hidden).toBe(false);
+      expect(w.clock).toHaveLength(0);
+      // reduced-motion：不设 min-height，节点立即移除，空态立即出现。 / reduced-motion: no min-height, the node
+      // drops at once and the empty state shows immediately.
+      const wr = boardWorld();
+      const sr = boardSandbox(wr, "route-board", true);
+      feed(sr, a);
+      const ulr = sr.doc.getElementById("bd-list-merged");
+      feed(sr, drained);
+      expect("minHeight" in ulr.style).toBe(false);
+      expect(ulr.kids).toHaveLength(0);
+      expect(sr.doc.getElementById("bd-e-merged").hidden).toBe(false);
+    } finally {
+      stop();
+      todo.close();
+    }
+    expect(readFileSync(mergesFile, "utf8")).toBe(original);
   });
 
   // —— 看板位置展开场景 e2e（#1343）：验收标准 1 的数据面——演示夹具给在跑 258 一份会话日志（latestIssueLog
@@ -1217,6 +1365,42 @@ describe("控制台演示启动器（#1062）", () => {
     expect(code).toBe(0);
     // 显式 30 秒：起真进程含 tsx 冷启动，整套测试并行跑、机器忙时默认 5 秒不够（#1152）。 / An explicit 30 s: spawning a real
     // process includes a tsx cold start, and the default 5 s isn't enough when the full suite runs in parallel on a busy machine (#1152).
+  }, 30_000);
+
+  // —— --merged-drain 真进程（#1372 浏览器验收的开关）：带开关起进程，启动行打出抽干提示；快照的已合并列在 1 张 /
+  // 0 张之间来回切（周期参数给 300 毫秒，默认 8 秒留给浏览器验收看清楚）；SIGTERM 照旧干净退出。 —— The real
+  // --merged-drain process (#1372's browser-check switch): started with the switch, the startup log names the drain
+  // and the snapshot's merged column flips between 1 and 0 cards (the period argument is 300 ms here; the default
+  // 8 s is there to be watched in the browser); SIGTERM still exits cleanly.
+  it("spawn 真进程带 --merged-drain（#1372）：启动行打出抽干提示，快照的已合并列在 1 张 / 0 张之间来回切，SIGTERM 干净退出", async () => {
+    const dir = tempDir();
+    const urlFile = join(dir, "console-url");
+    const child = spawn(process.execPath, ["--import", TSX, DEMO, "--port", "0", "--url-file", urlFile, "--merged-drain", "300"], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    children.push(child);
+    const out: string[] = [];
+    child.stdout?.on("data", (c: Buffer) => out.push(c.toString()));
+    child.stderr?.on("data", (c: Buffer) => out.push(c.toString()));
+    await until(() => existsSync(urlFile) && readFileSync(urlFile, "utf8").trim() !== "");
+    const url = readFileSync(urlFile, "utf8").trim();
+    const port = Number(new URL(url).port);
+    const cookie = await cookieFor({ port, url });
+    // 轮询到两种列长都见过为止；每一帧今日合并都等于已合并列长。 / Poll until both column lengths have been
+    // seen; on every frame merged today equals the merged column's length.
+    const seen = new Set<number>();
+    const dead = Date.now() + 15_000;
+    while (seen.size < 2 && Date.now() < dead) {
+      const b = (await firstFrame({ port }, cookie)).board;
+      expect(b).toBeDefined();
+      seen.add(b!.columns.merged.length);
+      expect(b!.counts.mergedToday).toBe(b!.columns.merged.length);
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect([...seen].sort()).toEqual([0, 1]);
+    expect(out.join("")).toContain("console-demo: --merged-drain 开着 / on");
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    child.kill("SIGTERM");
+    const code = await Promise.race([exited, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`子进程没退出 / child did not exit: ${out.join("")}`)), 5000))]);
+    expect(code).toBe(0);
   }, 30_000);
 
   it("演示夹具带派活（#1327）：demoDeps 起的服务首帧 dispatch 为 true、页面带派活卡；createIssue 从 2001 起自增；演示没预置 only.txt，确认后回 unrestricted:true、不写文件、审计一行 ok:true", async () => {
