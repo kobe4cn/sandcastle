@@ -211,7 +211,7 @@ export const BOARD_BD = {
   steps: ["准备", "实现", "验证", "评审", "门槛", "落地"],
   other: "其他阶段",
   pr: "PR #{n}",
-  why: "{c} · 卡在 {s}",
+  why: "卡在 {s}",
   question: "问题：",
   excerpt: "摘录：",
   answer: "到议题上回答",

@@ -5904,7 +5904,7 @@ describe("startConsole", () => {
       ["bd-step-land", "落地"],
       ["bd-step-other", "其他阶段"],
       ["bd-pr", "PR #{n}"],
-      ["bd-why", "{c} · 卡在 {s}"],
+      ["bd-why", "卡在 {s}"],
       ["bd-question", "问题："],
       ["bd-excerpt", "摘录："],
       ["bd-answer", "到议题上回答"],
@@ -6153,6 +6153,17 @@ describe("startConsole", () => {
       .slice(consoleStyle().indexOf(".board-stats"), consoleStyle().indexOf(".board-rules {"))
       .replace(/\/\*[\s\S]*?\*\//g, "");
     expect(boardCss).toContain(".board-cards { position:relative; }");
+    // #1376（#1347 验收发现）：合并绿光 / 卡住红光画在 .board-card::after 的 box-shadow 上（外扩约 14px），列的
+    // 卡片列表 ul 是 overflow-y:auto 的滚动容器，按内边距盒裁切——原来内边距为 0，首尾卡的上下边与所有卡的左右边
+    // 一点余量都没有，光晕被裁平。列表加 4px 6px 内边距给光晕留地方，再用等量负外边距抵回（卡片位置不变）；
+    // overflow 不去掉（列内滚动照旧）。 / Found verifying #1347, folded into #1376: the merged green / stuck
+    // red glow paints .board-card::after's box-shadow (spreading ~14px), and a column's card list ul is an
+    // overflow-y:auto scroll container clipping at its padding box — with zero padding the first and last cards'
+    // top / bottom edges and every card's left / right edges had no room at all, so the glow was sliced flat.
+    // The list gains 4px 6px of padding to give the glow room and an equal negative margin hands the place back
+    // (the cards stay put); overflow stays (the in-column scroll is unchanged).
+    expect(boardCss).toContain(".board-cards { display:flex; flex-direction:column; gap:8px; margin:-4px -6px; padding:4px 6px; list-style:none; }");
+    expect(boardCss).toContain(".board-cards { max-height:max(240px, calc(100vh - 420px)); overflow-y:auto; }");
     // #1347：.board-card 自带 position:relative——绿 / 红光的 ::after 靠它做 absolute 铺底。
     // / #1347: .board-card carries position:relative itself — the glow's ::after needs it for the absolute
     // overlay.
@@ -6215,6 +6226,37 @@ describe("startConsole", () => {
     expect(ringRule(".board-ring-arc {")).toContain("stroke:var(--running)");
     expect(ringRule(".board-ring-track {")).toContain("stroke:var(--border)");
     expect(ringRule(".board-slot-idle .board-ring-track {")).toContain("stroke:var(--idle)");
+    // #1374：环放大到 48px——环里的字 12px；空闲格环里不再有字（它的文字配色规则随之删掉）；环下阶段名放宽到
+    // 96px、居中逐字符折行、不再省略号截断（装得下「#12345 · 门槛」，坏议题号的原文也不丢）；光晕的 inset 跟着
+    // 环走；提示词行高对齐 48px 的环。 / #1374: the ring grows to 48px — the in-ring text is 12px; an idle
+    // ring no longer holds text (its text-colour rule goes with it); the phase under the ring widens to 96px,
+    // centres and folds character by character, and drops the ellipsis (room for "#12345 · 门槛", and a bad
+    // issue number's raw text is never lost); the glow's inset follows the ring; the hint's line height matches
+    // the 48px ring.
+    expect(ringRule(".board-ring-text {")).toContain("font-size:12px");
+    expect(boardCss).not.toContain(".board-slot-idle .board-ring-text");
+    const ringPhaseRule = ringRule(".board-ring-phase {");
+    expect(ringPhaseRule).toContain("max-width:96px");
+    expect(ringPhaseRule).toContain("overflow-wrap:anywhere");
+    expect(ringPhaseRule).toContain("text-align:center");
+    expect(ringPhaseRule).not.toContain("text-overflow");
+    expect(ringRule(".board-ring-glow {")).toContain("inset:-4px");
+    expect(ringRule(".board-slot-hint {")).toContain("line-height:48px");
+    // ≤900px：环只缩到 44px（viewBox 不变、整环按 44/48 缩放），环里字号按同一比例补回——屏幕上仍是 12px；
+    // 补偿式里的两个数必须正好是 viewBox 宽与 CSS 宽，屏幕字号才等于 12px。 / At ≤900px the ring only
+    // shrinks to 44px (the viewBox holds, the whole ring scales by 44/48) and the in-ring font scales back up
+    // by the same ratio — still 12px on screen; the two numbers in the calc must be exactly the viewBox width
+    // and the CSS width for the on-screen size to land on 12px.
+    const narrowRing = narrow.match(/\.board-slots \.board-ring-disc svg \{ width:(\d+)px; height:(\d+)px; \}/);
+    expect(narrowRing).not.toBe(null);
+    expect(narrowRing![2]).toBe(narrowRing![1]);
+    expect(narrow).toContain(".board-slots .board-slot-hint { line-height:" + narrowRing![1] + "px; }");
+    const narrowFont = narrow.match(/\.board-slots \.board-ring-text \{ font-size:calc\((\d+)px \* (\d+) \/ (\d+)\); \}/);
+    expect(narrowFont).not.toBe(null);
+    expect(narrowFont![1]).toBe("12");
+    expect(narrowFont![2]).toBe("48");
+    expect(narrowFont![3]).toBe(narrowRing![1]);
+    expect(narrow).not.toContain("width:28px");
     const rmCss = consoleStyle().slice(consoleStyle().indexOf("prefers-reduced-motion"));
     expect(rmCss).toContain(".board-ring-glow { animation:none; }");
     // #1347：状态动效的三个动画载体在 reduced-motion 块逐一点名关掉（* 停不掉伪元素）；关掉后光停在基础
@@ -6253,7 +6295,7 @@ describe("startConsole", () => {
         ["bd-step-land", "Land"],
         ["bd-step-other", "Other phase"],
         ["bd-pr", "PR #{n}"],
-        ["bd-why", "{c} · stuck at {s}"],
+        ["bd-why", "stuck at {s}"],
         ["bd-question", "Question: "],
         ["bd-excerpt", "Excerpt: "],
         ["bd-answer", "Answer on the issue"],
@@ -7090,7 +7132,7 @@ describe("startConsole", () => {
       steps: ["准备", "实现", "验证", "评审", "门槛", "落地"],
       other: "其他阶段",
       pr: "PR #{n}",
-      why: "{c} · 卡在 {s}",
+      why: "卡在 {s}",
       question: "问题：",
       excerpt: "摘录：",
       answer: "到议题上回答",
@@ -7294,22 +7336,27 @@ describe("startConsole", () => {
     expect(t("bd-h-todo")).toBe("待开工");
     expect(t("bd-e-review")).toBe("没有等你评审的 PR");
     const bar = doc.getElementById("board-slots").kids;
-    // #1346：位置条每格是一个圆环——环里的议题号（空闲格写「空闲」）在 svg 的 text 节点，阶段名在环下的
-    // span.board-ring-phase；进度弧按 step 建（认不出的阶段与空闲格没有弧）。 / #1346: every slot cell is a
-    // ring — the issue number (idle cells read "空闲") sits in the svg's text node and the phase in
-    // span.board-ring-phase under the ring; the progress arc builds by step (an unknown phase and idle have none).
+    // #1346：位置条每格是一个圆环——环里只写议题号的数字（不带 #，#1374）在 svg 的 text 节点，环下的
+    // span.board-ring-phase 写阶段名（空闲格环里不建文字节点、环下写「空闲」）；进度弧按 step 建（认不出的阶段
+    // 与空闲格没有弧）。 / #1346: every slot cell is a ring — the ring holds only the issue number's digits
+    // (no #, #1374) in the svg's text node and the phase in span.board-ring-phase under it (an idle cell builds
+    // no text node in the ring and reads "空闲" under it); the progress arc builds by step (an unknown phase and
+    // idle have none).
     const ringSvgOf = (cell: FakeEl): FakeEl => {
       const disc = cell.kids[0]!.kids[0]!;
       return disc.kids[disc.kids.length - 1]!;
     };
-    const ringTextOf = (cell: FakeEl): string => ringSvgOf(cell).kids.filter((k) => k.tag === "text")[0]!.textContent;
+    const ringTextsOf = (cell: FakeEl): FakeEl[] => ringSvgOf(cell).kids.filter((k) => k.tag === "text");
+    const ringTextOf = (cell: FakeEl): string => (ringTextsOf(cell)[0] !== undefined ? ringTextsOf(cell)[0]!.textContent : "");
     const ringPhaseOf = (cell: FakeEl): string => (cell.kids[0]!.kids[1] !== undefined ? cell.kids[0]!.kids[1]!.textContent : "");
     const ringArcsOf = (cell: FakeEl): FakeEl[] => ringSvgOf(cell).kids.filter((k) => k.tag === "circle" && k.attrs["class"] === "board-ring-arc");
-    expect(bar.map(ringTextOf)).toEqual(["#258", "#301", "空闲"]);
-    expect(bar.map(ringPhaseOf)).toEqual(["门槛", "其他阶段", ""]);
+    expect(bar.map(ringTextOf)).toEqual(["258", "301", ""]);
+    expect(bar.map(ringPhaseOf)).toEqual(["门槛", "其他阶段", "空闲"]);
     expect(bar.map((c) => ringArcsOf(c).length)).toEqual([1, 0, 0]);
+    expect(bar.map((c) => ringTextsOf(c).length)).toEqual([1, 1, 0]);
     expect(bar[0]?.className).toBe("board-slot board-slot-busy");
     expect(bar[2]?.className).toBe("board-slot board-slot-idle");
+    for (const c of bar) expect(c.kids[0]!.kids[1]!.className).toBe("board-ring-phase");
     // 忙碌格有光晕层（真元素，reduced-motion 的 * 规则停得掉）、空闲格没有；svg 的 aria-label 拼议题号加
     // 阶段（空闲格只有「空闲」），role="img"。 / A busy cell carries the glow layer (a real element
     // reduced-motion's * rule can stop), an idle one none; the svg's aria-label assembles the issue number plus
@@ -7319,20 +7366,39 @@ describe("startConsole", () => {
     expect(bar[0]!.kids[0]!.kids[0]!.kids[1]!.attrs["role"]).toBe("img");
     expect(bar[0]!.kids[0]!.kids[0]!.kids[1]!.attrs["aria-label"]).toBe("#258 门槛");
     expect(bar[2]!.kids[0]!.kids[0]!.kids[0]!.attrs["aria-label"]).toBe("空闲");
-    // 进度弧的 dasharray 对得上 step=5（gate）：弧长 = 周长 × 5/6，rotate(-90) 让弧从 12 点起画；环里的
-    // 议题号固定 12px；四码点起（#258 在 12px 下约 28px 宽，比 r=15、描边 3 的内径 27 还宽）压到 textLength=24，
-    // 两边各留 1.5px 不碰弧；三码点以内与空闲格原样。 / The arc's dasharray matches step=5 (gate): the arc
-    // length = circumference × 5/6, and rotate(-90) starts it at 12 o'clock; the in-ring issue number sits at a
-    // fixed 12px; from four code points on (#258 runs ~28px wide at 12px, wider than the 27px inner diameter of
-    // r=15 with a 3px stroke) it is squeezed to textLength=24, leaving 1.5px clear of the arc on each side; three
-    // code points or fewer and the idle cell stay as is.
-    const ringC = 2 * Math.PI * 15;
+    // 进度弧的 dasharray 对得上 step=5（gate）：弧长 = 周长 × 5/6，rotate(-90) 让弧从 12 点起画。#1374：环放大到
+    // 48×48（viewBox 跟着 0 0 48 48、半径 20、描边 4——内径 36），环里的数字 12px、text-anchor 与
+    // dominant-baseline 居中，任何长度都不写 textLength（三位数的 258 在 12px 下约 21px 宽，在内径里）。
+    // / The arc's dasharray matches step=5 (gate): the arc length = circumference × 5/6, and rotate(-90) starts
+    // it at 12 o'clock. #1374: the ring grows to 48×48 (the viewBox follows at 0 0 48 48, radius 20, stroke 4 —
+    // a 36 inner diameter); the digits in the ring are 12px, centred by text-anchor and dominant-baseline, and
+    // no length ever writes textLength (three digits like 258 run ~21px wide at 12px, inside the inner diameter).
+    const ringC = 2 * Math.PI * 20;
     expect(ringArcsOf(bar[0]!)[0]!.attrs["stroke-dasharray"]).toBe(ringC * (5 / 6) + " " + (ringC - ringC * (5 / 6)));
-    expect(ringArcsOf(bar[0]!)[0]!.attrs["transform"]).toBe("rotate(-90 18 18)");
-    expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["class"]).toBe("board-ring-text");
-    expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBe("24");
-    expect(ringSvgOf(bar[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["lengthAdjust"]).toBe("spacingAndGlyphs");
-    expect(ringSvgOf(bar[2]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBeUndefined();
+    expect(ringArcsOf(bar[0]!)[0]!.attrs["transform"]).toBe("rotate(-90 24 24)");
+    expect(ringSvgOf(bar[0]!).attrs["viewBox"]).toBe("0 0 48 48");
+    expect(ringSvgOf(bar[0]!).attrs["width"]).toBe("48");
+    expect(ringSvgOf(bar[0]!).attrs["height"]).toBe("48");
+    const ringTrackOf = (cell: FakeEl): FakeEl => ringSvgOf(cell).kids.filter((k) => k.tag === "circle" && k.attrs["class"] === "board-ring-track")[0]!;
+    for (const c of bar) {
+      for (const k of [ringTrackOf(c), ...ringArcsOf(c)]) {
+        expect(k.attrs["cx"]).toBe("24");
+        expect(k.attrs["cy"]).toBe("24");
+        expect(k.attrs["r"]).toBe("20");
+        expect(k.attrs["stroke-width"]).toBe("4");
+      }
+    }
+    expect(ringTextsOf(bar[0]!)[0]!.attrs["class"]).toBe("board-ring-text");
+    for (const c of bar) {
+      for (const t of ringTextsOf(c)) {
+        expect(t.attrs["x"]).toBe("24");
+        expect(t.attrs["y"]).toBe("24");
+        expect(t.attrs["text-anchor"]).toBe("middle");
+        expect(t.attrs["dominant-baseline"]).toBe("central");
+        expect(t.attrs["textLength"]).toBeUndefined();
+        expect(t.attrs["lengthAdjust"]).toBeUndefined();
+      }
+    }
     // boardRingDash 边界（#1346）：0..6 的整数照算（6 的 gap 为 0、弧画满一圈），0 没有弧长；不是 0..6 的
     // 整数（负数、小数、NaN、字符串）一律按 0，大于 6 的整数夹到 6。 / boardRingDash's edges (#1346):
     // integers in 0..6 compute as is (6's gap is 0, the arc closes the circle) and 0 has no arc length; anything
@@ -7371,19 +7437,24 @@ describe("startConsole", () => {
     expect(cardOf("running").className).toBe("board-card-link");
     expect(cardOf("running").href).toBe("#/issue/258");
     // #1344（评审打回）：卡头两段——左边 span.board-card-head-main 装议题号与标签（窄列在里面换行），右边
-    // 类型容器 span.board-type（圆点 + 类型名）排卡头最后、钉在右上角；labels 认不出时容器里只画灰点不写名。 /
-    // #1344 (review bounce): the head holds two parts — span.board-card-head-main on the left with the issue
-    // number and tags (wrapping inside it in a narrow column), and the span.board-type container (dot + type
-    // name) last in the head, pinned top-right; unrecognized labels leave just the gray dot in it with no name.
+    // 类型容器 span.board-type（圆点 + 类型名）排卡头最后、钉在右上角；#1370 起没有已知类型时右上角写第一个
+    // 标签名（灰点 + 灰字），标签条不再重复它——「界面」是唯一的标签，左段只剩议题号。 / #1344 (review
+    // bounce): the head holds two parts — span.board-card-head-main on the left with the issue number and tags
+    // (wrapping inside it in a narrow column), and the span.board-type container (dot + type name) last in the
+    // head, pinned top-right; from #1370 a card with no known type writes its first label top-right (gray dot +
+    // gray name) and the tag strip never repeats it — "界面" is the only label here, so the left part keeps the
+    // issue number alone.
     expect(cardOf("running").kids[0]?.kids.map((k) => k.className)).toEqual(["board-card-head-main", "board-type"]);
-    expect(cardOf("running").kids[0]?.kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258", "界面"]);
+    expect(cardOf("running").kids[0]?.kids[0]?.kids.map((k) => k.textContent)).toEqual(["#258"]);
     const runType = cardOf("running").kids[0]!.kids[cardOf("running").kids[0]!.kids.length - 1]!;
     expect(runType.className).toBe("board-type");
-    expect(runType.kids.map((k) => k.className)).toEqual(["board-type-dot board-type-other"]);
+    expect(runType.kids.map((k) => k.className)).toEqual(["board-type-dot board-type-other", "board-type-name"]);
     expect(runType.kids[0]?.textContent).toBe("");
-    // #1350：类型标签的完整名字进悬停 title（卡上单行省略号截断后悬停仍看得到全名）。 / #1350: a tag's full
-    // name rides the hover title (the on-card one-line ellipsis may clip it, the hover keeps the whole name).
-    expect(cardOf("running").kids[0]?.kids[0]?.kids[1]?.title).toBe("界面");
+    expect(runType.kids[1]?.textContent).toBe("界面");
+    // #1370：右上角名字的完整原文进悬停 title（容器 max-width:60% 会截断，标签条里又不再有这个名字）。 / #1370:
+    // the top-right name's full text rides the hover title (the container's max-width:60% may truncate it, and
+    // the tag strip no longer repeats it).
+    expect(runType.kids[1]?.title).toBe("界面");
     expect(cardOf("running").kids[1]?.textContent).toBe("在跑卡");
     // 浏览器验收打回第三条：标题全文进悬停 title（行数截断后悬停仍看得到整句）；#1350 起空标题显示「（标题
     // 未取到）」回退文案（title 带回退文案）、整卡链接照常可点。 / Third browser verify bounce: the full title
@@ -7427,33 +7498,32 @@ describe("startConsole", () => {
     expect(cardOf("merged").kids[3]?.kids.map((k) => k.textContent)).toEqual(["✓"]);
     expect(cardOf("merged").kids[3]?.kids[0]?.className).toBe("board-st-merged");
     // #1344：卡住卡根节点带 board-card-stuck（红左边框钩子）；依赖图来的卡没有 stuck 字段、状态行不画
-    // （kids 仍是 头部+标题 两段）。「性能」不在已知类型名里 → 灰点、不写类型名，head 只有 号码+圆点+标签
-    // 三段。 / #1344: a stuck card's root carries board-card-stuck (the red left-border hook); a deps-graph
-    // card without a stuck field draws no status row (kids stay the head + title pair). "性能" is no known
-    // type name → a gray dot with no type name, the head holding number + dot + tag only.
+    // （kids 仍是 头部+标题 两段）。「性能」不在已知类型名里 → 灰点；#1370 起它作为第一个标签写进右上角
+    // （灰字），标签条不再画它，左段只有议题号。 / #1344: a stuck card's root carries board-card-stuck (the red
+    // left-border hook); a deps-graph card without a stuck field draws no status row (kids stay the head + title
+    // pair). "性能" is no known type name → the gray dot; from #1370 it is the first label and writes top-right
+    // (gray name), the tag strip skips it, the left part holds the issue number alone.
     expect(cardBoxOf("stuck").className).toBe("board-card board-card-stuck");
     expect(cardOf("stuck").kids).toHaveLength(2);
-    expect(cardOf("stuck").kids[0]?.kids[0]?.kids[1]?.textContent).toBe("性能");
-    expect(cardOf("stuck").kids[0]?.kids[0]?.kids[1]?.className).toBe("board-tag board-type-other");
+    expect(cardOf("stuck").kids[0]?.kids[0]?.kids.map((k) => k.textContent)).toEqual(["#12"]);
     expect(cardOf("stuck").kids[0]?.kids).toHaveLength(2);
     expect(cardOf("stuck").kids[0]?.kids[1]?.className).toBe("board-type");
-    expect(cardOf("stuck").kids[0]?.kids[1]?.kids.map((k) => k.className)).toEqual(["board-type-dot board-type-other"]);
-    // #1344：标签带 board-type-<类> class（「界面」认不出 → other）。 / #1344: a tag carries a
-    // board-type-<类> class ("界面" reads other).
-    expect(cardOf("running").kids[0]?.kids[0]?.kids[1]?.className).toBe("board-tag board-type-other");
+    expect(cardOf("stuck").kids[0]?.kids[1]?.kids.map((k) => k.className)).toEqual(["board-type-dot board-type-other", "board-type-name"]);
+    expect(cardOf("stuck").kids[0]?.kids[1]?.kids[1]?.textContent).toBe("性能");
     // 有卡的列藏起说明。 / A column holding cards hides its note.
     expect(doc.getElementById("bd-e-todo").hidden).toBe(true);
     expect(doc.getElementById("bd-e-running").hidden).toBe(true);
     // #1304：没带 stuck 字段的卡（依赖图来的）容器里只有整卡链接一段，没有细节块。 / #1304: a card without a
     // stuck field (from the deps graph) keeps the container to the single whole-card link, no detail block.
     expect(doc.getElementById("bd-list-stuck").kids[0]?.kids[0]?.kids).toHaveLength(1);
-    // 快照里的议题号不可信：含 <b> 的原文进 textContent、不拼 HTML（text 节点没有子节点，ADR 0020）；长串
-    // 不降字号（页面字号档最小 12px），textLength 压进环的内径。放在满员快照断言之后，免得这次重画把列清空、
-    // 弄丢上面还要用的卡结构。 / A snapshot's issue numbers are untrusted: raw text carrying <b> lands in
-    // textContent, never spliced into HTML (the text node has no children, ADR 0020); a long run never steps the
-    // font down (the page's smallest type is 12px), textLength compresses it into the ring's inner diameter. It
-    // sits after the full-snapshot assertions so this redraw emptying the columns can't drop the card structure
-    // they still need.
+    // 快照里的议题号不可信：含 <b> 的原文进 textContent、不拼 HTML（ADR 0020）。#1374：议题号不是纯数字时环里
+    // 不建文字节点（收紧，不留半截），原文只进环下 span 的 textContent「#原文 · 阶段名」——span 没有子节点、
+    // 字号不降（页面字号档最小 12px）。放在满员快照断言之后，免得这次重画把列清空、弄丢上面还要用的卡结构。
+    // / A snapshot's issue numbers are untrusted: raw text carrying <b> lands in textContent, never spliced into
+    // HTML (ADR 0020). #1374: a non-numeric issue number builds no text node in the ring (fail closed, no half
+    // run) and the raw text goes only into the span under the ring via textContent, "#raw · phase" — the span
+    // has no children and the font never steps down (the page's smallest type is 12px). It sits after the
+    // full-snapshot assertions so this redraw emptying the columns can't drop the card structure they still need.
     api.renderBoard({
       at: "2026-12-30T07:00:00.000Z",
       infra: { max: 1 },
@@ -7462,18 +7532,21 @@ describe("startConsole", () => {
     });
     const xssBar = doc.getElementById("board-slots").kids;
     expect(xssBar.map((c) => c.tag)).toEqual(["span"]);
-    const xssText = ringSvgOf(xssBar[0]!).kids.filter((k) => k.tag === "text")[0]!;
-    expect(xssText.textContent).toBe("#<b>258</b>");
-    expect(xssText.kids).toHaveLength(0);
-    expect(xssText.attrs["class"]).toBe("board-ring-text");
-    expect(xssText.attrs["textLength"]).toBe("24");
-    expect(xssText.attrs["lengthAdjust"]).toBe("spacingAndGlyphs");
-    // #1304 验收标准 1：卡住卡带细节块——原因一句（归类，空串落「出错停下」；阶段走泳道名，认不出落「其他阶段」）、
-    // 有问题时问题原文（按码点截 120，截断补省略号）、没有时退摘录，最后「到议题上回答」链接（坏议题号不拼）。
-    // / Acceptance 1 on #1304: a stuck card carries a detail block — the reason sentence (the category, an empty
-    // one falling to "stopped on error"; the stage through the lane names, unknown falling to "other phase"), the
-    // question verbatim when present (clipped at 120 code points with an ellipsis when cut), the excerpt otherwise,
-    // and finally the answer-on-the-issue link (a bad number builds none).
+    expect(ringTextsOf(xssBar[0]!)).toHaveLength(0);
+    expect(ringTextOf(xssBar[0]!)).toBe("");
+    const xssUnder = xssBar[0]!.kids[0]!.kids[1]!;
+    expect(xssUnder.className).toBe("board-ring-phase");
+    expect(xssUnder.textContent).toBe("#<b>258</b> · 门槛");
+    expect(xssUnder.kids).toHaveLength(0);
+    expect(ringSvgOf(xssBar[0]!).kids.filter((k) => k.tag === "b")).toHaveLength(0);
+    expect(ringSvgOf(xssBar[0]!).attrs["aria-label"]).toBe("#<b>258</b> 门槛");
+    // #1304 验收标准 1：卡住卡带细节块——「卡在 <泳道名>」一行（阶段走泳道名，认不出落「其他阶段」；#1370 起
+    // 归类原因只在卡片状态行的红字里）、有问题时问题原文（按码点截 120，截断补省略号）、没有时退摘录，最后
+    // 「到议题上回答」链接（坏议题号不拼）。 / Acceptance 1 on #1304: a stuck card carries a detail block — the
+    // "stuck at <lane>" row (the stage through the lane names, unknown falling to "other phase"; from #1370 the
+    // category reason lives on the card's red status row alone), the question verbatim when present (clipped at
+    // 120 code points with an ellipsis when cut), the excerpt otherwise, and finally the answer-on-the-issue link
+    // (a bad number builds none).
     api.renderBoard({
       at: "2026-12-30T07:00:00.000Z",
       infra: { max: null },
@@ -7507,7 +7580,13 @@ describe("startConsole", () => {
     // 浏览器验收打回：待拍板（mode: "decide"）的卡归类认不出时落「等人拍板」，不再误写「出错停下」。 / Browser
     // verify bounce: a decide card with no recognized category falls to "awaiting a decision", no longer the
     // misleading "stopped on error".
-    expect(d953.kids[0]?.textContent).toBe("等人拍板 · 卡在 实现");
+    // #1370：原因文字（等人拍板）只由卡片状态行的红字写（整卡链接的末段），细节块的首行只写「卡在 <泳道名>」。
+    // / #1370: the reason text (awaiting a decision) is written once by the card's red status row (the whole-card
+    // link's last part); the detail block's first row only says "stuck at <lane>".
+    expect(d953.kids[0]?.textContent).toBe("卡在 实现");
+    expect(stuckLis[0]!.kids[0]!.kids[0]!.kids[2]?.className).toBe("board-status");
+    expect(stuckLis[0]!.kids[0]!.kids[0]!.kids[2]?.kids[0]?.className).toBe("board-st-stuck");
+    expect(stuckLis[0]!.kids[0]!.kids[0]!.kids[2]?.kids[0]?.textContent).toBe("等人拍板");
     // #1344：正文行前缀照旧、整段原文放进 .board-q 子 span（不在 JS 里截断），码点超 120 时全文进悬停
     // title，span 里没有任何子元素。 / #1344: the body line keeps its prefix and the whole verbatim text moves
     // into a .board-q child span (no JS-side clipping), the full text riding the hover title past 120 code
@@ -7528,7 +7607,7 @@ describe("startConsole", () => {
     expect(d953.kids[2]?.kids[0]?.href).toBe("#/issue/953");
     expect(d953.kids[2]?.kids[0]?.textContent).toBe("到议题上回答");
     const d1103 = stuckLis[1]!.kids[0]!.kids[1]!;
-    expect(d1103.kids[0]?.textContent).toBe("沙箱出错 · 卡在 准备");
+    expect(d1103.kids[0]?.textContent).toBe("卡在 准备");
     // #1344 浏览器验收打回：line-clamp 按版面收起，窄列里不足 120 码点的原文也会被收掉几行，JS 量不到——
     // 所以不足 120 码点也照样写悬停 title（全文），正文整段在 .board-q span 里。 / #1344 browser verify
     // bounce: line-clamp collapses by layout, so a narrow column hides lines of a body under 120 code points
@@ -7542,14 +7621,18 @@ describe("startConsole", () => {
     expect(d1103.kids[2]?.kids[0]?.href).toBe("#/issue/1103");
     // 认不出的阶段落「其他阶段」；没有 question / excerpt 就没有正文行。 / An unknown stage falls to "other
     // phase"; no question / excerpt means no body line.
-    expect(stuckLis[2]!.kids[0]!.kids[1]!.kids[0]?.textContent).toBe("等人拍板 · 卡在 其他阶段");
+    expect(stuckLis[2]!.kids[0]!.kids[1]!.kids[0]?.textContent).toBe("卡在 其他阶段");
     expect(stuckLis[2]!.kids[0]!.kids[1]!.kids[1]?.kids[0]?.textContent).toBe("到议题上回答");
     expect(stuckLis[2]!.kids[0]!.kids[1]!.kids).toHaveLength(2);
-    // 裸 { mode: "error" }：无归类无阶段，原因行只有兜底；坏议题号连「到议题上回答」也不画（fail-closed）。 /
-    // A bare { mode: "error" }: no category, no stage, the reason row the fallback alone; a bad number drops the
-    // answer link too (fail-closed).
-    expect(stuckLis[3]!.kids[0]!.kids[1]!.kids[0]?.textContent).toBe("出错停下");
-    expect(stuckLis[3]!.kids[0]!.kids[1]!.kids[1]).toBeUndefined();
+    // 裸 { mode: "error" }：无归类无阶段——#1370 起没有阶段就不画「卡在」行，原因只留卡片状态行的红字兜底
+    // （「出错停下」），细节块一行都不剩、整块不画（容器里只有整卡链接）；坏议题号连「到议题上回答」也不画
+    // （fail-closed）。 / A bare { mode: "error" }: no category, no stage — from #1370 no stage draws no
+    // "stuck at" row, the reason stays with the card's red status row alone (the fallback "stopped on error"),
+    // the detail block has no row left and never mounts (the container holds the whole-card link alone); a bad
+    // number drops the answer link too (fail-closed).
+    expect(stuckLis[3]!.kids[0]!.kids).toHaveLength(1);
+    expect(stuckLis[3]!.kids[0]!.kids[0]!.kids[2]?.kids[0]?.className).toBe("board-st-stuck");
+    expect(stuckLis[3]!.kids[0]!.kids[0]!.kids[2]?.kids[0]?.textContent).toBe("出错停下");
     // #1304 验收标准 2：待开工卡画「等 #n」——合法号码是链接、坏号只有文本，多项之间用分隔符；队列快照的
     // 没开工原因原句照画（不另加前缀）。 / Acceptance 2 on #1304: a to-do card draws "waiting on #n" — a valid
     // number is a link, a bad one text only, items joined by the separator; the queue snapshot's not-started
@@ -7565,6 +7648,85 @@ describe("startConsole", () => {
     expect(dTodo.kids[0]?.kids[1]?.tag).toBe("span");
     expect(dTodo.kids[0]?.kids[2]?.tag).toBe("span");
     expect(dTodo.kids[1]?.textContent).toBe("排满：并发位置已占完");
+    // —— #1370 验收标准 1–3：同一个标签名一张卡只出现一次——已知类型标签（enhancement）进了右上角后标签条
+    // 不再画它，重名的标签也只画一次；只有非类型标签（console）的卡右上角是灰点加「console」（完整名字进
+    // 悬停 title），标签条里不再有它；完全没有标签的卡右上角只有圆点一个子节点、不留空的文字节点；卡住卡
+    // 的原因文字整张卡只出现一次，「卡在 <阶段>」照旧。整卡文字按 FakeEl 树逐节点收集（textContent 不聚合
+    // 子节点）。 / —— #1370 acceptance 1–3: a label name appears once per card — a known type label
+    // (enhancement) moves top-right and the tag strip skips it, a repeated name draws once too; a card with only
+    // a non-type label (console) shows the gray dot plus "console" top-right (the full name on the hover title)
+    // and the strip never repeats it; a card with no label keeps the dot as the top-right's only child, no empty
+    // text node; a stuck card's reason text appears once on the whole card, "stuck at <phase>" unchanged. The
+    // whole card's text is gathered node by node off the FakeEl tree (textContent doesn't aggregate children).
+    const textsOf = (el: FakeEl): string[] => [el.textContent, ...el.kids.flatMap(textsOf)];
+    const count = (els: FakeEl[], needle: string): number => els.map(textsOf).flat().reduce((n, s) => n + s.split(needle).length - 1, 0);
+    api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 2, review: 0, stuck: 2 },
+        columns: {
+          todo: [],
+          running: [
+            { issue: "1101", title: "类型加普通标签", labels: ["enhancement", "console", "viz", "console"], phase: "implement", startedAt: null, slotState: "ci-waiting" },
+            { issue: "258", title: "只有普通标签", labels: ["console"], phase: "implement", startedAt: null, slotState: "ci-waiting" },
+          ],
+          stuck: [
+            { issue: "953", title: "无标签卡住", labels: [], stuck: { mode: "decide", stage: "implement", question: "要继续吗" } },
+            { issue: "1103", title: "建沙箱失败", labels: [], stuck: { mode: "error", category: "沙箱出错", stage: "prep", excerpt: "WorktreeError: create failed" } },
+          ],
+          review: [],
+          merged: [],
+        },
+      },
+    });
+    const runLis = doc.getElementById("bd-list-running").kids;
+    const typeOf = (box: FakeEl): FakeEl => box.kids[0]!.kids[0]!.kids[1]!;
+    const tagsOf = (box: FakeEl): FakeEl[] => box.kids[0]!.kids[0]!.kids[0]!.kids.slice(1);
+    expect(typeOf(runLis[0]!.kids[0]!).kids.map((k) => k.className)).toEqual(["board-type-dot board-type-feature", "board-type-name"]);
+    expect(typeOf(runLis[0]!.kids[0]!).kids[1]?.textContent).toBe("enhancement");
+    expect(typeOf(runLis[0]!.kids[0]!).kids[1]?.title).toBe("enhancement");
+    expect(tagsOf(runLis[0]!.kids[0]!).map((k) => k.textContent)).toEqual(["console", "viz"]);
+    expect(tagsOf(runLis[0]!.kids[0]!).map((k) => k.className)).toEqual(["board-tag board-type-other", "board-tag board-type-other"]);
+    expect(count([runLis[0]!.kids[0]!], "enhancement")).toBe(1);
+    expect(count([runLis[0]!.kids[0]!], "console")).toBe(1);
+    expect(typeOf(runLis[1]!.kids[0]!).kids.map((k) => k.className)).toEqual(["board-type-dot board-type-other", "board-type-name"]);
+    expect(typeOf(runLis[1]!.kids[0]!).kids[1]?.textContent).toBe("console");
+    expect(typeOf(runLis[1]!.kids[0]!).kids[1]?.title).toBe("console");
+    expect(tagsOf(runLis[1]!.kids[0]!)).toHaveLength(0);
+    expect(count([runLis[1]!.kids[0]!], "console")).toBe(1);
+    const noLabelBox = doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!;
+    expect(typeOf(noLabelBox).kids.map((k) => k.className)).toEqual(["board-type-dot board-type-other"]);
+    expect(typeOf(noLabelBox).kids).toHaveLength(1);
+    const sandboxBox = doc.getElementById("bd-list-stuck").kids[1]!.kids[0]!;
+    expect(count([sandboxBox], "沙箱出错")).toBe(1);
+    expect(sandboxBox.kids[0]!.kids[2]?.kids[0]?.textContent).toBe("沙箱出错");
+    expect(sandboxBox.kids[1]!.kids[0]?.textContent).toBe("卡在 准备");
+    expect(count([noLabelBox], "等人拍板")).toBe(1);
+    expect(noLabelBox.kids[1]!.kids[0]?.textContent).toBe("卡在 实现");
+    // 英文文案：bd-why 模板换成英文份（真页面按终端语言渲染）后同一张卡写「stuck at <阶段>」，原因仍只在红字行。
+    // / English copy: with the bd-why template swapped for the English one (the real page renders it by the
+    // terminal language) the same card reads "stuck at <phase>", the reason still on the red row alone.
+    const zhWhy = BD.why;
+    BD.why = "stuck at {s}";
+    try {
+      const enView = mkApi(null, "route-board", "en");
+      enView.api.renderBoard({
+        at: "2026-12-30T07:00:00.000Z",
+        infra: { max: null },
+        running: [],
+        board: {
+          counts: { mergedToday: 0, running: 0, review: 0, stuck: 1 },
+          columns: { todo: [], running: [], stuck: [{ issue: "1103", title: "", labels: [], stuck: { mode: "error", category: "Sandbox error", stage: "prep" } }], review: [], merged: [] },
+        },
+      });
+      const enBox = enView.doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!;
+      expect(enBox.kids[0]!.kids[2]?.kids[0]?.textContent).toBe("Sandbox error");
+      expect(enBox.kids[1]!.kids[0]?.textContent).toBe("stuck at 准备");
+    } finally {
+      BD.why = zhWhy;
+    }
     // 没被挡的卡没有「等」行，只有队列原因。 / An unblocked card has no waiting line, just the queue reason.
     api.renderBoard({
       at: "2026-12-30T07:00:00.000Z",
@@ -7608,13 +7770,56 @@ describe("startConsole", () => {
     // / Without a readable max the bar draws occupied cells only; a wholly missing snap.board (an older server)
     // reads as an empty board — five columns cleared, every note lit, no throw.
     api.renderBoard({ at: "2026-12-30T07:00:00.000Z", running: [{ issue: "9", phase: "verify", slotState: "working", startedAt: null }] });
-    expect(doc.getElementById("board-slots").kids.map(ringTextOf)).toEqual(["#9"]);
-    expect(ringSvgOf(doc.getElementById("board-slots").kids[0]!).kids.filter((k) => k.tag === "text")[0]!.attrs["textLength"]).toBeUndefined();
+    expect(doc.getElementById("board-slots").kids.map(ringTextOf)).toEqual(["9"]);
     expect(doc.getElementById("board-slots").kids.map(ringPhaseOf)).toEqual(["验证"]);
     expect(doc.getElementById("board-slots").kids.map((c) => ringArcsOf(c).length)).toEqual([1]);
     expect(t("bd-n-merged")).toBe("0");
     expect(doc.getElementById("bd-list-todo").kids).toHaveLength(0);
     expect(doc.getElementById("bd-e-todo").hidden).toBe(false);
+    // #1374 验收：环里只写数字、超过四位只写后四位（按字符串截，前导零不丢），完整的「#议题号 · 阶段名」落到环下
+    // 的 span；四位以内环下只写阶段名；环里的字 12px 且不用 textLength——位数 × 每位约 7px（等宽数字 12px 的
+    // 上限）不超过内径（2 × (半径 − 描边 / 2)）；空闲格环里没有文字、环下「空闲」。 / Acceptance on #1374: the
+    // ring holds digits only and from five digits on just the last four (sliced as a string, leading zeros kept),
+    // with the whole "#issue · phase" dropping to the span under the ring; four digits or fewer keep just the
+    // phase under it; the in-ring text is 12px with no textLength — digits × ~7px each (the ceiling for
+    // tabular 12px digits) stays within the inner diameter (2 × (radius − stroke / 2)); an idle cell has no
+    // text in the ring and "空闲" under it.
+    const ringCase = (issue: string, max: number): FakeEl[] => {
+      api.renderBoard({
+        at: "2026-12-30T07:00:00.000Z",
+        infra: { max },
+        running: [{ issue, phase: "implement", slotState: "working", startedAt: null }],
+        board: { counts: { mergedToday: 0, running: 1, review: 0, stuck: 0 }, columns: { todo: [], running: [], stuck: [], review: [], merged: [] } },
+      });
+      return doc.getElementById("board-slots").kids;
+    };
+    const expectFitsRing = (cell: FakeEl): void => {
+      const texts = ringTextsOf(cell);
+      const track = ringTrackOf(cell);
+      const inner = 2 * (parseFloat(track.attrs["r"]) - parseFloat(track.attrs["stroke-width"]) / 2);
+      for (const t of texts) {
+        expect(t.attrs["textLength"]).toBeUndefined();
+        expect(Array.from(t.textContent).length * 7).toBeLessThanOrEqual(inner);
+      }
+    };
+    const five = ringCase("12345", 2);
+    expect(five.map(ringTextOf)).toEqual(["2345", ""]);
+    expect(five.map(ringPhaseOf)).toEqual(["#12345 · 实现", "空闲"]);
+    expect(ringSvgOf(five[0]!).attrs["aria-label"]).toBe("#12345 实现");
+    expectFitsRing(five[0]!);
+    const four = ringCase("1346", 2);
+    expect(four.map(ringTextOf)).toEqual(["1346", ""]);
+    expect(four.map(ringPhaseOf)).toEqual(["实现", "空闲"]);
+    expectFitsRing(four[0]!);
+    const padded = ringCase("0012345", 2);
+    expect(padded.map(ringTextOf)).toEqual(["2345", ""]);
+    expect(padded.map(ringPhaseOf)).toEqual(["#0012345 · 实现", "空闲"]);
+    // 环里的文字节点只有文字、没有子节点；环下 span 同理（原文再长也不拆成元素）。 / The ring's text node
+    // holds text and no children; so does the span under it (however long the raw text, it never splits into elements).
+    for (const cell of [five[0]!, four[0]!, padded[0]!]) {
+      expect(ringTextsOf(cell)[0]!.kids).toHaveLength(0);
+      expect(cell.kids[0]!.kids[1]!.kids).toHaveLength(0);
+    }
     // #1305 三个纯函数的边界：档位顺序 failed > 运行中/排队 > 通过 > 全 0，行缺失、带 unknown、坏计数（负数 /
     // 小数 / 字符串）一律回 unknown、绝不默认通过；外链平台只认 https 加两种固定路径形状；行数两个都是非负
     // 整数才画「+a −d」（U+2212 减号），缺一或类型不对回「—」。 / The three #1305 pure functions' edges: the
@@ -7884,10 +8089,10 @@ describe("startConsole", () => {
     expect(sbar.map((c) => c.tag)).toEqual(["details", "span", "span", "span"]);
     expect(sbar[0]!.open).toBe(false);
     expect(sbar[0]!.kids).toHaveLength(1);
-    // #1346：summary 里是圆环加提示 span（环里议题号、环下阶段名、提示词单独一只 span，sync / toggle 只改
+    // #1346：summary 里是圆环加提示 span（环里议题号的数字、环下阶段名、提示词单独一只 span，sync / toggle 只改
     // 它），不再有「#258 门槛 · 展开日志」的整段胶囊文字。 / #1346: the summary holds the ring plus the hint
-    // span (the issue number in the ring, the phase under it, the hint in a span of its own that sync / toggle
-    // rewrite alone), no more whole-capsule "#258 门槛 · 展开日志" text.
+    // span (the issue number's digits in the ring, the phase under it, the hint in a span of its own that
+    // sync / toggle rewrite alone), no more whole-capsule "#258 门槛 · 展开日志" text.
     expect(sbar[0]!.kids[0]!.kids).toHaveLength(2);
     expect(sbar[0]!.kids[0]!.kids[0]!.className).toBe("board-ring");
     // details 格的取法与普通格不同：ringSvgOf 认「格 → 第一段环 → 环里第一层圆盘」的两跳，details 里 summary
@@ -7895,11 +8100,13 @@ describe("startConsole", () => {
     // reached differently from a plain one: ringSvgOf reads the two hops "cell → ring as first child → the disc
     // as the ring's first", and with a summary sandwiched into a details one passes the summary; the phase sits
     // on the ring itself (the summary's second child is the hint span).
-    expect(ringTextOf(sbar[0]!.kids[0]!)).toBe("#258");
+    expect(ringTextOf(sbar[0]!.kids[0]!)).toBe("258");
     expect(sbar[0]!.kids[0]!.kids[0]!.kids[1]!.textContent).toBe("门槛");
     expect(sbar[0]!.kids[0]!.kids[1]!.textContent).toBe("展开日志");
-    expect(ringTextOf(sbar[2]!)).toBe("#12x");
-    expect(ringPhaseOf(sbar[2]!)).toBe("门槛");
+    // #1374：议题号不是纯数字时环里不写字，环下写「#原文 · 阶段名」。 / #1374: a non-numeric issue number
+    // leaves the ring blank and puts "#raw · phase" under it.
+    expect(ringTextOf(sbar[2]!)).toBe("");
+    expect(ringPhaseOf(sbar[2]!)).toBe("#12x · 门槛");
     expect(fetchCalls).toHaveLength(0);
     // 展开：summary 换「收起」、补 pre（缓存还空、留白等回包）、立即拉一份，日志名过 encodeURIComponent。
     // / Expanding: the summary swaps to the collapse hint, the pre appends (the cache still empty, blank until
@@ -7914,7 +8121,7 @@ describe("startConsole", () => {
     expect(sbar[0]!.kids[0]!.kids[1]!.textContent).toBe("收起");
     // 环没有消失：展开态 summary 里圆环还在。 / The ring never vanished: the expanded summary still carries it.
     expect(sbar[0]!.kids[0]!.kids[0]!.className).toBe("board-ring");
-    expect(ringTextOf(sbar[0]!.kids[0]!)).toBe("#258");
+    expect(ringTextOf(sbar[0]!.kids[0]!)).toBe("258");
     expect(sbar[0]!.kids).toHaveLength(2);
     // 节流窗内重画：open 与 pre 恢复（展开态不闪）、不再发请求；拨快 6 秒、回包还在途时重画也不发（busy）。
     // / A redraw within the throttle window: open and the pre restored (the expansion never flashes), no new
@@ -8047,10 +8254,11 @@ describe("startConsole", () => {
     expect(vcard("review").kids[3]?.kids[1]?.className).toBe("board-add");
     expect(vcard("review").kids[3]?.kids[2]?.className).toBe("board-del");
     expect(vcard("merged").kids[3]?.kids.map((k) => k.textContent)).toEqual(["✓ 12/30 08:00"]);
-    // #1344：performance 标签画黄点、类型名写原名「performance」；标签自己带 board-type-perf。 / #1344: a
-    // performance label draws the yellow dot with the type name "performance"; its own tag carries
-    // board-type-perf.
-    expect(vcard("merged").kids[0]?.kids[0]?.kids[1]?.className).toBe("board-tag board-type-perf");
+    // #1344：performance 标签画黄点、类型名写原名「performance」；#1370 起它是唯一的标签，进了右上角就不再进
+    // 标签条（左段只剩议题号）。 / #1344: a performance label draws the yellow dot with the type name
+    // "performance"; from #1370, being the only label, it sits top-right and skips the tag strip (the left
+    // part keeps the issue number alone).
+    expect(vcard("merged").kids[0]?.kids[0]?.kids.map((k) => k.textContent)).toEqual(["#50"]);
     expect(vcard("merged").kids[0]?.kids).toHaveLength(2);
     expect(vcard("merged").kids[0]?.kids[1]?.className).toBe("board-type");
     expect(vcard("merged").kids[0]?.kids[1]?.kids[0]?.className).toBe("board-type-dot board-type-perf");
@@ -8386,7 +8594,7 @@ describe("startConsole", () => {
       steps: ["准备", "实现", "验证", "评审", "门槛", "落地"],
       other: "其他阶段",
       pr: "PR #{n}",
-      why: "{c} · 卡在 {s}",
+      why: "卡在 {s}",
       question: "问题：",
       excerpt: "摘录：",
       answer: "到议题上回答",

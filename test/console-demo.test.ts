@@ -28,7 +28,7 @@ import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
 import { MERGES_FILE, readMerges } from "../src/metrics.ts";
 import { boardSandbox, boardWorld, type MotionEl } from "./console-dom.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
@@ -147,22 +147,25 @@ describe("控制台演示启动器（#1062）", () => {
     expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue).sort()).toEqual([ISSUE, SANDBOX_ISSUE].sort());
     expect(snap.queue.status).toBe("fresh");
     // #1109：队列快照里带标题的在跑 258 与带原因的跳过 1101 首帧就在（议题页的标题与位置后原因取自这里）；
-    // #1216 起还有与在跑 258 文件冲突的跳过 1102。
+    // #1216 起还有与在跑 258 文件冲突的跳过 1102；#1376 起多一条在跑的 1346（进度环放大演示用的 4 位议题号，
+    // 标题靠这张票带到看板卡上），排在已排期的几行后面。
     // / #1109: the queue snapshot's running 258 with a title and skipped 1101 with a reason are in the first frame
     // (where the issues page's title and after-location reason come from); since #1216 a skipped 1102 conflicting
-    // with the running 258 also joins.
+    // with the running 258 also joins; since #1376 the running 1346 (the four-digit issue number the enlarged
+    // ring demo shows, its title riding this ticket onto the board card) takes a row after the scheduled ones.
     expect(snap.queue.rows.map((r) => [r.issue, r.state, r.title])).toEqual([
       ["258", "running", "队列快照的标题贯通到议题页"],
       [ISSUE, "scheduled", null],
       ["1009", "scheduled", null],
       ["1120", "scheduled", DIRTY_QUEUE_TITLE_CLEAN],
+      [WIDE_ISSUE, "running", WIDE_TITLE],
       ["1101", "skipped", null],
       ["1102", "skipped", null],
     ]);
-    expect(snap.queue.rows[4]?.reason).toBe("在等 #1100 关闭");
+    expect(snap.queue.rows[5]?.reason).toBe("在等 #1100 关闭");
     // #1216：队列里有一行文件冲突，英文演示的浏览器验收看得到改后的修饰读法。 / #1216: with one fileConflict
     // row in the queue, the English demo's browser check can see the reworded qualifier.
-    expect(snap.queue.rows[5]?.reason).toBe("和正在做的 #258 都改 src/queue.ts");
+    expect(snap.queue.rows[6]?.reason).toBe("和正在做的 #258 都改 src/queue.ts");
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
     todo.close();
@@ -264,8 +267,17 @@ describe("控制台演示启动器（#1062）", () => {
     // 959 的最后一条留 PR 事件是 leftForHuman：不派生原因码。 / 959's last left-PR event is leftForHuman: no
     // reason code derives.
     expect(r959).not.toHaveProperty("leftCode");
-    // 在做：258（门槛里干活、占一个槽位）。 / Running: 258 (working inside the gate, holding one slot).
+    // 在做：258（门槛里干活、占一个槽位）；#1376 起还有 1346（实现里干活、4 位议题号，进度环放大的演示数据），
+    // 两张的标题都取自队列快照的票。 / Running: 258 (working inside the gate, holding one slot); since #1376
+    // also 1346 (working inside implement, a four-digit issue number — the demo data for the enlarged ring), both
+    // titles taken from the queue snapshot's tickets.
     expect(board.columns.running.find((x) => x.issue === "258")).toMatchObject({ phase: "gate", slotState: "working" });
+    expect(board.columns.running.find((x) => x.issue === WIDE_ISSUE)).toMatchObject({
+      issue: WIDE_ISSUE,
+      title: WIDE_TITLE,
+      phase: "implement",
+      slotState: "working",
+    });
     // 待开工：队列的 scheduled / skipped 行按队列面板的行序（953 被卡住列认领走、258 的 running 行不进这列）；
     // 1101 的 blockers 是渲染原因里的议题号，1102 的原因照队列面板渲染出的原句。 / To-do: the queue's
     // scheduled / skipped rows in queue-panel order (953 claimed by stuck; 258's running row never joins);
@@ -277,7 +289,7 @@ describe("控制台演示启动器（#1062）", () => {
     // 已合并：902 的跟进 PR 1202（2 小时前）。 / Merged: 902's follow-up PR 1202 (2 hours back).
     expect(col("merged")).toEqual(["902"]);
     expect(board.columns.merged[0]).toMatchObject({ pr: "1202" });
-    expect(board.counts).toEqual({ mergedToday: 1, running: 1, review: 2, stuck: 2 });
+    expect(board.counts).toEqual({ mergedToday: 1, running: 2, review: 2, stuck: 2 });
     // 类型标签：演示 deps 行带的类型标签原样拷到同号议题的卡上（浏览器验收能在快照里看到），deps 里没有的
     // 议题（953 只来自待办、1001 只来自待办与交付）为空列表。 / Type labels: the demo deps rows' type labels copy
     // verbatim onto the same-numbered cards (visible in the snapshot for the browser check); issues absent from
@@ -350,7 +362,7 @@ describe("控制台演示启动器（#1062）", () => {
     expect(board.counts.running).toBe(board.columns.running.length);
     expect(board.counts.review).toBe(board.columns.review.length);
     expect(board.counts.stuck).toBe(board.columns.stuck.length);
-    expect(board.counts).toEqual({ mergedToday: 1, running: 1, review: 2, stuck: 2 });
+    expect(board.counts).toEqual({ mergedToday: 1, running: 2, review: 2, stuck: 2 });
     // 看板区块的静态 HTML 里没有操作标记（#1332 起教训区块住在规则卡里，它的四个操作也全由 renderLessons
     // 生成）：整段（到下一区块为止）没有按钮、没有 data-action、没有表单；整卡链接是过 isIssueNum 守卫的
     // #/issue/<n>，点进去就是议题详情。 / The board slice's static HTML carries no action marks (the lessons
@@ -394,13 +406,15 @@ describe("控制台演示启动器（#1062）", () => {
     const b = await firstFrame(c, cookie);
     const boardA = a.board!;
     const boardB = b.board!;
-    // 夹具生效：A 帧的 258 在做、B 帧进已合并，计数 1 → 2、在做 1 → 0。 / The fixture took effect: frame A
-    // holds 258 running, frame B moves it into merged, with counts 1 → 2 and running 1 → 0.
+    // 夹具生效：A 帧的 258 在做、B 帧进已合并，计数 1 → 2、在做 2 → 1（#1376 起演示还带着在跑的 1346，两帧
+    // 都留在在做列）。 / The fixture took effect: frame A holds 258 running, frame B moves it into merged, with
+    // counts 1 → 2 and running 2 → 1 (since #1376 the demo also carries the running 1346, which stays in the
+    // running column across both frames).
     expect(boardA.columns.running.map((x) => x.issue)).toContain("258");
     expect(boardA.columns.merged.map((x) => x.issue)).toEqual(["902"]);
     expect(boardB.columns.merged.map((x) => x.issue)).toEqual(["902", "258"]);
     expect(boardB.columns.running.map((x) => x.issue)).not.toContain("258");
-    expect(boardB.counts).toMatchObject({ mergedToday: 2, running: 0, review: 2, stuck: 2 });
+    expect(boardB.counts).toMatchObject({ mergedToday: 2, running: 1, review: 2, stuck: 2 });
     const feed = (sb: ReturnType<typeof boardSandbox>, snap: Snap): void => {
       const board = snap.board!;
       sb.draw(board.columns as unknown as Record<string, unknown[]>, board.counts as unknown as Record<string, number>);
@@ -421,18 +435,22 @@ describe("控制台演示启动器（#1062）", () => {
     const liB = byIssue(sb.doc.getElementById("bd-list-merged"), "258") as InstanceType<typeof MotionEl>;
     expect(liB).toBe(liA);
     expect(liB.className).toBe("board-just-merged board-fx-delay");
-    // 在做列（1 号位，left 1500）→ 已合并列（left 3000）的 FLIP；258 落在 902 后面，top 也差一行。
-    // / The FLIP from the running column (slot 1, left 1500) to merged (left 3000); 258 lands behind 902, so
-    // the top differs by a row too.
-    expect(liB.style.transform).toBe("translate(-1500px,-50px)");
+    // 在做列（1 号位，left 1500）→ 已合并列（left 3000）的 FLIP；258 落在 902 后面——#1376 起在做列前面还排着
+    // 1346（交付记录按议题号排序），258 本来就在第二行，挪过去还在第二行，top 不变（换行的 dy 断言在
+    // console-server 的 #1345 动效用例里）。 / The FLIP from the running column (slot 1, left 1500) to merged
+    // (left 3000); 258 lands behind 902 — and since #1376 the running column lists 1346 ahead of it (delivery
+    // records sort by issue number), so 258 already sat on the second row and keeps it: the top is unchanged
+    // (the row-shift dy assertion lives in the #1345 motion cases in console-server).
+    expect(liB.style.transform).toBe("translate(-1500px,0px)");
     expect(sb.doc.getElementById("bd-n-merged").textContent).toBe("1");
     expect(w.rafQ.length).toBeGreaterThan(0);
     for (let i = 0; i < 6; i++) w.flushRaf();
-    // 冲刷完：transform 清空、过渡挂上又收干净、计数滚到 2、在跑落 0。 / Drained: the transform cleared, the
-    // transition hung and tidied away, the counter rolled to 2, running landed on 0.
+    // 冲刷完：transform 清空、过渡挂上又收干净、已合并计数滚到 2、在做滚到 1（1346 还在跑）。 / Drained: the
+    // transform cleared, the transition hung and tidied away, the merged counter rolled to 2 and running to 1
+    // (1346 still runs).
     expect(liB.style.transform).toBe("");
     expect(sb.doc.getElementById("bd-n-merged").textContent).toBe("2");
-    expect(sb.doc.getElementById("bd-n-running").textContent).toBe("0");
+    expect(sb.doc.getElementById("bd-n-running").textContent).toBe("1");
     expect(w.rafQ).toHaveLength(0);
     // 兜底计时器收尾：假 DOM 不会来 animationend，滑动卡的「延迟 400ms + 光 1.2s + 200ms」= 1800ms 计时器
     // 摘掉绿光与延迟 class。 / The fallback timer finishes: a fake DOM never fires animationend, so the
@@ -480,7 +498,10 @@ describe("控制台演示启动器（#1062）", () => {
     expect(a.board!.counts.stuck).toBe(2);
     expect(b.board!.columns.stuck.map((x) => x.issue)).toContain("258");
     expect(b.board!.columns.running.map((x) => x.issue)).not.toContain("258");
-    expect(b.board!.counts).toMatchObject({ running: 0, stuck: 3 });
+    // 在做 2 → 1：#1376 起演示还带着在跑的 1346，两帧都在在做列。 / Running 2 → 1: since #1376 the demo also
+    // carries the running 1346, in the running column across both frames.
+    expect(a.board!.counts.running).toBe(2);
+    expect(b.board!.counts).toMatchObject({ running: 1, stuck: 3 });
     const feed = (sb: ReturnType<typeof boardSandbox>, snap: Snap): void => {
       const board = snap.board!;
       sb.draw(board.columns as unknown as Record<string, unknown[]>, board.counts as unknown as Record<string, number>);
@@ -798,14 +819,15 @@ describe("控制台演示启动器（#1062）", () => {
       expect(card, name).toBeDefined();
       return card!;
     };
-    // A（演示 root，无名字 → 目录名开头）：在跑 2（258 与 1001）、在线、有合并与回滚率。 / A (the demo root,
-    // no name → the directory name's prefix): 2 running (258 and 1001), online, with merges and a revert rate.
+    // A（演示 root，无名字 → 目录名开头）：在跑 3（258、1001 与 #1376 加的 1346）、在线、有合并与回滚率。
+    // / A (the demo root, no name → the directory name's prefix): 3 running (258, 1001 and #1376's 1346),
+    // online, with merges and a revert rate.
     const a = f.projects.find((p) => p.path === root);
     expect(a).toBeDefined();
     expect(a!.name.startsWith("sandpipe-console-demo-")).toBe(true);
     expect(a!.error).toBeUndefined();
     expect(a!.controller).toBe("online");
-    expect(a!.counts.running).toBe(2);
+    expect(a!.counts.running).toBe(3);
     expect(a!.counts.mergedToday).toBeGreaterThanOrEqual(1);
     // A 的 30 天回滚率：1101（60h 前）与 1105（200h 前）都在 30 天窗内，2/6。 / A's 30-day revert rate: 1101
     // (60h back) and 1105 (200h back) both sit inside the 30-day window, 2/6.
@@ -828,10 +850,10 @@ describe("控制台演示启动器（#1062）", () => {
     expect(broken.error).toBe("broken");
     expect(broken.counts).toEqual({ running: 0, mergedToday: 0, review: null, stuck: null });
     expect(broken.revertRate).toBeNull();
-    // 合计只含 A+B：在做 2（A 的 2 + B 的 0）、回滚率 (2+1)/(6+2)=0.375，损坏的 C 不进来。
-    // / The totals carry A+B only: running 2 (A's 2 plus B's 0), revert rate (2+1)/(6+2) = 0.375 — broken C
+    // 合计只含 A+B：在做 3（A 的 3 + B 的 0）、回滚率 (2+1)/(6+2)=0.375，损坏的 C 不进来。
+    // / The totals carry A+B only: running 3 (A's 3 plus B's 0), revert rate (2+1)/(6+2) = 0.375 — broken C
     // never enters.
-    expect(f.totals.running).toBe(2);
+    expect(f.totals.running).toBe(3);
     expect(f.totals.revertRate).toBeCloseTo(0.375, 9);
     todo.close();
   });
@@ -876,10 +898,12 @@ describe("控制台演示启动器（#1062）", () => {
   });
 
   // —— #1230 浏览器验收：演示要有一张「等 CI」卡——等审议题 1001（PR #1042）的交付停在 re-review、槽位状态
-  // ci-waiting，运行环境页画灰字等 CI 格子、阶段走泳道名映射（「复审」/ Re-review），不占槽位（busy 仍只算 258）。
+  // ci-waiting，运行环境页画灰字等 CI 格子、阶段走泳道名映射（「复审」/ Re-review），不占槽位（busy 只算占槽的
+  // 258 与 #1376 加的 1346）。
   // —— #1230's browser check: the demo needs a "waiting for CI" card — the awaiting-review issue 1001's (PR #1042)
   // delivery sits at re-review with slot state ci-waiting, so the infra page draws a gray waiting-for-CI cell whose
-  // phase rides the lane-name mapping ("复审" / Re-review), holding no slot (busy still counts only 258).
+  // phase rides the lane-name mapping ("复审" / Re-review), holding no slot (busy counts only the slot holders 258
+  // and #1376's 1346).
   it("演示带一张等 CI 卡（#1230 浏览器验收）：1001 的交付 ci-waiting、阶段 re-review，不占槽位", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
@@ -890,7 +914,9 @@ describe("控制台演示启动器（#1062）", () => {
     const row = snap.running.find((r) => r.issue === PR_OPEN_ISSUE);
     expect(row?.phase).toBe("re-review");
     expect(snap.infra?.ciWaiting).toEqual([row?.delivery]);
-    expect(snap.infra?.busy).toBe(1);
+    // busy 只数占槽的交付：258 与 1346 各一个，等 CI 的 1001 不在里头。 / busy counts only the slot holders:
+    // one each for 258 and 1346, the CI-waiting 1001 left out.
+    expect(snap.infra?.busy).toBe(2);
     expect(snap.stale.map((r) => r.issue)).not.toContain(PR_OPEN_ISSUE);
     todo.close();
   });

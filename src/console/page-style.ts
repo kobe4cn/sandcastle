@@ -639,20 +639,26 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-stat-stuck { color:var(--action); }
 .board-stat-l { color:var(--muted); font-size:12px; }
 /* 位置条（#1346）：每格一个圆环（不再胶囊格）——忙碌环带 --running 进度弧、外圈真实光晕层呼吸（@keyframes
-   只动 opacity / transform，样式锁），空闲格灰色空环；占用与否不只靠颜色（环里的字不同：议题号 vs 空闲）。
-   底环走 --border、空闲底环由 .board-slot-idle 压到 --idle；进度弧不设 stroke-dashoffset 过渡（弧长跟 2 秒
-   快照瞬时变化，过渡会被样式锁拦）。 / The slot bar (#1346): every cell is one ring (no more pill cells) — a
-   busy ring carries the --running progress arc with a real glow layer breathing around it (the @keyframes touch
-   opacity / transform only, the style lock), an idle cell a gray empty ring; occupied or not never rides color
-   alone (the words inside differ: issue number vs idle). The track strokes --border, an idle cell's track drops
-   to --idle via .board-slot-idle; the arc gets no stroke-dashoffset transition (the arc length jumps with each
-   2-second snapshot, and a transition would trip the style lock). */
+   只动 opacity / transform，样式锁），空闲格灰色空环；占用与否不只靠颜色（环里有数字、环下写阶段名的是忙碌格，
+   环里没字、环下写「空闲」的是空闲格）。#1374 起环 48×48：环里只写议题号的数字、12px、不用 textLength 压缩
+   （四位数字约 28px，落在内径 36 里）；环下文字放宽到 96px 并逐字符折行——装得下「#12345 · 门槛」，坏议题号
+   的原文不丢也不撑破位置条。底环走 --border、空闲底环由 .board-slot-idle 压到 --idle；进度弧不设
+   stroke-dashoffset 过渡（弧长跟 2 秒快照瞬时变化，过渡会被样式锁拦）。 / The slot bar (#1346): every cell is
+   one ring (no more pill cells) — a busy ring carries the --running progress arc with a real glow layer
+   breathing around it (the @keyframes touch opacity / transform only, the style lock), an idle cell a gray
+   empty ring; occupied or not never rides color alone (a busy cell has digits in the ring and the phase under
+   it, an idle cell a blank ring and "空闲" under it). Since #1374 the ring is 48×48: it holds only the issue
+   number's digits, 12px, with no textLength squeeze (four digits run ~28px, inside the 36 inner diameter); the
+   wording under it widens to 96px and folds character by character — room for "#12345 · 门槛", and a bad issue
+   number's raw text is neither lost nor bursting the bar. The track strokes --border, an idle cell's track
+   drops to --idle via .board-slot-idle; the arc gets no stroke-dashoffset transition (the arc length jumps
+   with each 2-second snapshot, and a transition would trip the style lock). */
 .board-slots { display:flex; flex-wrap:wrap; gap:10px; margin:0 0 16px; }
 .board-slot { display:inline-block; font-size:12px; min-width:0; }
 .board-ring { display:inline-flex; flex-direction:column; align-items:center; gap:2px; }
 .board-ring-disc { position:relative; display:inline-block; line-height:0; }
 .board-ring-disc svg { display:block; position:relative; }
-.board-ring-glow { position:absolute; inset:-3px; border-radius:999px; background:var(--running); opacity:.3; pointer-events:none; animation:board-breathe 2.4s ease-in-out infinite; }
+.board-ring-glow { position:absolute; inset:-4px; border-radius:999px; background:var(--running); opacity:.3; pointer-events:none; animation:board-breathe 2.4s ease-in-out infinite; }
 @keyframes board-breathe {
   0%, 100% { opacity:.3; transform:scale(1); }
   50% { opacity:.08; transform:scale(1.18); }
@@ -661,19 +667,18 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-ring-arc { stroke:var(--running); fill:none; }
 .board-ring-text { fill:var(--fg); font-size:12px; font-weight:600; }
 .board-slot-idle .board-ring-track { stroke:var(--idle); }
-.board-slot-idle .board-ring-text { fill:var(--muted); }
-.board-ring-phase { color:var(--muted); font-size:12px; line-height:1.2; max-width:72px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.board-ring-phase { color:var(--muted); font-size:12px; line-height:1.2; max-width:96px; text-align:center; white-space:normal; overflow-wrap:anywhere; }
 /* #1343：忙碌位置展开日志（<details>）：summary 去原生三角、加指针、环与提示词横排（提示词行高对齐环的
-   36px）；展开态收圆角、加内边距与 surface-2 底，日志 pre 与环拉开；日志 pre 的 pre-wrap / anywhere /
+   48px，#1374 放大）；展开态收圆角、加内边距与 surface-2 底，日志 pre 与环拉开；日志 pre 的 pre-wrap / anywhere /
    max-width 放基础样式不进媒体查询——日志行没有空格、可达 2000 码点，任何宽度都要逐字符折行不撑破。 /
    #1343: a busy slot's log expansion (<details>): the summary loses its native marker and gains the pointer,
-   the ring and the hint laid out in a row (the hint's line height matching the ring's 36px); the open state
+   the ring and the hint laid out in a row (the hint's line height matching the ring's 48px, grown by #1374); the open state
    rounds the corners and pads over a surface-2 fill so the log pre clears the ring; the log pre's pre-wrap /
    anywhere / max-width live in the base styles, not the media query — log lines carry no spaces and reach 2000
    code points, every width must fold character by character instead of bursting. */
 .board-slot summary { list-style:none; cursor:pointer; display:flex; align-items:flex-start; gap:6px; }
 .board-slot summary::-webkit-details-marker { display:none; }
-.board-slot-hint { color:var(--muted); line-height:36px; }
+.board-slot-hint { color:var(--muted); line-height:48px; }
 .board-slot[open] { border-radius:8px; padding:2px 6px 6px; background:var(--surface-2); }
 .board-slot-log { margin:6px 0 0; padding:8px; border:1px dashed var(--border); border-radius:6px; color:var(--muted); font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; }
 /* #1350：宽屏五列各最小 200px（minmax 的下限），列区装进横向滚动容器——放不下时在容器里滚、页面本身不出
@@ -706,7 +711,16 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-col-stuck { background:color-mix(in srgb, var(--action) 6%, var(--surface)); }
 .board-col-merged { background:color-mix(in srgb, var(--ok) 6%, var(--surface)); }
 .board-empty { margin:0; color:var(--muted); font-size:12px; }
-.board-cards { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
+/* #1376（#1347 验收发现）：列表 ul 加 4px 6px 内边距——合并绿光 / 卡住红光画在卡片 ::after 的 box-shadow 上，
+   而列表是滚动容器、按内边距盒裁切（见下一条 max-height / overflow-y），内边距为 0 时首尾卡的上下边、所有卡
+   的左右边一点余量都没有，光晕被裁平；等量的负外边距把多出来的地方收回去，卡片与列高都不挪位。overflow
+   本身不去掉（列内滚动照旧）。 / #1376 (found verifying #1347): the list ul gains 4px 6px of padding — the
+   merged green / stuck red glow paints the card ::after's box-shadow, and the list is a scroll container
+   clipping at its padding box (the max-height / overflow-y rule below); with zero padding the first and last
+   cards' top / bottom edges and every card's left / right edges had no room, slicing the glow flat. An equal
+   negative margin hands the extra back, so neither the cards nor the column height move; overflow itself stays
+   (the in-column scroll is unchanged). */
+.board-cards { display:flex; flex-direction:column; gap:8px; margin:-4px -6px; padding:4px 6px; list-style:none; }
 .board-cards li { min-width:0; }
 /* #1344：宽屏列内卡片区纵向滚动、列高与视口对齐——上限留出页面顶部（顶栏、标题、规则卡、统计、位置条、
    列头）的大致高度，max() 保证矮视口下至少还有 240px 可看；≤900px 媒体查询里取消限高、列改纵向堆叠。 /
@@ -1052,11 +1066,15 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
      容器宽。 / #1343: an expanded busy slot takes the whole row on narrow screens (the bar is a wrapping flex,
      flex-basis:100% claims one), giving the log pre the container's width. */
   .board-slots .board-slot[open] { flex-basis:100%; }
-  /* #1346：窄屏环缩到 28px（CSS width 盖过 SVG 的 width 属性，viewBox 等比缩、弧长比例不变），提示词行高
-     跟着对齐。 / #1346: narrow screens shrink the ring to 28px (the CSS width overrides the SVG width
-     attribute, the viewBox scales proportionally and the arc ratio holds), the hint's line height follows. */
-  .board-slots .board-ring-disc svg { width:28px; height:28px; }
-  .board-slots .board-slot-hint { line-height:28px; }
+  /* #1346 / #1374：窄屏环只缩到 44px（CSS width 盖过 SVG 的 width 属性，viewBox 不变、整环按 44/48 等比缩、弧长
+     比例不变），提示词行高跟着对齐；viewBox 的缩放会连带把环里的字缩到 11px，所以字号按同一比例补回
+     （12px × 48 / 44），屏幕上仍是 12px。 / #1346 / #1374: narrow screens shrink the ring only to 44px (the
+     CSS width overrides the SVG width attribute, the viewBox holds and the whole ring scales by 44/48, the arc
+     ratio unchanged), the hint's line height follows; the viewBox scaling would drag the in-ring text down to
+     11px, so the font scales back up by the same ratio (12px × 48 / 44) — still 12px on screen. */
+  .board-slots .board-ring-disc svg { width:44px; height:44px; }
+  .board-slots .board-slot-hint { line-height:44px; }
+  .board-slots .board-ring-text { font-size:calc(12px * 48 / 44); }
   /* #1344：窄屏取消列内卡片区限高——列改纵向堆叠后每列全额展开，页面自然滚。 / #1344: narrow screens lift
      the card-area height cap — columns stack vertically and each expands in full, the page scrolls naturally. */
   .board-cards { max-height:none; overflow:visible; }
