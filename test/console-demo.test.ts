@@ -28,10 +28,11 @@ import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_FORGE_REVIEW, DEMO_STUCK_CARDS, DEMO_FORGE_STALE_MS, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_FORGE_REVIEW, DEMO_STUCK_CARDS, DEMO_FORGE_STALE_MS, DEMO_STALE_CONSOLE_PORT, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
 import type { BoardForgeCard } from "../src/board-forge.ts";
 import { MERGES_FILE, readMerges } from "../src/metrics.ts";
 import { boardSandbox, boardWorld, BOARD_BD, type MotionEl } from "./console-dom.ts";
+import { consoleRecordPath } from "../src/console/console-record.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -899,9 +900,11 @@ describe("控制台演示启动器（#1062）", () => {
     // A 的 30 天回滚率：1101（60h 前）与 1105（200h 前）都在 30 天窗内，2/6。 / A's 30-day revert rate: 1101
     // (60h back) and 1105 (200h back) both sit inside the 30-day window, 2/6.
     expect(a!.revertRate).toBeCloseTo(2 / 6, 9);
-    // A 的控制台就是这个演示进程（#1381）：运行记录有效、pid 活着 → 卡带 consoleUrl（不带 token）。
+    // A 的控制台就是这个演示进程（#1381）：运行记录有效、pid 活着 → 卡带 consoleUrl——工厂页的「在跑」样例
+    // （#1382 夹具）；地址里没有 token，登录仍要用那个控制台终端里打印的链接，整个响应里也没有 token 字样。
     // / A's console is this demo process itself (#1381): the run record is valid with a live pid, so the card
-    // carries consoleUrl (no token).
+    // carries consoleUrl — the factory page's "running" sample (the #1382 fixture); the address holds no token
+    // (signing in still takes the link printed in that console's terminal) and neither does the whole response.
     expect(a!.consoleUrl).toBe(`http://127.0.0.1:${c.port}/`);
     // B：只有合并与回滚 → 今日合并 1、回滚率 0.5、无租约未在跑；快照过期（#1380 夹具）→ 待审 / 卡住是 null，
     // 不是 0。 / B: merges and a revert only → merged today 1, revert rate 0.5, no lease so not running; its
@@ -911,8 +914,24 @@ describe("控制台演示启动器（#1062）", () => {
     expect(b.counts).toEqual({ running: 0, mergedToday: 1, review: null, stuck: null });
     expect(b.revertRate).toBe(0.5);
     expect(b.controller).toBe("offline");
-    // B 没有控制台在跑（没有运行记录）→ 不带 consoleUrl 键。 / No console runs for B (no run record) → no consoleUrl key.
+    // B 的「记录过期」样例（#1382 夹具）：运行记录文件还在、端口 4567，但 pid 已经退出 → 数据层不给 consoleUrl
+    // 键。文件存在证明这是「过期」而不是「没写」——工厂页据此只画启动命令、不出「打开控制台」链接。
+    // / B's "stale record" sample (the #1382 fixture): the run record file is still there naming port 4567, but
+    // its pid has exited → the data layer hands over no consoleUrl key. The file's presence proves this is
+    // "stale" rather than "never written" — the factory page draws only the launch command, no "open console" link.
+    const bRecordPath = consoleRecordPath(join(root, "factory-demo-b"));
+    expect(existsSync(bRecordPath)).toBe(true);
+    const bRecord = JSON.parse(readFileSync(bRecordPath, "utf8")) as { pid: number; port: number; startedAt: string };
+    expect(bRecord.port).toBe(DEMO_STALE_CONSOLE_PORT);
+    expect(Number.isSafeInteger(bRecord.pid)).toBe(true);
+    expect(bRecord.pid).not.toBe(process.pid);
     expect("consoleUrl" in b).toBe(false);
+    // 整个响应里带 consoleUrl 的只有 A 一张卡。 / Across the whole response only A's card carries consoleUrl.
+    expect(f.projects.filter((p) => "consoleUrl" in p).map((p) => p.name)).toEqual([a!.name]);
+    expect(f.projects.find((p) => p.name === "demo-c" && "consoleUrl" in p)).toBeUndefined();
+    // 这个控制台自己的登录 token 不出现在 /api/factory 的响应里。 / This console's own sign-in token appears
+    // nowhere in the /api/factory response.
+    expect(r.body).not.toContain(new URL(c.url).searchParams.get("token")!);
     // C：run.lock 坏 → broken 卡，数字全 0。 / C: broken run.lock → a broken card, all numbers zero.
     const broken = byName("demo-c");
     expect(broken.error).toBe("broken");

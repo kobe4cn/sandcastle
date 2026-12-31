@@ -41,7 +41,8 @@ import { setTermLanguage } from "../src/term.ts";
 import { newDeliveryId, saveDeliveryState } from "../src/delivery-state.ts";
 // 场景夹具与假 forge 挪进了 test/console-demo.ts（#1062：演示器与 e2e 共用这一份）。 / The scenario fixtures and
 // the fake forge moved into test/console-demo.ts (#1062: the demo and the e2e share this one copy).
-import { AGENT_LOGIN, commentsFor, demoDeps, DEMO_RUNNING_DELIVERY, DEMO_WEBHOOK_URL, gatherFor, HOST_LOGIN, ISSUE, makeForge, PR_OPEN_ISSUE, PR_OPEN_PR, seedConsoleDemo, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
+import { AGENT_LOGIN, commentsFor, demoDeps, DEMO_RUNNING_DELIVERY, DEMO_STALE_CONSOLE_PORT, DEMO_WEBHOOK_URL, demoDepsPanel, gatherFor, HOST_LOGIN, ISSUE, makeForge, PR_OPEN_ISSUE, PR_OPEN_PR, seedConsoleDemo, seedFactoryDemo, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
+import { consoleRecordPath } from "../src/console/console-record.ts";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -315,7 +316,7 @@ describe("控制台场景走通 e2e（#1009）", () => {
   // elapsed cells carry cell-nowrap so they never fold on narrow screens; headers were already nowrap globally;
   // the board page's three narrow-screen rules (#1306: five columns fall to one, the counters to two, the type
   // tags wrap) are locked inside the ≤900px media-query block too.
-  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 中间宽度与窄屏（≤1100px）能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap、看板 ≤900px 三条规则（#1306）；英文夹具再断言一遍", async () => {
+  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 中间宽度与窄屏（≤1100px）能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap、看板 ≤900px 三条规则（#1306）、工厂卡「打开控制台」链接与提示 anywhere（#1382）；英文夹具再断言一遍", async () => {
     // 页面结构断言随服务端语言跑一遍（标签随语言变，结构不变）；样式断言语言无关，一并放进每组。
     // / The page-structure assertions run once per server language (labels follow the language, the structure
     // doesn't change); the style assertions are language-independent and ride along in each group.
@@ -419,6 +420,21 @@ describe("控制台场景走通 e2e（#1009）", () => {
       const narrowBlock = consoleStyle().slice(consoleStyle().indexOf("@media (max-width: 900px)"));
       expect(narrowBlock).not.toContain("animation:none");
       expect(narrowBlock).not.toContain("board-just-");
+      // 工厂卡（#1382）：「打开控制台」链接与登录提示逐字符可换行——英文提示一句较长，在 390 宽的单列卡里要折行、
+      // 不能把卡撑破。卡是 min-width:0 的纵向 flex 列，链接与提示是卡的直接子项、宽度跟着卡走；窄屏 .fc-cards 退单列
+      // 1fr（1fr 轨道的最小值是内容宽，靠卡的 min-width:0 兜住）。两条规则在窄屏块外、块内没有对它们的改写。
+      // / Factory cards (#1382): the "open console" link and its sign-in hint break anywhere — the English hint
+      // is a long sentence that must fold inside a 390px single-column card instead of bursting it. The card is
+      // a min-width:0 flex column and the link / hint are its direct children, following the card's width; on
+      // narrow screens .fc-cards falls back to a single 1fr track (a 1fr track's minimum is its content width,
+      // caught by the card's min-width:0). Both rules live outside the narrow block and nothing inside rewrites them.
+      expect(consoleStyle()).toContain(".fc-card { display:flex; flex-direction:column; gap:6px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; min-width:0; }");
+      expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.fc-cards \{ grid-template-columns:1fr; \}/);
+      const openRule = consoleStyle().split("\n").find((l) => l.startsWith(".fc-card-open {")) ?? "";
+      expect(openRule).toContain("overflow-wrap:anywhere");
+      const openHintRule = consoleStyle().split("\n").find((l) => l.startsWith(".fc-card-open-hint {")) ?? "";
+      expect(openHintRule).toContain("overflow-wrap:anywhere");
+      expect(narrowBlock).not.toContain("fc-card-open");
     };
     const root = tempDir();
     writeFreshLease(root);
@@ -1648,6 +1664,269 @@ describe("一句话派活整个场景 e2e（#1327）", () => {
     setTermLanguage("en", {});
     try {
       await expectCloseAfterSuccess("Close", "Cancel");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+});
+
+// —— #1382：点项目卡跳到在跑的控制台——整个场景：演示夹具起真实控制台 → 真实 GET /api/factory（运行记录是真文件、pid 真探
+// 活）→ 真实页面脚本（fcIsNum 到 loadFactory 原文）对着这个响应渲染。单测（console-server.test.ts）用假数据锁了链接画法的
+// 各条边界，这里锁的是两头接得上：数据层给的 consoleUrl 落到 A 卡的链接上，过期记录的 B 卡只有启动命令。
+// / —— #1382: clicking a project card through to its running console — the whole scene: the demo fixtures start a real
+// console → the real GET /api/factory (run records are real files, the pid really probed) → the real page script (the
+// fcIsNum-to-loadFactory text) rendering that response. The unit tests (console-server.test.ts) lock the link-drawing
+// edges with fake data; what gets locked here is that the two ends meet: the data layer's consoleUrl lands on A's card as
+// the link, and B with its stale record shows only the launch command. ——
+describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
+  /**
+   * 页面脚本的假节点：记标签名、class、href / target / rel、title 与 setAttribute 写的属性。写 textContent 清掉子节点
+   * （与真 DOM 一致），有子节点时读出来是子节点文字的拼接。
+   * / The page script's fake node: it records the tag name, class, href / target / rel, title and the attributes
+   * setAttribute writes. Writing textContent drops the children (as a real DOM does); with children present the read
+   * gives their text joined.
+   */
+  class PageEl {
+    tag = "";
+    className = "";
+    title = "";
+    hidden = false;
+    href = "";
+    target = "";
+    rel = "";
+    attrs: Record<string, string> = {};
+    kids: PageEl[] = [];
+    private text = "";
+    get textContent(): string {
+      return this.kids.length > 0 ? this.kids.map((k) => k.textContent).join("") : this.text;
+    }
+    set textContent(v: string) {
+      this.text = v;
+      this.kids = [];
+    }
+    appendChild(c: PageEl): void {
+      this.kids.push(c);
+    }
+    setAttribute(name: string, value: string): void {
+      this.attrs[name] = value;
+    }
+  }
+
+  /** 一棵假节点树里的全部文字与属性值（找 token 用）。 / Every text and attribute value in a fake-node tree (for hunting the token). */
+  const stringsOf = (e: PageEl): string[] => [e.href, e.target, e.rel, e.title, e.textContent, ...Object.values(e.attrs), ...e.kids.flatMap(stringsOf)];
+  /** 一棵假节点树里的全部标签名（数链接用）。 / Every tag name in a fake-node tree (for counting links). */
+  const tagsOf = (e: PageEl): string[] => [e.tag, ...e.kids.flatMap(tagsOf)];
+
+  type Card = { name: string; path: string; error?: string; controller: string; forgeAt: string | null; consoleUrl?: string };
+  type FactoryApi = { empty: boolean; totals: { running: number; mergedToday: number; review: number | null; stuck: number | null; revertRate: number | null; forgeIncomplete: boolean }; projects: Card[] };
+
+  /**
+   * 从真实页面抠出工厂页脚本的原文——pad2 / fmtT / fmtShort / icon、CTRL 与 FC 两个文案包、fcIsNum 到 loadFactory——放进
+   * new Function 真跑：假 document 按需发节点，隐藏 span 的文字照真实 HTML 种下（页面按语言渲染时经 escapeHtml，这里
+   * 还原五个实体），fetch 原样打到真实控制台（带 cookie）。visibleRoute 预设成 route-factory——真页面里它由路由函数在
+   * 进 #/factory 时写，这里不跑路由。返回按 id 取节点的句柄与脚本真发过的请求路径。
+   * / Slices the factory page script's own text out of the real page — pad2 / fmtT / fmtShort / icon, the CTRL and
+   * FC copy bundles, fcIsNum through loadFactory — and runs it for real in a new Function: the fake document hands
+   * out nodes on demand, the hidden spans' text is seeded off the real HTML (escaped at render time, the five
+   * entities restored here) and fetch goes straight to the real console (with the cookie). visibleRoute is preset
+   * to route-factory — in the real page the router writes it on entering #/factory, and no routing runs here.
+   * Returns the by-id node handle plus the paths the script really requested.
+   */
+  const pageFactory = async (port: number, body: string, cookie: string): Promise<{ el(id: string): PageEl; paths: string[] }> => {
+    const els: Map<string, PageEl> = new Map();
+    const el = (id: string): PageEl => {
+      let e = els.get(id);
+      if (!e) {
+        e = new PageEl();
+        els.set(id, e);
+      }
+      return e;
+    };
+    const grab = (name: string): string => {
+      const s = body.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return body.slice(s, body.indexOf("\n}", s) + 3);
+    };
+    const bundle = (head: string): string => {
+      const s = body.indexOf(head);
+      expect(s, head).toBeGreaterThan(0);
+      return body.slice(s, body.indexOf("};", s) + 2);
+    };
+    const unescape = (s: string): string => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    for (const m of body.matchAll(/<span id="([^"]+)" hidden>([^<]*)<\/span>/g)) el(m[1]!).textContent = unescape(m[2]!);
+    const paths: string[] = [];
+    const pageFetch = (path: string): Promise<Response> => {
+      paths.push(path);
+      return fetch(`http://127.0.0.1:${port}${path}`, { headers: { cookie } });
+    };
+    const doc = {
+      getElementById: el,
+      createElement: (tag: string): PageEl => {
+        const e = new PageEl();
+        e.tag = tag;
+        return e;
+      },
+      createElementNS: (_ns: string, tag: string): PageEl => {
+        const e = new PageEl();
+        e.tag = tag;
+        return e;
+      },
+    };
+    new Function(
+      "document",
+      "fetch",
+      [
+        'var visibleRoute = "route-factory";',
+        "var factorySeq = 0;",
+        grab("pad2"),
+        grab("fmtT"),
+        grab("fmtShort"),
+        grab("icon"),
+        bundle("var CTRL = {"),
+        bundle("var FC = {"),
+        "function label(id) { return document.getElementById(id).textContent; }",
+        grab("fcIsNum"),
+        grab("fcNum"),
+        grab("fcPct"),
+        grab("fcOk"),
+        grab("fcCard"),
+        grab("fcFail"),
+        grab("renderFactory"),
+        grab("loadFactory"),
+        "loadFactory();",
+      ].join("\n"),
+    )(doc, pageFetch);
+    // 等脚本的 fetch 链跑完：画出了卡片或进了失败行才算到头（每轮让出一个宏任务，真请求要时间），到头后再让几轮
+    // 微任务跑尽；5 秒还没动静就报错，不一声不响地挂着。
+    // / Wait for the script's fetch chain: it is done once cards are drawn or the failure line shows (each turn
+    // yields a macrotask — a real request takes time), then a few more microtask turns drain; 5 seconds with no
+    // result raises instead of hanging in silence.
+    const deadline = Date.now() + 5000;
+    while (el("fc-cards").kids.length === 0 && el("fc-fail").hidden) {
+      if (Date.now() > deadline) throw new Error("工厂页脚本没画出卡片也没进失败行 / the factory page script drew no cards and never reached the failure line");
+      await new Promise((r) => setImmediate(r));
+    }
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    return { el, paths };
+  };
+
+  /** 整个场景：夹具 → 真实 /api/factory → 真实页面脚本，中英各跑一遍（文案随语言）。 / The whole scene: fixtures → the real /api/factory → the real page script, once per language (the copy follows it). */
+  const expectJump = async (open: string, hint: string, asOf: string, more: string): Promise<void> => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const registry = seedFactoryDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel(), projectsFile: registry });
+    const cookie = await cookieFor(c);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    // 数据层：A（演示 root，本控制台在跑）带 consoleUrl 且就是本控制台地址；B（过期记录：文件在、pid 已死）不带；C 仍是
+    // 损坏卡；合计只含 A+B——在做 3、回滚率 (2+1)/(6+2)，B 的快照过期所以「不全」。
+    // / The data layer: A (the demo root, this very console running) carries consoleUrl equal to this console's
+    // address; B (a stale record — the file is there, the pid is dead) carries none; C stays a broken card; the
+    // totals hold A+B only — 3 running, revert rate (2+1)/(6+2), "incomplete" because B's snapshot is stale.
+    const r = await rawApi(c.port, "/api/factory", { cookie });
+    expect(r.status).toBe(200);
+    const f = JSON.parse(r.body) as FactoryApi;
+    expect(f.empty).toBe(false);
+    expect(f.projects).toHaveLength(3);
+    const a = f.projects.find((p) => p.path === root);
+    expect(a).toBeDefined();
+    expect(a!.consoleUrl).toBe(`http://127.0.0.1:${c.port}/`);
+    const b = f.projects.find((p) => p.name === "demo-b");
+    expect(b).toBeDefined();
+    expect(b!.controller).toBe("offline");
+    expect("consoleUrl" in b!).toBe(false);
+    // B 不带链接是因为「过期」而不是「没写」：记录文件在，端口是夹具写的那个。 / B lacks the link because its
+    // record is stale, not missing: the file is there with the port the fixture wrote.
+    const bRecord = JSON.parse(readFileSync(consoleRecordPath(join(root, "factory-demo-b")), "utf8")) as { port: number };
+    expect(bRecord.port).toBe(DEMO_STALE_CONSOLE_PORT);
+    const broken = f.projects.find((p) => p.name === "demo-c");
+    expect(broken).toBeDefined();
+    expect(broken!.error).toBe("broken");
+    expect(f.totals.running).toBe(3);
+    expect(f.totals.revertRate).toBeCloseTo(0.375, 9);
+    expect(f.totals.forgeIncomplete).toBe(true);
+    // 登录 token 只在控制台终端打印的链接里，响应与页面都不带。 / The sign-in token lives only in the link the
+    // console prints in its terminal — neither the response nor the page carries it.
+    const token = new URL(c.url).searchParams.get("token")!;
+    expect(token.length).toBeGreaterThan(0);
+    expect(r.body).not.toContain(token);
+    expect(page.body).not.toContain(token);
+    // 页面脚本真跑：只发一次 /api/factory。 / The page script for real: exactly one /api/factory request.
+    const ui = await pageFactory(c.port, page.body, cookie);
+    expect(ui.paths).toEqual(["/api/factory"]);
+    const cards = ui.el("fc-cards").kids;
+    expect(cards).toHaveLength(3);
+    const cardOf = (name: string): PageEl => {
+      const k = cards.find((x) => x.kids[0]?.textContent === name);
+      expect(k, name).toBeDefined();
+      return k!;
+    };
+    // A 卡：名字、路径、在线徽标、四格加回滚率、卡住票列表，然后是「打开控制台」链接（href 是数据层给的地址、新标签页、
+    // noopener noreferrer、文字只走 textContent）、紧跟着登录提示，启动命令照旧留在最下面。
+    // / A's card: name, path, the online badge, the four cells plus the revert rate, the stuck list, then the
+    // "open console" link (href is the data layer's address, new tab, noopener noreferrer, text through textContent
+    // only), the sign-in hint right under it and the launch command still last.
+    const cardA = cardOf(a!.name);
+    expect(cardA.className).toBe("fc-card");
+    expect(cardA.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-ok", "fc-grid", "fc-stuck", "fc-card-open", "fc-card-open-hint", "fc-card-cmd"]);
+    expect(cardA.kids[1]!.textContent).toBe(root);
+    // A 卡卡住 6、列表只列前 5 张（#1382 追加）：列表后一行 muted 小字「还有 1 张」/「1 more」。 / A's card: stuck 6
+    // with only the first 5 listed (#1382 follow-up) — a muted "1 more" line follows the list.
+    const stuckBox = cardA.kids[4]!;
+    expect(stuckBox.kids.map((k) => k.className)).toEqual(["fc-stuck-h", "fc-stuck-list", "fc-stuck-more"]);
+    expect(stuckBox.kids[1]!.kids).toHaveLength(5);
+    expect(stuckBox.kids[2]!.textContent).toBe(more);
+    const link = cardA.kids[5]!;
+    expect(link.tag).toBe("a");
+    expect(link.href).toBe(`http://127.0.0.1:${c.port}/`);
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toBe("noopener noreferrer");
+    expect(link.textContent).toBe(open);
+    expect(link.kids).toHaveLength(0);
+    const hintEl = cardA.kids[6]!;
+    expect(hintEl.tag).toBe("span");
+    expect(hintEl.textContent).toBe(hint);
+    expect(cardA.kids[7]!.textContent).toBe(`cd ${root} && sandpipe ui`);
+    // B 卡（记录过期）：整棵卡里没有一个链接——控制器离线、数据时间一行、只有启动命令（对照：A 卡的整棵树里只有
+    // 「打开控制台」那一个 a）。 / B's card (stale record): not one link in the whole card — the controller is
+    // offline, there is a data-time line and only the launch command (against A's tree holding exactly one a, the
+    // "open console" link itself).
+    const cardB = cardOf("demo-b");
+    expect(cardB.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-action", "fc-grid", "fc-stale", "fc-card-cmd"]);
+    expect(tagsOf(cardB)).not.toContain("a");
+    expect(tagsOf(cardA).filter((t) => t === "a")).toHaveLength(1);
+    expect(cardB.kids[4]!.textContent.startsWith(asOf + " ")).toBe(true);
+    expect(cardB.kids[4]!.title).toBe(b!.forgeAt);
+    expect(cardB.kids[5]!.textContent).toBe(`cd ${join(root, "factory-demo-b")} && sandpipe ui`);
+    // C 卡：损坏卡只画错误说明。 / C's card: the broken card draws only its error note.
+    const cardC = cardOf("demo-c");
+    expect(cardC.className).toBe("fc-card fc-card-err");
+    expect(cardC.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-card-errnote"]);
+    // 整页没进失败行，合计五格照数据层给的画、「不全」小标亮。 / The page never lands in the failure line;
+    // the five totals cells draw what the data layer handed over and the "incomplete" tag shows.
+    expect(ui.el("fc-fail").hidden).toBe(true);
+    expect(ui.el("fc-empty").hidden).toBe(true);
+    expect(ui.el("fc-n-running").textContent).toBe("3");
+    expect(ui.el("fc-n-merged").textContent).toBe(String(f.totals.mergedToday));
+    expect(ui.el("fc-n-revert").textContent).toBe(`${Math.round(f.totals.revertRate! * 100)}%`);
+    expect(ui.el("fc-n-review").textContent).toBe(String(f.totals.review));
+    expect(ui.el("fc-n-stuck").textContent).toBe(String(f.totals.stuck));
+    expect(ui.el("fc-incomplete").hidden).toBe(false);
+    // 渲染出来的三张卡里没有登录 token（文字与属性都不带）。 / None of the three rendered cards carries the
+    // sign-in token (neither text nor attributes).
+    expect(cards.flatMap(stringsOf).some((s) => s.includes(token))).toBe(false);
+  };
+
+  it("点项目卡跳到在跑的控制台：A 卡出「打开控制台」链接与登录提示、B 卡（记录过期）只有启动命令（#1382）", async () => {
+    await expectJump("打开控制台", "用该控制台终端打印的带 token 链接登录", "数据时间", "还有 1 张");
+  });
+
+  it("点项目卡跳到在跑的控制台（英文页面）：A 卡链接写「Open console」、提示「Sign in with …」（#1382）", async () => {
+    setTermLanguage("en", {});
+    try {
+      await expectJump("Open console", "Sign in with the token link printed in that console's terminal", "Data as of", "1 more");
     } finally {
       setTermLanguage("zh", {});
     }
