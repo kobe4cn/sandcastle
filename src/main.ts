@@ -145,7 +145,7 @@ import { markSlotOnStart, queueWithSlot, SlotMarkingSet } from "./slot-state.ts"
 import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
-import { entersPrep, heldByLabel, pruneHeld, pruneSkips, skipOnce } from "./skip-log.ts";
+import { entersPrep, heldByLabel, pruneSkips, skipOnce } from "./skip-log.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
 // 时间线的开工时刻与日志观测（#1200）：deliveryStartMs / readTimelineInput 是纯读取，console/ 不回导入 main.ts，无环。
@@ -282,24 +282,13 @@ for (const { url, secret } of notifyTargets) {
 // session (the sandbox agent writes with gh directly, bypassing this layer) — see issue-list-cache.ts.
 const issueListCache = createIssueListCache();
 const forge = invalidatingForge(redactingForge(project.forge, redactKnown), () => issueListCache.clear());
-// 本进程打过 needs-triage 的议题号（#1393，核对在 skip-log.ts 的 pruneHeld）：forge 的 ETag 条件请求缓存活在
-// githubForge 的闭包里、跨轮存活，不在上面那份按轮清空的缓存里。有写权限的人照提示打上 trusted、去掉
-// needs-triage 之后，条件请求要是还回 304，复用的旧行里这张票就还带着 needs-triage，toPrep 一直把它滤掉、
-// 直到重启。集合非空时每轮调度开头丢一次 ETag 缓存（forgetListEtags），逼 forge 拿完整列表；列表里看到它改好了
-// 才从集合删掉，之后恢复用 304 省额度。只在内存、不落盘（ADR 0009）。
-// Tickets this process labelled needs-triage (#1393; rechecked by pruneHeld in skip-log.ts): the forge's ETag
-// conditional-request cache lives in githubForge's closure and outlives the pass — it isn't the pass-scoped cache
-// above. After someone with write access adds trusted and removes needs-triage as instructed, a conditional request
-// that still answers 304 reuses old rows carrying needs-triage, and toPrep keeps filtering the ticket out until a
-// restart. While the set is non-empty every pass starts by dropping the ETag cache (forgetListEtags) so the forge
-// fetches a full listing; a listing that shows it fixed removes it, and 304s save quota again. Memory-only (ADR 0009).
-const heldUntrusted = new Set<number>();
-// 跳过原因的去重表（#1393，skip-log.ts）：进程内、不随每轮清空——同一张票原因没变只打一次，这一轮没出现的票
-// 由 pruneSkips 删掉。只在内存、不落盘（ADR 0009）。
-// The skip-reason dedupe table (#1393, skip-log.ts): process-wide, never cleared per pass — an unchanged reason
-// prints once per ticket, and pruneSkips drops tickets absent this pass. Memory-only (ADR 0009).
-const skipSeen = new Map<number, string>();
-/** 打一行跳过原因：同一张票同一原因只打一次（#1393）。 / Prints a skip reason, once per ticket while the reason is unchanged (#1393). */
+// 跳过原因的去重表（#1393，skip-log.ts）：进程内、不随每轮清空——同一张票同一个原因只打一次（原因换了再打一行），
+// 这一轮没出现的票由 pruneSkips 删掉、再出现重新打。只在内存、不落盘（ADR 0009）。
+// The skip-reason dedupe table (#1393, skip-log.ts): process-wide, never cleared per pass — one reason prints once
+// per ticket (a changed reason prints again), and pruneSkips drops tickets absent this pass so they print again when
+// they reappear. Memory-only (ADR 0009).
+const skipSeen = new Map<number, Set<string>>();
+/** 打一行跳过原因：同一张票同一个原因只打一次（#1393）。 / Prints a skip reason, once per ticket per reason (#1393). */
 function skipLog(n: number, line: string): void {
   if (skipOnce(skipSeen, n, line)) console.log(line);
 }
@@ -1504,12 +1493,6 @@ function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
     console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.needsTriage} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.needsTriage} failed: `) + labelled.out.slice(0, 200));
     return true;
   }
-  // 标签真打上了才记（#1393）：从下一轮起每轮丢 ETag 缓存，直到列表里看到这张票不再带 needs-triage。上面打标签
-  // 失败提前 return 的不记——下一轮重打成功时再记。
-  // Recorded only once the label is really on (#1393): from the next pass on the ETag cache is dropped every pass
-  // until a listing shows the ticket without needs-triage. The failed-labelling return above records nothing — it
-  // is recorded when the next pass relabels successfully.
-  heldUntrusted.add(issue.number);
   // 标签打上才发通知（#1015）：标签失败提前 return 的不发，下一轮重打成功再发；去重交给 notify-policy（同一议题同一事件每 dedupeMinutes 一条）。
   // The notification goes out only once the label is on (#1015): a failed label returns early and sends nothing — the next pass retries it and sends then; dedup is notify-policy's job (one per ticket per event per dedupeMinutes).
   void notifier({ event: "needsTriage", issue: id, url: forge.issueUrl?.(id), reason: M.notifyNeedsTriage(issue.author.login) });
@@ -6706,20 +6689,15 @@ type ScheduleResult = { started: number; ready: number; split: boolean; prepLimi
  * 带 picked、在范围内（allowed），却因为 needs-triage 或 stuck 标签进不了 prep、也进不了 plan 的议题，打一行
  * 原因（#1393）：以前这两类在 toPrep 的 exclude 和 plan 的 candidates 里被静默滤掉，控制器空转时终端上
  * 什么都没有。pr-open 的票在等人审，不算被挡。同一张票同一原因只打一次（skipLog）；这一轮没出现的票从
- * 去重表里删掉，下次再出现重新打。顺带核对 heldUntrusted（#1393）：列表里已经不带 needs-triage、或者不在
- * 列表里的号删掉，从下一轮起不再丢 forge 的 ETag 缓存；还带着的留着。
- * picked 是这一轮带 picked 标签、过完范围过滤和 closedThisRun 的列表（只在真查了列表的轮次调）。
+ * 去重表里删掉，下次再出现重新打。picked 是这一轮带 picked 标签、过完范围过滤和 closedThisRun 的列表（只在真查了
+ * 列表的轮次调）。
  * Logs a reason for picked, in-scope (allowed) tickets kept out of both prep and plan by the needs-triage or stuck
  * label (#1393): both used to drop out silently — from toPrep's exclude list and from plan's candidates — so an
- * idling controller printed nothing at all. A pr-open ticket awaits review and isn't held. An unchanged reason
- * prints once per ticket (skipLog); a ticket absent this pass leaves the dedupe table and prints again when it
- * reappears. Also rechecks heldUntrusted (#1393): a number no longer carrying needs-triage in the listing, or no
- * longer listed, is removed and the forge's ETag cache stops being dropped from the next pass on; one still carrying
- * it stays. picked is this pass's picked listing after the scope filters and closedThisRun (called only on passes
- * that really listed).
+ * idling controller printed nothing at all. A pr-open ticket awaits review and isn't held. One reason prints once per
+ * ticket (skipLog); a ticket absent this pass leaves the dedupe table and prints again when it reappears. picked is
+ * this pass's picked listing after the scope filters and closedThisRun (called only on passes that really listed).
  */
 function noteLabelHolds(picked: ListedIssue[]): void {
-  pruneHeld(heldUntrusted, picked, LABEL.needsTriage);
   pruneSkips(skipSeen, new Set(picked.map((issue) => issue.number)));
   for (const issue of picked) {
     const hold = heldByLabel(issue.labels, LABEL);
@@ -6743,14 +6721,6 @@ async function schedule(): Promise<ScheduleResult> {
   // 列议题缓存也只在轮内有效（#872）：别的控制进程打的标签下一轮才看到，可接受（ADR 0014）。
   // The issue-list cache is pass-scoped too (#872): labels written by other control processes become visible next pass, acceptable (ADR 0014).
   issueListCache.clear();
-  // 有本进程挡下、还没看到改好的票（#1393）：forge 的 ETag 缓存不在上面那份按轮清空的缓存里，这里一起丢掉，
-  // 本轮的列表必须是完整结果——304 复用的旧行里那张票可能还带着 needs-triage。只在集合非空时丢，平时照旧
-  // 用 304 省 core 额度（#872）。
-  // With a ticket this process held and hasn't seen fixed (#1393): the forge's ETag cache isn't the pass-scoped one
-  // cleared above, so drop it here too — this pass's listings must be full results, since the old rows a 304 reuses
-  // may still carry needs-triage on that ticket. Dropped only while the set is non-empty; otherwise 304s keep saving
-  // core quota as before (#872).
-  if (heldUntrusted.size > 0) forge.forgetListEtags?.();
   // prep 读源基线门（#844，取代 #832 的宿主机基线门）：fetch 后把 sandcastle/prep-base 硬重置到 BASE_REF，
   // prep 的沙箱经 branchStrategy=branch 挂它建的读源 worktree，不再挂宿主机工作区——宿主机在哪个分支、
   // 有没有未推送 / 未提交改动都不再影响开新议题，本地 main 也不被快进。重置失败时本轮跳过 prep 并打一次
@@ -6810,10 +6780,10 @@ async function schedule(): Promise<ScheduleResult> {
   // Every picked ticket (#1393): one forge query per include-label set per pass, shared by toPrep and noteLabelHolds's
   // skip lines. Empty when the baseline reset failed (#844), so nothing extra is queried.
   const picked = prepBase.ok ? listIssues([LABEL.picked]) : [];
-  // 这一轮没查列表（prep 暂停）就不核对：拿空列表去核对，会把还没亲眼看到改好的票从 heldUntrusted 里删掉，之后不再丢
-  // ETag 缓存，304 的旧行又把它挡回去。
-  // No listing this pass (prep paused) means no recheck: an empty list would drop tickets never seen fixed from
-  // heldUntrusted, ETags would stop being dropped, and a 304's old rows would hold them right back.
+  // 这一轮没查列表（prep 暂停）就没有可报的，去重表也不动：拿空列表去清表，下一轮恢复查询时每张被挡的票都会
+  // 重打一遍。
+  // No listing this pass (prep paused) means nothing to report, and the dedupe table is left alone: pruning it with
+  // an empty list would make every held ticket print again once listing resumes.
   if (prepBase.ok) noteLabelHolds(picked);
   const toPrep = picked
     .filter((issue) => entersPrep(issue.labels, LABEL))

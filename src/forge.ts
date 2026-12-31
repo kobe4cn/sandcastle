@@ -199,14 +199,6 @@ export interface Forge {
   /** 带全部 labels 的 open issue。必须用实时接口，不能用有延迟的搜索索引（刚打上的标签要立刻查得到）。 */
   listOpenIssues(labels: string[]): ForgeIssue[];
   /**
-   * 丢掉列议题的条件请求缓存（GitHub 的 ETag，#872）：下一次 listOpenIssues 必须拿完整结果，不能复用 304 的旧行。
-   * 可选：没有这层缓存的 forge 不实现，调用方按「没有可丢的」处理（#1393）。
-   * Drops the issue listing's conditional-request cache (GitHub's ETags, #872): the next listOpenIssues must fetch a
-   * full result instead of reusing a 304's old rows. Optional — forges without such a cache don't implement it and
-   * callers treat that as nothing to drop (#1393).
-   */
-  forgetListEtags?(): void;
-  /**
    * 某个登录名在当前仓库的权限：admin / write / read / none（maintain 映射成 write，triage 映射成 read）。用户不存在等 404 时抛错。
    * A login's permission on the current repo: admin / write / read / none (maintain maps to write, triage to read). Throws on 404 (e.g. no such user).
    */

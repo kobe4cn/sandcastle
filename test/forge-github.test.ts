@@ -4,9 +4,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
-import { invalidatingForge } from "../src/issue-list-cache.ts";
-import { redactingForge } from "../src/redact.ts";
-import { heldByLabel, pruneHeld } from "../src/skip-log.ts";
 import { isForgeQuota } from "../src/schedule-quota.ts";
 import { listedInScope, parseScope } from "../src/scope.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -95,117 +92,35 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls).toHaveLength(2);
   });
 
-  /** 这一次调用有没有带 If-None-Match。 / Whether this call carried If-None-Match. */
-  const conditional = (call: string[] | undefined): boolean => (call ?? []).some((a) => a.startsWith("If-None-Match:"));
-  /** #1387 那张票的列表行：改好前带 needs-triage，改好后带 sandcastle:trusted，作者是 agent 的 bot 身份。 / Ticket #1387's row: needs-triage before the fix, sandcastle:trusted after; authored by the agent's bot identity. */
-  const row1387 = (fixed: boolean, etag = 'W/"abc"') =>
-    rest200(
-      [`Etag: ${etag}`],
-      JSON.stringify({ number: 1387, title: "t", body: "", labels: fixed ? ["Sandcastle", "sandcastle:trusted"] : ["Sandcastle", "needs-triage"], updatedAt: "u", login: "sandcastle-agent[bot]", bot: true, assignees: [] }),
-    );
-  /** 对条件请求一律回 304 的假 gh：模拟「标签变了、平台还说没变」，旧行被原样复用（#1393 的根因推断）。 / A fake gh answering every conditional request with a 304: it models "the labels changed but the platform still says unchanged", so the old row is reused verbatim (the root-cause inference of #1393). */
-  const stale304 = (fixed: () => boolean, calls: string[][]) => (args: string[]): string => {
-    calls.push(args);
-    if (args.some((a) => a.startsWith("If-None-Match:"))) throw gh304();
-    return row1387(fixed());
-  };
-
-  it("forgetListEtags（#1393）：304 复用的旧行里票还带着 needs-triage，丢掉 ETag 缓存后下一次列表不带 If-None-Match、拿到改好标签的新行，之后又照常条件请求（验收标准 1）", () => {
+  it("回归（#1393）：bot 建的票先被挡下（带 needs-triage），有写权限的人改好标签后，同一个 forge、不重启，下一轮列表就拿到改好的行；之后再 304 复用的也是新行", () => {
+    // 宿主机实测：列表接口在标签改了之后对条件请求回 200（新 ETag），不是 304——控制器不需要为 #1393 改调度。
+    // Measured on the host: after labels change the listing answers a conditional request with 200 (a new ETag), not
+    // 304 — the controller needed no scheduling change for #1393.
     let fixed = false;
+    let throw304 = false;
     const calls: string[][] = [];
-    const forge = githubForge(stale304(() => fixed, calls));
-    const labels = () => forge.listOpenIssues(["Sandcastle"])[0]?.labels;
-    expect(labels()).toEqual(["Sandcastle", "needs-triage"]);
-    // 平台上标签已经改好，条件请求还是 304：拿回来的是旧行（控制器重启前一直是这样）。
-    // The labels are fixed on the platform, yet the conditional request still gets a 304: the old row comes back (how it stayed until a controller restart).
+    const forge = githubForge((args) => {
+      calls.push(args);
+      if (throw304) throw gh304();
+      const row = { number: 1387, title: "t", body: "", labels: fixed ? ["Sandcastle", "sandcastle:trusted"] : ["Sandcastle", "needs-triage"], updatedAt: "u", login: "sandcastle-agent[bot]", bot: true, assignees: [] };
+      return rest200([`Etag: ${fixed ? 'W/"def"' : 'W/"abc"'}`], JSON.stringify(row));
+    });
+    // 第一轮：票带 needs-triage，被挡在调度外。
+    // First pass: the ticket carries needs-triage and is held out of scheduling.
+    expect(forge.listOpenIssues(["Sandcastle"])[0]?.labels).toEqual(["Sandcastle", "needs-triage"]);
+    // 有写权限的人打上 sandcastle:trusted、去掉 needs-triage：第二轮是条件请求，平台回 200 和新行，同一个进程直接拿到。
+    // Someone with write access adds sandcastle:trusted and removes needs-triage: the second pass is a conditional
+    // request, the platform answers 200 with the new row, and the same process gets it right away.
     fixed = true;
-    expect(labels()).toEqual(["Sandcastle", "needs-triage"]);
-    expect(conditional(calls[1])).toBe(true);
-    forge.forgetListEtags?.();
-    expect(labels()).toEqual(["Sandcastle", "sandcastle:trusted"]);
-    expect(conditional(calls[2])).toBe(false);
-    // 丢的只是缓存：新结果连同 ETag 照常记下，下一次又走条件请求（#872 的省额度不在这次改动里丢）。
-    // Only the cache is dropped: the fresh result and its ETag are stored as usual, and the next call is conditional again (#872's quota saving isn't lost).
-    expect(labels()).toEqual(["Sandcastle", "sandcastle:trusted"]);
-    expect(calls[3]).toContain('If-None-Match: W/"abc"');
-    expect(calls).toHaveLength(4);
-  });
-
-  it("回归（#1393）：bot 建的票先被挡下（打 needs-triage），有写权限的人改好标签后，同一进程的下一轮调度就 prep / 开工，不用重启（验收标准 1）", () => {
-    const L = { prOpen: "sandcastle:pr-open", needsTriage: "needs-triage", stuck: "sandcastle:stuck" };
-    const PREPPED = "sandcastle:prepped";
-    /**
-     * 照 main.ts 一轮调度里和这件事有关的几步走四轮：heldUntrusted 非空就丢 ETag 缓存 → 列 picked → 没被标签挡住的
-     * 票里，没 prepped 的进 toPrep、prepped 了的走 plan → plan 判不可信就打 needs-triage（直接改假 gh 的数据）并记进
-     * heldUntrusted → 核对 heldUntrusted。第三轮之前标签被改好。fixed 是改好后的标签；forget 关掉就是改动前的控制器。
-     * Walks four passes of the main.ts steps that matter here: drop the ETag cache while heldUntrusted is non-empty →
-     * list picked → of the tickets not held by a label, unprepped ones enter toPrep and prepped ones go through plan →
-     * plan judging untrusted applies needs-triage (the fake gh's data changes directly) and records heldUntrusted →
-     * recheck heldUntrusted. Labels are fixed before the third pass. fixed is the fixed label set; forget off is the old controller.
-     */
-    const simulate = (fixed: string[], forget = true) => {
-      let platform = ["Sandcastle", PREPPED]; // 平台上这张票当前的标签
-      let etag = 0;
-      const calls: string[][] = [];
-      const forge = githubForge((args) => {
-        calls.push(args);
-        if (args.some((a) => a.startsWith("If-None-Match:"))) throw gh304();
-        return rest200([`Etag: W/"e${++etag}"`], JSON.stringify({ number: 1387, title: "t", body: "", labels: platform, updatedAt: "u", login: "sandcastle-agent[bot]", bot: true, assignees: [] }));
-      });
-      const held = new Set<number>();
-      const pass = (): { toPrep: number[]; started: number[] } => {
-        if (forget && held.size > 0) forge.forgetListEtags?.();
-        const picked = forge.listOpenIssues(["Sandcastle"]);
-        pruneHeld(held, picked, L.needsTriage); // 跟 main.ts 一样：一拿到列表就核对，这一轮新挡下的下一轮才核对到
-        const open = picked.filter((issue) => heldByLabel(issue.labels, L) === undefined);
-        const toPrep = open.filter((issue) => !issue.labels.includes(PREPPED)).map((issue) => issue.number);
-        const started: number[] = [];
-        for (const issue of open.filter((ticket) => ticket.labels.includes(PREPPED))) {
-          if (!issue.labels.includes("sandcastle:trusted")) {
-            platform = [...issue.labels, L.needsTriage];
-            held.add(issue.number);
-          } else started.push(issue.number);
-        }
-        return { toPrep, started };
-      };
-      const first = pass();
-      const second = pass();
-      platform = fixed; // 有写权限的人：打上 trusted、去掉 needs-triage
-      const third = pass();
-      const heldAfterThird = held.size;
-      const fourth = pass();
-      return { first, second, third, heldAfterThird, fourth, calls };
-    };
-    const none = { toPrep: [], started: [] };
-
-    const a = simulate(["Sandcastle", PREPPED, "sandcastle:trusted"]);
-    expect(a.first).toEqual(none); // 第一轮：挡下、打 needs-triage
-    expect(a.second).toEqual(none); // 第二轮：平台上还带着 needs-triage，继续挡
-    expect(conditional(a.calls[1])).toBe(false); // 但列表是完整拿的（丢过缓存），不是 304 的旧行
-    expect(a.third).toEqual({ toPrep: [], started: [1387] }); // 第三轮：改好后的下一轮就开工
-    expect(a.heldAfterThird).toBe(0);
-    expect(a.fourth).toEqual({ toPrep: [], started: [1387] });
-    expect(a.calls[3]).toContain('If-None-Match: W/"e3"'); // 没有要等的票了：恢复条件请求，省 core 额度
-    expect(a.calls).toHaveLength(4);
-
-    const b = simulate(["Sandcastle", "sandcastle:trusted"]);
-    expect(b.third).toEqual({ toPrep: [1387], started: [] }); // 没 prepped 过的票：下一轮进 toPrep
-
-    const old = simulate(["Sandcastle", PREPPED, "sandcastle:trusted"], false);
-    expect(conditional(old.calls[1])).toBe(true);
-    expect(old.third).toEqual(none); // 改动前的控制器：不丢缓存，304 的旧行一直带着 needs-triage（#1393 的现象）
-  });
-
-  it("forgetListEtags 是可选方法，经 redactingForge / invalidatingForge 原样透传：包过之后调它一样清得掉 ETag 缓存（#1393）", () => {
-    let fixed = false;
-    const calls: string[][] = [];
-    const forge = invalidatingForge(redactingForge(githubForge(stale304(() => fixed, calls)), (s) => s), () => {});
-    forge.listOpenIssues(["Sandcastle"]);
-    fixed = true;
-    expect(forge.listOpenIssues(["Sandcastle"])[0]?.labels).toContain("needs-triage");
-    forge.forgetListEtags?.();
-    expect(forge.listOpenIssues(["Sandcastle"])[0]?.labels).toEqual(["Sandcastle", "sandcastle:trusted"]);
-    expect(conditional(calls[2])).toBe(false);
+    const next = forge.listOpenIssues(["Sandcastle"]);
+    expect(calls[1]).toContain('If-None-Match: W/"abc"');
+    expect(next[0]?.labels).toEqual(["Sandcastle", "sandcastle:trusted"]);
+    // 之后的 304 复用的是改好后的行（200 已经换掉缓存的行和 ETag），不是第一轮的旧行。
+    // A later 304 reuses the fixed rows (the 200 replaced both the cached rows and the ETag), not the first pass's old ones.
+    throw304 = true;
+    expect(forge.listOpenIssues(["Sandcastle"])).toEqual(next);
+    expect(calls[2]).toContain('If-None-Match: W/"def"');
+    expect(calls).toHaveLength(3);
   });
 
   it("listOpenIssues 从没带过 ETag 的标签组合不发 If-None-Match；304 且无上次结果时照原样抛错（#872）", () => {
