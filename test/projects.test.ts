@@ -5,7 +5,7 @@
 // Tests mkdtempSync a temp directory as XDG_CONFIG_HOME plus fake projects (an empty .sandcastle/sandcastle.config.ts),
 // calling projects([...], env) directly and capturing stdout / stderr, no subprocess; the terminal language is pinned
 // to zh by vitest, with one separate test for the English copy.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -138,7 +138,9 @@ describe("projects 命令", () => {
     } finally {
       process.chdir(start);
     }
-    expect(registered(xdg)).toEqual([{ path: dir }]);
+    // 相对路径按 process.cwd() 展开，而 cwd 是真实路径：macOS 的临时目录 /var 是 /private/var 的符号链接，比对真实路径。
+    // A relative path resolves against process.cwd(), which is the real path: macOS's /var tmpdir symlinks to /private/var, so compare real paths.
+    expect(registered(xdg)).toEqual([{ path: realpathSync(dir) }]);
     expect(process.exitCode ?? 0).toBe(0);
   });
 
