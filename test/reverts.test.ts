@@ -310,6 +310,27 @@ describe("scanReverts", () => {
     expect(readReverts(root).map((r) => r.pr)).toEqual(["123", "124"]);
   });
 
+  // #1400：shell.ts 默认的输出上限只有 1 MiB，提交正文很长的仓库每轮扫描都 ENOBUFS、回滚记录停在旧数。
+  // #1400: shell.ts's default output cap is 1 MiB; in a repo with very long commit bodies every scan hit ENOBUFS and the revert records stayed stale.
+  it("提交正文合计超过 1 MiB（shell.ts 默认的输出上限）也扫得出来，认出最新的 revert", () => {
+    const root = gitRepo();
+    // 三条各约 400 KB 的提交：正文写进文件、`-F` 提交（不放命令行参数），提交时刻用当前时间（落在 100 天扫描窗内）。
+    // Three commits of about 400 KB each: the body goes through a file with `-F` (not a command-line argument), committed at the current time (inside the 100-day scan window).
+    const bodyFile = join(tempDir(), "body.txt");
+    for (let n = 1; n <= 3; n++) {
+      writeFileSync(bodyFile, `长提交 ${n}\n\n${`${"x".repeat(99)}\n`.repeat(4100)}`, "utf8");
+      execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-F", bodyFile], { stdio: "ignore" });
+    }
+    execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", 'Revert "下线购物车 (#456)"'], { stdio: "ignore" });
+    // 夹具前提：这段 git log 不设上限读出来确实超过 1 MiB（不够大就测不到上限）。
+    // Fixture precondition: read without a cap, this git log really is over 1 MiB (any smaller and the cap wouldn't be exercised).
+    const raw = execFileSync("git", ["-C", root, "log", "main", "--format=%H%x00%cI%x00%B%x1e"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    expect(Buffer.byteLength(raw)).toBeGreaterThan(1024 * 1024);
+    const scan = scanReverts(root, "main", undefined);
+    expect(scan).toEqual({ ok: true, head: execFileSync("git", ["-C", root, "rev-parse", "main"], { encoding: "utf8" }).trim(), skipped: false });
+    expect(readReverts(root).map((r) => r.pr)).toContain("456");
+  }, 30_000);
+
   it("git 失败回 ok:false、保留旧文件", () => {
     const root = gitRepo();
     const first = scanReverts(root, "main", undefined);

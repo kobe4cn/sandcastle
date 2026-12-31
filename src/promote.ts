@@ -22,6 +22,9 @@ import { setTermLanguage, t } from "./term.ts";
 /** 议题的工作分支名前缀（main.ts 有同样的式子，这里自己写、不导入）。 / The prefix of a ticket's work branch (main.ts has the same expression; defined here, not imported). */
 const ISSUE_BRANCH_PREFIX = "sandcastle/issue-";
 
+/** 读集成分支提交信息的输出上限 64 MiB（#1400）：shell.ts 默认只有 1 MiB，集成分支攒了几十条长提交正文就会超，promote 随之报「读不出提交列表」。 / The 64 MiB output cap for reading an integration branch's commit messages (#1400): shell.ts defaults to 1 MiB, which a few dozen long commit bodies on an integration branch can exceed, making promote report "couldn't read the commit list". */
+const PROMOTE_LOG_MAX_BUFFER = 64 * 1024 * 1024;
+
 /** 一个合进集成分支的议题：议题号（不带 #）、标题、它自己的 PR 编号。 / One ticket merged into the integration branch: number (no #), title, and its own PR number. */
 export type PromoteTicket = { id: string; title: string; pr: string };
 
@@ -103,7 +106,9 @@ export async function promote(
     return fail(t(`数不出 ${branch} 相对 ${remote}/${base} 的提交数（git rev-list 失败），不开 PR。`, `couldn't count ${branch}'s commits past ${remote}/${base} (git rev-list failed); no PR opened.`));
   if (commits === 0)
     return fail(t(`分支 ${branch} 相对 ${remote}/${base} 没有新提交，不用开 PR。`, `branch ${branch} has no commits past ${remote}/${base}; there is nothing to open a PR for.`));
-  const log = run("git", ["log", "--format=%s%n%b", `${remote}/${base}..${remote}/${branch}`]);
+  // 提交信息没有条数上限（集成分支会攒很多长提交正文），输出上限放宽到 64 MiB；超时留空、沿用 shell.ts 的默认值。
+  // Commit messages have no count limit (an integration branch accumulates many long bodies), so the output cap rises to 64 MiB; the timeout stays unset, keeping shell.ts's default.
+  const log = run("git", ["log", "--format=%s%n%b", `${remote}/${base}..${remote}/${branch}`], undefined, PROMOTE_LOG_MAX_BUFFER);
   if (!log.ok)
     return fail(t(`读不出 ${branch} 相对 ${remote}/${base} 的提交列表（git log 失败），不开 PR。`, `couldn't read ${branch}'s commits past ${remote}/${base} (git log failed); no PR opened.`));
 

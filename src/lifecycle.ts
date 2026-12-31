@@ -188,8 +188,8 @@ export function acquireRunLock(
 // podman：可用性与孤儿容器 / podman: availability and orphan containers
 // ---------------------------------------------------------------------------
 
-/** 可注入的命令执行器（默认 trySh）。 / An injectable command runner (trySh by default). */
-export type Run = (cmd: string, args: string[], timeout?: number) => TryResult;
+/** 可注入的命令执行器（默认 trySh；第 4 个参数是输出上限 maxBuffer，没传就是 shell.ts 的默认值）。 / An injectable command runner (trySh by default; the 4th parameter is the output cap maxBuffer, shell.ts's default when not passed). */
+export type Run = (cmd: string, args: string[], timeout?: number, maxBuffer?: number) => TryResult;
 
 /**
  * podman 能不能用（macOS 上 podman machine 没起时 `podman info` 失败）。能用返回 null，否则返回一行原因。
