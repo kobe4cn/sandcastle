@@ -165,7 +165,8 @@ describe("控制台场景走通 e2e（#1009）", () => {
     // ?token= 先换 cookie（302），页面 GET 的 Host 头指向本机端口（DNS rebinding 防线在门内）。 / ?token= swaps for
     // the cookie first (302); the page GET's Host header names this local port (the DNS-rebinding guard inside).
     const cookie = await cookieFor(c);
-    expect(cookie.startsWith("sandpipe_ui=")).toBe(true);
+    // cookie 名带端口（#1381）。 / The cookie name carries the port (#1381).
+    expect(cookie.startsWith(`sandpipe_ui_${c.port}=`)).toBe(true);
     const token = new URL(c.url).searchParams.get("token")!;
     const withToken = await rawApi(c.port, `/?token=${token}`);
     expect(withToken.status).toBe(302);
