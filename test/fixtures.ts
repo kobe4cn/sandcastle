@@ -1,8 +1,20 @@
 // 测试共用的夹具：一个 node + pnpm 的小仓库（带 compose、迁移、CLAUDE.md、origin 远端），一个 python + uv 的小仓库。
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+/**
+ * 一个已经不存在的 pid：起一个立刻退出的子进程，等它退出（spawnSync 同步等到收尸）后拿它的 pid。给「pid 不活」
+ * 的用例用，不写死 99999 之类——那只是猜它没被占用。
+ * / A pid that no longer exists: a child that exits at once, its pid taken after the exit (spawnSync waits through
+ * the reap). For "the pid is dead" cases; never a hardcoded 99999 — that only guesses it is unused.
+ */
+export function deadPid(): number {
+  const child = spawnSync(process.execPath, ["-e", "process.exit(0)"], { encoding: "utf8" });
+  if (child.status !== 0 || child.pid === undefined) throw new Error(`deadPid：子进程没按预期退出 / the child didn't exit as expected（status=${child.status}）`);
+  return child.pid;
+}
 
 export function nodeRepo() {
   const root = mkdtempSync(join(tmpdir(), "sc-onboard-"));

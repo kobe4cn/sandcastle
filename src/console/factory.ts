@@ -6,6 +6,8 @@
 // （#1323），字段名先占好。观测数据坏了按「没有」读（ADR 0009）：交付记录、merges、reverts 坏了读取层检测
 // 不出，能真正检测出的损坏只有两种——run.lock 存在但解析不出租约、queue.json 存在但读不出快照，标 broken；
 // 单个项目路径不存在 / 不是 sandpipe 项目也只把它那张卡标错，其他卡与合计照常。
+// 正常卡再读该项目的控制台运行记录（#1381，console-record.ts）：记录有效且 pid 还活着才带 consoleUrl
+// （http://127.0.0.1:<端口>/，不带 token），缺失、损坏、越界、pid 不在一律不带这个键，不算损坏、不动卡上其他字段。
 // The factory overview's (part 4, #1321) data layer: per the local project registry (#1318's readProjects) each
 // project's local files are read and folded into one card per project plus the top totals, served through the
 // on-demand GET /api/factory (ADR 0020 "visualization stores no state", computed fresh per request; never inside
@@ -18,16 +20,20 @@
 // the read layer, so the only detectable corruption is a run.lock that exists but parses no lease, or a queue.json
 // that exists but reads no snapshot — marked broken; one project's missing path or non-project directory marks
 // only its own card, the other cards and the totals carry on.
+// A good card then reads the project's console run record (#1381, console-record.ts): only a valid record whose
+// pid is still alive carries consoleUrl (http://127.0.0.1:<port>/, no token); missing, corrupt, out of range or a
+// dead pid leaves the key out — never "broken", and no other field of the card moves.
 import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import type { LeaseDeps } from "../lease.ts";
 import { readLease } from "../lease.ts";
-import { runLockPath } from "../lifecycle.ts";
+import { pidAlive, runLockPath } from "../lifecycle.ts";
 import { readMerges } from "../metrics.ts";
 import { isSandpipeProject, type ProjectEntry } from "../projects.ts";
 import { QUEUE_JSON, readQueueSnapshot } from "../queue-snapshot.ts";
 import { readReverts, revertCounts } from "../reverts.ts";
+import { readConsoleUrl } from "./console-record.ts";
 import { clipText, consoleProjectRedactor, sanitizeText } from "./redact.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { controllerState } from "./snapshot.ts";
@@ -50,6 +56,8 @@ export type FactoryCard = {
   revertRate: number | null;
   merged30: number;
   reverted30: number;
+  /** 该项目的控制台在跑时的地址（#1381）：只有正常卡、且运行记录有效并 pid 存活时才带这个键；不带 token，登录仍要用那个控制台终端里打印的链接。 / That project's console address while it runs (#1381): present only on a good card whose run record is valid with a live pid; no token — signing in still takes the link printed in that console's terminal. */
+  consoleUrl?: string;
 };
 
 /** 一份工厂总览快照：empty 是登记表为空（没有项目可看），error 是登记文件本身读不了（ok:false 的可打印错误）。 / One factory-overview snapshot: empty means an empty registry (nothing to look at), error a registry file that cannot be read (readProjects' ok:false, with its printable error). */
@@ -127,6 +135,12 @@ function cardFor(entry: ProjectEntry, o: { now: number; maxBytes?: number; deps?
     // The controller follows snapshot.ts's same judgment: no lease or an invalid one offline, valid on this
     // machine online, valid from another machine otherHost.
     const controller = controllerState(lease, o.deps);
+    // 控制台运行记录（#1381）：存活探测照租约的注入口径（deps.alive，缺省 pidAlive）。readConsoleUrl 自己兜住全部
+    // 失败并回 null——记录坏了不算这张卡坏；回 null 就不写这个键。
+    // The console run record (#1381): the liveness probe follows the lease's injection rule (deps.alive, pidAlive
+    // by default). readConsoleUrl absorbs every failure into null on its own — a bad record never breaks the card;
+    // null leaves the key out.
+    const consoleUrl = readConsoleUrl(dir, o.deps?.alive ?? pidAlive);
     return {
       ...card,
       controller,
@@ -134,6 +148,7 @@ function cardFor(entry: ProjectEntry, o: { now: number; maxBytes?: number; deps?
       revertRate: counts.merged === 0 ? null : counts.reverted / counts.merged,
       merged30: counts.merged,
       reverted30: counts.reverted,
+      ...(consoleUrl === null ? {} : { consoleUrl }),
     };
   } catch {
     return { ...card, error: "broken" };

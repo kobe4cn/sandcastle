@@ -790,7 +790,7 @@ describe("控制台演示启动器（#1062）", () => {
     // /api/factory：三张卡。 / /api/factory: three cards.
     const r = await rawApi(c.port, "/api/factory", { cookie });
     expect(r.status).toBe(200);
-    const f = JSON.parse(r.body) as { empty: boolean; totals: { running: number; mergedToday: number; revertRate: number | null }; projects: { name: string; path: string; error?: string; controller: string; counts: { running: number; mergedToday: number; review: number | null; stuck: number | null }; revertRate: number | null }[] };
+    const f = JSON.parse(r.body) as { empty: boolean; totals: { running: number; mergedToday: number; revertRate: number | null }; projects: { name: string; path: string; error?: string; controller: string; counts: { running: number; mergedToday: number; review: number | null; stuck: number | null }; revertRate: number | null; consoleUrl?: string }[] };
     expect(f.empty).toBe(false);
     expect(f.projects).toHaveLength(3);
     const byName = (name: string): (typeof f.projects)[number] => {
@@ -810,6 +810,10 @@ describe("控制台演示启动器（#1062）", () => {
     // A 的 30 天回滚率：1101（60h 前）与 1105（200h 前）都在 30 天窗内，2/6。 / A's 30-day revert rate: 1101
     // (60h back) and 1105 (200h back) both sit inside the 30-day window, 2/6.
     expect(a!.revertRate).toBeCloseTo(2 / 6, 9);
+    // A 的控制台就是这个演示进程（#1381）：运行记录有效、pid 活着 → 卡带 consoleUrl（不带 token）。
+    // / A's console is this demo process itself (#1381): the run record is valid with a live pid, so the card
+    // carries consoleUrl (no token).
+    expect(a!.consoleUrl).toBe(`http://127.0.0.1:${c.port}/`);
     // B：只有合并与回滚 → 今日合并 1、回滚率 0.5、无租约未在跑。 / B: merges and a revert only → merged today 1,
     // revert rate 0.5, no lease so not running.
     const b = byName("demo-b");
@@ -817,6 +821,8 @@ describe("控制台演示启动器（#1062）", () => {
     expect(b.counts).toEqual({ running: 0, mergedToday: 1, review: null, stuck: null });
     expect(b.revertRate).toBe(0.5);
     expect(b.controller).toBe("offline");
+    // B 没有控制台在跑（没有运行记录）→ 不带 consoleUrl 键。 / No console runs for B (no run record) → no consoleUrl key.
+    expect("consoleUrl" in b).toBe(false);
     // C：run.lock 坏 → broken 卡，数字全 0。 / C: broken run.lock → a broken card, all numbers zero.
     const broken = byName("demo-c");
     expect(broken.error).toBe("broken");
@@ -1356,7 +1362,8 @@ describe("控制台演示启动器（#1062）", () => {
     // for the HttpOnly cookie), the Host being 127.0.0.1:<port>.
     const auth = await fetch(`http://127.0.0.1:${port}/?token=${new URL(url).searchParams.get("token")!}`, { redirect: "manual" });
     expect(auth.status).toBe(302);
-    expect((auth.headers.get("set-cookie") ?? "").startsWith("sandpipe_ui=")).toBe(true);
+    // cookie 名带端口（#1381）。 / The cookie name carries the port (#1381).
+    expect((auth.headers.get("set-cookie") ?? "").startsWith(`sandpipe_ui_${port}=`)).toBe(true);
     // SIGTERM 后干净退出（退出码 0）：close() 连面板定时器一起清。 / A clean exit after SIGTERM (code 0): close()
     // clears the panel's timer too.
     const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));

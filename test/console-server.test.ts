@@ -1,18 +1,24 @@
 // 控制台服务：只绑 127.0.0.1（锁实际绑定地址，不只看 url 字符串）、无 token / 错 token 一律 401（含 /events）、
-// ?token= 换 HttpOnly cookie 后 302、cookie 放行、Host 头不对 403、/events 推得出第一条整串脱敏的快照、
+// ?token= 换 HttpOnly cookie 后 302（cookie 名带端口 sandpipe_ui_<端口>，#1381）、cookie 放行、Host 头不对 403、
+// /events 推得出第一条整串脱敏的快照、启动写运行记录与关闭时只删自己的（#1381）、/api/factory 给在跑项目的卡带
+// consoleUrl、
 // --port 被占用打一句提示退出码 1、SSE 断开把连接移除（定时器跟着清掉）；#1326 起 SSE 帧带 dispatch 开关
 // （接上 manage 且本机监听、或显式开了 console.dispatchOnRemote 才算启用）。
 // The console server: binds 127.0.0.1 only (locked against the address actually bound, not the url string), no token
-// / a wrong token always 401 (incl. /events), ?token= swapped for a HttpOnly cookie with a 302, the cookie letting
-// requests through, a wrong Host header 403, /events delivering a first fully redacted snapshot, a taken --port
+// / a wrong token always 401 (incl. /events), ?token= swapped for a HttpOnly cookie with a 302 (the cookie name
+// carrying the port, sandpipe_ui_<port>, #1381), the cookie letting
+// requests through, a wrong Host header 403, /events delivering a first fully redacted snapshot, the run record
+// written at startup and removed on close only when still its own (#1381), /api/factory giving a running project's
+// card its consoleUrl, a taken --port
 // answered with one line and exit code 1, and a disconnected SSE client removed (its timer cleared with it); since
 // #1326 the SSE frame carries a dispatch switch (on only with manage wired and a loopback listen, or an explicit
 // console.dispatchOnRemote).
 import { request } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { consoleRecordPath } from "../src/console/console-record.ts";
 import { consolePage } from "../src/console/page.ts";
 import { consoleStyle } from "../src/console/page-style.ts";
 import type { ManageDeps } from "../src/console/actions.ts";
@@ -21,6 +27,7 @@ import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts"
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { PHASES } from "../src/models.ts";
+import { CONFIG_FILE } from "../src/profile.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
@@ -93,7 +100,7 @@ describe("startConsole", () => {
     for (const path of ["/", "/events", "/whatever"]) {
       expect((await fetch(`${base}${path}`, { redirect: "manual" })).status).toBe(401);
       expect((await fetch(`${base}${path}?token=wrong`, { redirect: "manual" })).status).toBe(401);
-      expect((await fetch(`${base}${path}`, { headers: { cookie: "sandpipe_ui=wrong" }, redirect: "manual" })).status).toBe(401);
+      expect((await fetch(`${base}${path}`, { headers: { cookie: `sandpipe_ui_${c.port}=wrong` }, redirect: "manual" })).status).toBe(401);
     }
   });
 
@@ -104,7 +111,8 @@ describe("startConsole", () => {
     expect(r.status).toBe(302);
     expect(r.headers.get("location")).toBe("/?a=1");
     const cookie = r.headers.get("set-cookie") ?? "";
-    expect(cookie).toContain(`sandpipe_ui=${token}`);
+    // cookie 名带端口（#1381）。 / The cookie name carries the port (#1381).
+    expect(cookie).toContain(`sandpipe_ui_${c.port}=${token}`);
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("SameSite=Strict");
     expect(cookie).toContain("Path=/");
@@ -112,6 +120,122 @@ describe("startConsole", () => {
     const bad = await fetch(`http://127.0.0.1:${c.port}/?token=wrong`, { redirect: "manual" });
     expect(bad.status).toBe(401);
     expect(bad.headers.get("set-cookie")).toBeNull();
+  });
+
+  it("cookie 名按端口区分（#1381 验收标准 2）：两个控制台的 Set-Cookie 名各是 sandpipe_ui_<端口>，各凭各的 cookie 通过、互不覆盖，cookie 不跨端口通用", async () => {
+    const a = await started();
+    const b = await started();
+    const cookieA = await cookieFor(a);
+    const cookieB = await cookieFor(b);
+    expect(cookieA.startsWith(`sandpipe_ui_${a.port}=`)).toBe(true);
+    expect(cookieB.startsWith(`sandpipe_ui_${b.port}=`)).toBe(true);
+    expect(cookieA).not.toBe(cookieB);
+    // 各自鉴权通过。 / Each cookie authenticates its own console.
+    expect((await fetch(`http://127.0.0.1:${a.port}/`, { headers: { cookie: cookieA }, redirect: "manual" })).status).toBe(200);
+    expect((await fetch(`http://127.0.0.1:${b.port}/`, { headers: { cookie: cookieB }, redirect: "manual" })).status).toBe(200);
+    // 浏览器的 cookie 不分端口：改名前同机两个控制台的 cookie 都叫 sandpipe_ui，后登录的顶掉先登录的。带上端口后
+    // A 的 cookie 访问 B 被拒、反过来也一样（读 401、写 403）。
+    // Browser cookies ignore the port: before the rename both consoles on one machine shared the name sandpipe_ui and
+    // the later login overwrote the earlier one. With the port in the name, A's cookie is refused by B and vice versa
+    // (401 on a read, 403 on a write).
+    expect((await fetch(`http://127.0.0.1:${b.port}/`, { headers: { cookie: cookieA }, redirect: "manual" })).status).toBe(401);
+    expect((await fetch(`http://127.0.0.1:${a.port}/`, { headers: { cookie: cookieB }, redirect: "manual" })).status).toBe(401);
+    // 写路由：/api/decide/:issue 在鉴权层就被拒（还没轮到 Origin / nonce 两道门）。 / On a write route:
+    // /api/decide/:issue is refused right at the auth layer (long before the Origin / nonce gates).
+    expect((await fetch(`http://127.0.0.1:${b.port}/api/decide/1`, { method: "POST", headers: { cookie: cookieA } })).status).toBe(403);
+    // 浏览器对 127.0.0.1 会把两枚 cookie 一起发：每个端口只认自己名字的那一枚。 / The browser sends both cookies to
+    // 127.0.0.1 together: each port honors only the one under its own name.
+    const both = `${cookieA}; ${cookieB}`;
+    expect((await fetch(`http://127.0.0.1:${a.port}/`, { headers: { cookie: both }, redirect: "manual" })).status).toBe(200);
+    expect((await fetch(`http://127.0.0.1:${b.port}/`, { headers: { cookie: both }, redirect: "manual" })).status).toBe(200);
+    // 浏览器里遗留的旧名 cookie（sandpipe_ui）带着对的 token 也不再鉴权：重新打开启动时打印的链接即可。 / A leftover
+    // old-name cookie (sandpipe_ui) no longer authenticates even with the right token: reopen the printed link.
+    const tokenA = new URL(a.url).searchParams.get("token")!;
+    expect((await fetch(`http://127.0.0.1:${a.port}/`, { headers: { cookie: `sandpipe_ui=${tokenA}` }, redirect: "manual" })).status).toBe(401);
+  });
+
+  it("启动写运行记录、关闭时删掉（#1381 验收标准 1）：<root>/.sandcastle/logs/console.json 里只有 pid、端口、启动时间，不含 token", async () => {
+    const root = tempDir();
+    const startedAt = "2026-12-31T03:00:00.000Z";
+    const c = await startConsole({ root, port: 0, now: () => Date.parse(startedAt) });
+    const record = consoleRecordPath(root);
+    const text = readFileSync(record, "utf8");
+    expect(JSON.parse(text)).toEqual({ pid: process.pid, port: c.port, startedAt });
+    // token 只在启动时打印的链接里。 / The token lives only in the link printed at startup.
+    expect(text).not.toContain(new URL(c.url).searchParams.get("token")!);
+    expect(text).not.toContain("token");
+    await c.close();
+    expect(existsSync(record)).toBe(false);
+  });
+
+  it("同项目开两个控制台：后起的覆盖运行记录，先起的退出不删后起的，后起的退出才删（#1381 验收标准 1）", async () => {
+    const root = tempDir();
+    const record = consoleRecordPath(root);
+    const first = await startConsole({ root, port: 0 });
+    const second = await startConsole({ root, port: 0 });
+    expect(JSON.parse(readFileSync(record, "utf8"))).toMatchObject({ pid: process.pid, port: second.port });
+    await first.close();
+    expect(JSON.parse(readFileSync(record, "utf8"))).toMatchObject({ pid: process.pid, port: second.port });
+    await second.close();
+    expect(existsSync(record)).toBe(false);
+  });
+
+  it("运行记录写不进只告警、控制台照常起（#1381）：.sandcastle/logs 被一个普通文件占着时服务照常鉴权，关闭不再告警", async () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle"));
+    writeFileSync(join(root, ".sandcastle", "logs"), "占位");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const c = await startConsole({ root, port: 0 });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain("运行记录写不进");
+      expect((await fetch(`http://127.0.0.1:${c.port}/`, { headers: { cookie: await cookieFor(c) }, redirect: "manual" })).status).toBe(200);
+      await c.close();
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("监听失败不写运行记录（#1381）：端口被占用起不来时项目目录里不留记录，同项目在跑的那个控制台的记录不动", async () => {
+    const root = tempDir();
+    const record = consoleRecordPath(root);
+    const running = await startConsole({ root, port: 0 });
+    // 记录是监听成功之后才写的：没起来就没有，也不会把同项目在跑的那份盖掉。 / The record is written only after a
+    // successful listen: no listen, no record — and the one belonging to the console already running on this project
+    // stays as it was.
+    await expect(startConsole({ root, port: running.port })).rejects.toThrow();
+    expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({ pid: process.pid, port: running.port, startedAt: expect.any(String) });
+    await running.close();
+    expect(existsSync(record)).toBe(false);
+  });
+
+  it("/api/factory 给在跑项目的卡带 consoleUrl（#1381 验收标准 1）：不带 token；没有记录的项目不带；那个控制台关掉后字段消失、卡上其余照常", async () => {
+    const project = tempDir();
+    mkdirSync(join(project, ".sandcastle"));
+    writeFileSync(join(project, ".sandcastle", CONFIG_FILE), "// 测试项目\n");
+    const registry = join(tempDir(), "projects.json");
+    writeFileSync(registry, `${JSON.stringify([{ path: project }])}\n`);
+    const running = await startConsole({ root: project, port: 0 });
+    const viewer = await startConsole({ root: tempDir(), port: 0, projectsFile: registry });
+    servers.push(viewer);
+    const cookie = await cookieFor(viewer);
+    type Card = Record<string, unknown>;
+    const cards = async (): Promise<Card[]> => {
+      const r = await fetch(`http://127.0.0.1:${viewer.port}/api/factory`, { headers: { cookie } });
+      expect(r.status).toBe(200);
+      return (JSON.parse(await r.text()) as { projects: Card[] }).projects;
+    };
+    const live = await cards();
+    expect(live).toHaveLength(1);
+    expect(live[0]).toMatchObject({ path: project, consoleUrl: `http://127.0.0.1:${running.port}/` });
+    // consoleUrl 不带 token：登录仍要用那个控制台自己打印的链接。 / consoleUrl carries no token: signing in still
+    // takes the link that console itself printed.
+    expect(JSON.stringify(live)).not.toContain(new URL(running.url).searchParams.get("token")!);
+    await running.close();
+    const after = await cards();
+    expect("consoleUrl" in after[0]).toBe(false);
+    expect(after[0]).toEqual({ ...live[0], consoleUrl: undefined });
   });
 
   it("favicon：凭 cookie 访问 /favicon.ico 回 200 的 SVG，无 cookie 仍 401；页面 head 带内联 data URI 图标（#1025 验收标准 3）", async () => {
@@ -5572,7 +5696,7 @@ describe("startConsole", () => {
 
   it("畸形请求路径回 400，服务不崩：之后正常请求照常放行", async () => {
     const c = await started();
-    const bad = await rawGet(c.port, "//[", `127.0.0.1:${c.port}`, "sandpipe_ui=nope");
+    const bad = await rawGet(c.port, "//[", `127.0.0.1:${c.port}`, `sandpipe_ui_${c.port}=nope`);
     expect(bad.status).toBe(400);
     expect((await fetch(`http://127.0.0.1:${c.port}/`, { redirect: "manual" })).status).toBe(401);
   });

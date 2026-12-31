@@ -5,6 +5,9 @@
 // GET /api/nonce）没过一律 401，写路由（POST /api/*，#685）没过一律 403 且带 ?token= 也不换 cookie——写操作
 // 不该被一个能猜到 token 的跨站请求顺手发出。Host 头必须指向本机这个端口（127.0.0.1 或 localhost），防
 // DNS rebinding，不符合 403。写操作还要过 actions.ts 的 Origin 与一次性 nonce 两道门，GET 永远不写文件。
+// cookie 名带端口 sandpipe_ui_<端口>（#1381）：浏览器的 cookie 不分端口，同机开两个项目各一个控制台时都叫
+// sandpipe_ui 会互相顶掉；带上端口后各认各的。监听成功后写运行记录 .sandcastle/logs/console.json（pid、端口、
+// 启动时间，不含 token；console-record.ts），工厂总览据此给在跑的项目卡带 consoleUrl，close() 时只删自己的。
 // #1004 起另有 /api/stuck/:issue 读路由（弹窗取卡住原因与选项，凭 cookie）和 /api/decide/:issue 写路由
 // （表单提交人工决定），#1057 起再有 /api/issue-pause|issue-unpause/:issue 写路由（暂停 / 恢复议题，同一套
 // 表单与防护），写路由的请求体限长 8 KB（#1326 把 4 提到 8：派活的正文带草稿议题全文）、超限回 413 并断开；
@@ -21,8 +24,13 @@
 // /api/nonce) get 401 otherwise, writes (POST /api/*, #685) get 403 — and a ?token= on a write never mints a
 // cookie either, so a cross-site request that merely guessed the token cannot fire a write on the way. The Host
 // header must name this local port (127.0.0.1 or localhost) to guard against DNS rebinding, 403 otherwise. A write
-// still has to pass actions.ts's Origin and one-time-nonce gates; GET never writes files. #1004 adds the
-// /api/stuck/:issue read route (the popup's stuck reason and options, riding on the cookie) and the /api/decide/:issue
+// still has to pass actions.ts's Origin and one-time-nonce gates; GET never writes files. The cookie name carries
+// the port, sandpipe_ui_<port> (#1381): browser cookies ignore the port, so with one console per project on one
+// machine a shared sandpipe_ui would overwrite itself; with the port each console honors its own. Once listen
+// succeeds the run record .sandcastle/logs/console.json is written (pid, port and start time, never the token;
+// console-record.ts), the factory overview reads it to give a running project's card its consoleUrl, and close()
+// removes only its own.
+// #1004 adds the /api/stuck/:issue read route (the popup's stuck reason and options, riding on the cookie) and the /api/decide/:issue
 // write route (a manual decision submitted as a form); #1057 adds the /api/issue-pause|issue-unpause/:issue write
 // routes (pause / resume an issue, same form and guards); write-route bodies are capped at 8 KB (raised from 4 by
 // #1326 — a dispatch's body carries the full draft issue) — over it, 413 and
@@ -45,6 +53,7 @@ import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
 import { emptyFactory, factoryFor } from "./factory.ts";
+import { removeConsoleRecord, writeConsoleRecord } from "./console-record.ts";
 import { projectsFile, readProjects } from "../projects.ts";
 import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraEnv } from "./infra-env.ts";
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
@@ -78,8 +87,18 @@ import { flagValue } from "../cli-args.ts";
 const SSE_INTERVAL_MS = 2_000;
 /** 写路由请求体的限长（#1004，#1326 从 4 KB 提到 8 KB：派活的 body 带草稿议题全文，4 KB 会把正常的一句话拒在门外）：超过就算滥用，回 413 并断开。 / The write-route body cap (#1004, raised from 4 KB to 8 KB by #1326 — a dispatch's body carries the full draft issue, and 4 KB would shut out a normal sentence): anything over it is abuse — 413 and cut. */
 const BODY_LIMIT_BYTES = 8192;
-/** 会话 cookie 名（预览网关的是 sandpipe_preview，这里分开避免互相盖）。 / The session cookie's name (the preview gateway uses sandpipe_preview; separate so they never overwrite each other). */
+/**
+ * 会话 cookie 名的前缀，全名带端口：sandpipe_ui_<端口>（#1381）。浏览器的 cookie 不分端口，同机开两个项目各一个
+ * 控制台时同一个名字会互相顶掉（后登录的把先登录的挤出去）；带上端口后各认各的。预览网关的是 sandpipe_preview，
+ * 前缀就分开，不会互相盖。
+ * The session cookie name's prefix; the full name carries the port: sandpipe_ui_<port> (#1381). Browser cookies
+ * ignore the port, so with one console per project on one machine a single name would overwrite itself (the later
+ * login pushing out the earlier); with the port each console honors its own. The preview gateway's is
+ * sandpipe_preview, a separate prefix, so the two never collide.
+ */
 const COOKIE = "sandpipe_ui";
+/** 本控制台的 cookie 全名：前缀加监听端口。 / This console's full cookie name: the prefix plus the listening port. */
+const cookieName = (port: number): string => `${COOKIE}_${port}`;
 /** /api/infra 的缓存时长（#1121）：打开 #/infra 才按需调用，podman 一轮要起好几个进程，10 秒内的请求回同一份。 / The /api/infra cache duration (#1121): fetched on demand only while #/infra is open, and one podman round spawns several processes, so requests within 10 seconds share one answer. */
 const INFRA_CACHE_MS = 10_000;
 
@@ -91,9 +110,17 @@ const tokenOk = (tok: string | undefined, hash: string): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-/** 从 Cookie 头取本控制台的 cookie 值。 / Reads this console's cookie value out of the Cookie header. */
-const cookieOf = (header: string | undefined): string | undefined => {
-  const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(header ?? "");
+/**
+ * 从 Cookie 头取指定名字的 cookie 值（name 只会是 cookieName 拼出来的「前缀_端口」，不含正则元字符）。
+ * 浏览器对同一个 host 会把它记的所有 cookie 一起发来，其中可能有别的端口的 sandpipe_ui_<端口>：靠名字里
+ * 的端口只挑自己那一枚，别人的 token 顶不掉、也不认。
+ * Reads the value of the named cookie out of the Cookie header (name is only ever cookieName's "prefix_port", which
+ * carries no regex metacharacters). For one host the browser sends every cookie it remembers, possibly including
+ * another port's sandpipe_ui_<port>: the port in the name picks out only this console's own, so another console's
+ * token neither displaces it nor gets honored.
+ */
+const cookieOf = (header: string | undefined, name: string): string | undefined => {
+  const m = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(header ?? "");
   return m ? m[1] : undefined;
 };
 
@@ -531,13 +558,13 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       }
       u.searchParams.delete("token");
       res.writeHead(302, {
-        "set-cookie": `${COOKIE}=${q}; HttpOnly; SameSite=Strict; Path=/`,
+        "set-cookie": `${cookieName(port)}=${q}; HttpOnly; SameSite=Strict; Path=/`,
         location: `${u.pathname}${u.search}`,
       });
       res.end();
       return;
     }
-    if (!tokenOk(cookieOf(req.headers.cookie), hash)) {
+    if (!tokenOk(cookieOf(req.headers.cookie, cookieName(port)), hash)) {
       // 写路由 cookie 不过回 403（本议题 decided 评论 1：验收标准的「任一不满足返回 403」），读路由照旧 401。
       // A write route answers 403 on a failed cookie (this ticket's decided comment 1, the acceptance criterion's
       // "any of the three unmet gets 403"); reads keep the old 401.
@@ -965,7 +992,15 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // port (#1326's dispatch verdict takes effect from here).
   host = typeof address === "object" && address ? address.address : "127.0.0.1";
   port = typeof address === "object" && address ? address.port : (o.port ?? 0);
+  // 运行记录（#1381）：监听成功后才写，工厂总览读它判断这个项目的控制台在不在跑。写不进只告警（console-record.ts
+  // 里兜住），控制台照起。 / The run record (#1381): written only once listen has succeeded — the factory overview reads
+  // it to tell whether this project's console is running. A failed write only warns (handled inside
+  // console-record.ts) and the console still starts.
+  writeConsoleRecord(o.root, { pid: process.pid, port, startedAt: new Date(o.now?.() ?? Date.now()).toISOString() });
   const close = async (): Promise<void> => {
+    // 运行记录只删自己的（同项目后起的控制台已经把记录盖成它的时留着，#1381）。 / The run record is removed only
+    // when still its own (a later console on the same project has already overwritten it — leave that one, #1381).
+    removeConsoleRecord(o.root, { pid: process.pid, port });
     // 面板的定时器一并清掉（SIGINT / 测试收尾走这里）。 / The panel's timer is cleared here too (SIGINT / test teardown).
     o.todo?.close();
     o.deps?.close();

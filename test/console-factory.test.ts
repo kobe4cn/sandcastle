@@ -10,6 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { emptyFactory, factoryFor, type Factory } from "../src/console/factory.ts";
+import { CONSOLE_RECORD_MAX_BYTES, consoleRecordPath, writeConsoleRecord } from "../src/console/console-record.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { CONFIG_FILE } from "../src/profile.ts";
@@ -18,6 +19,7 @@ import { QUEUE_JSON } from "../src/queue-snapshot.ts";
 import { writeRevertsFile, type RevertRecord } from "../src/reverts.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { setConsoleNotifyKeys } from "../src/console/redact.ts";
+import { deadPid } from "./fixtures.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -315,5 +317,94 @@ describe("卡上文本清洗与 emptyFactory", () => {
 
   it("emptyFactory：at 是现算时刻、empty:true、合计 0 / 0 / null、没有卡", () => {
     expect(emptyFactory(NOW)).toEqual({ at: new Date(NOW).toISOString(), empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
+  });
+});
+
+describe("factoryFor 的 consoleUrl（#1381）", () => {
+  const REC = { pid: 4242, port: 4321, startedAt: new Date(NOW).toISOString() };
+  const MERGE = { issue: "901", pr: "1101", at: new Date(NOW - HOUR).toISOString() };
+  const seed = (root: string): void => {
+    seedRunning(root, "300");
+    seedMerges(root, [MERGE]);
+  };
+
+  it("有效运行记录且 pid 存活 → 卡带 consoleUrl http://127.0.0.1:<端口>/；其余字段与合计一字不变", () => {
+    const root = mkProject();
+    seed(root);
+    // 写记录前后各算一次：除了多出来的 consoleUrl，卡与合计完全一样。 / Computed once before the record is
+    // written and once after: apart from the added consoleUrl, the card and the totals are identical.
+    const deps = { alive: (pid: number) => pid === 4242 };
+    const before = factoryFor(reg(root), { now: NOW, deps });
+    expect("consoleUrl" in cardOf(before, root)).toBe(false);
+    writeConsoleRecord(root, REC);
+    const after = factoryFor(reg(root), { now: NOW, deps });
+    expect(cardOf(after, root)).toEqual({ ...cardOf(before, root), consoleUrl: "http://127.0.0.1:4321/" });
+    expect(after.totals).toEqual(before.totals);
+    expect(after.at).toBe(before.at);
+  });
+
+  it("没写记录、写了但 pid 不活 → 都不带 consoleUrl 键（序列化里也没有），卡照常出、不是错卡", () => {
+    const none = mkProject();
+    const stale = mkProject();
+    writeConsoleRecord(stale, REC);
+    const f = factoryFor(reg(none, stale), { now: NOW, deps: { alive: () => false } });
+    for (const c of f.projects) {
+      expect("consoleUrl" in c).toBe(false);
+      expect(c.error).toBeUndefined();
+    }
+    expect(JSON.stringify(f)).not.toContain("consoleUrl");
+    // 两张卡除了名字与路径完全一样：记录读不出不影响任何字段。 / Apart from name and path the two cards are
+    // identical: an unread record touches no field.
+    expect({ ...cardOf(f, stale), name: "", path: "" }).toEqual({ ...cardOf(f, none), name: "", path: "" });
+  });
+
+  it("缺省探测（不注入 deps）用 pidAlive：本进程的 pid 算在跑，已退出的子进程 pid 不算（控制台被杀后留下的记录）", () => {
+    const live = mkProject();
+    writeConsoleRecord(live, { ...REC, pid: process.pid });
+    const stale = mkProject();
+    const gone = deadPid();
+    writeConsoleRecord(stale, { ...REC, pid: gone });
+    const f = factoryFor(reg(live, stale), { now: NOW });
+    expect(cardOf(f, live).consoleUrl).toBe("http://127.0.0.1:4321/");
+    expect("consoleUrl" in cardOf(f, stale)).toBe(false);
+  });
+
+  it("坏记录（坏 JSON、非对象、端口 0、端口 70000、pid 非正整数、超过大小上限）→ 不带 consoleUrl、不标 broken、其余字段与合计不变", () => {
+    const good = mkProject();
+    seed(good);
+    const alone = factoryFor(reg(good), { now: NOW });
+    const before = cardOf(alone, good);
+    const cases: [string, string][] = [
+      ["坏 JSON", "不是 JSON 的垃圾"],
+      ["非对象", "[1, 2]"],
+      ["端口 0", JSON.stringify({ ...REC, port: 0 })],
+      ["端口 70000", JSON.stringify({ ...REC, port: 70000 })],
+      ["pid 非正整数", JSON.stringify({ ...REC, pid: 0 })],
+      ["超过大小上限", " ".repeat(CONSOLE_RECORD_MAX_BYTES + 1)],
+    ];
+    for (const [name, text] of cases) {
+      const bad = mkProject();
+      seed(bad);
+      mkdirSync(join(bad, ".sandcastle", "logs"), { recursive: true });
+      writeFileSync(consoleRecordPath(bad), text);
+      const f = factoryFor(reg(good, bad), { now: NOW });
+      const c = cardOf(f, bad);
+      expect(c.error, name).toBeUndefined();
+      expect("consoleUrl" in c, name).toBe(false);
+      expect({ ...c, name: "", path: "" }, name).toEqual({ ...before, name: "", path: "" });
+      // 合计照常是两张好卡之和（坏记录不是错卡，照常计入）。 / The totals are still the sum of two good cards
+      // (a bad record is not an errored card, so it still counts).
+      expect(f.totals, name).toEqual({ running: 2, mergedToday: 2, revertRate: 0 });
+    }
+  });
+
+  it("错卡不带 consoleUrl：run.lock 坏的卡即使有有效记录也只标 broken（记录只给正常卡读）", () => {
+    const broken = mkProject();
+    mkdirSync(join(broken, ".sandcastle", "logs"), { recursive: true });
+    writeFileSync(runLockPath(broken), "这不是 json");
+    writeConsoleRecord(broken, { ...REC, pid: process.pid });
+    const c = cardOf(factoryFor(reg(broken), { now: NOW }), broken);
+    expect(c.error).toBe("broken");
+    expect("consoleUrl" in c).toBe(false);
   });
 });
