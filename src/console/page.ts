@@ -814,6 +814,7 @@ console" link with its sign-in hint (#1382). -->
 <span id="fc-as-of" hidden>${label("数据时间", "Data as of")}</span>
 <span id="fc-no-reason" hidden>${label("原因未知", "Reason unknown")}</span>
 <span id="fc-stuck-list" hidden>${label("卡住的票", "Stuck tickets")}</span>
+<span id="fc-more" hidden>${label("还有 {n} 张", "{n} more")}</span>
 <span id="fc-open" hidden>${label("打开控制台", "Open console")}</span>
 <span id="fc-open-hint" hidden>${label("用该控制台终端打印的带 token 链接登录", "Sign in with the token link printed in that console's terminal")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
@@ -1685,6 +1686,7 @@ var FC = {
   asOf: label("fc-as-of"),
   noReason: label("fc-no-reason"),
   stuckList: label("fc-stuck-list"),
+  more: label("fc-more"),
   open: label("fc-open"),
   openHint: label("fc-open-hint")
 };
@@ -7040,6 +7042,18 @@ function fcCard(p) {
       head.textContent = FC.stuckList;
       box.appendChild(head);
       box.appendChild(ul);
+      // 「还有 N 张」（#1382 追加）：卡住数是有限正整数、且大于实际画出的行数（跳过的坏条目不算）时，列表后补一行
+      // muted 小字，不然「卡住 6」配 5 行看不出还有没列出来的；相等、null 或不是数时不加。只走 textContent。
+      // / "N more" (#1382 follow-up): when the stuck count is a finite positive integer above the rows actually
+      // drawn (skipped bad entries not counted), a muted line follows the list — otherwise "stuck 6" over 5 rows
+      // hides the unlisted one; equal, null or non-numeric counts add nothing. textContent only.
+      var stuckN = p.counts && p.counts.stuck;
+      if (Number.isSafeInteger(stuckN) && stuckN > rows) {
+        var more = document.createElement("span");
+        more.className = "fc-stuck-more";
+        more.textContent = FC.more.split("{n}").join(String(stuckN - rows));
+        box.appendChild(more);
+      }
       card.appendChild(box);
     }
   }

@@ -6574,6 +6574,7 @@ describe("startConsole", () => {
       ["fc-as-of", "数据时间"],
       ["fc-no-reason", "原因未知"],
       ["fc-stuck-list", "卡住的票"],
+      ["fc-more", "还有 {n} 张"],
       ["fc-open", "打开控制台"],
       ["fc-open-hint", "用该控制台终端打印的带 token 链接登录"],
     ] as const) {
@@ -6652,6 +6653,10 @@ describe("startConsole", () => {
     expect(rule(".fc-stuck-list {")).toContain("padding:0");
     expect(rule(".fc-stuck-list {")).toContain("min-width:0");
     expect(rule(".fc-stale {")).toContain("overflow-wrap:anywhere");
+    // 「还有 N 张」（#1382 追加）：照 .fc-stale 的 muted 12px 小字。 / "N more" (#1382 follow-up): muted 12px
+    // small print like .fc-stale.
+    expect(rule(".fc-stuck-more {")).toContain("color:var(--muted)");
+    expect(rule(".fc-stuck-more {")).toContain("font-size:12px");
     expect(rule(".fc-part {")).toContain("white-space:nowrap");
     expect(rule(".fc-part {")).toContain("display:inline-block");
     for (const name of [".fc-stuck ", ".fc-stuck-h ", ".fc-stuck-list ", ".fc-stuck-no ", ".fc-stuck-reason "]) {
@@ -6682,6 +6687,7 @@ describe("startConsole", () => {
         ["fc-as-of", "Data as of"],
         ["fc-no-reason", "Reason unknown"],
         ["fc-stuck-list", "Stuck tickets"],
+        ["fc-more", "{n} more"],
         ["fc-open", "Open console"],
         ["fc-open-hint", "Sign in with the token link printed in that console&#39;s terminal"],
       ] as const) {
@@ -6772,6 +6778,7 @@ describe("startConsole", () => {
       asOf: "数据时间",
       noReason: "原因未知",
       stuckList: "卡住的票",
+      more: "还有 {n} 张",
       open: "打开控制台",
       openHint: "用该控制台终端打印的带 token 链接登录",
     };
@@ -7128,6 +7135,11 @@ describe("startConsole", () => {
         ["#1383 ", "\\ 反斜杠 \" 引号 \u202e 近形", " · 原因\t含 TAB"],
         ["#1384 ", longTitle, " · " + longReason],
       ]);
+      // 卡住 6、列出 5 张（#1382 追加）：列表后多一行 muted 小字「还有 1 张」，只走 textContent。 / Stuck 6 with 5
+      // listed (#1382 follow-up): a muted "1 more" line follows the list, through textContent only.
+      expect(stuck!.kids).toHaveLength(3);
+      expect(stuck!.kids[2]!.className).toBe("fc-stuck-more");
+      expect(stuck!.kids[2]!.textContent).toBe("还有 1 张");
       // 新鲜的卡不标数据时间（只有过期才说这份数有多旧）。 / A fresh card carries no data line (only a stale
       // one says how old its numbers are).
       expect(byClass(fc[0]!, "fc-stale")).toBeUndefined();
@@ -7163,10 +7175,21 @@ describe("startConsole", () => {
         projects: [
           { name: "e", path: "/tmp/e", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: 0, stuck: 1 }, forgeAt: null, stuckCards: [null, "x", 7, { issue: 0, title: "零号" }, { issue: -3, title: "负号" }, { issue: 1.5, title: "小数" }, { issue: "9", title: "字符串号" }, { issue: 8, title: 42 }, { issue: 7, title: "认得出的行" }] },
           { name: "f", path: "/tmp/f", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: 0, stuck: null }, forgeAt: null, stuckCards: "nope" },
+          { name: "g", path: "/tmp/g", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: 0, stuck: null }, forgeAt: null, stuckCards: [{ issue: 11, title: "数是 null" }] },
+          { name: "h", path: "/tmp/h", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: 0, stuck: "6" }, forgeAt: null, stuckCards: [{ issue: 12, title: "数是字符串" }] },
+          { name: "i", path: "/tmp/i", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: 0, stuck: 3 }, forgeAt: null, stuckCards: [null, { issue: 13, title: "一" }, { issue: 0, title: "坏" }] },
         ],
       });
       const fc2 = doc.getElementById("fc-cards").kids;
       expect(byClass(fc2[0]!, "fc-stuck")!.kids[1]!.kids.map((li) => li.kids.map((s) => s.textContent))).toEqual([["#7 ", "认得出的行", " · 原因未知"]]);
+      // 「还有 N 张」（#1382 追加）：卡住数与画出的行数相等（坏条目不算）不加；卡住数是 null 或不是数不加；卡住 3、
+      // 画出 1 行（两条坏条目跳过）时写「还有 2 张」。 / "N more" (#1382 follow-up): none when the stuck count
+      // equals the drawn rows (bad entries not counted), none when the count is null or not a number; stuck 3 with 1
+      // drawn row (two bad entries skipped) reads "2 more".
+      expect(byClass(fc2[0]!, "fc-stuck")!.kids).toHaveLength(2);
+      expect(byClass(fc2[2]!, "fc-stuck")!.kids).toHaveLength(2);
+      expect(byClass(fc2[3]!, "fc-stuck")!.kids).toHaveLength(2);
+      expect(byClass(fc2[4]!, "fc-stuck")!.kids.map((k) => [k.className, k.textContent])[2]).toEqual(["fc-stuck-more", "还有 2 张"]);
       expect(byClass(fc2[1]!, "fc-stuck")).toBeUndefined();
       expect(cellN(fc2[1]!, 3)).toBe("—");
       // —— 合计的「不全」小标（#1380）：forgeIncomplete 为 true 且至少一个数非 null 才显；两张都 null（所有好卡

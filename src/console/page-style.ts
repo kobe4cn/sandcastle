@@ -983,6 +983,7 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .fc-stuck-no { color:var(--muted); }
 .fc-stuck-reason { color:var(--muted); }
 .fc-stale { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.fc-stuck-more { color:var(--muted); font-size:12px; }
 .fc-part { display:inline-block; margin-left:6px; padding:0 6px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:8px; background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:12px; line-height:16px; white-space:nowrap; cursor:help; }
 
 /* ---------- 运行环境页 CI 卡片（#1126）：刷新按钮推到卡头右侧（卡头是 flex，seg-ctl 同款做法）；排队超

@@ -1811,7 +1811,7 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
   };
 
   /** 整个场景：夹具 → 真实 /api/factory → 真实页面脚本，中英各跑一遍（文案随语言）。 / The whole scene: fixtures → the real /api/factory → the real page script, once per language (the copy follows it). */
-  const expectJump = async (open: string, hint: string, asOf: string): Promise<void> => {
+  const expectJump = async (open: string, hint: string, asOf: string, more: string): Promise<void> => {
     const root = tempDir();
     seedConsoleDemo(root);
     const registry = seedFactoryDemo(root);
@@ -1872,6 +1872,12 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
     expect(cardA.className).toBe("fc-card");
     expect(cardA.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-ok", "fc-grid", "fc-stuck", "fc-card-open", "fc-card-open-hint", "fc-card-cmd"]);
     expect(cardA.kids[1]!.textContent).toBe(root);
+    // A 卡卡住 6、列表只列前 5 张（#1382 追加）：列表后一行 muted 小字「还有 1 张」/「1 more」。 / A's card: stuck 6
+    // with only the first 5 listed (#1382 follow-up) — a muted "1 more" line follows the list.
+    const stuckBox = cardA.kids[4]!;
+    expect(stuckBox.kids.map((k) => k.className)).toEqual(["fc-stuck-h", "fc-stuck-list", "fc-stuck-more"]);
+    expect(stuckBox.kids[1]!.kids).toHaveLength(5);
+    expect(stuckBox.kids[2]!.textContent).toBe(more);
     const link = cardA.kids[5]!;
     expect(link.tag).toBe("a");
     expect(link.href).toBe(`http://127.0.0.1:${c.port}/`);
@@ -1914,13 +1920,13 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
   };
 
   it("点项目卡跳到在跑的控制台：A 卡出「打开控制台」链接与登录提示、B 卡（记录过期）只有启动命令（#1382）", async () => {
-    await expectJump("打开控制台", "用该控制台终端打印的带 token 链接登录", "数据时间");
+    await expectJump("打开控制台", "用该控制台终端打印的带 token 链接登录", "数据时间", "还有 1 张");
   });
 
   it("点项目卡跳到在跑的控制台（英文页面）：A 卡链接写「Open console」、提示「Sign in with …」（#1382）", async () => {
     setTermLanguage("en", {});
     try {
-      await expectJump("Open console", "Sign in with the token link printed in that console's terminal", "Data as of");
+      await expectJump("Open console", "Sign in with the token link printed in that console's terminal", "Data as of", "1 more");
     } finally {
       setTermLanguage("zh", {});
     }
