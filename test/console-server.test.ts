@@ -6550,10 +6550,11 @@ describe("startConsole", () => {
     }
     // 隐藏文案 span：五个计数名（卡上格子用，合计行由服务端语言直接内联）、控制器三态、三种错误说明、启动
     // 命令、空登记引导与登记文件读不了、加载失败，以及待审 / 卡住的附属文字（#1380：数据时间、原因未知、
-    // 卡住的票）。 / The hidden copy spans: the five count names (the cards' cells; the totals row inlines the
-    // server language directly), the controller's three states, the three error notes, the launch command, the
-    // empty-registry guide, the unreadable registry and the load failure, plus the review / stuck side texts
-    // (#1380: data as of, reason unknown, stuck tickets).
+    // 卡住的票），与「打开控制台」链接及登录提示（#1382）。 / The hidden copy spans: the five count names (the
+    // cards' cells; the totals row inlines the server language directly), the controller's three states, the three
+    // error notes, the launch command, the empty-registry guide, the unreadable registry and the load failure, plus
+    // the review / stuck side texts (#1380: data as of, reason unknown, stuck tickets) and the "open console" link
+    // with its sign-in hint (#1382).
     for (const [id, zh] of [
       ["fc-c-running", "在做"],
       ["fc-c-merged", "今日合并"],
@@ -6573,6 +6574,8 @@ describe("startConsole", () => {
       ["fc-as-of", "数据时间"],
       ["fc-no-reason", "原因未知"],
       ["fc-stuck-list", "卡住的票"],
+      ["fc-open", "打开控制台"],
+      ["fc-open-hint", "用该控制台终端打印的带 token 链接登录"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -6625,6 +6628,15 @@ describe("startConsole", () => {
     expect(rule(".fc-card {")).toContain("border:1px solid");
     expect(rule(".fc-card-path {")).toContain("overflow-wrap:anywhere");
     expect(rule(".fc-card-cmd {")).toContain("overflow-wrap:anywhere");
+    // 样式（#1382）：「打开控制台」链接与登录提示逐字符可换行——英文提示在 390 宽的单列卡里也要折行、不撑破卡；
+    // 链接用链接色、提示是 muted 小字。 / Styles (#1382): the "open console" link and its sign-in hint break
+    // anywhere — the English hint must wrap inside a 390-wide single-column card instead of bursting it; the link
+    // takes the link color and the hint is muted small print.
+    expect(rule(".fc-card-open {")).toContain("overflow-wrap:anywhere");
+    expect(rule(".fc-card-open {")).toContain("color:var(--running)");
+    expect(rule(".fc-card-open-hint {")).toContain("overflow-wrap:anywhere");
+    expect(rule(".fc-card-open-hint {")).toContain("color:var(--muted)");
+    expect(rule(".fc-card-open-hint {")).toContain("font-size:12px");
     expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.fc-stats \{ grid-template-columns:repeat\(2, minmax\(0,1fr\)\); \}/);
     expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.fc-cards \{ grid-template-columns:1fr; \}/);
     // 样式（#1380）：卡住列表整块逐字符可换行、最小宽 0、去掉列表符号（200 码点的标题、300 码点的原因在 390 宽的
@@ -6670,6 +6682,8 @@ describe("startConsole", () => {
         ["fc-as-of", "Data as of"],
         ["fc-no-reason", "Reason unknown"],
         ["fc-stuck-list", "Stuck tickets"],
+        ["fc-open", "Open console"],
+        ["fc-open-hint", "Sign in with the token link printed in that console&#39;s terminal"],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -6689,7 +6703,7 @@ describe("startConsole", () => {
     }
   });
 
-  it("工厂页渲染（#1322、#1380）：fcNum / fcPct 的 null 与非有限数回 —、renderFactory 照 /api/factory 画合计与卡片、待审 / 卡住为 null 画 —、过期的卡标数据时间、卡住票列表只用 textContent（无原因写原因未知、坏条目跳过）、forgeIncomplete 出「不全」、错误卡只画错误说明、空登记与登记读不了进说明、bad shape 与拉取失败进失败行（连新两格与小标一起清）、守卫丢弃离开页面后的响应", async () => {
+  it("工厂页渲染（#1322、#1380）：fcNum / fcPct 的 null 与非有限数回 —、renderFactory 照 /api/factory 画合计与卡片、待审 / 卡住为 null 画 —、过期的卡标数据时间、卡住票列表只用 textContent（无原因写原因未知、坏条目跳过）、带合法 consoleUrl 的卡出「打开控制台」链接与登录提示而不带或不合法只画启动命令（#1382）、forgeIncomplete 出「不全」、错误卡只画错误说明、空登记与登记读不了进说明、bad shape 与拉取失败进失败行（连新两格与小标一起清）、守卫丢弃离开页面后的响应", async () => {
     const page = consolePage();
     const grab = (name: string) => {
       const s = page.indexOf("function " + name + "(");
@@ -6703,6 +6717,9 @@ describe("startConsole", () => {
       className = "";
       hidden = false;
       title = "";
+      href = "";
+      target = "";
+      rel = "";
       attrs: Record<string, string> = {};
       get textContent(): string {
         return this.#text;
@@ -6755,6 +6772,8 @@ describe("startConsole", () => {
       asOf: "数据时间",
       noReason: "原因未知",
       stuckList: "卡住的票",
+      open: "打开控制台",
+      openHint: "用该控制台终端打印的带 token 链接登录",
     };
     const CTRL = {
       online: { icon: "i-ok", cls: "t-ok" },
@@ -6938,6 +6957,103 @@ describe("startConsole", () => {
     expect(cards3[1]!.kids[2].className).toContain("t-action");
     expect(cards3[1]!.kids[2].kids[0].kids[0].getAttribute("href")).toBe("#i-action");
     expect(cards3[1]!.kids[2].kids[1].textContent).toBe("未在跑");
+    // —— 「打开控制台」链接（#1382）—— / —— The "open console" link (#1382) ——
+    // 卡带合法 consoleUrl（页面再校验 ^http://127\.0\.0\.1:\d{1,5}/$，只监听本机）：卡底出链接与登录提示，顺序是
+    // 链接 → 提示 → 启动命令（命令照旧保留——链接打开的是没登录的页面，命令是另一条路）；href 原样、新标签页、
+    // rel 带 noopener noreferrer，文字只经 textContent。
+    // / A card with a legal consoleUrl (re-validated by the page against ^http://127\.0\.0\.1:\d{1,5}/$, loopback
+    // only): the card's foot gains the link and its sign-in hint, ordered link → hint → launch command (the command
+    // stays — the link opens an unsigned-in page, the command is the other way in); href verbatim, a new tab, rel
+    // carrying noopener noreferrer, text riding textContent only.
+    const plain = { name: "a", path: "/tmp/a", controller: "online", counts: { running: 1, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 };
+    const withUrl = (consoleUrl: unknown, extra: Record<string, unknown> = {}): FcEl[] => {
+      api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: false, totals: { running: 1, mergedToday: 0, revertRate: null }, projects: [{ ...plain, ...extra, consoleUrl }] });
+      return doc.getElementById("fc-cards").kids;
+    };
+    const openOf = (card: FcEl): FcEl | undefined => card.kids.find((k) => k.className === "fc-card-open");
+    const hintOf = (card: FcEl): FcEl | undefined => card.kids.find((k) => k.className === "fc-card-open-hint");
+    for (const url of ["http://127.0.0.1:4567/", "http://127.0.0.1:1/", "http://127.0.0.1:65535/"]) {
+      const card = withUrl(url)[0]!;
+      const link = openOf(card);
+      expect(link, url).toBeDefined();
+      expect(link!.tag).toBe("a");
+      expect(link!.href).toBe(url);
+      expect(link!.href).not.toContain("token");
+      expect(link!.target).toBe("_blank");
+      expect(link!.rel).toBe("noopener noreferrer");
+      expect(link!.textContent).toBe("打开控制台");
+      expect(hintOf(card)?.textContent).toBe("用该控制台终端打印的带 token 链接登录");
+      // 顺序：链接 → 提示 → 启动命令；命令行照旧在，卡上别的格子不受影响。 / Order: link → hint → launch
+      // command; the command line stays and the card's other cells are untouched.
+      expect(card.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-ok", "fc-grid", "fc-card-open", "fc-card-open-hint", "fc-card-cmd"]);
+      expect(cmdOf(card).textContent).toBe("cd /tmp/a && sandpipe ui");
+      expect(doc.getElementById("fc-fail").hidden).toBe(true);
+    }
+    // 不带或不合法：只显示启动命令，不出链接与提示，整页不进失败行（fcOk 不看 consoleUrl，坏值天然只影响链接）。
+    // / Missing or illegal: only the launch command shows, no link or hint, and the whole page never lands in the
+    // failure line (fcOk never looks at consoleUrl, so a bad value only costs the link).
+    const noLink = (card: FcEl, label: string): void => {
+      expect(openOf(card), label).toBeUndefined();
+      expect(hintOf(card), label).toBeUndefined();
+      expect(card.kids.map((k) => k.className), label).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-ok", "fc-grid", "fc-card-cmd"]);
+      expect(cmdOf(card).textContent, label).toBe("cd /tmp/a && sandpipe ui");
+      expect(doc.getElementById("fc-fail").hidden, label).toBe(true);
+    };
+    // 字段缺失（键不在）与各种坏值：别的协议、别的主机、带查询串 / 路径 / 用户信息、空串、控制字符（TAB / LF /
+    // CR）、反斜杠、近形字符（全角数字、西里尔字母）、超长串。 / A missing field (no key) and the bad values:
+    // another scheme, another host, a query string / path / user info, an empty string, control characters (TAB /
+    // LF / CR), a backslash, look-alikes (full-width digits, a Cyrillic letter) and an overlong string.
+    api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: false, totals: { running: 1, mergedToday: 0, revertRate: null }, projects: [plain] });
+    noLink(doc.getElementById("fc-cards").kids[0]!, "缺失");
+    const badUrls: [string, unknown][] = [
+      ["数字", 4567],
+      ["null", null],
+      ["对象", { href: "http://127.0.0.1:1/" }],
+      ["数组", ["http://127.0.0.1:1/"]],
+      ["javascript:", "javascript:alert(1)"],
+      ["data:", "data:text/html,<script>alert(1)</script>"],
+      ["https", "https://127.0.0.1:1/"],
+      ["localhost", "http://localhost:1/"],
+      ["带 token", "http://127.0.0.1:1/?token=x"],
+      ["带路径", "http://127.0.0.1:1/x"],
+      ["带片段", "http://127.0.0.1:1/#x"],
+      ["空串", ""],
+      ["只有协议", "http://"],
+      ["无端口", "http://127.0.0.1/"],
+      ["无结尾斜杠", "http://127.0.0.1:1"],
+      ["大写协议", "HTTP://127.0.0.1:1/"],
+      ["端口 0 位", "http://127.0.0.1:/"],
+      ["端口 6 位", "http://127.0.0.1:123456/"],
+      ["端口带加号", "http://127.0.0.1:+1/"],
+      ["用户信息", "http://user:pass@127.0.0.1:1/"],
+      ["别的本机地址", "http://127.0.0.2:1/"],
+      ["别的网段", "http://192.168.1.2:1/"],
+      ["前导空格", " http://127.0.0.1:1/"],
+      ["尾随空格", "http://127.0.0.1:1/ "],
+      ["前导 TAB", "\thttp://127.0.0.1:1/"],
+      ["尾随 LF", "http://127.0.0.1:1/\n"],
+      ["尾随 CR", "http://127.0.0.1:1/\r"],
+      ["第二行", "http://127.0.0.1:1/\nhttp://evil.example/"],
+      ["反斜杠", "http://127.0.0.1:1/\\"],
+      ["反斜杠当斜杠", "http:\\/\\/127.0.0.1:1\\/"],
+      ["全角数字端口", "http://127.0.0.1:１２/"],
+      ["西里尔字母 о", "httоp://127.0.0.1:1/"],
+      ["带标签", "<a href=http://127.0.0.1:1/>"],
+      ["超长串", `http://127.0.0.1:${"1".repeat(5000)}/`],
+      ["超长路径", `http://127.0.0.1:1/${"x".repeat(5000)}`],
+    ];
+    for (const [label, url] of badUrls) noLink(withUrl(url)[0]!, label);
+    // 错误卡带合法 consoleUrl（数据层不会这么给，页面也不认）：仍只画错误说明，没有链接。 / An error card
+    // with a legal consoleUrl (the data layer never sends one, and the page ignores it anyway): still only the
+    // error note, no link.
+    const errCard = withUrl("http://127.0.0.1:4567/", { error: "broken" })[0]!;
+    expect(errCard.className).toBe("fc-card fc-card-err");
+    expect(openOf(errCard)).toBeUndefined();
+    expect(errCard.kids.map((k) => k.textContent)).toEqual(["a", "/tmp/a", "状态文件损坏"]);
+    // 链接与卡住票列表、数据时间并存：链接仍在启动命令正上方。 / The link beside a stuck list and a data time:
+    // it still sits right above the launch command.
+    const busy = withUrl("http://127.0.0.1:4567/", { forgeAt: "2026-12-30T03:00:00.000Z", stuckCards: [{ issue: 7, title: "卡住的票", reason: "等人" }] })[0]!;
+    expect(busy.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-ok", "fc-grid", "fc-stale", "fc-stuck", "fc-card-open", "fc-card-open-hint", "fc-card-cmd"]);
     // —— 卡住票列表与数据时间（#1380）—— / —— The stuck-ticket list and the data time (#1380) ——
     // A 的新鲜快照：待审 4、卡住 6，列表是数据层截好的前 5 张（页面不再截）；没有原因的行写「原因未知」；标题与
     // 原因只经 textContent——带标签的标题、控制字符、反斜杠、近形字符、超长串都原样成文字，不进 innerHTML。

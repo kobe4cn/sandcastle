@@ -49,6 +49,8 @@ import { readQueueSnapshot, writeQueueSnapshot } from "../src/queue-snapshot.ts"
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import { buildTodo } from "../src/todo.ts";
 import { execRun, type CiConfig, type CiRun } from "../src/console/infra-ci.ts";
+import { writeConsoleRecord } from "../src/console/console-record.ts";
+import { deadPid } from "./fixtures.ts";
 
 /** 演示（和 e2e）的 stuck 议题号。 / The demo's (and e2e's) stuck issue number. */
 export const ISSUE = "953";
@@ -892,6 +894,8 @@ export const DEMO_STUCK_CARDS: readonly BoardForgeCard[] = [
 ];
 /** 项目 B 的工厂快照写在多久之前（#1380）：45 分钟，早于它 20 分钟的新鲜窗。 / How far back project B's factory snapshot is dated (#1380): 45 minutes, past its 20-minute freshness window. */
 export const DEMO_FORGE_STALE_MS = 45 * 60_000;
+/** 项目 B 那份过期运行记录里写的端口（#1382）：一个固定的演示端口号，只是记录里的数字，没有任何进程监听它。 / The port named in project B's stale run record (#1382): a fixed demo port number, only a digit in the record with no process listening on it. */
+export const DEMO_STALE_CONSOLE_PORT = 4567;
 
 /**
  * 在演示 root 里种工厂页的多项目夹具（#1322）：演示 root 自己当项目 A（在跑交付与趋势夹具的合并记录 +
@@ -900,6 +904,8 @@ export const DEMO_FORGE_STALE_MS = 45 * 60_000;
  * base/.sandcastle/factory-projects.json，调用方把它显式传给 startConsole 的 projectsFile，绝不读宿主机
  * 真实的 ~/.config/sandpipe/projects.json。返回登记文件路径。工厂快照（#1380）：A 的此刻写（新鲜）、B 的写
  * 在 45 分钟前（过期），都要在 seedConsoleDemo 之后调——A 的 .env 由它落盘，快照里标题的假秘密才认得。
+ * 控制台运行记录（#1382）：A 的记录由控制台自己监听成功后写（root 就是 base，不用在这里写）→ 卡带
+ * consoleUrl、出「打开控制台」链接；B 写一份 pid 已退出的过期记录 → 不带 consoleUrl、只画启动命令。
  * / Seeds the factory page's multi-project fixtures (#1322) inside the demo root: the demo root itself is project
  * A (running deliveries plus the trend fixtures' merge records and seedConsoleDemo's fresh lease → running /
  * online), while B and C are created inside base and cleaned up with the temp root — B carries only merge and
@@ -908,6 +914,9 @@ export const DEMO_FORGE_STALE_MS = 45 * 60_000;
  * projectsFile explicitly, never the host's real ~/.config/sandpipe/projects.json. Returns the registry's path.
  * The factory snapshots (#1380): A's is dated this moment (fresh) and B's 45 minutes back (stale); call this after
  * seedConsoleDemo — it lays down A's .env, the only way the fake secret in a snapshot title is recognized.
+ * Console run records (#1382): A's is written by the console itself once listening (root is base, nothing to write
+ * here) → its card carries consoleUrl and draws the "open console" link; B gets a stale record with an exited pid
+ * → no consoleUrl, only the launch command.
  */
 export const seedFactoryDemo = (base: string): string => {
   const agoIso = (h: number): string => new Date(Date.now() - h * HOUR_MS).toISOString();
@@ -942,6 +951,17 @@ export const seedFactoryDemo = (base: string): string => {
   // reads it and declines to trust it, handing both numbers and the list back as null and keeping the data
   // instant, so the page draws — plus "data as of".
   writeBoardForge(b, { at: new Date(Date.now() - DEMO_FORGE_STALE_MS).toISOString(), pollIntervalMs: 10 * 60_000, review: 1, stuck: 2, stuckCards: [{ issue: 820, title: "demo-b 的旧卡住票：这份快照已经过期", reason: "等上游发新版本" }, { issue: 821, title: "demo-b 的第二张旧卡住票" }] });
+  // B 的控制台运行记录（#1382）：「记录过期」的样例——文件在、写着端口 4567，但 pid 是一个已经退出的进程
+  // （deadPid：起一个立刻退出的子进程，等它退出后拿 pid，不写死猜一个没被占用的号）。数据层探测到 pid 不在就不给
+  // consoleUrl，工厂页的 B 卡只画启动命令、不出「打开控制台」链接；文件留着是为了让样例是「过期」而不是「没写」。
+  // startedAt 写此刻：时间不参与判定（readConsoleUrl 只看 pid），不用倒拨。
+  // / B's console run record (#1382): the "stale record" sample — the file is there naming port 4567, but its pid
+  // is a process that has already exited (deadPid: a child spawned to exit at once, its pid taken after the exit
+  // — never a hardcoded number merely guessed to be unused). The data layer probes the pid, finds it gone and
+  // hands over no consoleUrl, so the factory page's B card draws only the launch command, no "open console" link;
+  // the file stays so the sample reads as "stale" rather than "never written". startedAt is this moment: the time
+  // plays no part in the check (readConsoleUrl only looks at the pid), so it needs no winding back.
+  writeConsoleRecord(b, { pid: deadPid(), port: DEMO_STALE_CONSOLE_PORT, startedAt: new Date().toISOString() });
   // C（demo-c）：run.lock 写垃圾 → broken 卡（其他项目不受影响）。 / C (demo-c): garbage in run.lock → a broken
   // card (no other project affected).
   const c = join(base, "factory-demo-c");

@@ -960,6 +960,16 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .fc-cell-n { font-size:14px; font-weight:600; }
 .fc-cell-l { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .fc-card-cmd { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+/* 「打开控制台」链接与登录提示（#1382）：链接用链接色并带下划线——卡片整页只读、周围都是纯文字，光靠颜色认不出
+   这是能点的；链接与提示都逐字符可换行——英文提示一句较长，在 390 宽的单列卡里要折行、不能把卡撑破。两行都是卡片
+   这个 flex 列的直接子项，宽度跟着卡走（卡自己 min-width:0），窄屏不需要另加 max-width。
+   / The "open console" link and its sign-in hint (#1382): the link takes the link color and is underlined — the
+   whole page is read-only and everything around it is plain text, so color alone would not read as clickable;
+   both the link and the hint break anywhere — the English hint is a long sentence and must wrap inside a
+   390-wide single-column card instead of bursting it. Both lines are direct children of the card's flex column,
+   so their width follows the card (which carries min-width:0 itself) and narrow screens need no extra max-width. */
+.fc-card-open { color:var(--running); text-decoration:underline; overflow-wrap:anywhere; }
+.fc-card-open-hint { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 /* 卡住票列表与数据时间（#1380）：列表去掉符号；整块逐字符可换行、最小宽 0——200 码点的标题、300 码点的原因在
    390 宽的单列卡里也要折行，不能把卡撑破；议题号与原因用 muted，和标题分得开；「不全」小标照 .ib-badge-rem 的
    琥珀做法，不换行（劈成两行就认不出是一个标记）。 / The stuck list and the data time (#1380): the list drops

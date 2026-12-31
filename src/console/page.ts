@@ -790,10 +790,12 @@ hence the -title / -text suffixes on the group headings, the over-limit note and
 <span id="lx-dlg-cons-text" hidden>${label("保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。", "Saving writes the textbox's content into .sandcastle/lessons.md as a project lesson for coming sessions.")}</span>
 <span id="lx-dlg-save-text" hidden>${label("保存", "Save")}</span>
 <!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记引导与登记文件读不了、加载失败，
-以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」。
+以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」，和「打开控制台」
+链接与登录提示（#1382）。
 / The factory page's (#1322) copy: the five count names on the cards, the controller's three states, the three error
 notes, the launch command, the empty-registry guide, the unreadable registry and the load failure, plus the review /
-stuck side texts (#1380): the stale card's data time, the stuck list's heading and "reason unknown". -->
+stuck side texts (#1380): the stale card's data time, the stuck list's heading and "reason unknown", and the "open
+console" link with its sign-in hint (#1382). -->
 <span id="fc-c-running" hidden>${label("在做", "In progress")}</span>
 <span id="fc-c-merged" hidden>${label("今日合并", "Merged today")}</span>
 <span id="fc-c-review" hidden>${label("待审", "In review")}</span>
@@ -812,6 +814,8 @@ stuck side texts (#1380): the stale card's data time, the stuck list's heading a
 <span id="fc-as-of" hidden>${label("数据时间", "Data as of")}</span>
 <span id="fc-no-reason" hidden>${label("原因未知", "Reason unknown")}</span>
 <span id="fc-stuck-list" hidden>${label("卡住的票", "Stuck tickets")}</span>
+<span id="fc-open" hidden>${label("打开控制台", "Open console")}</span>
+<span id="fc-open-hint" hidden>${label("用该控制台终端打印的带 token 链接登录", "Sign in with the token link printed in that console's terminal")}</span>
 <!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
 <span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
 <span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
@@ -1659,14 +1663,15 @@ var LX = {
 };
 // 工厂页（#1322）的文案包：五个计数名（卡的格子用）、控制器三态、三种错误说明（err 用无原型对象——错误码
 // 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、空登记引导与登记文件读不了、加载失败，
-// 以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」。合计行
-// 的「不全」小标是静态文字，照合计行其他标签由服务端语言直接内联，不进这里。
+// 以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」；再加「打开
+// 控制台」链接与登录提示（#1382）。合计行的「不全」小标是静态文字，照合计行其他标签由服务端语言直接内联，不进这里。
 // / The factory page's (#1322) copy bundle: the five count names (the cards' cells), the controller's three
 // states, the three error notes (err is a prototype-less object — the code comes from the server's response, and
 // __proto__ / constructor-like keys must not read inherited values), the launch command, the empty-registry
 // guide, the unreadable registry and the load failure, plus the review / stuck side texts (#1380): the stale
-// card's data time, the stuck list's heading and "reason unknown". The totals row's "incomplete" tag is static
-// text inlined in the server's language like the row's other labels, so it stays out of here.
+// card's data time, the stuck list's heading and "reason unknown", and the "open console" link with its sign-in
+// hint (#1382). The totals row's "incomplete" tag is static text inlined in the server's language like the row's
+// other labels, so it stays out of here.
 var FC = {
   c: { running: label("fc-c-running"), merged: label("fc-c-merged"), review: label("fc-c-review"), stuck: label("fc-c-stuck"), revert: label("fc-c-revert") },
   on: label("fc-on"),
@@ -1679,7 +1684,9 @@ var FC = {
   fail: label("fc-fail-msg"),
   asOf: label("fc-as-of"),
   noReason: label("fc-no-reason"),
-  stuckList: label("fc-stuck-list")
+  stuckList: label("fc-stuck-list"),
+  open: label("fc-open"),
+  openHint: label("fc-open-hint")
 };
 // 看板五列的页面顺序（待开工 → 已合并），键名照快照 board.columns。 / The board's five columns in page order
 // (to do → merged), the keys matching the snapshot's board.columns.
@@ -7035,6 +7042,30 @@ function fcCard(p) {
       box.appendChild(ul);
       card.appendChild(box);
     }
+  }
+  // 「打开控制台」（#1382）：数据层在该项目的控制台在跑时给 consoleUrl（#1381），页面不信任这个服务端字符串，只认
+  // 形状 ^http://127\.0\.0\.1:\d{1,5}/$（控制台只监听本机，ADR 0018）——其余一律不画链接、卡上别的照常。地址里没有
+  // token，所以旁边提示用那个控制台终端里打印的链接登录；启动命令照旧保留在下面（链接打开的是没登录的页面，命令
+  // 是另一条路）。href 只做属性赋值、文字只走 textContent（ADR 0020）；新标签页带 noopener noreferrer。
+  // / "Open console" (#1382): the data layer hands over consoleUrl while that project's own console runs (#1381),
+  // and the page never trusts that server string — only the shape ^http://127\.0\.0\.1:\d{1,5}/$ counts (the
+  // console listens on loopback only, ADR 0018); anything else draws no link and the rest of the card stays as
+  // is. The address carries no token, so the hint beside it says to sign in with the link printed in that
+  // console's terminal; the launch command stays below (the link opens an unsigned-in page, the command is the
+  // other way in). href is a plain property assignment and text rides textContent only (ADR 0020); the new tab
+  // carries noopener noreferrer.
+  if (typeof p.consoleUrl === "string" && /^http:\\/\\/127\\.0\\.0\\.1:\\d{1,5}\\/$/.test(p.consoleUrl)) {
+    var open = document.createElement("a");
+    open.className = "fc-card-open";
+    open.href = p.consoleUrl;
+    open.target = "_blank";
+    open.rel = "noopener noreferrer";
+    open.textContent = FC.open;
+    card.appendChild(open);
+    var openHint = document.createElement("span");
+    openHint.className = "fc-card-open-hint";
+    openHint.textContent = FC.openHint;
+    card.appendChild(openHint);
   }
   var cmd = document.createElement("code");
   cmd.className = "fc-card-cmd";

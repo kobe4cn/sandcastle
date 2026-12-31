@@ -134,6 +134,8 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 
 ![趋势](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/trends.zh.png)
 
+**工厂**：工厂总览页，把本机登记的多个 sandpipe 项目放在一起看：每个项目的控制器在不在跑、在做几件、今日合并、待审与卡住、30 天回滚率，顶部有合计。项目自己的控制台在跑时，卡上有一个**「打开控制台」**链接，在新标签页打开它（地址里没有 token：用那个控制台终端打印的带 token 链接登录）；没在跑或记录过期时，卡上只显示启动命令 `cd <路径> && sandpipe ui`。
+
 **运行环境**：执行槽位——每个槽位在跑什么（议题、阶段、已跑时长、最近一次门槛结果）、空槽为什么空（控制器离线 / 限额 / 有票在等 / 没有可开工的票）——再加沙箱与共享服务容器（带遗留容器 / worktree 提醒），以及一张 CI 卡片：GitHub 列每条开着的 PR 的排队 / 运行中 / 失败 / 通过计数和最早排队检查的等待时长（排队超过 10 分钟的行标黄，提示可能是 Actions 并发或额度满了），GitLab 列每台 Runner 的类型、在线 / 暂停与是否带 sandpipe 标签，另给排队 job 数（满一页写「至少 100」），`mergeRequires.checks: "none"` 只写一句「本项目合并不等 CI」；卡片进页面才加载，「刷新」按钮重拉。
 
 ![运行环境](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/infra.zh.png)
