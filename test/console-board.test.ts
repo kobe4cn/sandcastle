@@ -9,8 +9,9 @@
 // mergedAt。标题与留 PR 原因按 sanitizeText → redact → clipText 清洗（标题 200、原因 300、phase 60）。
 // boardForDir 是目录入口（可信作者的确定评论：输入是项目目录、不绑控制台进程内存，给后续跨项目的「工厂总览」
 // 复用）：自己读交付记录、队列快照、merges.jsonl、events.jsonl（坏文件按没有处理，不往外抛），待办与依赖图
-// 仍由调用方以普通数据传入；两份都没传时卡住列读工厂快照 board-forge.json（#1379：新鲜才用，过期 / 缺失 /
-// 损坏照旧为空，待审列照旧为空）。纯函数测试覆盖每条优先级冲突与 24 小时边界（#1302 验收标准 1）。
+// 仍由调用方以普通数据传入；两份都没传时卡住列、待审列读工厂快照 board-forge.json（#1379 / #1387：新鲜才用，
+// 过期 / 缺失 / 损坏照旧为空；待审票来自快照的 reviewCards，只有标题）。纯函数测试覆盖每条优先级冲突与
+// 24 小时边界（#1302 验收标准 1）。
 // Board data aggregation (#1302): boardFor, a pure function, folds the five state sources (running deliveries, the
 // queue snapshot, to-dos, the deps graph, merge records + events) into five columns by a fixed priority — stuck
 // (a stuck to-do or a deps action) > review (a prOpen to-do or a deps review) > running (delivery records) > to-do
@@ -27,14 +28,15 @@
 // bound to the console process's memory, reusable by the future cross-project "factory overview"): it reads the
 // delivery records, queue snapshot, merges.jsonl and events.jsonl itself (a broken file counts as none, never
 // rethrown), while to-dos and the deps graph still arrive from the caller as plain data; with neither passed the
-// stuck column reads the factory snapshot board-forge.json (#1379: only a fresh one is used, a stale / missing /
-// corrupt one leaves it empty as before, and the review column stays empty). The pure-function tests
+// stuck and review columns read the factory snapshot board-forge.json (#1379 / #1387: only a fresh one is used, a
+// stale / missing / corrupt one leaves them empty as before; the in-review tickets come from the snapshot's
+// reviewCards, title only). The pure-function tests
 // cover every priority conflict and the 24-hour boundary (#1302's acceptance criterion 1).
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BOARD_FORGE_JSON, writeBoardForge, type BoardForge, type BoardForgeCard } from "../src/board-forge.ts";
+import { BOARD_FORGE_JSON, writeBoardForge, type BoardForge, type BoardForgeCard, type BoardForgeReviewCard } from "../src/board-forge.ts";
 import { boardFor, boardForDir } from "../src/console/board.ts";
 import type { Board } from "../src/console/board.ts";
 import type { DepsIssue } from "../src/console/deps-graph.ts";
@@ -408,7 +410,7 @@ describe("boardForDir 目录入口", () => {
   });
 });
 
-describe("boardForDir 读工厂快照填卡住列（验收标准 3）", () => {
+describe("boardForDir 读工厂快照填卡住列与待审列（#1379 验收标准 3、#1387 验收标准 2）", () => {
   const MINUTE = 60_000;
   /** 往目录里种上交付记录、队列快照、merges、events（同上一个 describe 的种子）。 / Seeds delivery records, the queue snapshot, merges and events (the previous describe's seed). */
   const seed = (root: string): void => {
@@ -429,22 +431,28 @@ describe("boardForDir 读工厂快照填卡住列（验收标准 3）", () => {
     writeQueueSnapshot(root, { at: new Date(NOW).toISOString(), tickets: [{ issue: "301", state: "scheduled" }] });
     writeFileSync(join(root, MERGES_FILE), `${JSON.stringify({ issue: "901", pr: "1101", at: new Date(NOW - 2 * HOUR).toISOString() })}\n`);
   };
-  /** 写一份工厂快照：缺省 5 分钟前写、轮询间隔 1 分钟（过期阈值落回 10 分钟的下限）。 / Writes a factory snapshot: by default written 5 minutes ago with a 1-minute poll interval (the staleness threshold falls back to the 10-minute floor). */
-  const seedForge = (root: string, o: { at?: string; pollIntervalMs?: number; review?: number; cards?: BoardForgeCard[] } = {}): BoardForge => {
+  /** 写一份工厂快照：缺省 5 分钟前写、轮询间隔 1 分钟（过期阈值落回 10 分钟的下限）。传 `review: N` 就合成 N 张待审票（议题 971 起、标题「等人审的 PR <议题号>」），要指定内容用 `reviewCards`。 / Writes a factory snapshot: by default written 5 minutes ago with a 1-minute poll interval (the staleness threshold falls back to the 10-minute floor). `review: N` synthesizes N in-review cards (from issue 971, titled "等人审的 PR <issue>"); pass `reviewCards` to set them outright. */
+  const seedForge = (
+    root: string,
+    o: { at?: string; pollIntervalMs?: number; review?: number; reviewCards?: BoardForgeReviewCard[]; cards?: BoardForgeCard[] } = {},
+  ): BoardForge => {
+    const reviewCards = o.reviewCards ?? Array.from({ length: o.review ?? 0 }, (_, i): BoardForgeReviewCard => ({ issue: 971 + i, title: `等人审的 PR ${971 + i}` }));
     const snap: BoardForge = {
       at: o.at ?? new Date(NOW - 5 * MINUTE).toISOString(),
       pollIntervalMs: o.pollIntervalMs ?? MINUTE,
-      review: o.review ?? 0,
+      review: o.review ?? reviewCards.length,
       stuck: o.cards?.length ?? 0,
       stuckCards: o.cards ?? [],
+      reviewCards,
     };
     writeBoardForge(root, snap);
     return snap;
   };
   const tempRoot = (): string => mkdtempSync(join(tmpdir(), "sandcastle-board-forge-"));
   const stuckOf = (root: string, o: Parameters<typeof boardForDir>[1] = {}): Board["columns"]["stuck"] => boardForDir(root, { now: NOW, ...o }).columns.stuck;
+  const reviewOf = (root: string, o: Parameters<typeof boardForDir>[1] = {}): Board["columns"]["review"] => boardForDir(root, { now: NOW, ...o }).columns.review;
 
-  it("新鲜快照：卡住票逐张成卡（标题、原因在 stuck.excerpt、阶段在 stuck.stage、mode 是 error），待审列照旧为空（快照里的待审数不出卡），其他列与计数照旧", () => {
+  it("新鲜快照：卡住票逐张成卡（标题、原因在 stuck.excerpt、阶段在 stuck.stage、mode 是 error），待审票也逐张成卡（只有标题，不带 PR 号 / 评审摘要），其他列与计数照旧（验收标准 2）", () => {
     const root = tempRoot();
     try {
       seed(root);
@@ -455,63 +463,79 @@ describe("boardForDir 读工厂快照填卡住列（验收标准 3）", () => {
         { issue: "953", title: "卡住的票 953", labels: [], stuck: { mode: "error", excerpt: "测试挂了", stage: "gate" } },
         { issue: "951", title: "卡住的票 951", labels: [], stuck: { mode: "error" } },
       ]);
-      expect(b.columns.review).toEqual([]);
+      // 照快照里的顺序列出；议题号是字符串，卡上只有标题——快照不存 PR 号和评审摘要，卡上就不带。 / Listed in
+      // snapshot order; the issue number is a string and the card carries only a title — the snapshot keeps no PR
+      // number or review summary, so the card has neither.
+      expect(b.columns.review).toEqual([
+        { issue: "971", title: "等人审的 PR 971", labels: [] },
+        { issue: "972", title: "等人审的 PR 972", labels: [] },
+      ]);
       expect(b.columns.todo.map((c) => c.issue)).toEqual(["301"]);
       expect(b.columns.running.map((c) => c.issue)).toEqual(["300"]);
       expect(b.columns.merged.map((c) => c.issue)).toEqual(["901"]);
-      expect(b.counts).toEqual({ mergedToday: 1, running: 1, review: 0, stuck: 2 });
+      expect(b.counts).toEqual({ mergedToday: 1, running: 1, review: 2, stuck: 2 });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("不传 now 按当前时刻判新鲜：刚写的快照出卡住卡", () => {
+  it("不传 now 按当前时刻判新鲜：刚写的快照出卡住卡和待审卡", () => {
     const root = tempRoot();
     try {
-      seedForge(root, { at: new Date().toISOString(), cards: [{ issue: 953, title: "卡住的票 953" }] });
-      expect(boardForDir(root).columns.stuck.map((c) => c.issue)).toEqual(["953"]);
+      seedForge(root, { at: new Date().toISOString(), review: 1, cards: [{ issue: 953, title: "卡住的票 953" }] });
+      const b = boardForDir(root);
+      expect(b.columns.stuck.map((c) => c.issue)).toEqual(["953"]);
+      expect(b.columns.review.map((c) => c.issue)).toEqual(["971"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("过期（超过阈值；恰好等于阈值算新鲜）、at 在未来超过阈值、缺失、坏 JSON、超字节上限：卡住列照旧为空、不抛错，其他列照常", () => {
+  it("过期（超过阈值；恰好等于阈值算新鲜）、at 在未来超过阈值、缺失、坏 JSON、超字节上限：卡住列、待审列照旧为空、不抛错，其他列照常（验收标准 2）", () => {
     const root = tempRoot();
     try {
       seed(root);
       // 恰好 10 分钟：新鲜。 / Exactly 10 minutes: fresh.
-      seedForge(root, { at: new Date(NOW - 10 * MINUTE).toISOString(), cards: [{ issue: 953, title: "卡住的票 953" }] });
+      seedForge(root, { at: new Date(NOW - 10 * MINUTE).toISOString(), review: 1, cards: [{ issue: 953, title: "卡住的票 953" }] });
       expect(stuckOf(root).map((c) => c.issue)).toEqual(["953"]);
+      expect(reviewOf(root).map((c) => c.issue)).toEqual(["971"]);
       // 过期 1 毫秒 / 在未来 10 分钟又 1 毫秒：都按过期（isBoardForgeFresh 取绝对差）。 / One millisecond too old / one
       // millisecond over 10 minutes in the future: both stale (isBoardForgeFresh judges by absolute difference).
-      seedForge(root, { at: new Date(NOW - 10 * MINUTE - 1).toISOString(), cards: [{ issue: 953, title: "卡住的票 953" }] });
+      seedForge(root, { at: new Date(NOW - 10 * MINUTE - 1).toISOString(), review: 1, cards: [{ issue: 953, title: "卡住的票 953" }] });
       expect(stuckOf(root)).toEqual([]);
-      seedForge(root, { at: new Date(NOW + 10 * MINUTE + 1).toISOString(), cards: [{ issue: 953, title: "卡住的票 953" }] });
+      expect(reviewOf(root)).toEqual([]);
+      seedForge(root, { at: new Date(NOW + 10 * MINUTE + 1).toISOString(), review: 1, cards: [{ issue: 953, title: "卡住的票 953" }] });
       expect(stuckOf(root)).toEqual([]);
+      expect(reviewOf(root)).toEqual([]);
       // 间隔 1 小时：阈值是 2 小时，11 分钟前的快照仍新鲜（阈值跟着文件里的间隔走）。 / A 1-hour interval: the
       // threshold is 2 hours, so a snapshot 11 minutes old is still fresh (the threshold follows the file's interval).
-      seedForge(root, { at: new Date(NOW - 11 * MINUTE).toISOString(), pollIntervalMs: 60 * MINUTE, cards: [{ issue: 953, title: "卡住的票 953" }] });
+      seedForge(root, { at: new Date(NOW - 11 * MINUTE).toISOString(), pollIntervalMs: 60 * MINUTE, review: 1, cards: [{ issue: 953, title: "卡住的票 953" }] });
       expect(stuckOf(root).map((c) => c.issue)).toEqual(["953"]);
+      expect(reviewOf(root).map((c) => c.issue)).toEqual(["971"]);
       // 坏 JSON：整份按没有。 / Broken JSON: the whole file reads as none.
       writeFileSync(join(root, BOARD_FORGE_JSON), "{ 坏的 JSON");
       expect(stuckOf(root)).toEqual([]);
+      expect(reviewOf(root)).toEqual([]);
       // 缺失：按没有。 / Missing: none.
       rmSync(join(root, BOARD_FORGE_JSON));
       const b = boardForDir(root, { now: NOW });
       expect(b.columns.stuck).toEqual([]);
+      expect(b.columns.review).toEqual([]);
       expect(b.counts).toEqual({ mergedToday: 1, running: 1, review: 0, stuck: 0 });
       // maxBytes 夹的是文件大小：差 1 个字节整份读不出（不给上限读得出，证明变红出自上限）。 / maxBytes caps the file
       // size: one byte short the whole file reads as none (uncapped it reads, so the red comes from the cap).
-      seedForge(root, { cards: [{ issue: 953, title: "卡住的票 953" }] });
+      seedForge(root, { review: 1, cards: [{ issue: 953, title: "卡住的票 953" }] });
       const size = statSync(join(root, BOARD_FORGE_JSON)).size;
       expect(stuckOf(root, { maxBytes: size }).map((c) => c.issue)).toEqual(["953"]);
+      expect(reviewOf(root, { maxBytes: size }).map((c) => c.issue)).toEqual(["971"]);
       expect(stuckOf(root, { maxBytes: size - 1 })).toEqual([]);
+      expect(reviewOf(root, { maxBytes: size - 1 })).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("传了待办或依赖图时不读快照：卡住列只来自传入的数据（空待办也是传了）", () => {
+  it("传了待办或依赖图时不读快照：卡住列、待审列只来自传入的数据（空待办也是传了）", () => {
     const root = tempRoot();
     try {
       seedForge(root, { cards: [{ issue: 953, title: "快照里的卡住票 953" }] });
@@ -519,24 +543,108 @@ describe("boardForDir 读工厂快照填卡住列（验收标准 3）", () => {
       expect(stuckOf(root, { deps: depsState([]) })).toEqual([]);
       expect(stuckOf(root, { todo: todoState([todoItem("960", { kind: "stuck", stuck: { mode: "decide" } })]), deps: depsState([]) }).map((c) => c.issue)).toEqual(["960"]);
       expect(stuckOf(root, { deps: depsState([dep(970, { state: "action" })]) }).map((c) => c.issue)).toEqual(["970"]);
+      // 快照里同时有 1 张卡住票、1 张待审票：待审列同样只认传入的数据。 / The snapshot holds one stuck and one
+      // in-review ticket at the same time: the review column likewise only trusts what was passed in.
+      seedForge(root, { review: 1, cards: [{ issue: 953, title: "快照里的卡住票 953" }] });
+      expect(reviewOf(root, { todo: todoState([]) })).toEqual([]);
+      expect(reviewOf(root, { deps: depsState([]) })).toEqual([]);
+      const passed = reviewOf(root, { todo: todoState([todoItem("980", { kind: "prOpen", pr: { id: "1980" } })]), deps: depsState([]) });
+      expect(passed.map((c) => c.issue)).toEqual(["980"]);
+      expect(passed[0].pr).toBe("1980");
+      expect(reviewOf(root, { deps: depsState([dep(970, { state: "review" })]) }).map((c) => c.issue)).toEqual(["970"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("清洗顺序 sanitizeText → redact → clipText：控制字符先剥、秘密遮掉，标题截 200、原因截 300、阶段截 60；清洗成空串的原因 / 阶段不带键", () => {
+  it("同一张票既卡住又开着 PR（两份清单里都有）：只进卡住列，待审列里没有它——卡住 > 待审；待审计数是待审列的长度，可以比快照里的 review 小（验收标准 2）", () => {
+    const root = tempRoot();
+    try {
+      const snap = seedForge(root, {
+        review: 2,
+        cards: [{ issue: 953, title: "卡住的票 953" }],
+        reviewCards: [
+          { issue: 953, title: "等人审的 PR 953" },
+          { issue: 971, title: "等人审的 PR 971" },
+        ],
+      });
+      expect(snap.review).toBe(2);
+      const b = boardForDir(root, { now: NOW });
+      expect(b.columns.stuck.map((c) => c.issue)).toEqual(["953"]);
+      expect(b.columns.review.map((c) => c.issue)).toEqual(["971"]);
+      expect(b.counts).toEqual({ mergedToday: 0, running: 0, review: 1, stuck: 1 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("待审卡带 events.jsonl 里留 PR 的原因与阶段（有才带），与待办项来的待审卡同一套；快照不存 PR 号，卡上没有 pr / prHref / 评审摘要", () => {
+    const root = tempRoot();
+    try {
+      seedForge(root, { review: 2, cards: [{ issue: 953, title: "卡住的票 953" }] });
+      writeFileSync(join(root, EVENTS_FILE), `${JSON.stringify(ev("971", 1, "land", "leftForHuman", "等自动合并开着"))}\n`);
+      // 卡住票 953 即使也有一条留 PR 事件，卡住卡上不带它（留 PR 原因只上待审卡）。 / Stuck ticket 953 gets no
+      // left-PR reason on its card even with a left-PR event of its own (the reason rides review cards only).
+      writeFileSync(join(root, EVENTS_FILE), `${readFileSync(join(root, EVENTS_FILE), "utf8")}${JSON.stringify(ev("953", 1, "gate", "leftForHuman", "卡住票的原因"))}\n`);
+      const b = boardForDir(root, { now: NOW });
+      expect(b.columns.review).toEqual([
+        { issue: "971", title: "等人审的 PR 971", labels: [], leftReason: "等自动合并开着", leftPhase: "land" },
+        { issue: "972", title: "等人审的 PR 972", labels: [] },
+      ]);
+      expect(Object.keys(b.columns.review[1]).sort()).toEqual(["issue", "labels", "title"]);
+      expect(b.columns.stuck).toEqual([{ issue: "953", title: "卡住的票 953", labels: [], stuck: { mode: "error" } }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("旧文件没有 reviewCards（#1387 之前控制器写的）：卡住列照常出卡，待审列为空——不拿文件里的 review 数冒充卡（验收标准 2）", () => {
+    const root = tempRoot();
+    try {
+      mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+      writeFileSync(
+        join(root, BOARD_FORGE_JSON),
+        JSON.stringify({ at: new Date(NOW - 5 * MINUTE).toISOString(), pollIntervalMs: MINUTE, review: 3, stuck: 1, stuckCards: [{ issue: 953, title: "卡住的票 953" }] }),
+      );
+      const b = boardForDir(root, { now: NOW });
+      expect(b.columns.stuck.map((c) => c.issue)).toEqual(["953"]);
+      expect(b.columns.review).toEqual([]);
+      expect(b.counts.review).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("清洗顺序 sanitizeText → redact → clipText：控制字符先剥、秘密遮掉，标题截 200、原因截 300、阶段截 60；清洗成空串的原因 / 阶段不带键（卡住票、待审票都过）", () => {
     const root = tempRoot();
     try {
       // 秘密值夹在控制字符之间：先剥控制字符 redact 才认得（#1089 的顺序）。61 的标题 / 原因正好 200 / 300 码点，
-      // 62 的超长（读端先截到 200 / 300，这里再过一遍链），阶段读端不截、由这里截到 60。
+      // 62 的超长（读端先截到 200 / 300，这里再过一遍链），阶段读端不截、由这里截到 60。待审票 65 / 66 / 67 的标题
+      // 与 61 / 62 / 63 一一对应，走同一条链；69 的标题夹一个双向控制字符，剥掉后前后两半接上。
       // The secret sits between control characters: stripping them first is what lets redact match (the #1089 order).
       // 61's title / reason are exactly 200 / 300 code points, 62's are oversized (the reader clips them to 200 / 300
-      // and the chain runs again here), and the phase is unclipped by the reader and clipped to 60 here.
+      // and the chain runs again here), and the phase is unclipped by the reader and clipped to 60 here. The in-review
+      // titles 65 / 66 / 67 mirror 61 / 62 / 63 and run the same chain; 69's title hides a bidi control character,
+      // stripped so its two halves join up.
       seedForge(root, {
         cards: [
           { issue: 61, title: `标\u0007题 ${SECRET} ${"字".repeat(176)}`, reason: `原\u0007因 ${SECRET} ${"因".repeat(276)}`, phase: `land\u202e${"段".repeat(70)}` },
           { issue: 62, title: "字".repeat(500), reason: "因".repeat(500), phase: "gate" },
           { issue: 63, title: "", reason: "\u0007", phase: "" },
+        ],
+        reviewCards: [
+          { issue: 65, title: `标\u0007题 ${SECRET} ${"字".repeat(176)}` },
+          { issue: 66, title: "字".repeat(500) },
+          { issue: 67, title: "" },
+          { issue: 69, title: "标\u202e题" },
+          // 制表符、换行、回车、反斜杠、全角近形字、ANSI 转义序列：与看板其他标题走同一条链、得同一个结果——回车与转义
+          // 序列剥掉，制表符 / 换行 / 反斜杠 / 近形字原样留着（页面只用 textContent 画，不做归一化）。
+          // Tab, line feed, carriage return, backslash, full-width look-alikes and an ANSI escape sequence: the same
+          // chain and the same result as every other board title — the carriage return and the escape sequence go, while
+          // the tab / line feed / backslash / look-alikes stay verbatim (the page only draws through textContent and
+          // never normalizes).
+          { issue: 70, title: "第\t一行\r\n第二行 \\反斜杠 ｉｌ０１" },
+          { issue: 71, title: "\u001b[31m红字\u001b[0m" },
         ],
       });
       const b = boardForDir(root, { now: NOW, redact: (s) => s.replaceAll(SECRET, "***") });
@@ -545,6 +653,14 @@ describe("boardForDir 读工厂快照填卡住列（验收标准 3）", () => {
         { issue: "61", title: `标题 *** ${"字".repeat(176)}`, labels: [], stuck: { mode: "error", excerpt: `原因 *** ${"因".repeat(276)}`, stage: `land${"段".repeat(56)}` } },
         { issue: "62", title: "字".repeat(200), labels: [], stuck: { mode: "error", excerpt: "因".repeat(300), stage: "gate" } },
         { issue: "63", title: "", labels: [], stuck: { mode: "error" } },
+      ]);
+      expect(b.columns.review).toEqual([
+        { issue: "65", title: `标题 *** ${"字".repeat(176)}`, labels: [] },
+        { issue: "66", title: "字".repeat(200), labels: [] },
+        { issue: "67", title: "", labels: [] },
+        { issue: "69", title: "标题", labels: [] },
+        { issue: "70", title: "第\t一行\n第二行 \\反斜杠 ｉｌ０１", labels: [] },
+        { issue: "71", title: "红字", labels: [] },
       ]);
       expect(JSON.stringify(b)).not.toContain(SECRET);
     } finally {
@@ -560,9 +676,13 @@ describe("boardForDir 读工厂快照填卡住列（验收标准 3）", () => {
     try {
       mkdirSync(join(root, ".sandcastle"), { recursive: true });
       writeFileSync(join(root, ".sandcastle", ".env"), `GH_TOKEN=${token}\n`);
-      seedForge(root, { cards: [{ issue: 64, title: `标题 ${token}`, reason: `原因 ${token}`, phase: "land" }] });
+      seedForge(root, {
+        cards: [{ issue: 64, title: `标题 ${token}`, reason: `原因 ${token}`, phase: "land" }],
+        reviewCards: [{ issue: 68, title: `等人审的 PR ${token}` }],
+      });
       const b = boardForDir(root, { now: NOW });
       expect(b.columns.stuck).toEqual([{ issue: "64", title: "标题 ***", labels: [], stuck: { mode: "error", excerpt: "原因 ***", stage: "land" } }]);
+      expect(b.columns.review).toEqual([{ issue: "68", title: "等人审的 PR ***", labels: [] }]);
       expect(JSON.stringify(b)).not.toContain(token);
     } finally {
       rmSync(root, { recursive: true, force: true });

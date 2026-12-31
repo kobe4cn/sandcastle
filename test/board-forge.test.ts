@@ -3,6 +3,8 @@
 // 失败只警告；readBoardForge 对缺失 / 坏 JSON / 顶层字段不对一律 undefined（不冒充 0），卡住列表里单张字段不对
 // 丢掉那张，路径不是普通文件（管道 / 目录 / 符号链接）就不读、同样 undefined；writeBoardForgePass 是控制器一轮的
 // 写入步骤（列议题 / 读事件 / 写盘，失败只警告不抛）；main.ts 在 writeMetricsPass 里接线、不在 plan 里写。
+// #1387（六-2b）起待审票也有清单 reviewCards：构造端同样按议题号升序、review 取清单张数，读端丢坏卡、标题再截
+// 一次，旧文件没有这个字段时 review 照文件、清单按空，在但不是数组整份 undefined。
 // board-forge tests (#1378, factory overview part 6-1): buildBoardForge splits the picked listing into stuck / review
 // by label, takes the reason from the ticket's last notify:stuck event, clips titles to 200 and reasons to 300 code
 // points, and orders stuckCards by issue number; writeBoardForge writes atomically and only warns on failure;
@@ -10,6 +12,9 @@
 // drops a stuck card with a mistyped field, and never reads a path that isn't a regular file (pipe / directory /
 // symlink), answering undefined there too; writeBoardForgePass is the controller's per-pass write step (list / read
 // events / write, failures only warn and never throw); main.ts wires it into writeMetricsPass, never into plan.
+// Since #1387 (part 6-2b) the in-review tickets have a list too, reviewCards: the build orders it the same way and
+// takes `review` from its length, the reader drops bad cards and clips titles once more, an old file without the
+// field keeps `review` with an empty list, and a present non-array reads the whole file as undefined.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,12 +73,36 @@ describe("buildBoardForge", () => {
       review: 2,
       stuck: 2,
       stuckCards: [{ issue: 31, title: "卡住的票" }, { issue: 33, title: "又卡住又开着 PR" }],
+      reviewCards: [{ issue: 32, title: "等人审的 PR" }, { issue: 33, title: "又卡住又开着 PR" }],
     });
   });
 
+  it("待审清单 reviewCards（#1387）：带 pr-open 的议题逐张进清单、只有议题号和标题两个字段，按议题号升序，review 是清单的张数", () => {
+    const snap = build([listed(95, "九五的 PR", [LABELS.prOpen]), listed(91, "九一的 PR", [LABELS.prOpen]), listed(93, "只是排队")]);
+    expect(snap.reviewCards).toEqual([{ issue: 91, title: "九一的 PR" }, { issue: 95, title: "九五的 PR" }]);
+    expect(snap.review).toBe(2);
+    // 只有 issue / title 两个键（toEqual 忽略 undefined 值，多出来的键要单独断言）。 / Only the issue / title keys (toEqual ignores undefined values, so extra keys are asserted separately).
+    expect(snap.reviewCards.map((c) => Object.keys(c))).toEqual([["issue", "title"], ["issue", "title"]]);
+  });
+
+  it("同一张票既卡住又开着 PR：两份清单里都有，口径不变——卡住那张带原因 / 阶段，待审那张不带", () => {
+    const snap = build([listed(33, "又卡住又开着 PR", [LABELS.stuck, LABELS.prOpen]), listed(35, "只是待审", [LABELS.prOpen])], [stuckEvent(33, "卡住的原因", "gate")]);
+    expect(snap.review).toBe(2);
+    expect(snap.stuck).toBe(1);
+    expect(snap.stuckCards).toEqual([{ issue: 33, title: "又卡住又开着 PR", reason: "卡住的原因", phase: "gate" }]);
+    expect(snap.reviewCards).toEqual([{ issue: 33, title: "又卡住又开着 PR" }, { issue: 35, title: "只是待审" }]);
+  });
+
+  it("待审标题截到 200 码点，代理对不劈开；正好 200 码点的原样；空串原样", () => {
+    // 201 码点（前 199 个是 emoji）：按码点截留 199 个 emoji 加 1 个字母。 / A 201-code-point title (the first 199 emoji): code-point clipping keeps 199 emoji plus one letter.
+    const snap = build([listed(71, `${"😀".repeat(199)}ab`, [LABELS.prOpen]), listed(72, "字".repeat(200), [LABELS.prOpen]), listed(73, "", [LABELS.prOpen])]);
+    expect(snap.reviewCards).toEqual([{ issue: 71, title: `${"😀".repeat(199)}a` }, { issue: 72, title: "字".repeat(200) }, { issue: 73, title: "" }]);
+    expect(Array.from(snap.reviewCards[0]?.title ?? "")).toHaveLength(200);
+  });
+
   it("真没有卡住 / 待审时是 0 和空列表（写端如实写 0，「不冒充 0」是读端对坏文件的要求）（验收标准 1）", () => {
-    expect(build([])).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 0, stuckCards: [] });
-    expect(build([listed(34, "只是在排队")])).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 0, stuckCards: [] });
+    expect(build([])).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 0, stuckCards: [], reviewCards: [] });
+    expect(build([listed(34, "只是在排队")])).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 0, stuckCards: [], reviewCards: [] });
   });
 
   it("原因与阶段：取该议题最后一条 notify:stuck 事件的 reason / phase；没有事件（agent 自己打的 stuck 标签）就不带（验收标准 2）", () => {
@@ -131,8 +160,10 @@ describe("buildBoardForge", () => {
     const reason = "原\t因\n\\ \" ' \u202e";
     // 标题里转义写的是 U+202E（从右到左覆盖，双向控制符）和 U+2028（行分隔符），原因里是 U+202E。
     // The escapes in the title are U+202E (RIGHT-TO-LEFT OVERRIDE, a bidi control) and U+2028 (LINE SEPARATOR); the reason carries U+202E.
-    const snap = build([listed(81, title, [LABELS.stuck])], [stuckEvent(81, reason)]);
+    const snap = build([listed(81, title, [LABELS.stuck]), listed(82, title, [LABELS.prOpen])], [stuckEvent(81, reason)]);
     expect(snap.stuckCards).toEqual([{ issue: 81, title, reason, phase: "land" }]);
+    // 待审标题同样只截断、不清洗（控制字符的清洗是读端的事）。 / An in-review title is likewise only clipped, never cleaned (cleaning control characters is the reader's job).
+    expect(snap.reviewCards).toEqual([{ issue: 82, title }]);
   });
 
   it("stuckCards 按议题号升序（读端取前 5 张）；不改入参（验收标准 1）", () => {
@@ -150,8 +181,8 @@ describe("buildBoardForge", () => {
   });
 
   it("at 是 now 的 ISO 时刻、pollIntervalMs 原样写入：低额度加倍后的间隔也照写，读端据此判过期（验收标准 2）", () => {
-    expect(build([], [], 20 * MINUTE)).toEqual({ at: AT, pollIntervalMs: 20 * MINUTE, review: 0, stuck: 0, stuckCards: [] });
-    expect(buildBoardForge([], [], Date.parse("2026-07-01T00:00:05.000Z"), 1, LABELS)).toEqual({ at: "2026-07-01T00:00:05.000Z", pollIntervalMs: 1, review: 0, stuck: 0, stuckCards: [] });
+    expect(build([], [], 20 * MINUTE)).toEqual({ at: AT, pollIntervalMs: 20 * MINUTE, review: 0, stuck: 0, stuckCards: [], reviewCards: [] });
+    expect(buildBoardForge([], [], Date.parse("2026-07-01T00:00:05.000Z"), 1, LABELS)).toEqual({ at: "2026-07-01T00:00:05.000Z", pollIntervalMs: 1, review: 0, stuck: 0, stuckCards: [], reviewCards: [] });
   });
 
   it("标签名从参数取、模块里不写死：换了标签名就按新的算（验收标准 1、2）", () => {
@@ -162,7 +193,7 @@ describe("buildBoardForge", () => {
       10 * MINUTE,
       { stuck: "x-stuck", prOpen: "x-pr-open" },
     );
-    expect(snap).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 1, stuckCards: [{ issue: 22, title: "新标签名的卡住" }] });
+    expect(snap).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 1, stuckCards: [{ issue: 22, title: "新标签名的卡住" }], reviewCards: [{ issue: 23, title: "新标签名的待审" }] });
   });
 
   it("议题号不是正整数、字段不是预期类型的条目跳过：不计数、不进卡片（它成不了链接，也查不到事件）", () => {
@@ -178,7 +209,7 @@ describe("buildBoardForge", () => {
       ],
       [stuckEvent(24, "好号的原因")],
     );
-    expect(snap).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 1, stuckCards: [{ issue: 24, title: "好号", reason: "好号的原因", phase: "land" }] });
+    expect(snap).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 1, stuckCards: [{ issue: 24, title: "好号", reason: "好号的原因", phase: "land" }], reviewCards: [] });
   });
 });
 
@@ -203,8 +234,13 @@ describe("writeBoardForge / readBoardForge", () => {
 
   it("往返：控制字符（TAB / LF / CR）、反斜杠、引号、U+2028、近形字符、空串标题一字不差地读回（验收标准 1）", () => {
     const root = tempDir();
+    // 待审标题（83）同样带着控制字符、反斜杠与 U+2028 往返。 / An in-review title (83) makes the same round trip with control characters, backslashes and U+2028.
     const snap = build(
-      [listed(81, "标\t题\r\n\"引号\" \\反斜杠 \u2028\u202e ｉｌ０１", [LABELS.stuck]), listed(82, "", [LABELS.stuck])],
+      [
+        listed(81, "标\t题\r\n\"引号\" \\反斜杠 \u2028\u202e ｉｌ０１", [LABELS.stuck]),
+        listed(82, "", [LABELS.stuck]),
+        listed(83, "待\t审\r\n\"引号\" \\反斜杠 \u2028\u202e ｉｌ０１", [LABELS.prOpen]),
+      ],
       [stuckEvent(81, "原\t因\n\\ \" ' \u202e")],
     );
     // U+2028（行分隔符）JSON.stringify 不转义，读回靠 JSON.parse、不把文件当脚本源码。
@@ -225,7 +261,7 @@ describe("writeBoardForge / readBoardForge", () => {
 
   it("顶层字段不对整份 undefined：at、pollIntervalMs、review、stuck、stuckCards 缺失或类型不对，数字不是有限非负整数（验收标准 1）", () => {
     const root = tempDir();
-    const good = { at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 1, stuckCards: [{ issue: 31, title: "卡住的票" }] };
+    const good = { at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 1, stuckCards: [{ issue: 31, title: "卡住的票" }], reviewCards: [{ issue: 35, title: "待审的票" }] };
     const text = JSON.stringify(good);
     const bad: [string, string][] = [
       ["顶层不是对象", "[]"],
@@ -289,7 +325,100 @@ describe("writeBoardForge / readBoardForge", () => {
     // 卡住数以实际读到的张数为准：文件里写的是 9，丢掉坏卡后只剩 1 张，读回就是 1（和卡片张数一致，页面数字才对得上）。
     // The stuck count follows the cards actually read: the file says 9, one card survives the drops, so it reads
     // back as 1 (matching the card list, so the page's number agrees with what it draws).
-    expect(readBoardForge(root)).toEqual({ ...top, stuck: 1, stuckCards: [{ issue: 31, title: "好的卡", reason: "原因", phase: "land" }] });
+    // 文件里没有 reviewCards（#1387 之前的写法）：待审数照文件、清单为空。 / The file has no reviewCards (the pre-#1387 shape): the in-review count follows the file and the list reads empty.
+    expect(readBoardForge(root)).toEqual({ ...top, stuck: 1, stuckCards: [{ issue: 31, title: "好的卡", reason: "原因", phase: "land" }], reviewCards: [] });
+  });
+
+  it("待审列表里单张字段不对就丢掉那张、其余照读；多余字段不管——卡住票才有的 reason / phase 类型不对也不拒卡（验收标准 1）", () => {
+    const root = tempDir();
+    const top = { at: AT, pollIntervalMs: 10 * MINUTE, stuck: 0, stuckCards: [] };
+    // 每种坏卡都试一遍：删掉 readReviewCard 对应的校验项后，坏卡会混进读回结果，用例变红。 / Each bad card is tried once: dropping the matching validation in readReviewCard lets the bad card into the read-back, turning the case red.
+    const cards: unknown[] = [
+      { issue: 41, title: "好的卡", extra: "多出来的字段不管" },
+      { issue: 42 },
+      { issue: 43, title: 7 },
+      { issue: 44, title: null },
+      { issue: 45, title: ["数组"] },
+      { title: "缺议题号" },
+      { issue: "46", title: "issue 是字符串" },
+      { issue: -1, title: "负号" },
+      { issue: 0, title: "零号" },
+      { issue: 2.5, title: "小数号" },
+      { issue: null, title: "issue 是 null" },
+      { issue: 47, title: "reason 是数字", reason: 3 },
+      { issue: 48, title: "phase 是数组", phase: [] },
+      { issue: 49, title: "reason 是 null", reason: null },
+      "不是对象",
+      42,
+      null,
+      [],
+    ];
+    plant(root, JSON.stringify({ ...top, review: 9, reviewCards: cards }));
+    // 待审数以实际读到的张数为准：文件里写的是 9，丢掉坏卡后剩 4 张，读回就是 4。
+    // The in-review count follows the cards actually read: the file says 9, four cards survive the drops, so it reads back as 4.
+    expect(readBoardForge(root)).toEqual({
+      ...top,
+      review: 4,
+      reviewCards: [
+        { issue: 41, title: "好的卡" },
+        { issue: 47, title: "reason 是数字" },
+        { issue: 48, title: "phase 是数组" },
+        { issue: 49, title: "reason 是 null" },
+      ],
+    });
+  });
+
+  it("待审数按实际张数（验收标准 1）：文件里的 review 和清单对不上（9 对 2 张、0 对 2 张）都读成 2；清单空读成 0", () => {
+    const root = tempDir();
+    const cards = [{ issue: 41, title: "甲" }, { issue: 42, title: "乙" }];
+    for (const said of [9, 0, 2]) {
+      plant(root, JSON.stringify({ at: AT, pollIntervalMs: 10 * MINUTE, review: said, stuck: 0, stuckCards: [], reviewCards: cards }));
+      expect(readBoardForge(root)?.review, `文件里写 ${said}`).toBe(2);
+      expect(readBoardForge(root)?.reviewCards).toEqual(cards);
+    }
+    plant(root, JSON.stringify({ at: AT, pollIntervalMs: 10 * MINUTE, review: 5, stuck: 0, stuckCards: [], reviewCards: [{ issue: 43 }, "坏的"] }));
+    expect(readBoardForge(root)).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 0, stuckCards: [], reviewCards: [] });
+  });
+
+  it("读端对待审标题再截一次长度（验收标准 1）：被手改的超长标题截回 200 码点、代理对不劈开；正好 200 的原样", () => {
+    const root = tempDir();
+    const top = { at: AT, pollIntervalMs: 10 * MINUTE, review: 2, stuck: 0, stuckCards: [] };
+    plant(root, JSON.stringify({ ...top, reviewCards: [{ issue: 51, title: `${"字".repeat(199)}😀尾` }, { issue: 52, title: "字".repeat(200) }] }));
+    // 第 200 个码点落在代理对上：整个 emoji 留下、后面的丢，不劈成半个。 / The 200th code point lands on a surrogate pair: the whole emoji stays and what follows goes, never half an emoji.
+    expect(readBoardForge(root)).toEqual({ ...top, reviewCards: [{ issue: 51, title: `${"字".repeat(199)}😀` }, { issue: 52, title: "字".repeat(200) }] });
+  });
+
+  it("旧文件没有 reviewCards（#1387 之前写的）：review 照文件里的数、清单按空处理，不让整份读失败；卡住票照读", () => {
+    const root = tempDir();
+    const old = { at: AT, pollIntervalMs: 10 * MINUTE, review: 3, stuck: 1, stuckCards: [{ issue: 31, title: "卡住的票", reason: "原因" }] };
+    plant(root, JSON.stringify(old));
+    expect(readBoardForge(root)).toEqual({ ...old, reviewCards: [] });
+    // 待审数是 0 的旧文件同样读得回。 / An old file with 0 in review reads back all the same.
+    plant(root, JSON.stringify({ ...old, review: 0, stuck: 0, stuckCards: [] }));
+    expect(readBoardForge(root)).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 0, stuckCards: [], reviewCards: [] });
+  });
+
+  it("reviewCards 在但不是数组（对象 / null / 字符串 / 数字 / 布尔）：照其他顶层字段的规矩整份 undefined，不当成空清单", () => {
+    const root = tempDir();
+    const good = { at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 0, stuckCards: [], reviewCards: [{ issue: 35, title: "待审的票" }] };
+    // 用文本替换造坏值：JSON.stringify 会把 undefined 一类的值吞掉，null / 字符串 / 数字要原样落到文件里。
+    // The bad values are planted by text substitution: JSON.stringify swallows values like undefined, while null / string / number must reach the file as is.
+    const text = JSON.stringify(good).replace('"reviewCards":[{"issue":35,"title":"待审的票"}]', '"reviewCards":VALUE');
+    const bad: [string, string][] = [
+      ["对象", "{}"],
+      ["单张卡的写法（对象不是数组）", '{"issue":35,"title":"待审的票"}'],
+      ["null", "null"],
+      ["字符串", '"none"'],
+      ["数字", "3"],
+      ["布尔", "true"],
+    ];
+    // 对照：没改过的原文读得回，说明每一项变红都出自它改的那个字段。 / Control: the untouched text reads back, so each entry turning red comes from the field it changed.
+    plant(root, text.replace("VALUE", JSON.stringify(good.reviewCards)));
+    expect(readBoardForge(root)).toEqual(good);
+    for (const [name, value] of bad) {
+      plant(root, text.replace("VALUE", value));
+      expect(readBoardForge(root), name).toBeUndefined();
+    }
   });
 
   it("卡住数按实际张数：文件里的 stuck 和列表对不上（9 对 2 张、0 对 2 张）都读成 2；列表空读成 0（验收标准 1）", () => {
@@ -300,7 +429,7 @@ describe("writeBoardForge / readBoardForge", () => {
       expect(readBoardForge(root)?.stuck, `文件里写 ${said}`).toBe(2);
     }
     plant(root, JSON.stringify({ at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 5, stuckCards: [{ issue: 43 }, "坏的"] }));
-    expect(readBoardForge(root)).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 0, stuckCards: [] });
+    expect(readBoardForge(root)).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 0, stuckCards: [], reviewCards: [] });
   });
 
   it("读端再截一次长度：被手改的超长标题截回 200 码点、超长原因截回 300 码点，代理对不劈开；正好 200 / 300 的原样", () => {
@@ -327,17 +456,19 @@ describe("writeBoardForge / readBoardForge", () => {
         { issue: 51, title: `${"字".repeat(199)}😀`, reason: `${"因".repeat(299)}😀`, phase: "land" },
         { issue: 52, title: "字".repeat(200), reason: "因".repeat(300) },
       ],
+      // 文件里没有 reviewCards（#1387 之前的写法）：清单按空读回。 / The file has no reviewCards (the pre-#1387 shape): the list reads back empty.
+      reviewCards: [],
     });
   });
 
   it("0 就是 0：真没有卡住 / 待审的快照读回是 0，和坏文件的 undefined 分得开（验收标准 1）", () => {
     const root = tempDir();
-    const zero: BoardForge = { at: AT, pollIntervalMs: 0, review: 0, stuck: 0, stuckCards: [] };
+    const zero: BoardForge = { at: AT, pollIntervalMs: 0, review: 0, stuck: 0, stuckCards: [], reviewCards: [] };
     plant(root, JSON.stringify(zero));
     expect(readBoardForge(root)).toEqual(zero);
     // reason / phase 是可选字段：缺了照读。 / reason / phase are optional: a card without them reads as is.
     plant(root, JSON.stringify({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 1, stuckCards: [{ issue: 44, title: "没有原因的卡" }] }));
-    expect(readBoardForge(root)).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 1, stuckCards: [{ issue: 44, title: "没有原因的卡" }] });
+    expect(readBoardForge(root)).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 1, stuckCards: [{ issue: 44, title: "没有原因的卡" }], reviewCards: [] });
   });
 
   it("给了 maxBytes 就夹文件大小：超上限整份 undefined，不读半份；不给上限照常读", () => {
@@ -403,7 +534,7 @@ describe("writeBoardForge / readBoardForge", () => {
 
 describe("isBoardForgeFresh", () => {
   /** 一份只有时刻和间隔要紧的快照。 / A snapshot where only the instant and the interval matter. */
-  const snap = (pollIntervalMs: number, at = AT): BoardForge => ({ at, pollIntervalMs, review: 0, stuck: 0, stuckCards: [] });
+  const snap = (pollIntervalMs: number, at = AT): BoardForge => ({ at, pollIntervalMs, review: 0, stuck: 0, stuckCards: [], reviewCards: [] });
   /** 阈值内外各试一次：恰好等于阈值新鲜，多 1 毫秒过期；过去与未来两个方向都试。 / Probes both sides of the threshold: exactly on it is fresh, 1 ms past is stale, in both the past and future directions. */
   const edge = (at: string, freshMs: number): void => {
     for (const sign of [-1, 1]) {
@@ -493,6 +624,7 @@ describe("writeBoardForgePass", () => {
       review: 1,
       stuck: 1,
       stuckCards: [{ issue: 31, title: "卡住的票", reason: "原因", phase: "land" }],
+      reviewCards: [{ issue: 32, title: "等人审的 PR" }],
     });
     // 下一轮：额度低了间隔加倍、时间往前走，文件整份换成本轮的。 / Next pass: the interval doubled on low quota and time moved on; the file is replaced whole by this pass's.
     now = NOW + 20 * MINUTE;

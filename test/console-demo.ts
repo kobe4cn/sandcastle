@@ -30,7 +30,7 @@ import { consoleRedactor } from "../src/console/redact.ts";
 import type { BoardRule } from "../src/console/rules.ts";
 import { startConsole, reviewLookupFor, stuckLookupFor } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
-import { writeBoardForge, type BoardForgeCard } from "../src/board-forge.ts";
+import { writeBoardForge, type BoardForgeCard, type BoardForgeReviewCard } from "../src/board-forge.ts";
 import { DELIVERIES_DIR, newDeliveryId, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { ACTION_LOG_FILE } from "../src/console/actions.ts";
 import { LESSONS_MD_FILE, lessonId, writeLessonsFile } from "../src/lessons.ts";
@@ -868,18 +868,24 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
 };
 
 /**
- * 工厂页待审 / 卡住票的演示数据（#1380）：项目 A 的工厂快照里待审 2 张、卡住 6 张（议题号升序）。数据层只给页面
- * 前 5 张，第 6 张看不到，正好演示「前 5 张」；第 4 张没有 reason（页面画「原因未知」）；第 3 张的标题带假秘密
- * DEMO_WEBHOOK_URL（A 自己的 .env 里有它，服务端遮成 ***）；第 5 张是长标题配长原因（390 / 768 / 1440 三种宽度
- * 的换行验收用）。模块级导出：演示入口与场景 e2e（#1380 的 /api/factory 用例）共用同一份数据。
+ * 工厂页待审 / 卡住票的演示数据（#1380）：项目 A 的工厂快照里待审 2 张（DEMO_REVIEW_CARDS，#1387 起快照带清单）、
+ * 卡住 6 张（议题号升序）。数据层只给页面前 5 张卡住票，第 6 张看不到，正好演示「前 5 张」；第 4 张没有 reason
+ * （页面画「原因未知」）；第 3 张的标题带假秘密 DEMO_WEBHOOK_URL（A 自己的 .env 里有它，服务端遮成 ***）；第 5 张
+ * 是长标题配长原因（390 / 768 / 1440 三种宽度的换行验收用）。模块级导出：演示入口与场景 e2e（#1380 的
+ * /api/factory 用例）共用同一份数据。
  * / The in-review / stuck-ticket demo data for the factory page (#1380): project A's factory snapshot holds 2 in
- * review and 6 stuck (issue numbers ascending). The data layer hands the page only the first 5, the sixth never
- * shows, which is exactly the "first 5" demo; the fourth carries no reason (the page draws "reason unknown"); the
- * third's title carries the fake secret DEMO_WEBHOOK_URL (A's own .env holds it, the server masks it to ***); the
- * fifth is a long title with a long reason (for the wrapping check at 390 / 768 / 1440). A module-level export: the
- * demo entry and the scenario e2e (#1380's /api/factory case) share one copy.
+ * review (DEMO_REVIEW_CARDS — the snapshot has carried the list since #1387) and 6 stuck (issue numbers ascending).
+ * The data layer hands the page only the first 5 stuck tickets, the sixth never shows, which is exactly the "first
+ * 5" demo; the fourth carries no reason (the page draws "reason unknown"); the third's title carries the fake secret
+ * DEMO_WEBHOOK_URL (A's own .env holds it, the server masks it to ***); the fifth is a long title with a long reason
+ * (for the wrapping check at 390 / 768 / 1440). A module-level export: the demo entry and the scenario e2e (#1380's
+ * /api/factory case) share one copy.
  */
-export const DEMO_FORGE_REVIEW = 2;
+export const DEMO_REVIEW_CARDS: readonly BoardForgeReviewCard[] = [
+  { issue: 1316, title: "导出页的 CSV 用表格软件打开是乱码" },
+  { issue: 1317, title: "通知重试的次数没按配置走，失败后只发了一次" },
+];
+export const DEMO_FORGE_REVIEW = DEMO_REVIEW_CARDS.length;
 export const DEMO_STUCK_CARDS: readonly BoardForgeCard[] = [
   { issue: 1310, title: "看板卡片标签去重后进度环错位", reason: "等 #1308 合并", phase: "review" },
   { issue: 1311, title: "趋势页七天切换后坐标轴不刷新", reason: "评审意见 3 等人拍板", phase: "verify" },
@@ -934,7 +940,7 @@ export const seedFactoryDemo = (base: string): string => {
   // often stays open half a day — A's card would soon go stale to — too and the fresh example would vanish). `at`
   // must be relative to Date.now(): demo project A runs on the real clock, and a hard-coded instant would read
   // stale.
-  writeBoardForge(base, { at: new Date(Date.now()).toISOString(), pollIntervalMs: HOUR_MS, review: DEMO_FORGE_REVIEW, stuck: DEMO_STUCK_CARDS.length, stuckCards: [...DEMO_STUCK_CARDS] });
+  writeBoardForge(base, { at: new Date(Date.now()).toISOString(), pollIntervalMs: HOUR_MS, review: DEMO_FORGE_REVIEW, stuck: DEMO_STUCK_CARDS.length, stuckCards: [...DEMO_STUCK_CARDS], reviewCards: [...DEMO_REVIEW_CARDS] });
   // B（demo-b）：两条合并（3h、72h 前，30 天窗内都在）与一条回滚（回滚掉 3h 前那条）——今日合并 1、
   // 30 天 2/1、回滚率 0.5；没有租约与在跑交付 → 未在跑。 / B (demo-b): two merges (3h and 72h back, both inside
   // the 30-day window) and one revert (of the 3h one) — merged today 1, 30-day 2/1, revert rate 0.5; no lease
@@ -950,7 +956,7 @@ export const seedFactoryDemo = (base: string): string => {
   // The numbers and two tickets are still written — it is the file that is stale, not its contents: the data layer
   // reads it and declines to trust it, handing both numbers and the list back as null and keeping the data
   // instant, so the page draws — plus "data as of".
-  writeBoardForge(b, { at: new Date(Date.now() - DEMO_FORGE_STALE_MS).toISOString(), pollIntervalMs: 10 * 60_000, review: 1, stuck: 2, stuckCards: [{ issue: 820, title: "demo-b 的旧卡住票：这份快照已经过期", reason: "等上游发新版本" }, { issue: 821, title: "demo-b 的第二张旧卡住票" }] });
+  writeBoardForge(b, { at: new Date(Date.now() - DEMO_FORGE_STALE_MS).toISOString(), pollIntervalMs: 10 * 60_000, review: 1, stuck: 2, stuckCards: [{ issue: 820, title: "demo-b 的旧卡住票：这份快照已经过期", reason: "等上游发新版本" }, { issue: 821, title: "demo-b 的第二张旧卡住票" }], reviewCards: [{ issue: 830, title: "demo-b 的旧待审票：这份快照已经过期" }] });
   // B 的控制台运行记录（#1382）：「记录过期」的样例——文件在、写着端口 4567，但 pid 是一个已经退出的进程
   // （deadPid：起一个立刻退出的子进程，等它退出后拿 pid，不写死猜一个没被占用的号）。数据层探测到 pid 不在就不给
   // consoleUrl，工厂页的 B 卡只画启动命令、不出「打开控制台」链接；文件留着是为了让样例是「过期」而不是「没写」。

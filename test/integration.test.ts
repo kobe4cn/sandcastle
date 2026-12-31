@@ -122,11 +122,12 @@ it(
     // The fake implement session really committed a change (the PR body's Commits section carries its subject).
     expect(pipeline.forge.pulls.get("1")?.body).toContain("feat: 夹具议题：加一个假功能");
     // 控制器每轮写工厂快照（#1378）：main.ts 原样跑过后，项目目录下留有读得回的 board-forge.json——议题 7 已合并
-    // 关闭、不在 picked 列表里，卡住和待审都是 0；轮询间隔是夹具档案里配的 50 毫秒（不是默认的 10 分钟）。
+    // 关闭、不在 picked 列表里，卡住和待审都是 0（两份清单都空）；轮询间隔是夹具档案里配的 50 毫秒（不是默认的 10 分钟）。
     // The controller writes the factory snapshot every pass (#1378): after main.ts ran as written, the project directory
     // holds a board-forge.json that reads back — ticket 7 is merged and closed and out of the picked listing, so stuck
-    // and review are both 0; the poll interval is the 50 ms the fixture profile configures (not the default 10 minutes).
-    expect(readBoardForge(pipeline.work)).toMatchObject({ pollIntervalMs: 50, review: 0, stuck: 0, stuckCards: [] });
+    // and review are both 0 (both lists empty); the poll interval is the 50 ms the fixture profile configures (not the
+    // default 10 minutes).
+    expect(readBoardForge(pipeline.work)).toMatchObject({ pollIntervalMs: 50, review: 0, stuck: 0, stuckCards: [], reviewCards: [] });
   },
   TIMEOUT,
 );
