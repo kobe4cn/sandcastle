@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { FailureEvent } from "../src/events.ts";
-import { BOARD_FORGE_JSON, buildBoardForge, readBoardForge, writeBoardForge, writeBoardForgePass, type BoardForge, type BoardForgeCard, type BoardForgeIssue } from "../src/board-forge.ts";
+import { BOARD_FORGE_JSON, buildBoardForge, isBoardForgeFresh, readBoardForge, writeBoardForge, writeBoardForgePass, type BoardForge, type BoardForgeCard, type BoardForgeIssue } from "../src/board-forge.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -284,7 +284,48 @@ describe("writeBoardForge / readBoardForge", () => {
       null,
     ];
     plant(root, JSON.stringify({ ...top, stuckCards: cards }));
-    expect(readBoardForge(root)).toEqual({ ...top, stuckCards: [{ issue: 31, title: "好的卡", reason: "原因", phase: "land" }] });
+    // 卡住数以实际读到的张数为准：文件里写的是 9，丢掉坏卡后只剩 1 张，读回就是 1（和卡片张数一致，页面数字才对得上）。
+    // The stuck count follows the cards actually read: the file says 9, one card survives the drops, so it reads
+    // back as 1 (matching the card list, so the page's number agrees with what it draws).
+    expect(readBoardForge(root)).toEqual({ ...top, stuck: 1, stuckCards: [{ issue: 31, title: "好的卡", reason: "原因", phase: "land" }] });
+  });
+
+  it("卡住数按实际张数：文件里的 stuck 和列表对不上（9 对 2 张、0 对 2 张）都读成 2；列表空读成 0（验收标准 1）", () => {
+    const root = tempDir();
+    const cards = [{ issue: 41, title: "甲" }, { issue: 42, title: "乙" }];
+    for (const said of [9, 0, 2]) {
+      plant(root, JSON.stringify({ at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: said, stuckCards: cards }));
+      expect(readBoardForge(root)?.stuck, `文件里写 ${said}`).toBe(2);
+    }
+    plant(root, JSON.stringify({ at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 5, stuckCards: [{ issue: 43 }, "坏的"] }));
+    expect(readBoardForge(root)).toEqual({ at: AT, pollIntervalMs: 10 * MINUTE, review: 1, stuck: 0, stuckCards: [] });
+  });
+
+  it("读端再截一次长度：被手改的超长标题截回 200 码点、超长原因截回 300 码点，代理对不劈开；正好 200 / 300 的原样", () => {
+    const root = tempDir();
+    const top = { at: AT, pollIntervalMs: 10 * MINUTE, review: 0, stuck: 2 };
+    plant(
+      root,
+      JSON.stringify({
+        ...top,
+        stuckCards: [
+          { issue: 51, title: `${"字".repeat(199)}😀尾`, reason: `${"因".repeat(299)}😀尾`, phase: "land" },
+          { issue: 52, title: "字".repeat(200), reason: "因".repeat(300) },
+        ],
+      }),
+    );
+    // 写端截过，但文件是本机文件、可能被手改：读端按同一上限再截，超长字段带不进页面。第 200 / 300 个码点
+    // 落在代理对上：整个 emoji 留下、后面的丢，不劈成半个。
+    // The writer already clipped, but the file lives on this machine and can be hand-edited: the reader clips
+    // again by the same caps, so an oversized field never reaches the page. The 200th / 300th code point lands on a
+    // surrogate pair: the whole emoji stays and what follows goes, never half an emoji.
+    expect(readBoardForge(root)).toEqual({
+      ...top,
+      stuckCards: [
+        { issue: 51, title: `${"字".repeat(199)}😀`, reason: `${"因".repeat(299)}😀`, phase: "land" },
+        { issue: 52, title: "字".repeat(200), reason: "因".repeat(300) },
+      ],
+    });
   });
 
   it("0 就是 0：真没有卡住 / 待审的快照读回是 0，和坏文件的 undefined 分得开（验收标准 1）", () => {
@@ -330,6 +371,74 @@ describe("writeBoardForge / readBoardForge", () => {
     expect(line).toContain("board-forge.json");
     expect(line).not.toMatch(HAN);
     setTermLanguage("zh", {});
+  });
+});
+
+describe("isBoardForgeFresh", () => {
+  /** 一份只有时刻和间隔要紧的快照。 / A snapshot where only the instant and the interval matter. */
+  const snap = (pollIntervalMs: number, at = AT): BoardForge => ({ at, pollIntervalMs, review: 0, stuck: 0, stuckCards: [] });
+  /** 阈值内外各试一次：恰好等于阈值新鲜，多 1 毫秒过期；过去与未来两个方向都试。 / Probes both sides of the threshold: exactly on it is fresh, 1 ms past is stale, in both the past and future directions. */
+  const edge = (at: string, freshMs: number): void => {
+    for (const sign of [-1, 1]) {
+      expect(isBoardForgeFresh({ ...snap(10 * MINUTE), at }, NOW + sign * freshMs), `${at} ±${freshMs}`).toBe(true);
+      expect(isBoardForgeFresh({ ...snap(10 * MINUTE), at }, NOW + sign * (freshMs + 1)), `${at} ±${freshMs + 1}`).toBe(false);
+    }
+  };
+
+  it("阈值 = max(10 分钟, 2 × pollIntervalMs)：间隔 10 分钟 → 20 分钟；恰好 20 分钟新鲜、多 1 毫秒过期（验收标准 1）", () => {
+    expect(isBoardForgeFresh(snap(10 * MINUTE), NOW)).toBe(true);
+    edge(AT, 20 * MINUTE);
+    // 间隔 30 分钟 → 60 分钟。 / A 30-minute interval → 60 minutes.
+    const later = new Date(NOW + 60 * MINUTE).toISOString();
+    expect(isBoardForgeFresh(snap(30 * MINUTE), Date.parse(later))).toBe(true);
+    expect(isBoardForgeFresh(snap(30 * MINUTE), Date.parse(later) + 1)).toBe(false);
+  });
+
+  it("下限 10 分钟：间隔很短（1 分钟、0）时阈值也是 10 分钟——恰好 10 分钟新鲜、多 1 毫秒过期（验收标准 1）", () => {
+    for (const poll of [0, 1, 60_000, 4 * MINUTE]) {
+      expect(isBoardForgeFresh(snap(poll), NOW + 10 * MINUTE), `间隔 ${poll}`).toBe(true);
+      expect(isBoardForgeFresh(snap(poll), NOW - 10 * MINUTE), `间隔 ${poll}`).toBe(true);
+      expect(isBoardForgeFresh(snap(poll), NOW + 10 * MINUTE + 1), `间隔 ${poll}`).toBe(false);
+    }
+  });
+
+  it("pollIntervalMs 夹到 [1 分钟, 24 小时]：超过 24 小时按 24 小时算（阈值 48 小时），再大也不放宽（验收标准 1）", () => {
+    for (const poll of [24 * 60 * MINUTE, 25 * 60 * MINUTE, 7 * 24 * 60 * MINUTE, Number.MAX_SAFE_INTEGER]) {
+      expect(isBoardForgeFresh(snap(poll), NOW + 48 * 60 * MINUTE), `间隔 ${poll}`).toBe(true);
+      expect(isBoardForgeFresh(snap(poll), NOW - 48 * 60 * MINUTE), `间隔 ${poll}`).toBe(true);
+      expect(isBoardForgeFresh(snap(poll), NOW + 48 * 60 * MINUTE + 1), `间隔 ${poll}`).toBe(false);
+    }
+  });
+
+  it("坏值按 10 分钟：pollIntervalMs 是 NaN / Infinity / 负数 / 非数时阈值落回 10 分钟（验收标准 1）", () => {
+    const bad = [Number.NaN, Number.POSITIVE_INFINITY, -1, -1e12];
+    for (const poll of bad) {
+      expect(isBoardForgeFresh(snap(poll), NOW + 10 * MINUTE), `间隔 ${poll}`).toBe(true);
+      expect(isBoardForgeFresh(snap(poll), NOW + 10 * MINUTE + 1), `间隔 ${poll}`).toBe(false);
+    }
+    // 非数：readBoardForge 会整份拒掉，这里是 isBoardForgeFresh 自己的防御。 / A non-number: readBoardForge
+    // rejects the whole file, this is isBoardForgeFresh's own defense.
+    const raw: BoardForge = JSON.parse(`{"at":"${AT}","pollIntervalMs":"600000","review":0,"stuck":0,"stuckCards":[]}`);
+    expect(isBoardForgeFresh(raw, NOW + 10 * MINUTE)).toBe(true);
+    expect(isBoardForgeFresh(raw, NOW + 10 * MINUTE + 1)).toBe(false);
+  });
+
+  it("at 在未来按绝对差判（时钟偏差）：阈值以内算新鲜，超过就过期——不拿未来的戳一直当新鲜（decided 评论）", () => {
+    edge(AT, 20 * MINUTE);
+    // 隔了一天以上：不管哪个方向都是旧的。 / More than a day off: old whichever direction.
+    const day = new Date(NOW + 26 * 60 * MINUTE).toISOString();
+    expect(isBoardForgeFresh(snap(10 * MINUTE, day), NOW)).toBe(false);
+    const far = new Date(NOW + 365 * 24 * 60 * MINUTE).toISOString();
+    expect(isBoardForgeFresh(snap(10 * MINUTE, far), NOW)).toBe(false);
+  });
+
+  it("at 解析不出时刻、now 不是有限数：判不了新旧就按过期（fail-closed，不冒充新鲜）", () => {
+    for (const at of ["昨天下午", "", "2026-13-45T99:99:99.000Z"]) {
+      expect(isBoardForgeFresh(snap(10 * MINUTE, at), NOW), at).toBe(false);
+    }
+    for (const now of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(isBoardForgeFresh(snap(10 * MINUTE), now), String(now)).toBe(false);
+    }
   });
 });
 
