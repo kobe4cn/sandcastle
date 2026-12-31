@@ -1,14 +1,16 @@
 // 工厂总览（一）#1318：本机项目登记文件与维护它的 sandpipe projects 子命令。登记文件是「工厂总览」（父议题 #1309）
 // 的数据源：本议题只做 CLI（可演示入口），总览数据层（#1321）与页面入口（#1322）接上——它们 import
 // projectsFile / readProjects / ProjectEntry，签名不要改。只读 / 改这一个文件，不连 forge、不加载 main.ts
-// （照 limits 的路）；读失败按结构坏处理、报错不覆盖（fail-closed），写入走 writeJsonAtomic 原子改名。
+// （照 limits 的路）；读失败按结构坏处理、报错不覆盖（fail-closed），写入走 writeJsonAtomic 原子改名。登记与比对都按
+// 真实路径（#1397，见 canonical）：同一个目录经符号链接、或 macOS 上 /var 与 /private/var 两种写法，只算一条。
 // Factory overview (1) #1318: the local project registry and the sandpipe subcommands maintaining it. The registry
 // feeds the "factory overview" (parent #1309); this ticket ships the CLI only (the demoable entry) — the overview's
 // data layer (#1321) and page entry (#1322) come next, and they import projectsFile / readProjects / ProjectEntry,
 // so keep those signatures. It touches only this one file, no forge and no main.ts (the limits path); an unreadable
 // file counts as malformed and errors out without being overwritten (fail-closed), while writes go through
-// writeJsonAtomic's atomic rename.
-import { existsSync, readFileSync, statSync } from "node:fs";
+// writeJsonAtomic's atomic rename. Paths are registered and compared by their real path (#1397, see canonical): one
+// directory reached through a symlink, or spelled both /var and /private/var on macOS, counts as a single row.
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { writeJsonAtomic } from "./delivery-state.ts";
@@ -99,15 +101,51 @@ const fail = (zh: string, en: string): void => {
 };
 
 /**
- * `sandpipe projects add|remove|list`（#1318）：维护本机项目登记文件。add 把路径 resolve 成绝对路径（`./a` 与
- * `/abs/a` 不会登记成两条），要求目录存在且是 sandpipe 项目、没登记过；remove 按同一 resolve 口径删；list 列出
- * 显示名与路径、目录已不存在的标出，空表提示怎么登记。参数校验（未知 flag、位置参数个数）已由 cli-args.ts 在
+ * 登记与比对用的路径（#1397）：先 resolve，路径存在就取真实路径（符号链接解析掉，macOS 的 `/var` 回到 `/private/var`）。
+ * 取不到真实路径——路径不存在、没权限、链接成环、刚被删——都退回 resolve 的结果：登记文件里的路径是不可信输入，一条坏路径
+ * 只影响它自己的比对，不能让整个 add / remove 抛异常。
+ * The path used for registering and comparing (#1397): resolve first, then the real path when the path exists (symlinks
+ * resolved; macOS's `/var` comes back as `/private/var`). When the real path cannot be had — the path is missing,
+ * unreadable, in a symlink loop, or just deleted — fall back to the resolved one: registry paths are untrusted input,
+ * so one bad path only affects its own comparison and must not throw out of add / remove.
+ */
+function canonical(p: string): string {
+  try {
+    return realpathSync(resolve(p));
+  } catch {
+    return resolve(p);
+  }
+}
+
+/**
+ * 登记表里的一条与用户给的路径是不是同一个目录（#1397）：两边各取「resolve 后的写法」与「真实路径」，有交集就算同一条。
+ * 条目这边也要解析：#1397 之前的登记文件存的是没解析过的写法（`/var/x`、经软链接的路径），要跟现在的真实路径对得上；
+ * 目录已经不在时两边都退回 resolve 的结果，照旧能 remove。旧文件里同一个目录存成两条的，remove 一次都删掉。
+ * Whether a registry row and the user's path are the same directory (#1397): each side yields its resolved spelling and
+ * its real path, and any overlap counts as the same row. The row side is resolved too: registries written before
+ * #1397 hold the unresolved spelling (`/var/x`, a path through a symlink) and must match today's real path; once the
+ * directory is gone both sides fall back to the resolved spelling, so remove keeps working. A registry that already
+ * holds the same directory twice loses both rows on one remove.
+ */
+function sameProject(entryPath: string, target: string): boolean {
+  const entry = [resolve(entryPath), canonical(entryPath)];
+  return [resolve(target), canonical(target)].some((p) => entry.includes(p));
+}
+
+/**
+ * `sandpipe projects add|remove|list`（#1318）：维护本机项目登记文件。add 把路径 resolve 成绝对路径再取真实路径后登记
+ * （#1397：`./a` 与 `/abs/a`、经符号链接的写法、macOS 上 `/var` 与 `/private/var` 都不会登记成两条），要求目录存在
+ * 且是 sandpipe 项目、没登记过；remove 按同一口径删（旧文件里没解析过的写法也认，目录已不存在时按 resolve 后的写法比）；
+ * list 列出显示名与路径、目录已不存在的标出，空表提示怎么登记。参数校验（未知 flag、位置参数个数）已由 cli-args.ts 在
  * 分派前挡掉（退出码 2），这里兜底直接调用的情况（退出码 1）。
  * `sandpipe projects add|remove|list` (#1318): maintains the local project registry. add resolves the path to an
- * absolute one (`./a` and `/abs/a` never register as two rows) and demands an existing sandpipe project not yet
- * registered; remove deletes by the same resolve rule; list shows display names and paths, flagging directories that
- * no longer exist, and an empty registry says how to register. Argument validation (unknown flags, positional counts)
- * already ran in cli-args.ts before dispatch (exit code 2); the guards here cover direct calls (exit code 1).
+ * absolute one, takes its real path, and registers that (#1397: `./a` and `/abs/a`, a spelling through a symlink, and
+ * macOS's `/var` vs `/private/var` never register as two rows), demanding an existing sandpipe project not yet
+ * registered; remove deletes by the same rule (unresolved spellings in old registries match too, and once the
+ * directory is gone the comparison falls back to the resolved spelling); list shows display names and paths, flagging
+ * directories that no longer exist, and an empty registry says how to register. Argument validation (unknown flags,
+ * positional counts) already ran in cli-args.ts before dispatch (exit code 2); the guards here cover direct calls
+ * (exit code 1).
  */
 export async function projects(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // 摘出 --name（空格与 = 两种写法）与它的值，剩下的都是位置参数（子命令、路径）。值缺失在校验层已拦，这里兜底。
@@ -158,10 +196,13 @@ export async function projects(argv: readonly string[], env: NodeJS.ProcessEnv =
     fail(`不认识的参数：${extra.join(" ")}${usage}`, `Unknown argument: ${extra.join(" ")}${usage}`);
     return;
   }
-  // 路径一律 resolve 后比较与存储：登记文件是机器口径（绝对路径），显示层的 ./ 拼法不应造成重复或漏删。
-  // Paths are always resolved before comparing or storing: the registry is the machine's view (absolute paths), and
-  // ./ spellings at the display layer must not cause duplicates or missed removals.
-  const dir = resolve(target);
+  // 路径先 resolve 再取真实路径，之后显示与存储都用它（#1397）：登记文件是机器口径，./ 的拼法、经符号链接的路径、macOS 上
+  // /var 与 /private/var 两种写法都不该造成重复或漏删；路径不存在时它就是 resolve 的结果。重复检查与删除都走 sameProject。
+  // Paths are resolved, then made real, and that is what gets shown and stored (#1397): the registry is the machine's
+  // view, so ./ spellings, paths through a symlink, and macOS's /var vs /private/var must not cause duplicates or
+  // missed removals; when the path does not exist this is just the resolved path. Both the duplicate check and the
+  // removal go through sameProject.
+  const dir = canonical(target);
   const read = readProjects(file);
   if (!read.ok) {
     fail(read.error, read.error);
@@ -176,7 +217,7 @@ export async function projects(argv: readonly string[], env: NodeJS.ProcessEnv =
       fail(`不是 sandpipe 项目（目录下要有 .sandcastle/${CONFIG_FILE}）：${dir}`, `Not a sandpipe project (the directory needs .sandcastle/${CONFIG_FILE}): ${dir}`);
       return;
     }
-    if (read.list.some((e) => resolve(e.path) === dir)) {
+    if (read.list.some((e) => sameProject(e.path, target))) {
       fail(`已经登记过：${dir}（要先 sandpipe projects remove 才能重新 add）`, `Already registered: ${dir} (run sandpipe projects remove before adding it again)`);
       return;
     }
@@ -184,7 +225,7 @@ export async function projects(argv: readonly string[], env: NodeJS.ProcessEnv =
     console.log(t(`已登记 ${name ?? basename(dir)}：${dir}`, `Registered ${name ?? basename(dir)}: ${dir}`));
     return;
   }
-  const kept = read.list.filter((e) => resolve(e.path) !== dir);
+  const kept = read.list.filter((e) => !sameProject(e.path, target));
   if (kept.length === read.list.length) {
     fail(`没有登记这个路径：${dir}`, `This path is not registered: ${dir}`);
     return;
