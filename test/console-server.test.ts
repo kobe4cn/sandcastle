@@ -6530,7 +6530,7 @@ describe("startConsole", () => {
     }
   });
 
-  it("工厂页骨架（#1322）：导航第八项、路由区块、五个合计格、fc-* 中文文案齐全、区块只读没有按钮、g f 跳页进帮助、进路由按需拉取", () => {
+  it("工厂页骨架（#1322、#1380）：导航第八项、路由区块、五个合计格与「不全」小标、fc-* 中文文案齐全、区块只读没有按钮、g f 跳页进帮助、进路由按需拉取", () => {
     const page = consolePage();
     // 导航项在趋势与运行环境之间（顺序数组三处锁：nav 本体、ROUTES、e2e 的导航用例）。 / The nav entry sits
     // between trends and infra (three order locks: the nav itself, ROUTES, and the e2e nav case).
@@ -6538,18 +6538,22 @@ describe("startConsole", () => {
     expect(page).toContain('<a href="#/factory" data-route="factory"><svg class="i" aria-hidden="true"><use href="#i-factory"/></svg>工厂</a>');
     expect(page).toContain('id="i-factory"');
     expect(page).toContain('var ROUTES = ["overview", "issues", "deps", "board", "trends", "factory", "infra", "settings"];');
-    // 路由区块：合计五格（前三个有 id 由 renderFactory 填；待审 / 卡住两格数据来源待拍板 #1323，固定画 —）、
-    // 加载失败行、卡片容器与空登记 / 登记读不了的说明。 / The route section: five totals cells (the first three
-    // carry ids for renderFactory to fill; the review / stuck cells' data source awaits a decision on #1323 and
-    // always draws —), the load-failure line, the card container and the empty / unreadable registry note.
+    // 路由区块：合计五格（数字全有 id 由 renderFactory 填；待审 / 卡住来自工厂快照 #1380，#1323 的占位说明与「?」
+    // 已去掉，卡住格里多一个默认隐藏的「不全」小标）、加载失败行、卡片容器与空登记 / 登记读不了的说明。
+    // / The route section: five totals cells (every number carries an id for renderFactory to fill; in-review /
+    // stuck come from the factory snapshot #1380 — #1323's placeholder notes and the "?" are gone, and the stuck
+    // cell holds a hidden-by-default "incomplete" tag), the load-failure line, the card container and the empty /
+    // unreadable registry note.
     expect(page).toContain('<section data-route="factory" id="route-factory" hidden>');
-    for (const id of ["fc-n-running", "fc-n-merged", "fc-n-revert", "fc-fail", "fc-cards", "fc-empty", "fc-empty-title", "fc-empty-why"]) {
+    for (const id of ["fc-n-running", "fc-n-merged", "fc-n-revert", "fc-n-review", "fc-n-stuck", "fc-incomplete", "fc-fail", "fc-cards", "fc-empty", "fc-empty-title", "fc-empty-why"]) {
       expect(page).toContain(`id="${id}"`);
     }
     // 隐藏文案 span：五个计数名（卡上格子用，合计行由服务端语言直接内联）、控制器三态、三种错误说明、启动
-    // 命令、空登记引导与登记文件读不了、加载失败。 / The hidden copy spans: the five count names (the cards'
-    // cells; the totals row inlines the server language directly), the controller's three states, the three error
-    // notes, the launch command, the empty-registry guide, the unreadable registry and the load failure.
+    // 命令、空登记引导与登记文件读不了、加载失败，以及待审 / 卡住的附属文字（#1380：数据时间、原因未知、
+    // 卡住的票）。 / The hidden copy spans: the five count names (the cards' cells; the totals row inlines the
+    // server language directly), the controller's three states, the three error notes, the launch command, the
+    // empty-registry guide, the unreadable registry and the load failure, plus the review / stuck side texts
+    // (#1380: data as of, reason unknown, stuck tickets).
     for (const [id, zh] of [
       ["fc-c-running", "在做"],
       ["fc-c-merged", "今日合并"],
@@ -6566,6 +6570,9 @@ describe("startConsole", () => {
       ["fc-empty-guide", "还没登记项目：运行 sandpipe projects add &lt;路径&gt;"],
       ["fc-regfail", "登记文件读不出来"],
       ["fc-fail-msg", "工厂数据加载失败，稍后再试。"],
+      ["fc-as-of", "数据时间"],
+      ["fc-no-reason", "原因未知"],
+      ["fc-stuck-list", "卡住的票"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -6574,11 +6581,27 @@ describe("startConsole", () => {
     // document's first element, so a clash reads the empty failure line (FC.fail became "" in a real browser).
     expect(page.split('id="fc-fail"').length).toBe(2);
     expect(page.split('id="fc-fail-msg"').length).toBe(2);
-    // 待审 / 卡住两格固定画 —：合计行里恰有两个 >—</span> 的数字格。 / The review / stuck cells always draw
-    // —: exactly two >—</span> number cells in the totals row.
+    // 合计五格的数字都带 id：没有留一个不带 id、永远画 — 的数字格；待审 / 卡住的标签是普通标签，#1323 的
+    // 占位说明、title / aria-label / tabindex 与「?」都不在了。 / All five totals numbers carry ids — not one
+    // id-less cell drawing — forever is left; the in-review / stuck labels are plain, and #1323's placeholder
+    // note, its title / aria-label / tabindex and the "?" are all gone.
     const factorySection = page.slice(page.indexOf('<section data-route="factory" id="route-factory" hidden>'), page.indexOf('<section data-route="infra" id="route-infra" hidden>'));
     expect(factorySection.length).toBeGreaterThan(0);
-    expect(factorySection.match(/<span class="fc-stat-n">—<\/span>/g)).toHaveLength(2);
+    const statsRow = factorySection.slice(0, factorySection.indexOf('<p class="lease t-warn" id="fc-fail"'));
+    expect(statsRow.match(/<span class="fc-stat-n" id="[^"]+">—<\/span>/g)).toEqual([
+      '<span class="fc-stat-n" id="fc-n-running">—</span>',
+      '<span class="fc-stat-n" id="fc-n-merged">—</span>',
+      '<span class="fc-stat-n" id="fc-n-revert">—</span>',
+      '<span class="fc-stat-n" id="fc-n-review">—</span>',
+      '<span class="fc-stat-n" id="fc-n-stuck">—</span>',
+    ]);
+    expect(statsRow).toContain('<span class="fc-stat-l">待审</span>');
+    expect(statsRow).toContain(
+      '<span class="fc-stat-l">卡住<span class="fc-part" id="fc-incomplete" hidden title="有的项目没有待审 / 卡住数据（工厂快照缺失、损坏或过期），这两格只是已有数据的项目之和">不全</span></span>',
+    );
+    expect(factorySection).not.toContain("#1323");
+    expect(factorySection).not.toContain("kpi-help");
+    expect(factorySection).not.toContain("tabindex");
     // 区块整段只读：没有任何按钮，也没有 data-action（ADR 0018 只画不判、ADR 0020 区块里不放操作）。
     // / The whole section is read-only: not a single button and no data-action (ADR 0018 draws, never judges;
     // ADR 0020 keeps actions out of sections).
@@ -6604,6 +6627,24 @@ describe("startConsole", () => {
     expect(rule(".fc-card-cmd {")).toContain("overflow-wrap:anywhere");
     expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.fc-stats \{ grid-template-columns:repeat\(2, minmax\(0,1fr\)\); \}/);
     expect(consoleStyle()).toMatch(/@media \(max-width: 900px\) \{[\s\S]*?\.fc-cards \{ grid-template-columns:1fr; \}/);
+    // 样式（#1380）：卡住列表整块逐字符可换行、最小宽 0、去掉列表符号（200 码点的标题、300 码点的原因在 390 宽的
+    // 单列卡里折行，不把卡撑破），列表里没有 nowrap；数据时间是逐字符可换行的小字；「不全」小标不换行（劈成两行
+    // 就认不出是一个标记）。 / Styles (#1380): the stuck list block breaks anywhere at a zero minimum width and
+    // drops its markers (a 200-code-point title or 300-code-point reason wraps instead of bursting the card even in
+    // a 390-wide single column) with no nowrap inside the list; the data time is small print that breaks anywhere;
+    // the "incomplete" tag never wraps (split over two lines it stops reading as one tag).
+    expect(rule(".fc-stuck {")).toContain("min-width:0");
+    expect(rule(".fc-stuck {")).toContain("overflow-wrap:anywhere");
+    expect(rule(".fc-stuck-list {")).toContain("list-style:none");
+    expect(rule(".fc-stuck-list {")).toContain("margin:0");
+    expect(rule(".fc-stuck-list {")).toContain("padding:0");
+    expect(rule(".fc-stuck-list {")).toContain("min-width:0");
+    expect(rule(".fc-stale {")).toContain("overflow-wrap:anywhere");
+    expect(rule(".fc-part {")).toContain("white-space:nowrap");
+    expect(rule(".fc-part {")).toContain("display:inline-block");
+    for (const name of [".fc-stuck ", ".fc-stuck-h ", ".fc-stuck-list ", ".fc-stuck-no ", ".fc-stuck-reason "]) {
+      expect(rule(name), name).not.toContain("nowrap");
+    }
   });
 
   it("工厂页英文文案（#1322）：计数名、控制器三态、三种错误说明与空登记引导都是英文", () => {
@@ -6626,18 +6667,29 @@ describe("startConsole", () => {
         ["fc-empty-guide", "No projects registered yet: run sandpipe projects add &lt;path&gt;"],
         ["fc-regfail", "Can&#39;t read the project registry"],
         ["fc-fail-msg", "Factory data failed to load; try again later."],
+        ["fc-as-of", "Data as of"],
+        ["fc-no-reason", "Reason unknown"],
+        ["fc-stuck-list", "Stuck tickets"],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
-      // 合计行的待审 / 卡住标签内联英文，标题（悬停）说明数据来源待拍板。 / The totals row's review / stuck
-      // labels inline English, the hover title naming the awaited data source.
-      expect(page).toContain('title="In review&#39;s data source awaits a decision (#1323)"');
+      // 合计行的待审 / 卡住标签与「不全」小标内联英文（#1380）：小标默认隐藏，标题（悬停）说明合计只是已有数据的
+      // 项目之和；#1323 的占位说明不再出现。 / The totals row's in-review / stuck labels and the "incomplete"
+      // tag inline English (#1380): the tag is hidden by default, its hover title explains the totals sum only the
+      // projects that carry the data; #1323's placeholder note is gone.
+      const factorySection = page.slice(page.indexOf('<section data-route="factory" id="route-factory" hidden>'), page.indexOf('<section data-route="infra" id="route-infra" hidden>'));
+      expect(factorySection.length).toBeGreaterThan(0);
+      expect(factorySection).toContain('<span class="fc-stat-l">In review</span>');
+      expect(factorySection).toContain(
+        '<span class="fc-stat-l">Stuck<span class="fc-part" id="fc-incomplete" hidden title="Some projects carry no in-review / stuck data (factory snapshot missing, corrupt or stale); the two cells sum only the projects that have it">Incomplete</span></span>',
+      );
+      expect(factorySection).not.toContain("#1323");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
   });
 
-  it("工厂页渲染（#1322）：fcNum / fcPct 的 null 与非有限数回 —、renderFactory 照 /api/factory 画合计与卡片、错误卡只画错误说明、空登记与登记读不了进说明、bad shape 与拉取失败进失败行、守卫丢弃离开页面后的响应", async () => {
+  it("工厂页渲染（#1322、#1380）：fcNum / fcPct 的 null 与非有限数回 —、renderFactory 照 /api/factory 画合计与卡片、待审 / 卡住为 null 画 —、过期的卡标数据时间、卡住票列表只用 textContent（无原因写原因未知、坏条目跳过）、forgeIncomplete 出「不全」、错误卡只画错误说明、空登记与登记读不了进说明、bad shape 与拉取失败进失败行（连新两格与小标一起清）、守卫丢弃离开页面后的响应", async () => {
     const page = consolePage();
     const grab = (name: string) => {
       const s = page.indexOf("function " + name + "(");
@@ -6650,6 +6702,7 @@ describe("startConsole", () => {
       #text = "";
       className = "";
       hidden = false;
+      title = "";
       attrs: Record<string, string> = {};
       get textContent(): string {
         return this.#text;
@@ -6699,6 +6752,9 @@ describe("startConsole", () => {
       emptyGuide: "还没登记项目：运行 sandpipe projects add <路径>",
       regfail: "登记文件读不出来",
       fail: "工厂数据加载失败，稍后再试。",
+      asOf: "数据时间",
+      noReason: "原因未知",
+      stuckList: "卡住的票",
     };
     const CTRL = {
       online: { icon: "i-ok", cls: "t-ok" },
@@ -6724,6 +6780,8 @@ describe("startConsole", () => {
     };
     const mkApi = (route: string): { doc: ReturnType<typeof mkDoc>; api: FcApi; resolve: (data: unknown) => Promise<void>; reject: () => Promise<void> } => {
       const els: Map<string, FcEl> = new Map();
+      // 「不全」小标在骨架里默认隐藏（照页面）。 / The "incomplete" tag starts hidden as in the page's skeleton.
+      els.set("fc-incomplete", Object.assign(new FcEl(), { hidden: true }));
       const doc = mkDoc(els);
       let resolveFetch: ((d: unknown) => void) | null = null;
       let rejectFetch: (() => void) | null = null;
@@ -6732,11 +6790,18 @@ describe("startConsole", () => {
           resolveFetch = (d: unknown) => resolve({ ok: true, json: () => Promise.resolve(d) });
           rejectFetch = () => reject(new Error("fetch failed"));
         });
+      // fcCard 的数据时间行用页面自己的 fmtShort：从页面源码里取出来（连同它调的 fmtT、pad2）单独求值成真函数再
+      // 注入——new Function 的作用域里没有页面的其他函数，不注入就 ReferenceError。 / fcCard's data-as-of line
+      // uses the page's own fmtShort: taken out of the page source (with the fmtT and pad2 it calls), evaluated
+      // into the real function on its own and injected — new Function's scope holds none of the page's other
+      // functions, so without the injection it is a ReferenceError.
+      const fmtShort = new Function([grab("pad2"), grab("fmtT"), grab("fmtShort")].join("\n") + "\nreturn fmtShort;")() as (t: number, now: number) => string;
       const api = new Function(
-        "document", "FC", "CTRL", "icon", "visibleRoute", "factorySeq", "fetch",
+        "document", "FC", "CTRL", "icon", "visibleRoute", "factorySeq", "fetch", "fmtShort",
         [
           grab("fcNum"),
           grab("fcPct"),
+          grab("fcIsNum"),
           grab("fcOk"),
           grab("fcCard"),
           grab("fcFail"),
@@ -6744,7 +6809,7 @@ describe("startConsole", () => {
           grab("loadFactory"),
         ].join("\n") +
           "\nreturn { fcNum: fcNum, fcPct: fcPct, renderFactory: renderFactory, loadFactory: loadFactory };",
-      )(doc, FC, CTRL, icon, route, 0, fetchStub) as FcApi;
+      )(doc, FC, CTRL, icon, route, 0, fetchStub, fmtShort) as FcApi;
       const flush = async (): Promise<void> => {
         for (let i = 0; i < 6; i++) await Promise.resolve();
       };
@@ -6873,6 +6938,160 @@ describe("startConsole", () => {
     expect(cards3[1]!.kids[2].className).toContain("t-action");
     expect(cards3[1]!.kids[2].kids[0].kids[0].getAttribute("href")).toBe("#i-action");
     expect(cards3[1]!.kids[2].kids[1].textContent).toBe("未在跑");
+    // —— 卡住票列表与数据时间（#1380）—— / —— The stuck-ticket list and the data time (#1380) ——
+    // A 的新鲜快照：待审 4、卡住 6，列表是数据层截好的前 5 张（页面不再截）；没有原因的行写「原因未知」；标题与
+    // 原因只经 textContent——带标签的标题、控制字符、反斜杠、近形字符、超长串都原样成文字，不进 innerHTML。
+    // B 的快照过期：两格 null 画 —，forgeAt 还在 → 卡上标出「数据时间」（同一天只出 HH:MM，跨天补 MM/DD，完整
+    // ISO 放 title）；stuckCards null 不画列表（不能当成没卡住）。C 没有文件（forgeAt null）：只画 —、没有数据
+    // 时间行。D 有数据而真没有卡住：卡住画 0、空列表不画列表。
+    // / A's fresh snapshot: review 4, stuck 6, the list being the data layer's own first 5 (the page never
+    // truncates); a row without a reason reads "reason unknown"; titles and reasons ride textContent only — a
+    // tagged title, control characters, backslashes, look-alike characters and overlong strings all turn into
+    // literal text, never innerHTML. B's stale snapshot: both null cells draw — and forgeAt still rides, so the
+    // card carries the "data as of" line (HH:MM on the same day, an MM/DD prefix across days, the full ISO on the
+    // title); stuckCards null draws no list (it must not read as nothing stuck). C with no file (forgeAt null):
+    // — only, no data line. D with data and nothing stuck: stuck draws 0 and the empty list draws no list.
+    const local = (d: number, h: number, m: number): number => new Date(2026, 11, d, h, m, 0).getTime();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(local(30, 12, 0));
+    try {
+      const base = { revertRate: null, merged30: 0, reverted30: 0 };
+      const longTitle = "长".repeat(200);
+      const longReason = "因".repeat(300);
+      const rows = [
+        { issue: 1380, title: "工厂页画待审 / 卡住数与卡住票列表", reason: "等 #1379 合并" },
+        { issue: 1381, title: "<img src=x onerror=alert(1)> 标题", reason: "" },
+        { issue: 1382, title: "控制台写运行记录" },
+        { issue: 1383, title: "\\ 反斜杠 \" 引号 \u202e 近形", reason: "原因\t含 TAB" },
+        { issue: 1384, title: longTitle, reason: longReason },
+      ];
+      api.renderFactory({
+        at: new Date(local(30, 12, 0)).toISOString(),
+        empty: false,
+        totals: { running: 1, mergedToday: 0, review: 6, stuck: 6, revertRate: null, forgeIncomplete: true },
+        projects: [
+          { name: "a", path: "/tmp/a", ...base, controller: "online", counts: { running: 1, mergedToday: 0, review: 4, stuck: 6 }, forgeAt: new Date(local(30, 11, 50)).toISOString(), stuckCards: rows },
+          { name: "b", path: "/tmp/b", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, forgeAt: new Date(local(30, 11, 20)).toISOString(), stuckCards: null },
+          { name: "b2", path: "/tmp/b2", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, forgeAt: new Date(local(29, 23, 40)).toISOString(), stuckCards: null },
+          { name: "c", path: "/tmp/c", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, forgeAt: null, stuckCards: null },
+          { name: "d", path: "/tmp/d", ...base, controller: "online", counts: { running: 0, mergedToday: 0, review: 2, stuck: 0 }, forgeAt: new Date(local(30, 11, 55)).toISOString(), stuckCards: [] },
+        ],
+      });
+      expect(doc.getElementById("fc-fail").hidden).toBe(true);
+      const byClass = (card: FcEl, cls: string): FcEl | undefined => card.kids.find((k) => k.className === cls);
+      const fc = doc.getElementById("fc-cards").kids;
+      expect(fc).toHaveLength(5);
+      // —— 合计行（#1380）：待审 / 卡住两格照 totals（各项目之和：待审 4 + 2、卡住 6 + 0）；B、B2、C 三张好卡缺数据
+      // → forgeIncomplete true，「不全」小标显出来。
+      // / —— The totals row (#1380): the in-review / stuck cells ride totals (the projects' sums: review 4 + 2,
+      // stuck 6 + 0); the three good cards B, B2 and C lack data → forgeIncomplete true and the "incomplete" tag
+      // shows.
+      expect(doc.getElementById("fc-n-review").textContent).toBe("6");
+      expect(doc.getElementById("fc-n-stuck").textContent).toBe("6");
+      expect(doc.getElementById("fc-incomplete").hidden).toBe(false);
+      // A：待审 4、卡住 6（照出全量，不是列表的 5 行）；列表 = 标题行 + <ul>，五行「#号 标题 · 原因」三个 span。
+      // / A: review 4, stuck 6 (the full count, not the list's 5 rows); the list = a heading plus a <ul> with
+      // five "#no title · reason" rows of three spans each.
+      expect(cellN(fc[0]!, 2)).toBe("4");
+      expect(cellL(fc[0]!, 2)).toBe("待审");
+      expect(cellN(fc[0]!, 3)).toBe("6");
+      expect(cellL(fc[0]!, 3)).toBe("卡住");
+      const stuck = byClass(fc[0]!, "fc-stuck");
+      expect(stuck, "A 的卡住列表 / A's stuck list").toBeDefined();
+      expect(stuck!.kids[0]!.className).toBe("fc-stuck-h");
+      expect(stuck!.kids[0]!.textContent).toBe("卡住的票");
+      const list = stuck!.kids[1]!;
+      expect(list.tag).toBe("ul");
+      expect(list.className).toBe("fc-stuck-list");
+      expect(list.kids.map((li) => li.tag)).toEqual(["li", "li", "li", "li", "li"]);
+      expect(list.kids.map((li) => li.className)).toEqual(Array.from({ length: 5 }, () => "fc-stuck-row"));
+      expect(list.kids.map((li) => li.kids.map((s) => s.className))).toEqual(Array.from({ length: 5 }, () => ["fc-stuck-no", "fc-stuck-title", "fc-stuck-reason"]));
+      expect(list.kids.map((li) => li.kids.map((s) => s.textContent))).toEqual([
+        ["#1380 ", "工厂页画待审 / 卡住数与卡住票列表", " · 等 #1379 合并"],
+        ["#1381 ", "<img src=x onerror=alert(1)> 标题", " · 原因未知"],
+        ["#1382 ", "控制台写运行记录", " · 原因未知"],
+        ["#1383 ", "\\ 反斜杠 \" 引号 \u202e 近形", " · 原因\t含 TAB"],
+        ["#1384 ", longTitle, " · " + longReason],
+      ]);
+      // 新鲜的卡不标数据时间（只有过期才说这份数有多旧）。 / A fresh card carries no data line (only a stale
+      // one says how old its numbers are).
+      expect(byClass(fc[0]!, "fc-stale")).toBeUndefined();
+      // B（过期，同一天）：两格 —，没有卡住列表，数据时间行只出 HH:MM、title 是完整 ISO。 / B (stale, the
+      // same day): both cells —, no stuck list, and the data line reads HH:MM with the full ISO on its title.
+      expect(cellN(fc[1]!, 2)).toBe("—");
+      expect(cellN(fc[1]!, 3)).toBe("—");
+      expect(byClass(fc[1]!, "fc-stuck")).toBeUndefined();
+      expect(byClass(fc[1]!, "fc-stale")!.textContent).toBe("数据时间 11:20");
+      expect(byClass(fc[1]!, "fc-stale")!.title).toBe(new Date(local(30, 11, 20)).toISOString());
+      // 跨天的过期快照补 MM/DD。 / A stale snapshot from another day carries the MM/DD prefix.
+      expect(cellN(fc[2]!, 2)).toBe("—");
+      expect(byClass(fc[2]!, "fc-stale")!.textContent).toBe("数据时间 12/29 23:40");
+      // C（没有文件）：两格 —、没有数据时间行（没有时间可标）。 / C (no file): both cells — and no data line
+      // (there is no instant to show).
+      expect(cellN(fc[3]!, 2)).toBe("—");
+      expect(cellN(fc[3]!, 3)).toBe("—");
+      expect(byClass(fc[3]!, "fc-stale")).toBeUndefined();
+      // D（有数据、真没有卡住）：卡住是 0 不是 —，空列表不画列表，也没有数据时间行。 / D (data, nothing
+      // stuck): stuck reads 0, not —, the empty list draws no list, and there is no data line.
+      expect(cellN(fc[4]!, 2)).toBe("2");
+      expect(cellN(fc[4]!, 3)).toBe("0");
+      expect(byClass(fc[4]!, "fc-stuck")).toBeUndefined();
+      expect(byClass(fc[4]!, "fc-stale")).toBeUndefined();
+      // 列表里的坏条目跳过（不是对象的条目、议题号不是正整数的条目、标题不是字符串的条目），认得出的照画；
+      // stuckCards 不是数组就当没有列表可画、不抛。 / Bad entries in the list skip (non-objects, a
+      // non-positive-integer issue number, a non-string title) while the readable ones draw; a non-array
+      // stuckCards means no list to draw and never throws.
+      api.renderFactory({
+        at: new Date(local(30, 12, 0)).toISOString(),
+        empty: false,
+        totals: { running: 0, mergedToday: 0, review: 0, stuck: 1, revertRate: null, forgeIncomplete: false },
+        projects: [
+          { name: "e", path: "/tmp/e", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: 0, stuck: 1 }, forgeAt: null, stuckCards: [null, "x", 7, { issue: 0, title: "零号" }, { issue: -3, title: "负号" }, { issue: 1.5, title: "小数" }, { issue: "9", title: "字符串号" }, { issue: 8, title: 42 }, { issue: 7, title: "认得出的行" }] },
+          { name: "f", path: "/tmp/f", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: 0, stuck: null }, forgeAt: null, stuckCards: "nope" },
+        ],
+      });
+      const fc2 = doc.getElementById("fc-cards").kids;
+      expect(byClass(fc2[0]!, "fc-stuck")!.kids[1]!.kids.map((li) => li.kids.map((s) => s.textContent))).toEqual([["#7 ", "认得出的行", " · 原因未知"]]);
+      expect(byClass(fc2[1]!, "fc-stuck")).toBeUndefined();
+      expect(cellN(fc2[1]!, 3)).toBe("—");
+      // —— 合计的「不全」小标（#1380）：forgeIncomplete 为 true 且至少一个数非 null 才显；两张都 null（所有好卡
+      // 都没有文件）只画 —、不显小标；forgeIncomplete false 或字段缺失也不显；待审 / 卡住 / forgeIncomplete 缺字段
+      // 或类型不对只画 —，不让整页进失败行（宽松）；一个有数一个 null 时照显。
+      // / —— The totals' "incomplete" tag (#1380): it shows only when forgeIncomplete is true and at least one
+      // number is non-null; both null (no good card has a file) draws — with no tag; a false or missing
+      // forgeIncomplete shows none either; a missing or wrongly-typed review / stuck / forgeIncomplete only draws
+      // — and never sends the page into the failure line (loose); one number and one null still shows it.
+      const totalsCell = (id: string): string => doc.getElementById(id).textContent;
+      const bad = { name: "z", path: "/tmp/z", ...base, controller: "offline", counts: { running: 0, mergedToday: 0, review: null, stuck: null }, forgeAt: null, stuckCards: null };
+      const withTotals = (totals: unknown): void => api.renderFactory({ at: "2026-12-30T04:00:00.000Z", empty: false, totals, projects: [bad] });
+      withTotals({ running: 0, mergedToday: 0, review: null, stuck: null, revertRate: null, forgeIncomplete: true });
+      expect(totalsCell("fc-n-review")).toBe("—");
+      expect(totalsCell("fc-n-stuck")).toBe("—");
+      expect(doc.getElementById("fc-incomplete").hidden).toBe(true);
+      withTotals({ running: 0, mergedToday: 0, review: 0, stuck: 0, revertRate: null, forgeIncomplete: false });
+      expect(totalsCell("fc-n-review")).toBe("0");
+      expect(totalsCell("fc-n-stuck")).toBe("0");
+      expect(doc.getElementById("fc-incomplete").hidden).toBe(true);
+      // 一个有数、一个 null：照显小标。 / One number and one null: the tag still shows.
+      withTotals({ running: 0, mergedToday: 0, review: 3, stuck: null, revertRate: null, forgeIncomplete: true });
+      expect(totalsCell("fc-n-review")).toBe("3");
+      expect(totalsCell("fc-n-stuck")).toBe("—");
+      expect(doc.getElementById("fc-incomplete").hidden).toBe(false);
+      // 老形状（没有待审 / 卡住 / forgeIncomplete 三个键）照样画，两格 —、小标不显。 / The old shape (without
+      // the review / stuck / forgeIncomplete keys) still draws: both cells —, no tag.
+      withTotals({ running: 0, mergedToday: 0, revertRate: null });
+      expect(doc.getElementById("fc-fail").hidden).toBe(true);
+      expect(totalsCell("fc-n-review")).toBe("—");
+      expect(totalsCell("fc-n-stuck")).toBe("—");
+      expect(doc.getElementById("fc-incomplete").hidden).toBe(true);
+      // 类型不对（字符串、NaN、对象）同样只画 —。 / Wrong types (a string, NaN, an object) only draw — too.
+      withTotals({ running: 0, mergedToday: 0, review: "5", stuck: Number.NaN, revertRate: null, forgeIncomplete: "yes" });
+      expect(doc.getElementById("fc-fail").hidden).toBe(true);
+      expect(totalsCell("fc-n-review")).toBe("—");
+      expect(totalsCell("fc-n-stuck")).toBe("—");
+      expect(doc.getElementById("fc-incomplete").hidden).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
     // 空登记：说明块显出来，标题是整句引导。 / An empty registry: the note shows with the guide sentence as its title.
     api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
     expect(doc.getElementById("fc-empty").hidden).toBe(false);
@@ -6889,14 +7108,17 @@ describe("startConsole", () => {
     api.renderFactory({ totals: "nope" });
     expect(doc.getElementById("fc-fail").hidden).toBe(false);
     expect(doc.getElementById("fc-fail").textContent).toBe("工厂数据加载失败，稍后再试。");
-    // 先画过正常数据再判不过：旧卡片、合计三格与说明块都清掉，不让失败提示和旧数同屏（不画一半）。
-    // / A bad shape after a good render: the old cards, the three totals and the note all clear, so the failure
-    // note never shares the screen with stale numbers (never half-drawn).
+    // 先画过正常数据再判不过：旧卡片、合计五格、说明块与「不全」小标都清掉，不让失败提示和旧数同屏（不画一半）。
+    // / A bad shape after a good render: the old cards, the five totals, the note and the "incomplete" tag all
+    // clear, so the failure note never shares the screen with stale numbers (never half-drawn).
     const staleCheck = (d: typeof doc): void => {
       expect(d.getElementById("fc-cards").kids).toHaveLength(0);
       expect(d.getElementById("fc-n-running").textContent).toBe("—");
       expect(d.getElementById("fc-n-merged").textContent).toBe("—");
       expect(d.getElementById("fc-n-revert").textContent).toBe("—");
+      expect(d.getElementById("fc-n-review").textContent).toBe("—");
+      expect(d.getElementById("fc-n-stuck").textContent).toBe("—");
+      expect(d.getElementById("fc-incomplete").hidden).toBe(true);
       expect(d.getElementById("fc-empty").hidden).toBe(true);
       expect(d.getElementById("fc-fail").hidden).toBe(false);
       expect(d.getElementById("fc-fail").textContent).toBe("工厂数据加载失败，稍后再试。");
@@ -6904,11 +7126,16 @@ describe("startConsole", () => {
     const goodData = {
       at: "2026-12-30T12:00:00.000Z",
       empty: false,
-      totals: { running: 2, mergedToday: 3, revertRate: 0.5 },
+      totals: { running: 2, mergedToday: 3, review: 5, stuck: 1, revertRate: 0.5, forgeIncomplete: true },
       projects: [{ name: "g", path: "/tmp/g", controller: "online", counts: { running: 2, mergedToday: 3, review: null, stuck: null }, stuckCards: null, revertRate: 0.5, merged30: 2, reverted30: 1 }],
     };
     api.renderFactory(goodData);
     expect(doc.getElementById("fc-cards").kids).toHaveLength(1);
+    // 失败前待审 / 卡住两格有数、小标显着——失败后要清掉的就是这些。 / Before the failure the review / stuck
+    // cells hold numbers and the tag shows — exactly what the failure must clear.
+    expect(doc.getElementById("fc-n-review").textContent).toBe("5");
+    expect(doc.getElementById("fc-n-stuck").textContent).toBe("1");
+    expect(doc.getElementById("fc-incomplete").hidden).toBe(false);
     api.renderFactory({ totals: "nope" });
     staleCheck(doc);
     // 说明块显着（空登记）时判不过也要藏掉。 / The note showing (empty registry) hides on a failed check too.
