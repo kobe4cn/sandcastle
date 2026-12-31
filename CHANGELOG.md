@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.11.0
+
+- 本版要点：控制台新增看板、工厂总览、一句话派活与项目经验规则，趋势页加回滚率；发版前安全审查与真实数据回归后的修复。**行为变化请留意**——
+  - 控制台登录 cookie 改成按端口区分（`sandpipe_ui_<端口>`），同一浏览器可以同时登录多个项目的控制台；升级后旧会话失效，用终端打印的带 token 链接重新登录一次（#1381）。
+  - 预览网关转发前会剥掉所有 `sandpipe_ui_*` cookie，沙箱里的应用拿不到控制台会话（#1398）。
+  - 一句话派活默认只在控制台绑定回环地址时可用，要在非回环地址开放需要设 `console.dispatchOnRemote: true`；派活前先出草稿预览，确认后才建议题、写 only.txt，并记审计（#1325、#1326、#1327）。
+  - 项目经验规则：控制器把重复出现（≥2 次）的失败原因归并成候选规则，候选**须在看板上人工采纳**后才写进 `.sandcastle/lessons.md`、注入 implement / verify / review 提示词；两份文件超过 1 MB 不读、不注入（#1328–#1332、#1399）。
+  - 新命令 `sandpipe projects add / list / remove` 登记本机项目，供「工厂」页汇总；按真实路径去重（#1318、#1397）。
+  - 控制器每轮写 `.sandcastle/logs/reverts.json`（回滚记录）与 `board-forge.json`（卡住 / 待审快照），供趋势页回滚率和工厂页使用（#1319、#1378、#1400）。
+  - 已知限制：GitLab 开了 merged results pipeline 的项目，PR 头提交的检查判定不可靠（#181，需要 GitLab 付费版验证，暂缓）；表现为等到超时留给人处理，不会合错。
+
+
 - 项目经验规则：两份文件先查大小再读，看板候选行提示「文本来自 agent 输出」（发版前安全审查小项）：`src/lessons.ts` 的 `readLessonsFile` / `readLessonsMd` 原先先把整个文件 `readFileSync` 读进内存、再比 `LESSONS_FILE_MAX_BYTES`（和注释说的「超上限不读」不符），`src/lessons-prompt.ts` 的 `lessonsPrompt` 读 lessons.md 时没有大小上限；现在三处读之前都先 `statSync` 看字节数（新函数 `statLessonsFile`，`lessonsPrompt` 用和 lessons.ts 同一个上限常量），超过 1 MB 就不读——前两个照旧回 `"corrupt"`（调用方不覆盖写回、不生成候选），`lessonsPrompt` 本轮提示词不带项目经验规则、终端警告一行（新增文案「lessons.md 超过 1000000 字节上限，本轮提示词不带项目经验规则，请精简」，中英）。上限从 UTF-16 长度改为按字节算（多字节字符的文件更容易判超限）；文件不存在、读成目录、权限等其他错误照旧，符号链接照旧跟随。看板规则卡「待批准的候选」每条在 meta（议题号、出现次数）下面、三个操作钮上面加一行浅色提示：中文「文本来自 agent 输出，建议改写后再采纳」，英文「Text comes from agent output — consider editing before adopting」——候选文本来自 agent 输出，「采纳」会把它原样写进 lessons.md 并进入以后的提示词，页面提醒维护者先改写（「修改后采纳」不变）；meta 整段省略的候选照样有这一行。测试 `test/lessons-size.test.ts`（新）、`test/lessons.test.ts`、`test/lessons-prompt.test.ts`、`test/console-server.test.ts`，`docs/design/console.md` 规则卡一节、`DEVELOPMENT.md` 结构表同步。（closes #1399）
 
 - 回滚记录扫描不再卡在 1 MiB 的输出上限（#1400）：控制器每轮扫描默认分支上的 revert 提交时，`git log` 要读 100 天的完整提交正文，提交正文很长的仓库输出会超过 shell.ts 默认的 1 MiB 上限（本仓库约 1.6 MB），每轮都报 `spawnSync git ENOBUFS`、回滚记录一直是旧的，趋势页和工厂总览的回滚率跟着不准。现在 `src/shell.ts` 的 `sh` / `trySh` 末尾加可选参数 `maxBuffer`（不传时行为不变，还是 1 MiB），`src/reverts.ts` 的 `scanReverts` 用 64 MiB（`REVERT_SCAN_MAX_BUFFER`）；git 失败照旧只警告、沿用旧文件。顺手把 `sandpipe promote` 读集成分支提交列表的 `git log`（`src/promote.ts`）也放宽到 64 MiB，集成分支攒了几十条长提交正文时不再报「读不出提交列表」。配置不用改。（closes #1400）
