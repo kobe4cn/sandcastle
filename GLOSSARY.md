@@ -189,7 +189,7 @@ _Avoid_: 看板（不带「页」会被读成整个控制台，用全称）
 _Avoid_: 状态文件、心跳文件（「心跳」指 run.lock 租约里的 heartbeatAt，见「租约」）
 
 **工厂总览**:
-跨项目的一层视图（父议题 #1309）：把本机登记的多个 sandpipe 项目放在一起看。登记文件 `~/.config/sandpipe/projects.json`（设了 `XDG_CONFIG_HOME` 就在那下面）记每项的绝对路径和可选显示名，由 `sandpipe projects add|remove|list` 维护；「sandpipe 项目」指目录下有 `.sandcastle/sandcastle.config.ts` 的项目。总览页面挂在控制台里；项目自己的控制台在跑时，该项目的卡带 `consoleUrl`（见「控制台运行记录」）并出「打开控制台」链接——新标签页打开那个控制台的地址，地址里没有 token，登录要用那个控制台终端打印的链接；没在跑或记录过期时卡上只有启动命令（#1382），顶部的合计回滚率是各项目 30 天分子分母相加后再除，不是各项目比率的平均（#1321）。
+跨项目的一层视图（父议题 #1309）：把本机登记的多个 sandpipe 项目放在一起看。登记文件 `~/.config/sandpipe/projects.json`（设了 `XDG_CONFIG_HOME` 就在那下面）记每项的真实路径（绝对路径，符号链接已解析，#1397）和可选显示名，由 `sandpipe projects add|remove|list` 维护；「sandpipe 项目」指目录下有 `.sandcastle/sandcastle.config.ts` 的项目。总览页面挂在控制台里；项目自己的控制台在跑时，该项目的卡带 `consoleUrl`（见「控制台运行记录」）并出「打开控制台」链接——新标签页打开那个控制台的地址，地址里没有 token，登录要用那个控制台终端打印的链接；没在跑或记录过期时卡上只有启动命令（#1382），顶部的合计回滚率是各项目 30 天分子分母相加后再除，不是各项目比率的平均（#1321）。
 _Avoid_: 全局视图、多项目面板
 
 **回滚率**:

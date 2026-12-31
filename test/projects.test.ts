@@ -5,7 +5,7 @@
 // Tests mkdtempSync a temp directory as XDG_CONFIG_HOME plus fake projects (an empty .sandcastle/sandcastle.config.ts),
 // calling projects([...], env) directly and capturing stdout / stderr, no subprocess; the terminal language is pinned
 // to zh by vitest, with one separate test for the English copy.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -43,6 +43,20 @@ const envOf = (xdg: string): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: xdg });
 const regFile = (xdg: string) => join(xdg, "sandpipe", "projects.json");
 const registered = (xdg: string): ProjectEntry[] => JSON.parse(readFileSync(regFile(xdg), "utf8")) as ProjectEntry[];
 const bytes = (xdg: string) => readFileSync(regFile(xdg), "utf8");
+
+/**
+ * 项目的符号链接写法（#1397）：leaf 是软链接直接指到项目目录，parent 是软链接在上级目录（macOS 的 /var → /private/var 就是
+ * 这一种）。CI 的 Linux 上 /tmp 不是链接，/var 的回归靠这两种形状覆盖。
+ * The project's symlink spellings (#1397): "leaf" is a symlink pointing at the project directory itself, "parent" a
+ * linked ancestor directory (the shape of macOS's /var → /private/var). /tmp is not a link on the Linux CI, so these
+ * two shapes stand in for the /var regression.
+ */
+const LINK_SHAPES = ["leaf", "parent"] as const;
+const linkSpelling = (base: string, dir: string, shape: (typeof LINK_SHAPES)[number]): string => {
+  const link = join(base, shape);
+  symlinkSync(shape === "leaf" ? dir : base, link);
+  return shape === "leaf" ? link : join(link, basename(dir));
+};
 
 describe("projectsFile", () => {
   it("XDG_CONFIG_HOME 优先，空串视同没设，没设回 ~/.config（home 照 cacheRoot 用 os.homedir()）", () => {
@@ -122,9 +136,11 @@ describe("projects 命令", () => {
     const xdg = root();
     const dir = fakeProject(xdg);
     projects(["add", dir, "--name", "示例项目"], envOf(xdg));
-    expect(registered(xdg)).toEqual([{ path: dir, name: "示例项目" }]);
+    // 登记与显示的都是真实路径（#1397）：macOS 的临时目录 /var 是 /private/var 的符号链接。
+    // Both the stored and the printed path are the real one (#1397): macOS's /var tmpdir symlinks to /private/var.
+    expect(registered(xdg)).toEqual([{ path: realpathSync(dir), name: "示例项目" }]);
     expect(printed()).toContain("示例项目");
-    expect(printed()).toContain(dir);
+    expect(printed()).toContain(realpathSync(dir));
     expect(process.exitCode ?? 0).toBe(0);
   });
 
@@ -171,7 +187,65 @@ describe("projects 命令", () => {
     projects(["add", join(xdg, ".", "proj")], envOf(xdg));
     expect(process.exitCode).toBe(1);
     expect(printedError()).toContain("已经登记");
-    expect(registered(xdg)).toEqual([{ path: dir }]);
+    expect(registered(xdg)).toEqual([{ path: realpathSync(dir) }]);
+  });
+
+  it("add 经符号链接（链接指到目录本身或链接在上级目录）：文件里存的是真实路径", () => {
+    for (const shape of LINK_SHAPES) {
+      const xdg = root();
+      const dir = fakeProject(xdg);
+      const real = realpathSync(dir);
+      projects(["add", linkSpelling(xdg, dir, shape)], envOf(xdg));
+      expect(registered(xdg), shape).toEqual([{ path: real }]);
+      expect(printed(), shape).toContain(`已登记 proj：${real}`);
+      expect(process.exitCode ?? 0, shape).toBe(0);
+    }
+  });
+
+  it("同一个目录换符号链接的写法再 add：报已登记、退出码 1，文件仍只有一条（两种先后都一样）", () => {
+    for (const shape of LINK_SHAPES) {
+      for (const firstViaLink of [false, true]) {
+        const xdg = root();
+        const dir = fakeProject(xdg);
+        const real = realpathSync(dir);
+        const link = linkSpelling(xdg, dir, shape);
+        const label = `${shape}，先登记${firstViaLink ? "软链接写法" : "真实路径"}`;
+        projects(["add", firstViaLink ? link : real], envOf(xdg));
+        process.exitCode = 0;
+        projects(["add", firstViaLink ? real : link], envOf(xdg));
+        expect(process.exitCode, label).toBe(1);
+        expect(printedError(), label).toContain("已经登记过");
+        // 报错里显示的是真实路径。 / The error names the real path.
+        expect(printedError(), label).toContain(real);
+        expect(registered(xdg), label).toEqual([{ path: real }]);
+      }
+    }
+  });
+
+  it("登记文件里的坏路径（不存在、相对路径、控制字符含 NUL、反斜杠、近形字符、超长）不挡 add / remove：取不到真实路径就按 resolve 后的写法比", () => {
+    const xdg = root();
+    const dir = fakeProject(xdg);
+    const real = realpathSync(dir);
+    const odd = ["/does/not/exist", "relative/proj", "with\tnul\0", "tab\tline\nreturn\r", "back\\slash", "＼全角", `/${"x".repeat(5000)}`];
+    mkdirSync(join(xdg, "sandpipe"), { recursive: true });
+    writeFileSync(regFile(xdg), JSON.stringify(odd.map((path) => ({ path }))));
+    projects(["add", dir], envOf(xdg));
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(registered(xdg)).toEqual([...odd.map((path) => ({ path })), { path: real }]);
+    process.exitCode = 0;
+    projects(["remove", real], envOf(xdg));
+    expect(registered(xdg)).toEqual(odd.map((path) => ({ path })));
+    expect(process.exitCode ?? 0).toBe(0);
+    // 目标这边同样取不到真实路径：不抛，照旧报路径不存在 / 按写法删掉自己那一条。
+    // A target with no real path behaves the same: no throw, the missing-path error as before / its own row removed by spelling.
+    process.exitCode = 0;
+    projects(["add", "no\0such"], envOf(xdg));
+    expect(process.exitCode).toBe(1);
+    expect(printedError()).toContain("路径不存在");
+    process.exitCode = 0;
+    projects(["remove", "with\tnul\0"], envOf(xdg));
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(registered(xdg)).toEqual(odd.filter((path) => path !== "with\tnul\0").map((path) => ({ path })));
   });
 
   it("add 时登记文件损坏：退出码 1、报错且不覆盖原文件（fail-closed）", () => {
@@ -193,6 +267,78 @@ describe("projects 命令", () => {
     projects(["remove", join(xdg, ".", "proj")], envOf(xdg));
     expect(registered(xdg)).toEqual([]);
     expect(printed()).toContain("已移除");
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  it("remove 换符号链接写法能删掉真实路径的条目，反过来也认", () => {
+    for (const shape of LINK_SHAPES) {
+      for (const removeViaLink of [false, true]) {
+        const xdg = root();
+        const dir = fakeProject(xdg);
+        const real = realpathSync(dir);
+        const link = linkSpelling(xdg, dir, shape);
+        const label = `${shape}，用${removeViaLink ? "软链接写法" : "真实路径"}删`;
+        projects(["add", removeViaLink ? real : link], envOf(xdg));
+        process.exitCode = 0;
+        projects(["remove", removeViaLink ? link : real], envOf(xdg));
+        expect(registered(xdg), label).toEqual([]);
+        expect(printed(), label).toContain("已移除");
+        expect(process.exitCode ?? 0, label).toBe(0);
+      }
+    }
+  });
+
+  it("旧文件里存的没解析过的符号链接写法：按真实路径 add 报已登记、remove 能删掉，别的条目不动", () => {
+    for (const shape of LINK_SHAPES) {
+      const xdg = root();
+      const dir = fakeProject(xdg);
+      const other = fakeProject(xdg, "other");
+      const real = realpathSync(dir);
+      const link = linkSpelling(xdg, dir, shape);
+      const label = shape;
+      // #1397 之前的版本原样存 resolve 后的写法。 / Versions before #1397 stored the resolved spelling as is.
+      mkdirSync(join(xdg, "sandpipe"), { recursive: true });
+      writeFileSync(regFile(xdg), JSON.stringify([{ path: link, name: "别名" }, { path: realpathSync(other) }]));
+      projects(["add", real], envOf(xdg));
+      expect(process.exitCode, label).toBe(1);
+      expect(printedError(), label).toContain("已经登记过");
+      expect(bytes(xdg), label).toBe(JSON.stringify([{ path: link, name: "别名" }, { path: realpathSync(other) }]));
+      process.exitCode = 0;
+      projects(["remove", real], envOf(xdg));
+      expect(process.exitCode ?? 0, label).toBe(0);
+      expect(printed(), label).toContain(`已移除 ${real}`);
+      expect(registered(xdg), label).toEqual([{ path: realpathSync(other) }]);
+    }
+  });
+
+  it("旧文件里同一个目录存成两条（没解析的写法 + 真实路径）：remove 一次都删掉", () => {
+    for (const shape of LINK_SHAPES) {
+      const xdg = root();
+      const dir = fakeProject(xdg);
+      const real = realpathSync(dir);
+      const link = linkSpelling(xdg, dir, shape);
+      mkdirSync(join(xdg, "sandpipe"), { recursive: true });
+      writeFileSync(regFile(xdg), JSON.stringify([{ path: link }, { path: real }]));
+      projects(["remove", real], envOf(xdg));
+      expect(registered(xdg), shape).toEqual([]);
+      process.exitCode = 0;
+      writeFileSync(regFile(xdg), JSON.stringify([{ path: link }, { path: real }]));
+      projects(["remove", link], envOf(xdg));
+      expect(registered(xdg), shape).toEqual([]);
+      expect(process.exitCode ?? 0, shape).toBe(0);
+    }
+  });
+
+  it("目录已删除时 remove 照旧按 resolve 后的路径删除", () => {
+    const xdg = root();
+    const dir = fakeProject(xdg);
+    const real = realpathSync(dir);
+    projects(["add", dir], envOf(xdg));
+    process.exitCode = 0;
+    rmSync(dir, { recursive: true, force: true });
+    projects(["remove", real], envOf(xdg));
+    expect(registered(xdg)).toEqual([]);
+    expect(printed()).toContain(`已移除 ${real}`);
     expect(process.exitCode ?? 0).toBe(0);
   });
 
