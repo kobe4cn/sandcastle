@@ -31,6 +31,9 @@ import { CONFIG_FILE } from "../src/profile.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
+import { demoRules } from "./console-demo.ts";
+import { BOARD_BD, boardSandbox, boardWorld } from "./console-dom.ts";
+import { stuckCategoryLabels } from "../src/console/stuck.ts";
 
 // lblOf 桩（#1230）：页面函数改走 lblOf 查标签表，抠出来真跑时桩要连 LBL_UNKNOWN 一起给——用例里的查表全部
 // 命中，兜底值不会真出现；英文用例单独覆写 LBL_UNKNOWN。
@@ -5907,6 +5910,13 @@ describe("startConsole", () => {
       ["bd-why", "卡在 {s}"],
       ["bd-question", "问题："],
       ["bd-excerpt", "摘录："],
+      // #1377：卡住归类的 13 个短标签，中英各一列、按行排（与页面语言无关，两列都在）——停评论按控制器的语言写，
+      // 页面语言的归类对不上摘录开头时拿另一列去认。 / #1377: the 13 stuck-category labels, one column per
+      // language, one per line (independent of the page language — both columns are always there): a stop
+      // comment is written in the controller's language, and when the page language's label doesn't match the
+      // excerpt's opening the page tries the other column.
+      ["bd-stuck-cats-zh", "沙箱出错\npodman 连不上\n门槛服务连不上\n落地出错\n要人拍板\n服务容器停了\n服务不可达\n认证失效\nagent 空闲超时\n花费超限\n依赖没就绪\n没跑完\n没有改动"],
+      ["bd-stuck-cats-en", "sandbox error\npodman unreachable\ngate service down\nlanding error\nneeds a decision\nservice container down\nservice unreachable\nauth failure\nagent idle timeout\nspend cap reached\ndependency not ready\nincomplete run\nno changes"],
       ["bd-answer", "到议题上回答"],
       ["bd-decide", "等人拍板"],
       ["bd-blocker", "等 #{n}"],
@@ -5938,6 +5948,9 @@ describe("startConsole", () => {
       ["bd-rule-browser", "页面改动要过浏览器验收"],
       ["bd-rule-parallel", "最多同时 {n} 张票"],
       ["bd-rule-onepr", "每张票一个 PR"],
+      // #1366：受保护路径条目旁的小号「正则」标记（条目还带 ^ $ 之外的元字符时才画）。 / #1366: the small
+      // "regex" mark beside a protected-path entry (drawn only when the entry keeps metacharacters beyond ^ $).
+      ["bd-rule-regex", "正则"],
       ["bd-rules-fail-text", "规则读取失败"],
       ["bd-rules-note-text", "控制台每次刷新重读配置，正在跑的控制进程要重启才用新配置。"],
       // #1343 并发位置展开日志：展开 / 收起提示词、日志还没有输出、日志读取失败；位置条的可见节点不带 id，
@@ -5950,6 +5963,16 @@ describe("startConsole", () => {
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
+    // #1377：两列按行拆开进 BD.stuckCats，卡住卡的摘录据此在归类的两种语言写法间对上。 / #1377: both columns
+    // split per line into BD.stuckCats, where a stuck card's excerpt matches between the category's two
+    // language spellings.
+    expect(page).toContain('stuckCats: { zh: label("bd-stuck-cats-zh").split("\\n"), en: label("bd-stuck-cats-en").split("\\n") }');
+    // 两列按行拼进隐藏 span：拆开来就是 stuckCategoryLabels 的那一列（拼 / 拆用的是同一种换行）。 / Both columns
+    // join into their hidden spans per line: split back out they are exactly stuckCategoryLabels' column (the
+    // join and the split share one newline).
+    const column = (id: string): string[] | undefined => new RegExp(`<span id="${id}" hidden>([^<]*)</span>`).exec(page)?.[1]?.split("\n");
+    expect(column("bd-stuck-cats-zh")).toEqual(stuckCategoryLabels("zh"));
+    expect(column("bd-stuck-cats-en")).toEqual(stuckCategoryLabels("en"));
     // 规则卡（#1342，父票 #1307）：页顶卡、放行规则只读，列表、失败提示与说明小字由 renderRules 画，静态
     // HTML 只有空壳；#1332 已把项目经验规则挂进这个容器（bd-rules-note 之后的子容器），section 的 id 锁死。
     // / The rules card (#1342, parent #1307): a card at the top whose merge-rules part is read-only, the list,
@@ -6298,6 +6321,10 @@ describe("startConsole", () => {
         ["bd-why", "stuck at {s}"],
         ["bd-question", "Question: "],
         ["bd-excerpt", "Excerpt: "],
+        // #1377：归类的中英两列与页面语言无关，英文页面同样两列都带。 / #1377: the zh and en columns of the
+        // categories are independent of the page language — the English page carries both too.
+        ["bd-stuck-cats-zh", "沙箱出错\npodman 连不上\n门槛服务连不上\n落地出错\n要人拍板\n服务容器停了\n服务不可达\n认证失效\nagent 空闲超时\n花费超限\n依赖没就绪\n没跑完\n没有改动"],
+        ["bd-stuck-cats-en", "sandbox error\npodman unreachable\ngate service down\nlanding error\nneeds a decision\nservice container down\nservice unreachable\nauth failure\nagent idle timeout\nspend cap reached\ndependency not ready\nincomplete run\nno changes"],
         ["bd-answer", "Answer on the issue"],
         ["bd-decide", "awaiting a decision"],
         ["bd-blocker", "waiting on #{n}"],
@@ -6324,6 +6351,8 @@ describe("startConsole", () => {
         ["bd-rule-browser", "Page changes go through browser acceptance"],
         ["bd-rule-parallel", "At most {n} tickets at once"],
         ["bd-rule-onepr", "One PR per ticket"],
+        // #1366：受保护路径条目旁的小号「正则」标记。 / #1366: the small "regex" mark beside a protected-path entry.
+        ["bd-rule-regex", "regex"],
         ["bd-rules-fail-text", "Failed to read the rules"],
         ["bd-rules-note-text", "The console re-reads the config on every refresh; a running controller picks up new settings only after a restart."],
         // #1343 并发位置展开日志的英文精确匹配。 / The #1343 running-slot log expansion's exact English copy.
@@ -6967,6 +6996,10 @@ describe("startConsole", () => {
       ["dp-view", "打开议题"],
       ["dp-unrestricted", "当前不限范围，only.txt 保持未写。"],
       ["dp-maybe-created", "议题可能已创建，请到 forge 上查看，不要再次确认。"],
+      // #1358：取消钮成功后改写的「关闭」与重开预览时恢复的「取消」。 / #1358: the "Close" the cancel button
+      // takes after a success and the "Cancel" a reopened preview restores.
+      ["dp-close-lbl", "关闭"],
+      ["dp-cancel-lbl", "取消"],
     ] as const) {
       expect(page, id).toContain(`<span id="${id}" hidden>${zh}</span>`);
     }
@@ -7001,6 +7034,25 @@ describe("startConsole", () => {
     expect(badNum.indexOf('document.getElementById("dp-confirm").hidden = true;')).toBeLessThan(badNum.indexOf("throw { shown: DP.maybeCreated };"));
     expect(badNum.indexOf("throw { shown: DP.maybeCreated };")).toBeLessThan(badNum.indexOf("\n    }"));
     expect(page).toContain('maybeCreated: label("dp-maybe-created")');
+    // #1358：确认钮收起后弹窗只剩取消钮一颗——议题已经建好，再写「取消」像能撤回。成功分支与上面议题号不合法
+    // 的分支都在收起确认钮的同一处把取消钮改写成「关闭」（DP.close 共两处）；Esc / 原生 cancel 关弹窗不经过
+    // closeDispatch，所以恢复「取消」（DP.cancel）放在 dispatchPreview 重开预览、确认钮恢复可见的地方。
+    // / #1358: once the confirm button folds the cancel button is the dialog's only one — the ticket already
+    // exists, so "Cancel" reads as undoable. The success branch and the bad-number branch above both rewrite the
+    // cancel button to "Close" where they fold the confirm button (DP.close twice in all); Esc / the native
+    // cancel event close the dialog without passing through closeDispatch, so the "Cancel" restore (DP.cancel)
+    // sits in dispatchPreview where a reopened preview brings the confirm button back.
+    const closeAt = 'document.getElementById("dp-cancel").textContent = DP.close;';
+    expect(confirm.split(closeAt)).toHaveLength(3);
+    expect(badNum.indexOf(closeAt)).toBeGreaterThan(0);
+    expect(badNum.indexOf(closeAt)).toBeLessThan(badNum.indexOf("throw { shown: DP.maybeCreated };"));
+    const success = confirm.slice(confirm.indexOf('document.getElementById("dp-result").hidden = false;'));
+    expect(success.indexOf(closeAt)).toBeGreaterThan(0);
+    expect(preview.split('document.getElementById("dp-cancel").textContent = DP.cancel;')).toHaveLength(2);
+    expect(preview.indexOf('document.getElementById("dp-cancel").textContent = DP.cancel;')).toBeGreaterThan(preview.indexOf('document.getElementById("dp-confirm").hidden = false;'));
+    expect(preview.indexOf('document.getElementById("dp-cancel").textContent = DP.cancel;')).toBeLessThan(preview.indexOf('document.getElementById("dispatch-dlg").showModal();'));
+    expect(page).toContain('close: label("dp-close-lbl")');
+    expect(page).toContain('cancel: label("dp-cancel-lbl")');
     // 样式：输入框满宽不溢出、正文 pre-wrap 逐字符断行、标签可换行、≤600px 按钮换行不挤压。
     // / Styles: the full-width input never overflowing, the body pre-wrap breaking per character, labels
     // wrapping, and at ≤600px the buttons wrapping instead of squeezing.
@@ -7038,6 +7090,9 @@ describe("startConsole", () => {
         ["dp-view", "Open issue"],
         ["dp-unrestricted", "The scope is currently unlimited and only.txt stays unwritten."],
         ["dp-maybe-created", "The issue may already exist; check the forge instead of confirming again."],
+        // #1358：成功后的「Close」与重开预览恢复的「Cancel」。 / #1358: "Close" after a success, "Cancel" restored on a reopened preview.
+        ["dp-close-lbl", "Close"],
+        ["dp-cancel-lbl", "Cancel"],
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
@@ -7135,6 +7190,9 @@ describe("startConsole", () => {
       why: "卡在 {s}",
       question: "问题：",
       excerpt: "摘录：",
+      // #1377：卡住归类的中英两列（真 BD 按行拆隐藏 span，这里直接给拆好的）。 / #1377: the zh and en columns
+      // of the stuck categories (the real BD splits them out of hidden spans; the split result goes in here).
+      stuckCats: { zh: stuckCategoryLabels("zh"), en: stuckCategoryLabels("en") },
       answer: "到议题上回答",
       decide: "等人拍板",
       blocker: "等 #{n}",
@@ -7210,6 +7268,9 @@ describe("startConsole", () => {
             grab("boardCiRow"),
             grab("boardReviewKey"),
             grab("boardCard"),
+            // #1377：卡住卡的摘录按归类的两种语言写法剥前缀，boardDetail 调它。 / #1377: the stuck card's excerpt
+            // drops its prefix by either language spelling of the category — boardDetail calls it.
+            grab("stuckExcerpt"),
             grab("boardDetail"),
             grab("slotLogFetch"),
             grab("slotPre"),
@@ -7747,6 +7808,85 @@ describe("startConsole", () => {
     } finally {
       BD.why = zhWhy;
     }
+    // #1377：停评论按控制器的语言写、卡片按控制台页面自己的语言显示，两边语言不同时摘录开头是归类的另一种语言
+    // 写法——两种写法各比对一次，哪种对上剥哪种（英文界面验收 #1376 时发现：摘录带着中文前缀「沙箱出错：」）。
+    // 英文页面 + 中文控制器的停评论（演示控制台的 #1103 就是这一种）：红字行写翻译后的「sandbox error」，摘录剥掉
+    // 中文前缀，悬停 title 同步；中英冒号都认，只差大小写不算对上。 / #1377: a stop comment is written in the
+    // controller's language while the card shows the console page's own — when the two differ the excerpt opens
+    // with the category's other-language spelling, so both spellings get a try and whichever matches strips
+    // (found verifying #1376 in English: the excerpt kept the Chinese prefix "沙箱出错："). An English page with
+    // a zh controller's stop comment (the demo console's #1103 is exactly this): the red row shows the
+    // translated "sandbox error", the excerpt drops the Chinese prefix, the hover title follows; both colon
+    // widths count, a case difference is no match.
+    const zhExcerpt = BD.excerpt;
+    BD.why = "stuck at {s}";
+    BD.excerpt = "Excerpt: ";
+    const crossRow = (issue: string, category: string, excerpt: string): Record<string, unknown> => ({ issue: issue, title: "", labels: [], stuck: { mode: "error", category: category, stage: "prep", excerpt: excerpt } });
+    try {
+      const crossView = mkApi(null, "route-board", "en");
+      crossView.api.renderBoard({
+        at: "2026-12-30T07:00:00.000Z",
+        infra: { max: null },
+        running: [],
+        board: {
+          counts: { mergedToday: 0, running: 0, review: 0, stuck: 8 },
+          columns: { todo: [], running: [], review: [], merged: [], stuck: [
+            crossRow("1103", "sandbox error", "沙箱出错：WorktreeError: create failed"),
+            crossRow("1104", "sandbox error", "沙箱出错: WorktreeError: half-width colon"),
+            // 另一种语言的归类后面不是冒号（只是同词开头）、剥完为空：照原文写。 / The other language's
+            // category without a colon after it (a same-word opening only), or nothing left after: verbatim.
+            crossRow("1105", "sandbox error", "沙箱出错（重试多次仍失败）：EOF"),
+            crossRow("1106", "sandbox error", "沙箱出错："),
+            // 归类认不出（空串）或对不上这个前缀（别的归类）：红字行写的是别的，摘录是原因唯一出处——不剥。
+            // / An unrecognized category (empty) or one that isn't this prefix (another category): the red row
+            // wrote something else and the excerpt is the reason's only spot — not stripped.
+            crossRow("1107", "", "沙箱出错：WorktreeError: create failed"),
+            crossRow("1108", "needs a decision", "沙箱出错：WorktreeError: create failed"),
+            // 只差大小写不算对上（前缀比对整串、区分大小写）。 / A case difference is no match (the prefix
+            // comparison is whole-string and case-sensitive).
+            crossRow("1109", "sandbox error", "Sandbox error: WorktreeError: boom"),
+            // 归类认不出时，摘录自己以冒号开头也不剥。 / With no recognized category an excerpt that opens
+            // with a colon of its own isn't stripped either.
+            crossRow("1110", "", "：只剩冒号"),
+          ] },
+        },
+      });
+      const crossList = crossView.doc.getElementById("bd-list-stuck").kids;
+      const qOf = (box: FakeEl): FakeEl | undefined => box.kids[1]!.kids[1]!.kids[0];
+      const crossBox = crossList[0]!.kids[0]!;
+      expect(crossBox.kids[0]!.kids[2]?.kids[0]?.textContent).toBe("sandbox error");
+      expect(crossBox.kids[1]!.kids[1]!.textContent).toBe("Excerpt: ");
+      expect(qOf(crossBox)?.textContent).toBe("WorktreeError: create failed");
+      expect(qOf(crossBox)?.title).toBe("WorktreeError: create failed");
+      expect(qOf(crossBox)?.kids).toHaveLength(0);
+      expect(count([crossBox], "沙箱出错")).toBe(0);
+      expect(count([crossBox], "sandbox error")).toBe(1);
+      expect(qOf(crossList[1]!.kids[0]!)?.textContent).toBe("WorktreeError: half-width colon");
+      expect(qOf(crossList[2]!.kids[0]!)?.textContent).toBe("沙箱出错（重试多次仍失败）：EOF");
+      expect(qOf(crossList[3]!.kids[0]!)?.textContent).toBe("沙箱出错：");
+      expect(qOf(crossList[4]!.kids[0]!)?.textContent).toBe("沙箱出错：WorktreeError: create failed");
+      expect(qOf(crossList[5]!.kids[0]!)?.textContent).toBe("沙箱出错：WorktreeError: create failed");
+      expect(qOf(crossList[6]!.kids[0]!)?.textContent).toBe("Sandbox error: WorktreeError: boom");
+      expect(qOf(crossList[7]!.kids[0]!)?.textContent).toBe("：只剩冒号");
+    } finally {
+      BD.why = zhWhy;
+      BD.excerpt = zhExcerpt;
+    }
+    // 反过来（中文页面 + 英文控制器的停评论）同理。 / And the other way round (a zh page with an en
+    // controller's stop comment).
+    api.renderBoard({
+      at: "2026-12-30T07:00:00.000Z",
+      infra: { max: null },
+      running: [],
+      board: {
+        counts: { mergedToday: 0, running: 0, review: 0, stuck: 1 },
+        columns: { todo: [], running: [], review: [], merged: [], stuck: [{ issue: "1103", title: "", labels: [], stuck: { mode: "error", category: "沙箱出错", stage: "prep", excerpt: "sandbox error: WorktreeError: boom" } }] },
+      },
+    });
+    const mirrorBox = doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!;
+    expect(mirrorBox.kids[0]!.kids[2]?.kids[0]?.textContent).toBe("沙箱出错");
+    expect(mirrorBox.kids[1]!.kids[1]!.kids[0]?.textContent).toBe("WorktreeError: boom");
+    expect(count([mirrorBox], "sandbox error")).toBe(0);
     // 没被挡的卡没有「等」行，只有队列原因。 / An unblocked card has no waiting line, just the queue reason.
     api.renderBoard({
       at: "2026-12-30T07:00:00.000Z",
@@ -8386,6 +8526,82 @@ describe("startConsole", () => {
     expect(shortQ2.kids).toHaveLength(0);
   });
 
+  // #1376 验收打回、#1377 补跨语言：卡住卡摘录开头与红字行重复的归类前缀剥掉（stuckExcerpt）。照上面 #1349 的写法用
+  // new Function 从页面切片抠出来直接调用，把不可信输入的各类恶意形状过一遍：比对永远只有「正文开头整串等于归类、
+  // 紧跟一个冒号」一种，不做任何规范化，剥完的正文原样交回（调用处只写 textContent 与 title）。归类不是字符串时
+  // boardDetail 的调用处按空串处理（走共享的整卡沙箱）。
+  // #1376 verify bounce, #1377 adds the cross-language case: a stuck card's excerpt drops the category prefix the
+  // red row already wrote (stuckExcerpt). Following #1349's approach above, the function is sliced out of the page
+  // with new Function and called directly, running the hostile shapes of untrusted input through it: the only
+  // comparison ever made is "the body opens with the whole category, then one colon", nothing is normalized, and
+  // the remainder comes back verbatim (the call site writes textContent and title alone). A non-string category is
+  // treated as empty at boardDetail's call site (through the shared whole-card sandbox).
+  it("看板卡住摘录剥前缀（#1376 #1377）：stuckExcerpt 直调——多行与 TAB / LF / CR、反斜杠、近形字符、首尾空白、双向控制符、空串、超长都只做整串前缀比对、剥完的正文原样；归类不是字符串时调用处按空串处理", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const stuckExcerpt = new Function("BD", "return " + grab("stuckExcerpt"))(BOARD_BD) as (body: string, cat: string) => string;
+    const cases: [string, string, string][] = [
+      // 英文界面 + 中文前缀：多行正文里的换行、TAB、CR、行尾的全角空格原样保留，只剥「归类 + 冒号 + 紧跟的空白」。
+      // / An English page with a Chinese prefix: the newlines, TAB, CR and the trailing ideographic space of the
+      // multi-line body all stay; only "category + colon + the whitespace right after it" goes.
+      ["沙箱出错：第一行\n\t第二行\r\n第三行\u3000", "sandbox error", "第一行\n\t第二行\r\n第三行\u3000"],
+      // 反方向（中文界面 + 英文前缀）。 / The other direction (a zh page with an English prefix).
+      ["sandbox error: line1\n\tline2\r\nline3", "沙箱出错", "line1\n\tline2\r\nline3"],
+      // 反斜杠（Windows 路径、转义序列的写法）不当任何特殊记号。 / Backslashes (a Windows path, escape-sequence
+      // spellings) are no special mark.
+      ["沙箱出错：C:\\op\\work\\x.ts 改不了（\\n 原样）", "sandbox error", "C:\\op\\work\\x.ts 改不了（\\n 原样）"],
+      // 近形字符：西里尔字母 а、繁体「錯」都不是归类——整串比对不上，不剥。 / Lookalikes: a Cyrillic а, the
+      // traditional 錯 — not the label, the whole-string compare misses, nothing is stripped.
+      ["sаndbox error: boom", "sandbox error", "sаndbox error: boom"],
+      ["沙箱出錯：boom", "sandbox error", "沙箱出錯：boom"],
+      // 归类与冒号之间、正文开头有空白：对不上（不跳空白、不 trim）。 / Whitespace between the label and the
+      // colon, or at the body's opening: no match (no whitespace skipping, no trim).
+      ["沙箱出错\t：boom", "sandbox error", "沙箱出错\t：boom"],
+      [" 沙箱出错：boom", "sandbox error", " 沙箱出错：boom"],
+      // 冒号后面的双向控制符原样进正文（页面不替它做展示上的处理，与 #1344 的口径一致）。 / A bidi control
+      // character after the colon rides into the body as is (the page does no display-side handling for it, the
+      // same stance as #1344).
+      ["沙箱出错：\u202Eboom", "sandbox error", "\u202Eboom"],
+      // 归类认不出（空串）：摘录自己以「别的归类 + 冒号」或只剩冒号开头也不剥（没有可对的红字行）。 / With no
+      // recognized category (empty): an excerpt opening with "another label + colon", or with a lone colon, is
+      // not stripped either (there is no red row to match against).
+      ["沙箱出错：boom", "", "沙箱出错：boom"],
+      ["：只剩冒号", "", "：只剩冒号"],
+      // 空串、只剩前缀、冒号后只有空白：原样（不产生空的摘录正文）。 / An empty body, a prefix alone, only
+      // whitespace after the colon: as is (never an empty excerpt body).
+      ["", "sandbox error", ""],
+      ["沙箱出错：", "sandbox error", "沙箱出错："],
+      ["沙箱出错： \u3000 ", "sandbox error", "沙箱出错： \u3000 "],
+      // 超长：两万码点的正文只少一个前缀；归类超长、或带控制字符时不在两列里，只当同语言候选整串比一次（红字行
+      // 写的也是这个原串，剥掉它与红字行重复的开头）。 / Overlong: a 20,000-code-point body loses just the
+      // prefix; an overlong category, or one carrying control characters, sits in neither column and only gets the
+      // same-language whole-string try (the red row writes that same raw string, so its opening goes as a repeat).
+      ["沙箱出错：" + "错".repeat(20000), "sandbox error", "错".repeat(20000)],
+      ["x", "a".repeat(5000), "x"],
+      ["沙箱出错\n：boom", "沙箱出错\n", "boom"],
+      ["沙箱出错\n：boom", "sandbox error", "沙箱出错\n：boom"],
+    ];
+    for (const [body, cat, want] of cases) {
+      expect(stuckExcerpt(body, cat), JSON.stringify([body.slice(0, 40), cat.slice(0, 40)])).toBe(want);
+    }
+    // 归类不是字符串（坏快照）：boardDetail 的调用处按空串处理——不剥、不抛，摘录原样，红字行走兜底文案。
+    // / A non-string category (a bad snapshot): boardDetail's call site treats it as empty — no strip, no throw,
+    // the excerpt verbatim, the red row on the fallback copy.
+    const guard = boardSandbox(boardWorld(), "route-board", false);
+    for (const bad of [7, null, { en: "sandbox error" }, ["sandbox error"]]) {
+      guard.draw({ todo: [], running: [], review: [], merged: [], stuck: [{ issue: "1103", title: "", labels: [], stuck: { mode: "error", category: bad, stage: "prep", excerpt: "沙箱出错：WorktreeError: boom" } }] });
+      const gBox = guard.doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!;
+      const gQ = gBox.kids[1]!.kids[1]!.kids[0];
+      expect(gQ?.textContent, JSON.stringify(bad)).toBe("沙箱出错：WorktreeError: boom");
+      expect(gQ?.title, JSON.stringify(bad)).toBe("沙箱出错：WorktreeError: boom");
+      expect(gBox.kids[0]!.kids[2]?.kids[0]?.textContent, JSON.stringify(bad)).toBe("出错停下");
+    }
+  });
+
   // —— 看板动效（#1345）：卡片按议题号增量更新（li[data-issue] 跨帧复用同一节点、内容照新数据重画）、换列
   // FLIP（transform 先放回旧位置，rAF 后挂过渡再清空，transitionend / 450ms 兜底收尾）、新卡 board-enter
   // 淡入、离板卡 board-leave 绝对定位淡出后移除（列高不跳）、动画中途来新帧先全部跳终态不叠加、
@@ -8617,6 +8833,9 @@ describe("startConsole", () => {
       why: "卡在 {s}",
       question: "问题：",
       excerpt: "摘录：",
+      // #1377：卡住归类的中英两列（真 BD 按行拆隐藏 span，这里直接给拆好的）。 / #1377: the zh and en columns
+      // of the stuck categories (the real BD splits them out of hidden spans; the split result goes in here).
+      stuckCats: { zh: stuckCategoryLabels("zh"), en: stuckCategoryLabels("en") },
       answer: "到议题上回答",
       decide: "等人拍板",
       blocker: "等 #{n}",
@@ -8670,6 +8889,9 @@ describe("startConsole", () => {
             grab("boardCiRow"),
             grab("boardReviewKey"),
             grab("boardCard"),
+            // #1377：卡住卡的摘录按归类的两种语言写法剥前缀，boardDetail 调它。 / #1377: the stuck card's excerpt
+            // drops its prefix by either language spelling of the category — boardDetail calls it.
+            grab("stuckExcerpt"),
             grab("boardDetail"),
             grab("slotLogFetch"),
             grab("slotPre"),
@@ -9524,6 +9746,7 @@ describe("startConsole", () => {
       kids: FakeEl[] = [];
       tag = "";
       #text = "";
+      title = "";
       className = "";
       hidden = false;
       get textContent(): string {
@@ -9552,7 +9775,8 @@ describe("startConsole", () => {
         return e;
       },
     });
-    // BD 只注入 rules 包（renderRules 只读它）。 / BD carries the rules bundle only (all renderRules reads).
+    // BD 只注入 rules 包（renderRules 只读它；regex 是 #1366 的「正则」标记文字）。 / BD carries the rules
+    // bundle only (all renderRules reads; regex is #1366's "regex" mark text).
     const BD = {
       rules: {
         h: "放行规则",
@@ -9561,6 +9785,7 @@ describe("startConsole", () => {
         browser: "页面改动要过浏览器验收",
         parallel: "最多同时 {n} 张票",
         onePr: "每张票一个 PR",
+        regex: "正则",
         fail: "规则读取失败",
         note: "控制台每次刷新重读配置，正在跑的控制进程要重启才用新配置。",
       },
@@ -9570,7 +9795,7 @@ describe("startConsole", () => {
       const doc = mkDoc(els);
       const api = new Function(
         "document", "BD",
-        [grab("renderRules"), grab("ruleLi")].join("\n") +
+        [grab("rulePath"), grab("renderRules"), grab("ruleLi")].join("\n") +
         "\nreturn { renderRules: renderRules };",
       )(doc, BD) as { renderRules: (rules: unknown) => void };
       return { doc, renderRules: api.renderRules };
@@ -9596,7 +9821,15 @@ describe("startConsole", () => {
     expect(texts[0]).toBe(BD.rules.protected);
     expect(texts[0]).not.toContain("sandcastle:human-merge");
     expect(list.kids[0]!.kids[0]!.tag).toBe("ul");
-    expect(list.kids[0]!.kids[0]!.kids.map((p) => p.textContent)).toEqual(["^src/trust\\.ts$", "^\\.sandcastle/config\\.[a-z]+$"]);
+    // 子列表写路径写法（#1366）：去掉首尾 ^ $、\. 还原成 .；title 留正则原文；带 [a-z]+ 的第二条带「正则」
+    // 标记，第一条不带。 / The sub-list shows path notation (#1366): the leading ^ and trailing $ gone, \. back
+    // to .; title keeps the regex source; the second entry, carrying [a-z]+, wears the "regex" mark, the first
+    // wears none.
+    const sub = list.kids[0]!.kids[0]!.kids;
+    expect(sub.map((p) => p.textContent)).toEqual(["src/trust.ts", ".sandcastle/config.[a-z]+"]);
+    expect(sub.map((p) => p.title)).toEqual(["^src/trust\\.ts$", "^\\.sandcastle/config\\.[a-z]+$"]);
+    expect(sub[0]!.kids).toHaveLength(0);
+    expect(sub[1]!.kids.map((m) => [m.tag, m.className, m.textContent])).toEqual([["span", "board-rules-re", "正则"]]);
     expect(texts[1]).toBe("带 sandcastle:human-merge 标签的 PR 要人合并");
     expect(texts[2]).toBe(BD.rules.browser);
     expect(texts[3]).toBe("最多同时 2 张票");
@@ -9655,6 +9888,162 @@ describe("startConsole", () => {
     evil.renderRules([{ kind: "humanMerge", label: "<b>human</b><script>alert(1)</script>" }]);
     expect(listTexts(evil)).toEqual(["带 <b>human</b><script>alert(1)</script> 标签的 PR 要人合并"]);
     expect(evil.doc.getElementById("bd-rules-list").kids[0]!.kids).toHaveLength(0);
+  });
+
+  // —— The rules card's path notation (#1366): rulePath turns a regex source into path notation (a pure
+  // function, scanning character by character) — the leading ^ and the trailing $ drop, \. and \/ restore to .
+  // and /, a paired, unnested (a|b) group stays; any other metacharacter left over marks the entry as a regex
+  // while the converted text still shows (the source goes only into title). renderRules writes the converted
+  // text into the sub-list, keeps the source in title and hangs the small "regex" mark on a marked entry alone;
+  // the server's clipping mark "…" is no metacharacter, a clipped half group is.
+  it("看板规则卡路径写法（#1366）：rulePath 去首尾定位符、\\. 与 \\/ 还原成路径、成对不嵌套的 (a|b) 分组保留、其余元字符判为正则；renderRules 子列表写转换后文本、title 留原文、只有判为正则的条目带「正则」标记", () => {
+    const page = consolePage();
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    type Shown = { text: string; re: boolean };
+    const rulePath = new Function("return " + grab("rulePath"))() as (src: string) => Shown;
+    const cases: [string, string, boolean][] = [
+      // 普通路径。 / A plain path.
+      ["^src/trust\\.ts$", "src/trust.ts", false],
+      // 带分组的路径。 / A grouped path.
+      ["^\\.sandcastle/(PROJECT\\.md|config\\.md)$", ".sandcastle/(PROJECT.md|config.md)", false],
+      // \/: 本仓库真实 protectedPaths 的写法，按 / 显示。 / \/: this repo's real protectedPaths spelling, shown as /.
+      ["^src\\/forges\\/(github|gitlab)\\.ts$", "src/forges/(github|gitlab).ts", false],
+      // 没有定位符、只有一头：有哪头去哪头。 / No anchors, or one end only: whichever anchor is there goes.
+      ["src/trust\\.ts", "src/trust.ts", false],
+      ["^src/trust\\.ts", "src/trust.ts", false],
+      ["src/trust\\.ts$", "src/trust.ts", false],
+      // 带其他元字符：字符类与量词、\d、未转义的 .、*、?、{}。 / Other metacharacters: a character class with a
+      // quantifier, \d, an unescaped ., *, ?, {}.
+      ["^\\.sandcastle/(PROJECT\\.md|config\\.[a-z]+)$", ".sandcastle/(PROJECT.md|config.[a-z]+)", true],
+      ["^logs\\/run-\\d+\\.txt$", "logs/run-\\d+.txt", true],
+      ["^src/.+\\.ts$", "src/.+.ts", true],
+      ["^docs/**/README\\.md$", "docs/**/README.md", true],
+      ["^src/card_?\\.ts$", "src/card_?.ts", true],
+      ["^a{2,}\\.ts$", "a{2,}.ts", true],
+      // 分组之外（或不成对）的括号与 |、以 ? 开头的分组、嵌套分组、中间的 ^ $。 / Parens and | outside a
+      // (well-formed) group, a group opening with ?, a nested group, anchors in the middle.
+      ["^src/a|b\\.ts$", "src/a|b.ts", true],
+      ["^src/(a)\\.ts|^docs/(b)\\.md$", "src/(a).ts|^docs/(b).md", true],
+      ["^src/(?:a|b)\\.ts$", "src/(?:a|b).ts", true],
+      ["^src/a)\\.ts$", "src/a).ts", true],
+      ["^src/(a\\.ts$", "src/(a.ts", true],
+      ["^src/((a|b)|c)\\.ts$", "src/((a|b)|c).ts", true],
+      ["^a$b^c$", "a$b^c", true],
+      // 其他反斜杠转义（\s、\1、\u…、\\）与孤立的 \。 / Other backslash escapes (\s, \1, \u…, \\) and a lone \.
+      ["^src/a\\s b\\.ts$", "src/a\\s b.ts", true],
+      ["^(a|b)\\1\\.ts$", "(a|b)\\1.ts", true],
+      ["^\\u00e9\\.ts$", "\\u00e9.ts", true],
+      ["^src/a\\\\.b\\.ts$", "src/a\\\\.b.ts", true],
+      ["^src/a\\", "src/a\\", true],
+      // 服务端截断补的「…」不是元字符：截断的普通路径不判正则，截出的半分组括号不成对、判正则（安全方向）。
+      // The server's clipping mark "…" is no metacharacter: a clipped plain path isn't a regex, a clipped half
+      // group's parens don't pair and it is (the safe direction).
+      ["^src/trust\\.ts…", "src/trust.ts…", false],
+      ["^\\.sandcastle/(PROJECT\\.md|config\\.md|…", ".sandcastle/(PROJECT.md|config.md|…", true],
+      // 只有定位符：转换后没字可显示，退回原文并判正则（不画空条目）。 / Anchors only: nothing converted to
+      // show, so the source comes back as a regex (no empty bullet).
+      ["^$", "^$", true],
+      ["^", "^", true],
+      ["", "", false],
+      // 控制字符与非 ASCII 字符不是元字符，原样过（只进 textContent 与 title）。 / Control characters and
+      // non-ASCII characters are no metacharacters and pass through (into textContent and title only).
+      ["^src/a\tb\u202ecé\\.ts$", "src/a\tb\u202ecé.ts", false],
+      // LF、CR 各一条；超长串（服务端截到 200 码点，页面函数自己不设上限）去尾定位符后原样过。 / One each
+      // with LF and with CR; an overlong string (the server clips at 200 code points, the page function sets no
+      // limit of its own) passes through minus the anchors.
+      ["^src/a\nb\\.ts$", "src/a\nb.ts", false],
+      ["^src/a\rb\\.ts$", "src/a\rb.ts", false],
+      ["^" + "a".repeat(5000) + "\\.ts$", "a".repeat(5000) + ".ts", false],
+    ];
+    for (const [src, text, re] of cases) {
+      expect(rulePath(src), JSON.stringify(src)).toEqual({ text, re });
+    }
+    // 演示数据（test/console-demo.ts 的 demoRules）就是验收标准里的两条。 / The demo data (demoRules in
+    // test/console-demo.ts) is exactly the acceptance criteria's two entries.
+    expect(demoRules[0]).toEqual({ kind: "protected", paths: ["^\\.sandcastle/(PROJECT\\.md|config\\.[a-z]+)$", "^src/trust\\.ts$"] });
+    class FakeEl {
+      kids: FakeEl[] = [];
+      tag = "";
+      #text = "";
+      title = "";
+      className = "";
+      hidden = false;
+      get textContent(): string {
+        return this.#text;
+      }
+      set textContent(v: string) {
+        this.kids = [];
+        this.#text = v;
+      }
+      appendChild(c: FakeEl): void {
+        this.kids.push(c);
+      }
+    }
+    // 画一次规则卡，回列表的 li（标记文字由 regex 给，照 BD.rules.regex 的取法）。 / Draws the rules card once
+    // and returns the list's li (the mark text arrives as regex, the way BD.rules.regex does).
+    const draw = (regex: string, rules: unknown): FakeEl[] => {
+      const els = new Map<string, FakeEl>();
+      const mk = (tag: string): FakeEl => {
+        const e = new FakeEl();
+        e.tag = tag;
+        return e;
+      };
+      const document = {
+        getElementById: (id: string): FakeEl => {
+          let e = els.get(id);
+          if (!e) {
+            e = mk("");
+            els.set(id, e);
+          }
+          return e;
+        },
+        createElement: mk,
+      };
+      const BD = { rules: { h: "放行规则", protected: "受保护路径：", humanMerge: "{label}", browser: "b", parallel: "{n}", onePr: "o", regex, fail: "规则读取失败", note: "n" } };
+      const renderRules = new Function(
+        "document", "BD",
+        [grab("rulePath"), grab("renderRules"), grab("ruleLi")].join("\n") + "\nreturn renderRules;",
+      )(document, BD) as (rules: unknown) => void;
+      renderRules(rules);
+      return els.get("bd-rules-list")?.kids ?? [];
+    };
+    // 演示两条走 renderRules：子 li 的文字是路径写法、title 是正则原文；带 [a-z]+ 的第一条挂一个「正则」标记
+    // （span.board-rules-re），第二条没有。 / The demo's two entries through renderRules: each sub li's text is
+    // path notation and its title the regex source; the first, carrying [a-z]+, hangs one "regex" mark
+    // (span.board-rules-re), the second none.
+    const [zh] = draw("正则", demoRules);
+    const items = zh!.kids[0]!.kids;
+    expect(items.map((p) => p.textContent)).toEqual([".sandcastle/(PROJECT.md|config.[a-z]+)", "src/trust.ts"]);
+    expect(items.map((p) => p.title)).toEqual(["^\\.sandcastle/(PROJECT\\.md|config\\.[a-z]+)$", "^src/trust\\.ts$"]);
+    expect(items[0]!.kids.map((m) => [m.tag, m.className, m.textContent])).toEqual([["span", "board-rules-re", "正则"]]);
+    expect(items[1]!.kids).toEqual([]);
+    // 英文页面的标记文字。 / The mark's text on the English page.
+    const [en] = draw("regex", demoRules);
+    expect(en!.kids[0]!.kids[0]!.kids[0]!.textContent).toBe("regex");
+    // 路径里的 HTML 与引号只进 textContent 与 title，不生出元素（ADR 0020）。 / HTML and quotes inside a path
+    // reach textContent and title only, spawning no elements (ADR 0020).
+    const [html] = draw("正则", [{ kind: "protected", paths: ["^<img src=x onerror=\"alert(1)\">\\.ts$"] }]);
+    const only = html!.kids[0]!.kids;
+    expect(only).toHaveLength(1);
+    expect(only[0]!.textContent).toBe('<img src=x onerror="alert(1)">.ts');
+    expect(only[0]!.title).toBe('^<img src=x onerror="alert(1)">\\.ts$');
+    expect(only[0]!.kids).toEqual([]);
+    // 标记的样式：小号字（12px——页面最小字号，时间线用例锁了不出 10px / 11px）、muted、细描边、左边留空隙、
+    // 不折行。 / The mark's style: small type (12px — the page's floor, the timeline case locks out 10px / 11px),
+    // muted, a thin border, a gap on the left, never wrapping.
+    const re = consoleStyle().split("\n").find((l) => l.startsWith(".board-rules-re {")) ?? "";
+    expect(re).toContain("font-size:12px");
+    expect(re).toContain("var(--muted)");
+    expect(re).toContain("border:1px solid var(--border)");
+    expect(re).toContain("margin-left:6px");
+    expect(re).toContain("white-space:nowrap");
+    // 文案包接上隐藏 span（页面脚本取 BD.rules.regex）。 / The copy bundle wires the hidden span (the page
+    // script reads BD.rules.regex).
+    expect(page).toContain('regex: label("bd-rule-regex")');
   });
 
   it("项目经验规则区块渲染（#1331）：renderLessons 画候选文本 / 议题号 / 次数与三钮、规则删除钮、id 为 null 无删除、overLimit 与两种 error 提示、空态与坏快照不抛", () => {

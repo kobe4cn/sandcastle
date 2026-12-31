@@ -36,6 +36,7 @@ import { escapeHtml } from "../report.ts";
 import { messages } from "../i18n.ts";
 import { t } from "../term.ts";
 import { consoleStyle } from "./page-style.ts";
+import { stuckCategoryLabels } from "./stuck.ts";
 
 /** 内联 favicon：写死的常量、不拼任何数据，仿左上角 brand-mark（20×20、圆角 5、粗体 12px 字母 s 居中）。
     favicon 不吃页面样式、CSS 变量够不着，是 docs/design/console.md §2「组件不写 hex」的例外，颜色因此写死；
@@ -687,6 +688,14 @@ and separator. -->
 <span id="bd-why" hidden>${label("卡在 {s}", "stuck at {s}")}</span>
 <span id="bd-question" hidden>${label("问题：", "Question: ")}</span>
 <span id="bd-excerpt" hidden>${label("摘录：", "Excerpt: ")}</span>
+<!-- #1377：卡住归类的 13 个短标签，中英各一列、按行排（取自终端文案 stuckCategory*，与页面语言无关，两列都带）。停评论
+按控制器的语言写、归类标签按控制台页面的语言翻译，两边语言不同时摘录开头的前缀是另一种语言的写法——页面拿这两列把它
+认出来。 / #1377: the 13 stuck-category labels, one column per language, one per line (taken from the terminal copy
+stuckCategory*, independent of the page language — both columns ship). A stop comment is written in the
+controller's language while the label is translated into the console page's; when the two differ the excerpt's
+opening prefix is the other language's spelling, and the page recognizes it through these two columns. -->
+<span id="bd-stuck-cats-zh" hidden>${escapeHtml(stuckCategoryLabels("zh").join("\n"))}</span>
+<span id="bd-stuck-cats-en" hidden>${escapeHtml(stuckCategoryLabels("en").join("\n"))}</span>
 <span id="bd-answer" hidden>${label("到议题上回答", "Answer on the issue")}</span>
 <!-- 待拍板卡（mode: "decide"）归类认不出时的原因兜底，免得误写成「出错停下」（#1304 浏览器验收打回）。 / The
 reason fallback for a decide card with no recognized category, so it no longer misreads as "stopped on error"
@@ -722,11 +731,13 @@ omits the whole segment. -->
 queue, carrying none), hidden in the page for boardCard to pick. -->
 <span id="bd-no-title" hidden>${label("（标题未取到）", "(title unavailable)")}</span>
 <!-- 看板规则卡（#1342，父票 #1307）的文案：卡标题、五句白话规则模板（humanMerge 的 {label} 与 parallel 的
-{n} 由调用处整串替换；protected 的路径不进句子，逐条进 li 里的子列表）、失败提示与说明小字。失败提示与
-说明小字的 span 带 -text 后缀——同名可见节点先出现，getElementById 会取到它。 / The board rules card's
-(#1342, parent #1307) copy: the card title, the five plain-language templates ({label} of humanMerge and {n} of
-parallel swapped whole at the call site; protected's paths never enter the sentence, they go one per item into
-the li's sub-list), the failure note and the small print. The failure / note spans carry the -text suffix — the
+{n} 由调用处整串替换；protected 的路径不进句子，逐条进 li 里的子列表）、失败提示与说明小字，以及 #1366
+受保护路径条目旁的小号「正则」标记（条目去掉 ^ $ 之后还带正则元字符时才画）。失败提示与说明小字的 span 带
+-text 后缀——同名可见节点先出现，getElementById 会取到它。 / The board rules card's (#1342, parent #1307)
+copy: the card title, the five plain-language templates ({label} of humanMerge and {n} of parallel swapped whole
+at the call site; protected's paths never enter the sentence, they go one per item into the li's sub-list), the
+failure note, the small print, and #1366's small "regex" mark beside a protected-path entry (drawn only when
+the entry keeps regex metacharacters after ^ and $ drop). The failure / note spans carry the -text suffix — the
 like-named visible nodes come first and getElementById would pick them. -->
 <span id="bd-rules-h" hidden>${label("放行规则", "Merge rules")}</span>
 <span id="bd-rule-protected" hidden>${label("受保护路径（这些文件的改动要人看过）：", "Protected paths (changes to these files need a human review):")}</span>
@@ -734,6 +745,7 @@ like-named visible nodes come first and getElementById would pick them. -->
 <span id="bd-rule-browser" hidden>${label("页面改动要过浏览器验收", "Page changes go through browser acceptance")}</span>
 <span id="bd-rule-parallel" hidden>${label("最多同时 {n} 张票", "At most {n} tickets at once")}</span>
 <span id="bd-rule-onepr" hidden>${label("每张票一个 PR", "One PR per ticket")}</span>
+<span id="bd-rule-regex" hidden>${label("正则", "regex")}</span>
 <span id="bd-rules-fail-text" hidden>${label("规则读取失败", "Failed to read the rules")}</span>
 <span id="bd-rules-note-text" hidden>${label("控制台每次刷新重读配置，正在跑的控制进程要重启才用新配置。", "The console re-reads the config on every refresh; a running controller picks up new settings only after a restart.")}</span>
 <!-- 并发位置展开日志（#1343，父票 #1307）的文案：展开 / 收起（summary 尾部的提示词）、日志还没有输出与
@@ -898,9 +910,11 @@ the span, the script appends the list) and the saved toast; no {n} placeholders.
 <span id="sc-narrow-one" hidden>${label("这次保存会从不限范围收窄为 1 个议题。", "This save narrows the scope from unrestricted to 1 issue.")}</span>
 <!-- 一句话派活（#1310）的动态文案：空句就地报错（与服务端空句文案一致）、请求失败兜底、预览弹窗标题、
 结果行（{n} 议题号占位）、议题链接文字（不提平台——GitHub 与 GitLab 都走这里）、不限范围附注与创建中提示。占位整串换、只用 split().join()。
+#1358：取消钮成功后改写的「关闭」与重开预览时恢复的「取消」（可见按钮 #dp-cancel 的初始文字不经过这里）。
 / One-line dispatch's (#1310) dynamic copy: the inline empty-sentence error (the server's own wording), the
 request-failure fallback, the preview dialog's heading, the result line ({n} = issue number), the issue link
-text (platform-neutral — GitHub and GitLab both land here), the unrestricted note and the in-flight hint. Placeholders swapped whole, split().join() only. -->
+text (platform-neutral — GitHub and GitLab both land here), the unrestricted note and the in-flight hint. Placeholders swapped whole, split().join() only.
+#1358: the "Close" the cancel button is rewritten to after a success and the "Cancel" a reopened preview restores (the visible #dp-cancel button's initial text never passes through here). -->
 <span id="dp-empty" hidden>${label("一句话是空的，写点要做什么再派。", "The sentence is empty; write what should be done before dispatching.")}</span>
 <span id="dp-failed" hidden>${label("请求失败，稍后再试。", "The request failed; try again later.")}</span>
 <span id="dp-title" hidden>${label("派活预览", "Dispatch preview")}</span>
@@ -909,6 +923,8 @@ text (platform-neutral — GitHub and GitLab both land here), the unrestricted n
 <span id="dp-view" hidden>${label("打开议题", "Open issue")}</span>
 <span id="dp-unrestricted" hidden>${label("当前不限范围，only.txt 保持未写。", "The scope is currently unlimited and only.txt stays unwritten.")}</span>
 <span id="dp-maybe-created" hidden>${label("议题可能已创建，请到 forge 上查看，不要再次确认。", "The issue may already exist; check the forge instead of confirming again.")}</span>
+<span id="dp-close-lbl" hidden>${label("关闭", "Close")}</span>
+<span id="dp-cancel-lbl" hidden>${label("取消", "Cancel")}</span>
 <!-- 通知目标表（#1060）的文案：四列表头、状态格的「已设置 / 未设置」、签名密钥注明（{e} 整串换）。
 / The notify-targets table's (#1060) copy: the four column headers, the status cell's "set / unset" and the
 signing-secret note ({e} swapped whole). -->
@@ -1561,6 +1577,10 @@ var BD = {
   why: label("bd-why"),
   question: label("bd-question"),
   excerpt: label("bd-excerpt"),
+  // #1377：卡住归类的中英两列（隐藏 span 按行拆开），卡住卡的摘录据此在归类的两种语言写法间对上。 / #1377: the
+  // zh and en columns of the stuck categories (the hidden spans split per line), by which a stuck card's excerpt
+  // matches between the category's two language spellings.
+  stuckCats: { zh: label("bd-stuck-cats-zh").split("\\n"), en: label("bd-stuck-cats-en").split("\\n") },
   answer: label("bd-answer"),
   decide: label("bd-decide"),
   blocker: label("bd-blocker"),
@@ -1578,9 +1598,10 @@ var BD = {
   // #1350：标题取不到时卡片标题的回退文案。 / #1350: the fallback copy for an unavailable card title.
   noTitle: label("bd-no-title"),
   // 看板规则卡（#1342）的文案包：卡标题、五句白话模板（humanMerge 的 {label} 与 parallel 的 {n} 调用处整串
-  // 替换）、失败提示与说明小字。 / The board rules card's (#1342) copy bundle: the card title, the five
-  // plain-language templates ({label} of humanMerge and {n} of parallel swapped whole at the call site), the
-  // failure note and the small print.
+  // 替换）、失败提示与说明小字；regex 是 #1366 受保护路径条目旁的「正则」标记。 / The board rules card's
+  // (#1342) copy bundle: the card title, the five plain-language templates ({label} of humanMerge and {n} of
+  // parallel swapped whole at the call site), the failure note and the small print; regex is #1366's "regex"
+  // mark beside a protected-path entry.
   rules: {
     h: label("bd-rules-h"),
     protected: label("bd-rule-protected"),
@@ -1588,6 +1609,7 @@ var BD = {
     browser: label("bd-rule-browser"),
     parallel: label("bd-rule-parallel"),
     onePr: label("bd-rule-onepr"),
+    regex: label("bd-rule-regex"),
     fail: label("bd-rules-fail-text"),
     note: label("bd-rules-note-text")
   },
@@ -2272,7 +2294,11 @@ var DP = {
   resultFmt: label("dp-result-fmt"),
   view: label("dp-view"),
   unrestricted: label("dp-unrestricted"),
-  maybeCreated: label("dp-maybe-created")
+  maybeCreated: label("dp-maybe-created"),
+  // #1358：取消钮的两份文字——确认钮收起后改「关闭」、重开预览恢复「取消」。 / #1358: the cancel button's two
+  // texts — "Close" once the confirm button folds, "Cancel" restored on a reopened preview.
+  close: label("dp-close-lbl"),
+  cancel: label("dp-cancel-lbl")
 };
 // kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
 // kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
@@ -4009,7 +4035,9 @@ function dispatchFail(r) {
 // 或上一请求在途时不重复发。弹窗重开时确认按钮恢复（上一轮成功后收起了）、结果与错误清空。 / Preview: fetch
 // the draft and open the dialog, creating nothing. An empty input errors inline and sends nothing (the server's
 // empty-sentence wording, minus a round trip); no re-send while the dialog is open or a request is in flight.
-// Reopening restores the confirm button (folded away after a previous success) and clears result and error.
+// Reopening restores the confirm button (folded away after a previous success), puts the cancel button back to
+// "Cancel" (#1358 — it read "Close" after the success; the restore lives here rather than in closeDispatch because
+// Esc and the native cancel event close the dialog without passing through it) and clears result and error.
 function dispatchPreview() {
   if (dpBusy || document.getElementById("dispatch-dlg").open) return;
   var ta = document.getElementById("dispatch-text");
@@ -4062,6 +4090,7 @@ function dispatchPreview() {
     document.getElementById("dp-result").hidden = true;
     document.getElementById("dp-note").hidden = true;
     document.getElementById("dp-confirm").hidden = false;
+    document.getElementById("dp-cancel").textContent = DP.cancel;
     document.getElementById("dispatch-dlg").showModal();
   }).catch(function (err) {
     setDispatchBusy(false);
@@ -4074,7 +4103,9 @@ function dispatchPreview() {
 // 重复议题。 / Confirm: one more POST with confirm=1; success draws the result line (issue number plus an
 // optional link) in the dialog; failure reports the server's message. Cancel, Esc or closing after success
 // create nothing — creation happens only in the confirm=1 POST; on success the confirm button folds away, one
-// more press would file a duplicate.
+// more press would file a duplicate. Wherever the confirm button folds (success, or a bad issue number below)
+// the cancel button is the dialog's only button left and reads "Close" (#1358) — the ticket already exists, so
+// "Cancel" would read as undoable.
 function dispatchConfirm() {
   if (dpBusy) return;
   dpBusy = true;
@@ -4101,6 +4132,7 @@ function dispatchConfirm() {
     // confirm button folds first and the error says "may already exist" — one more press would file a duplicate.
     if (typeof out.number !== "number" || !isIssueNum(out.number)) {
       document.getElementById("dp-confirm").hidden = true;
+      document.getElementById("dp-cancel").textContent = DP.close;
       throw { shown: DP.maybeCreated };
     }
     document.getElementById("dp-result-num").textContent = DP.resultFmt.split("{n}").join(String(out.number));
@@ -4121,6 +4153,7 @@ function dispatchConfirm() {
       document.getElementById("dp-note").hidden = false;
     }
     document.getElementById("dp-confirm").hidden = true;
+    document.getElementById("dp-cancel").textContent = DP.close;
   }).catch(function (err) {
     setDispatchBusy(false);
     showDispatchError(err && typeof err.shown === "string" ? err.shown : DP.failed);
@@ -7793,6 +7826,38 @@ function boardCard(c, at, col) {
 // rides textContent
 // (ADR 0020), link hrefs only ever built from validated numbers; null when there is nothing to draw and renderBoard
 // appends nothing.
+// 卡住卡的摘录正文（#1376 验收打回，#1377 补跨语言）：停评论的归类本就按正文开头认（「沙箱出错：…」），摘录于是以
+// 红字行已写过的归类开头——卡上剥掉「归类 + 中英冒号」这段前缀，原因整卡只出现一次；剥完为空或后面不是冒号就照原文
+// 写。归类标签按控制台页面的语言翻译，停评论却按控制器的语言写，两边语言不同时这个前缀是归类的另一种语言写法——按
+// BD.stuckCats 的中英两列找出另一种写法，两种各比对一次（整串、区分大小写）。归类认不出（空串）时不剥：红字行写的是
+// 兜底文案，摘录是原因唯一出处。弹窗的摘录不走这里。 / A stuck card's excerpt body (#1376 verify bounce, #1377
+// adds the cross-language case): the stop comment's category is read off the body's opening ("sandbox error:
+// …"), so the excerpt opens with the category the red row already wrote — the card drops that "category +
+// colon" prefix (either-width colon) so the reason shows once per card; when nothing would remain or no colon
+// follows, the text stays verbatim. The label is translated into the console page's language while the stop
+// comment is written in the controller's — when the two differ the prefix is the category's other-language
+// spelling, found through the zh and en columns of BD.stuckCats and tried too (whole-string, case-sensitive).
+// An unrecognized category (empty) strips nothing: the red row wrote the fallback and the excerpt is the
+// reason's only spot. The dialog's excerpt never comes through here.
+function stuckExcerpt(body, cat) {
+  var cands = [cat];
+  var zh = BD.stuckCats.zh;
+  var en = BD.stuckCats.en;
+  for (var i = 0; i < zh.length && i < en.length; i++) {
+    if (zh[i] === cat) cands.push(en[i]);
+    else if (en[i] === cat) cands.push(zh[i]);
+  }
+  for (var k = 0; k < cands.length; k++) {
+    var c = cands[k];
+    if (c === "" || body.slice(0, c.length) !== c) continue;
+    var rest = body.slice(c.length);
+    if (rest.charAt(0) !== "：" && rest.charAt(0) !== ":") continue;
+    rest = rest.slice(1);
+    while (rest.charAt(0) === " " || rest.charAt(0) === "\\u3000") rest = rest.slice(1);
+    if (rest !== "") return rest;
+  }
+  return body;
+}
 function boardDetail(c, col) {
   var rows = [];
   var s = c && c.stuck && typeof c.stuck === "object" ? c.stuck : null;
@@ -7816,23 +7881,11 @@ function boardDetail(c, col) {
       body = s.question;
       prefix = BD.question;
     } else if (typeof s.excerpt === "string" && s.excerpt !== "") {
-      body = s.excerpt;
+      // #1376 验收打回、#1377 补跨语言：剥掉摘录开头与红字行重复的归类前缀（stuckExcerpt）；弹窗的摘录不动。 /
+      // #1376 verify bounce, #1377 adds the cross-language case: the excerpt drops the category prefix the red
+      // row already wrote (stuckExcerpt); the dialog's excerpt is untouched.
+      body = stuckExcerpt(s.excerpt, typeof s.category === "string" ? s.category : "");
       prefix = BD.excerpt;
-      // #1376 验收打回：停评论的归类本就按正文开头认（「沙箱出错：…」），摘录于是以红字行已写过的归类开头——卡上
-      // 剥掉「归类 + 中英冒号」这段前缀，原因整卡只出现一次；剥完为空或后面不是冒号就照原文写。弹窗的摘录不动。 /
-      // #1376 verify bounce: the stop comment's category is read off the body's opening ("sandbox error: …"), so
-      // the excerpt opens with the category the red row already wrote — the card drops that "category + colon"
-      // prefix (either-width colon) so the reason shows once per card; when nothing would remain or no colon
-      // follows, the text stays verbatim. The dialog's excerpt is untouched.
-      var catx = typeof s.category === "string" ? s.category : "";
-      if (catx !== "" && body.indexOf(catx) === 0) {
-        var rest = body.slice(catx.length);
-        if (rest.charAt(0) === "：" || rest.charAt(0) === ":") {
-          rest = rest.slice(1);
-          while (rest.charAt(0) === " " || rest.charAt(0) === "\u3000") rest = rest.slice(1);
-          if (rest !== "") body = rest;
-        }
-      }
     }
     if (body !== null) {
       var line = document.createElement("div");
@@ -9645,17 +9698,76 @@ function renderRules(rules) {
     fail.hidden = true;
   }
 }
+// 受保护路径的正则 source 转成路径写法（#1366，纯函数，只影响显示）：逐字符扫描——首部 ^、尾部 $ 去掉，\\. 与 \\/
+// 还原成 . 与 /，成对、不嵌套、不以 ? 开头的 (a|b) 分组原样保留（组内同样转换）。扫完还剩任一正则元字符（[ ] * + ? { }、
+// 分组之外的 | ( )、未转义的 .、中间的 ^ $、其他反斜杠转义与孤立的 \\）就判为正则（re 为真）：文字仍是转换后的文本，
+// 条目旁另画「正则」标记，原文只进 title。必须逐字符扫：先全局替换会把转义点与未转义点混为一谈。服务端截断补的
+// 「…」不是元字符；截出的半分组括号不成对，判为正则（安全方向）。只有定位符的 source 转换后没字可显示，退回
+// 原文并判为正则，不画空条目。 / Turns a protected path's regex source into path notation (#1366, a pure
+// function, display only): a character-by-character scan — the leading ^ and the trailing $ drop, \\. and \\/
+// restore to . and /, a paired, unnested (a|b) group not opening with ? stays (converted inside just the same).
+// Any regex metacharacter left over after the scan ([ ] * + ? { }, a | ( ) outside a group, an unescaped ., a
+// ^ $ in the middle, another backslash escape or a lone \\) marks the entry as a regex (re true): the text is
+// still the converted one, the entry wears the extra "regex" mark, and the source goes only into title. The scan
+// has to go character by character: a global replace first would run escaped and unescaped dots together. The
+// server's clipping mark "…" is no metacharacter; a clipped half group's parens don't pair and it counts as a
+// regex (the safe direction). A source of anchors alone converts to nothing to show, so it comes back as the
+// original, counts as a regex and never draws an empty bullet.
+function rulePath(src) {
+  var text = "";
+  var re = false;
+  var depth = 0;
+  var i = src.charAt(0) === "^" ? 1 : 0;
+  var end = src.length;
+  if (end > i && src.charAt(end - 1) === "$") end--;
+  for (; i < end; i++) {
+    var ch = src.charAt(i);
+    var nx = src.charAt(i + 1);
+    if (ch === "\\\\") {
+      i++;
+      if (nx === "." || nx === "/") {
+        text += nx;
+      } else {
+        re = true;
+        text += ch;
+        if (nx !== "") text += nx;
+      }
+    } else if (ch === "(") {
+      if (depth > 0 || nx === "?") re = true;
+      depth++;
+      text += ch;
+    } else if (ch === ")") {
+      if (depth === 0) re = true;
+      else depth--;
+      text += ch;
+    } else if (ch === "|") {
+      if (depth === 0) re = true;
+      text += ch;
+    } else if ("[]*+?{}.^$".indexOf(ch) >= 0) {
+      re = true;
+      text += ch;
+    } else {
+      text += ch;
+    }
+  }
+  if (depth !== 0) re = true;
+  if (text === "" && src !== "") return { text: src, re: true };
+  return { text: text, re: re };
+}
 // 单条规则画成一个 li：kind 或字段形状判不过回 null（跳过那一条，#1342 的 decided 评论），合法的句子照
 // BD.rules.* 拼——humanMerge 的 {label} 用函数形式的 replace 回填（字符串形式的替换会把标签里的 $& 这类
 // 序列当特殊记号展开），parallel 的 {n} 是数字没有这个问题；protected 的句子不带路径，路径逐条进 li 里的
-// 子列表（正则 source 没有空格、可达 200 码点，列表样式用 overflow-wrap:anywhere 逐字符换行）。文字只用
-// textContent。
+// 子列表（正则 source 没有空格、可达 200 码点，列表样式用 overflow-wrap:anywhere 逐字符换行）：子条目写
+// rulePath 转出的路径写法，正则原文进 title（悬停可看），判为正则的条目在文字后挂一个「正则」小标记
+// （#1366）。文字只用 textContent。
 // One rule draws as one li: an unrecognized kind or a bad field shape returns null (that entry skips alone,
 // #1342's decided comment); a legal sentence composes off BD.rules.* — humanMerge's {label} fills back through
 // the function form of replace (the string form would expand sequences like $& in the label as special marks),
 // while parallel's {n} is a number and carries no such problem; protected's sentence carries no paths — they go
 // one per item into the li's sub-list (a regex source has no spaces and reaches 200 code points, the list style
-// wraps per character on overflow-wrap:anywhere). Text only ever goes through textContent.
+// wraps per character on overflow-wrap:anywhere): a sub-item shows the path notation rulePath turned out, the
+// regex source goes into title (the hover shows it), and an entry judged a regex hangs a small "regex" mark
+// after its text (#1366). Text only ever goes through textContent.
 function ruleLi(e) {
   if (!e || typeof e !== "object") return null;
   var text = null;
@@ -9687,7 +9799,15 @@ function ruleLi(e) {
     var sub = document.createElement("ul");
     for (var j = 0; j < paths.length; j++) {
       var p = document.createElement("li");
-      p.textContent = paths[j];
+      var shown = rulePath(paths[j]);
+      p.textContent = shown.text;
+      p.title = paths[j];
+      if (shown.re) {
+        var mark = document.createElement("span");
+        mark.className = "board-rules-re";
+        mark.textContent = BD.rules.regex;
+        p.appendChild(mark);
+      }
       sub.appendChild(p);
     }
     li.appendChild(sub);

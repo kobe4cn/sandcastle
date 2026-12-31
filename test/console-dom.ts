@@ -4,6 +4,7 @@
 // browser checks stay with the verify session). The #1345 motion sandbox is lifted here, and the #1347 demo
 // scenario e2e reuses the same elements and sandbox.
 import { consolePage } from "../src/console/page.ts";
+import { stuckCategoryLabels } from "../src/console/stuck.ts";
 
 // 一个看板动效世界：手动 rAF 队列（带时间戳）与计时器、摘除日志与排版探针都挂在世界对象上，
 // 每个测试自建一份互不串台。 / One board-motion world: a manual rAF queue (with timestamps) and clock,
@@ -214,6 +215,9 @@ export const BOARD_BD = {
   why: "卡在 {s}",
   question: "问题：",
   excerpt: "摘录：",
+  // #1377：卡住归类的中英两列（真 BD 按行拆隐藏 span，这里直接给拆好的）。 / #1377: the zh and en columns of
+  // the stuck categories (the real BD splits them out of hidden spans; the split result goes in here).
+  stuckCats: { zh: stuckCategoryLabels("zh"), en: stuckCategoryLabels("en") },
   answer: "到议题上回答",
   decide: "等人拍板",
   blocker: "等 #{n}",
@@ -267,6 +271,9 @@ export function boardSandbox(w: BoardWorld, route: string, reduce: boolean): {
         grab("boardStep"), grab("boardCount"), grab("boardStepName"), grab("boardCiTier"),
         grab("boardType"), grab("boardTypeName"), grab("boardPrHost"), grab("boardLines"),
         grab("boardLeftText"), grab("boardCiRow"), grab("boardReviewKey"), grab("boardCard"),
+        // #1377：卡住卡的摘录按归类的两种语言写法剥前缀，boardDetail 调它。 / #1377: the stuck card's excerpt
+        // drops its prefix by either language spelling of the category — boardDetail calls it.
+        grab("stuckExcerpt"),
         grab("boardDetail"), grab("slotLogFetch"), grab("slotPre"), grab("boardRingDash"),
         grab("slotRing"), grab("slotCell"), grab("renderBoard"),
       ].join("\n") +

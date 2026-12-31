@@ -30,7 +30,7 @@ import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
 import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
 import { MERGES_FILE, readMerges } from "../src/metrics.ts";
-import { boardSandbox, boardWorld, type MotionEl } from "./console-dom.ts";
+import { boardSandbox, boardWorld, BOARD_BD, type MotionEl } from "./console-dom.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -300,6 +300,65 @@ describe("控制台演示启动器（#1062）", () => {
     expect(board.columns.stuck.find((x) => x.issue === SANDBOX_ISSUE)?.labels).toEqual(["console"]);
     expect(board.columns.stuck.find((x) => x.issue === ISSUE)?.labels).toEqual([]);
     expect(snap.deps?.issues.find((i) => i.number === 959)?.labels).toEqual(["bug", "merge"]);
+    todo.close();
+  });
+
+  // —— 卡住卡的摘录前缀跨语言（#1377，验收 #1376 时在英文界面下发现）：停评论是控制器写的、这里是中文，英文界面下
+  // 归类翻译成「sandbox error」，摘录开头却还是中文的「沙箱出错：」，页面对不上、没剥。现在两种语言的归类写法都比对，
+  // 英文界面下摘录一样不带前缀。演示数据不动——停评论本来就该按控制器的语言写，换成英文只是把问题藏起来。 ——
+  // The stuck card's excerpt prefix across languages (#1377, found verifying #1376 in the English UI): the stop
+  // comment is the controller's, here in Chinese — in English the category translates to "sandbox error" while
+  // the excerpt still opens with the Chinese "沙箱出错：", the page can't match it and strips nothing. Now both
+  // language spellings get a try and the English card loses the prefix too. The demo data stays as it is — a
+  // stop comment is rightly written in the controller's language, and rewording it in English would only hide
+  // the problem.
+  it("演示看板英文界面（#1377）：沙箱出错卡 1103 的归类是 sandbox error，摘录不带中文前缀「沙箱出错：」", async () => {
+    const root = tempDir();
+    // 语言先切再建依赖：待办面板建起来时就归类一遍（真演示是进程启动前 SANDPIPE_LANG 已设好）。 / The language
+    // switches before the deps are built: the to-do panel classifies once as it comes up (in the real demo
+    // SANDPIPE_LANG is set before the process starts).
+    setTermLanguage("en", {});
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    // 整份页面是英文的（摘录前缀「Excerpt: 」），归类的中英两列与界面语言无关、都在。 / The whole page is
+    // English (the excerpt prefix "Excerpt: "), and both language columns of the categories ship regardless.
+    const page = (await rawApi(c.port, "/", { cookie })).body;
+    expect(page).toContain('<span id="bd-excerpt" hidden>Excerpt: </span>');
+    expect(page).toContain('<span id="bd-stuck-cats-zh" hidden>沙箱出错\n');
+    expect(page).toContain('<span id="bd-stuck-cats-en" hidden>sandbox error\n');
+    // 快照照旧：归类按界面语言翻译，摘录是停评论的原文（控制器用中文写的，两段都在）。 / The snapshot as
+    // ever: the category translated into the UI language, the excerpt the stop comment's own text (the
+    // controller's Chinese, both paragraphs).
+    const excerpt = "沙箱出错：WorktreeError: Provider 'podman' create failed\n\n重试 3 次都是同一个错；本地分支 sandcastle/issue-1103 保留，没动你的工作区。";
+    const snap = await firstFrame(c, cookie);
+    const board = snap.board!;
+    expect(board.columns.stuck.find((x) => x.issue === SANDBOX_ISSUE)?.stuck).toMatchObject({ mode: "error", category: "sandbox error", excerpt: excerpt });
+    // 画出来：英文页面的两句前缀换上（沙箱的 BD 是固定中文串），卡上红字写 sandbox error、摘录只剩原因，整卡
+    // 不再出现「沙箱出错」。 / Drawn: the two English-page prefixes swapped in (the sandbox's BD holds fixed
+    // Chinese strings) — the card's red row reads sandbox error, the excerpt keeps the reason alone, and
+    // "沙箱出错" shows nowhere on the card.
+    const zhWhy = BOARD_BD.why;
+    const zhExcerpt = BOARD_BD.excerpt;
+    BOARD_BD.why = "stuck at {s}";
+    BOARD_BD.excerpt = "Excerpt: ";
+    try {
+      const sb = boardSandbox(boardWorld(), "route-board", false);
+      sb.draw(board.columns as unknown as Record<string, unknown[]>, board.counts as unknown as Record<string, number>);
+      const li = sb.doc.getElementById("bd-list-stuck").kids.find((e) => e.attrs["data-issue"] === SANDBOX_ISSUE) as InstanceType<typeof MotionEl>;
+      expect(li).toBeDefined();
+      const elsOf = (e: InstanceType<typeof MotionEl>): InstanceType<typeof MotionEl>[] => [e, ...e.kids.flatMap(elsOf)];
+      const texts = elsOf(li).map((e) => e.textContent);
+      const q = elsOf(li).find((e) => e.className === "board-q");
+      expect(q?.textContent).toBe("WorktreeError: Provider 'podman' create failed\n\n重试 3 次都是同一个错；本地分支 sandcastle/issue-1103 保留，没动你的工作区。");
+      expect(q?.title).toBe("WorktreeError: Provider 'podman' create failed\n\n重试 3 次都是同一个错；本地分支 sandcastle/issue-1103 保留，没动你的工作区。");
+      expect(texts.filter((s) => s === "sandbox error")).toHaveLength(1);
+      expect(texts.some((s) => s.includes("沙箱出错"))).toBe(false);
+    } finally {
+      BOARD_BD.why = zhWhy;
+      BOARD_BD.excerpt = zhExcerpt;
+    }
     todo.close();
   });
 
