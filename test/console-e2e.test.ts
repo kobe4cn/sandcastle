@@ -1453,4 +1453,203 @@ describe("一句话派活整个场景 e2e（#1327）", () => {
       undo();
     }
   });
+
+  // —— #1358：确认成功后弹窗剩下的那颗按钮写「关闭」——页面脚本里的 dispatchPreview / dispatchConfirm 原样抠出来真跑。
+  // / —— #1358: the dialog's one remaining button reads "Close" after a confirmed success — the page script's own dispatchPreview / dispatchConfirm sliced out and run for real. ——
+
+  /** 页面脚本的假节点：脚本只写 hidden / textContent / href / disabled / value，弹窗只调 showModal / close。 / The page script's fake node: the script only writes hidden / textContent / href / disabled / value and the dialog only gets showModal / close. */
+  class PageEl {
+    hidden = false;
+    textContent = "";
+    href = "";
+    disabled = false;
+    open = false;
+    value = "";
+    kids: PageEl[] = [];
+    appendChild(c: PageEl): void {
+      this.kids.push(c);
+    }
+    showModal(): void {
+      this.open = true;
+    }
+    close(): void {
+      this.open = false;
+    }
+  }
+
+  /** 最小的 Response 替身：派活脚本只用 ok / json() / text()。 / The smallest Response stand-in: the dispatch script only uses ok / json() / text(). */
+  type PageResponse = { ok: boolean; status: number | undefined; json(): Promise<unknown>; text(): Promise<string> };
+
+  /**
+   * 从真实页面抠出派活脚本的文案包（var DP）与「var dpBusy 起到 closeDispatch 之前」一段（状态、三个辅助函数、
+   * dispatchPreview、dispatchConfirm，都是页面原文），连同 isIssueNum / safeUrl 原文放进 new Function 真跑；假 document
+   * 按需发节点，隐藏 span 的文字用正则从真实 HTML 取；fetch 用 node:http 转发到真实控制台（带 cookie、Origin 与脚本
+   * 给的头——fetch 会拦 Origin，不能用）。settle 等在途请求数归零：归零在响应回调里先做、再resolve，续体微任务里发的
+   * 下一个请求会把计数顶回去，所以在一个宏任务边界上看到 0 就是整条链跑完了。
+   * / Slices the dispatch copy bundle (var DP) and the span from "var dpBusy" up to closeDispatch (the state, the
+   * three helpers, dispatchPreview and dispatchConfirm — the page's own text) out of the real page and runs them
+   * for real in a new Function along with the isIssueNum / safeUrl originals; the fake document hands out nodes on
+   * demand, the hidden spans' text comes off the real HTML by regex; fetch forwards to the real console through
+   * node:http (cookie, Origin and the script's own headers — fetch refuses Origin, so it can't be used). settle waits
+   * for the in-flight count to hit zero: the count drops in the response callback before the resolve, and the next
+   * request a continuation microtask sends pushes it back up, so a zero seen at a macrotask boundary means the
+   * whole chain has run.
+   */
+  const pageDispatch = (port: number, body: string, cookie: string): { el(id: string): PageEl; preview(): void; confirm(): void; settle(): Promise<void> } => {
+    const els: Map<string, PageEl> = new Map();
+    const el = (id: string): PageEl => {
+      let e = els.get(id);
+      if (!e) {
+        e = new PageEl();
+        els.set(id, e);
+      }
+      return e;
+    };
+    const grab = (name: string): string => {
+      const s = body.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return body.slice(s, body.indexOf("\n}", s) + 3);
+    };
+    const dpStart = body.indexOf("var DP = {");
+    expect(dpStart).toBeGreaterThan(0);
+    const dpSrc = body.slice(dpStart, body.indexOf("};", dpStart) + 2);
+    const from = body.indexOf("var dpBusy = false;");
+    const to = body.indexOf("function closeDispatch(");
+    expect(from).toBeGreaterThan(0);
+    expect(to).toBeGreaterThan(from);
+    const fns = body.slice(from, to);
+    // 隐藏文案 span 的文字照真实 HTML 种进假 document（页面渲染时按语言定好、经 escapeHtml，这里还原五个实体）。
+    // / The hidden copy spans' text is seeded into the fake document off the real HTML (fixed per language at
+    // render time through escapeHtml — the five entities restored here).
+    const unescape = (s: string): string => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    for (const m of body.matchAll(/<span id="([^"]+)" hidden>([^<]*)<\/span>/g)) el(m[1]!).textContent = unescape(m[2]!);
+    // 取消钮的初始文字照真实 HTML 的可见按钮种下（隐藏 span 只管之后的改写）。 / The cancel button's initial
+    // text is seeded from the real HTML's visible button (the hidden spans only cover later rewrites).
+    const cancelHtml = /<button id="dp-cancel"[^>]*>([^<]*)<\/button>/.exec(body);
+    expect(cancelHtml).not.toBeNull();
+    el("dp-cancel").textContent = cancelHtml ? cancelHtml[1]! : "";
+    let pending = 0;
+    const pageFetch = (path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<PageResponse> =>
+      new Promise((resolve, reject) => {
+        pending++;
+        const req = request(
+          {
+            host: "127.0.0.1",
+            port,
+            path,
+            method: init.method ?? "GET",
+            headers: { host: `127.0.0.1:${port}`, cookie, origin: `http://127.0.0.1:${port}`, ...(init.headers ?? {}) },
+          },
+          (res) => {
+            let data = "";
+            res.on("data", (c: Buffer) => (data += c.toString()));
+            res.on("end", () => {
+              pending--;
+              resolve({ ok: (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300, status: res.statusCode, json: () => Promise.resolve(JSON.parse(data)), text: () => Promise.resolve(data) });
+            });
+          },
+        );
+        req.on("error", (e) => {
+          pending--;
+          reject(e);
+        });
+        req.end(init.body);
+      });
+    type Driver = { preview(): void; confirm(): void };
+    const driver = new Function(
+      "document", "fetch",
+      [
+        grab("isIssueNum"),
+        grab("safeUrl"),
+        "function label(id) { return document.getElementById(id).textContent; }",
+        dpSrc,
+        fns,
+        "return { preview: dispatchPreview, confirm: dispatchConfirm };",
+      ].join("\n"),
+    )(
+      {
+        getElementById: el,
+        createElement: (): PageEl => new PageEl(),
+        createTextNode: (t: string): PageEl => {
+          const n = new PageEl();
+          n.textContent = t;
+          return n;
+        },
+      },
+      pageFetch,
+    ) as Driver;
+    return {
+      el,
+      preview: () => driver.preview(),
+      confirm: () => driver.confirm(),
+      settle: async () => {
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          await new Promise((r) => setImmediate(r));
+          if (pending === 0) break;
+          if (Date.now() > deadline) throw new Error("page dispatch requests did not settle");
+        }
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+      },
+    };
+  };
+
+  /** 预览 → 确认成功 → 关掉重新预览的整条流程：成功后只剩「关闭」，重开恢复取消文案并收起结果。 / The whole preview → confirmed success → close and preview again flow: only "Close" remains after the success, a reopen restores the cancel copy and tucks the result away. */
+  const expectCloseAfterSuccess = async (close: string, cancel: string): Promise<void> => {
+    const root = tempDir();
+    const undo = pointProjectDir(root);
+    try {
+      const { forge, created } = fakeDispatchForge();
+      const c = await started({ root, manage: dispatchManage(forge), onlyEnv: "" });
+      const cookie = await cookieFor(c);
+      const page = await rawApi(c.port, "/", { cookie });
+      expect(page.status).toBe(200);
+      const ui = pageDispatch(c.port, page.body, cookie);
+      // 初始文字是取消；预览开出弹窗，确认钮可见、取消钮照旧。 / The initial text is the cancel copy; preview
+      // opens the dialog with the confirm button visible and the cancel button unchanged.
+      expect(ui.el("dp-cancel").textContent).toBe(cancel);
+      ui.el("dispatch-text").value = SENTENCE;
+      ui.preview();
+      await ui.settle();
+      expect(ui.el("dispatch-dlg").open).toBe(true);
+      expect(ui.el("dp-confirm").hidden).toBe(false);
+      expect(ui.el("dp-cancel").textContent).toBe(cancel);
+      expect(created).toEqual([]);
+      // 确认成功：议题建好，确认钮收起，弹窗只剩的那颗按钮写「关闭」。 / Confirmed success: the ticket is filed,
+      // the confirm button folds and the dialog's one remaining button reads "Close".
+      ui.confirm();
+      await ui.settle();
+      expect(created.map((x) => x.title)).toEqual([SENTENCE]);
+      expect(ui.el("dp-confirm").hidden).toBe(true);
+      expect(ui.el("dp-cancel").textContent).toBe(close);
+      expect(ui.el("dp-result").hidden).toBe(false);
+      expect(ui.el("dp-error").hidden).toBe(true);
+      // 关掉再预览另一句：确认钮回来，按钮变回「取消」，上一轮的结果收起、没有再建议题。 / Close and preview
+      // another sentence: the confirm button returns, the button reads as cancel again, the last result tucks
+      // away and nothing more is filed.
+      ui.el("dispatch-dlg").close();
+      ui.el("dispatch-text").value = `${SENTENCE}（二）`;
+      ui.preview();
+      await ui.settle();
+      expect(ui.el("dp-confirm").hidden).toBe(false);
+      expect(ui.el("dp-cancel").textContent).toBe(cancel);
+      expect(ui.el("dp-result").hidden).toBe(true);
+      expect(created).toHaveLength(1);
+    } finally {
+      undo();
+    }
+  };
+
+  it("预览 → 确认成功（页面脚本真跑）：弹窗剩下的按钮写「关闭」，关掉后重新预览变回「取消」（#1358）", async () => {
+    await expectCloseAfterSuccess("关闭", "取消");
+  });
+
+  it("预览 → 确认成功（英文页面）：弹窗剩下的按钮写「Close」，重新预览变回「Cancel」（#1358）", async () => {
+    setTermLanguage("en", {});
+    try {
+      await expectCloseAfterSuccess("Close", "Cancel");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
 });

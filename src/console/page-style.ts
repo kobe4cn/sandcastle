@@ -906,6 +906,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .board-rules-list ul { margin:4px 0 0; padding-left:16px; list-style:disc; color:var(--muted); }
 .board-rules-fail { margin:4px 0 0; color:var(--warn); font-size:12px; }
 .board-rules-note { margin:8px 0 0; color:var(--muted); font-size:12px; }
+/* #1366：「正则」小标记挂在受保护路径条目的文字后面——小号字、muted、细描边、左边留空隙、不折行（路径本身逐字符
+   换行，标记始终是一个整块）。 / #1366: the small "regex" mark hangs after a protected-path entry's text — small
+   type, muted, a thin border, a gap on the left, never wrapping (the path itself wraps per character, the mark
+   stays one piece). */
+.board-rules-re { margin-left:6px; padding:0 5px; border:1px solid var(--border); border-radius:999px; color:var(--muted); font-size:12px; line-height:16px; white-space:nowrap; }
 
 /* ---------- #1331 项目经验规则区块（#1332 起住在看板规则卡里，放在放行规则下面）：两组列表竖排、行是描边卡
    （照 .board-card 的做法）；规则文本逐字符可换行并保留换行（手写的多行规则按原样显示，长行不撑破卡片）；

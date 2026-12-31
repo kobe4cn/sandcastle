@@ -140,9 +140,9 @@ const CATEGORY_PREFIXES: readonly { key: StopKey; pre: string }[] = (["zh", "en"
     .filter((e) => e.pre !== "");
 });
 
-/** 归类短标签按当前语言取（页面语言与服务器术语语言一致，见 console.md §1）。 / The short category labels, in the current language (the page language matches the server's term language, see console.md §1). */
-const categoryLabel = (key: StopKey): string => {
-  const M = messages(termLanguage());
+/** 归类短标签按语言取（页面语言与服务器术语语言一致，见 console.md §1）。 / The short category labels, in a language (the page language matches the server's term language, see console.md §1). */
+const categoryLabelAll = (lang: Language): Record<StopKey, string> => {
+  const M = messages(lang);
   return {
     sandbox: M.stuckCategorySandbox,
     podman: M.stuckCategoryPodman,
@@ -157,8 +157,19 @@ const categoryLabel = (key: StopKey): string => {
     blocker: M.stuckCategoryBlocker,
     incomplete: M.stuckCategoryIncomplete,
     noChange: M.stuckCategoryNoChange,
-  }[key];
+  };
 };
+const categoryLabel = (key: StopKey): string => categoryLabelAll(termLanguage())[key];
+
+/**
+ * 归类短标签排成一列（#1377）：顺序固定，中英两列同序——停评论按控制器的语言写、归类标签按控制台页面的语言
+ * 翻译，两边语言不同时页面拿这两列把标签换回另一种写法（卡住卡的摘录按它剥前缀）。
+ * The category labels as one column (#1377): a fixed order, the zh and en columns sharing it — a stop comment
+ * is written in the controller's language while the label is translated into the console page's, and when the
+ * two differ the page uses these columns to swap a label back to its other spelling (a stuck card's excerpt
+ * strips its prefix by it).
+ */
+export const stuckCategoryLabels = (lang: Language): string[] => Object.values(categoryLabelAll(lang));
 
 /**
  * 一条评论正文按开头归出的出错短标签（#1220）：剥掉停下前缀后与归类前缀表比对，认不出返回空串。收件箱行的

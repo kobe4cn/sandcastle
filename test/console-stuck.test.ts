@@ -20,6 +20,7 @@ import {
   STUCK_EXCERPT_MAX,
   stopCategory,
   stripCommentMarkers,
+  stuckCategoryLabels,
   stuckLogins,
   stuckPhase,
   STUCK_REASON_MAX,
@@ -195,6 +196,39 @@ describe("stopCategory 与卡住分类（#1220）", () => {
       // 中文正文在英文界面下也认（前缀两种语言都认），标签出英文。 / The Chinese body still classifies (prefixes
       // match either language); the label comes out in English.
       expect(stopCategory("Sandcastle 停下了：沙箱出错：boom")).toBe("sandbox error");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("stuckCategoryLabels：13 个归类短标签按固定顺序排成一列，中英同序、各自不重复——页面按它在两种语言的写法间对上（#1377）", () => {
+    const zh = stuckCategoryLabels("zh");
+    const en = stuckCategoryLabels("en");
+    expect(zh).toEqual(["沙箱出错", "podman 连不上", "门槛服务连不上", "落地出错", "要人拍板", "服务容器停了", "服务不可达", "认证失效", "agent 空闲超时", "花费超限", "依赖没就绪", "没跑完", "没有改动"]);
+    expect(en).toEqual(["sandbox error", "podman unreachable", "gate service down", "landing error", "needs a decision", "service container down", "service unreachable", "auth failure", "agent idle timeout", "spend cap reached", "dependency not ready", "incomplete run", "no changes"]);
+    // 两列都不带换行（页面按行拼、按行拆）、各自不重复（按下标配对不出歧义）。 / Neither column carries a
+    // newline (the page joins and splits by line) and each holds no repeats (index pairing stays unambiguous).
+    for (const col of [zh, en]) {
+      expect(col).toHaveLength(13);
+      expect(col.some((s) => s === "" || s.includes("\n"))).toBe(false);
+      expect(new Set(col).size).toBe(13);
+    }
+    // 同一条停下评论在两种语言下归出的标签落在两列的同一个位置——停评论按控制器的语言写、页面按另一种语言显示
+    // 时，页面据此认出摘录开头的前缀。 / One stop comment classifies to labels sitting at the same index of both
+    // columns — how the page recognizes an excerpt's opening prefix when the comment is written in the
+    // controller's language and the page shows the other one.
+    const bodies = [
+      "Sandcastle 停下了：沙箱出错：WorktreeError: Provider 'podman' create failed",
+      "Sandcastle 停下了：podman 连不上（重试多次仍失败）：EOF",
+      "Sandcastle 停下了：门槛依赖的服务连不上（`vitest`），重试用完仍未恢复。",
+      "Sandcastle 停下了：落地（push / 开 PR / 合并）出错，本地分支 `sandcastle/x` 保留。\n\ngit push 被拒。",
+      companion,
+    ];
+    const zhAt = bodies.map((b) => zh.indexOf(stopCategory(b)));
+    expect(zhAt.every((i) => i >= 0)).toBe(true);
+    try {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+      expect(bodies.map((b) => en.indexOf(stopCategory(b)))).toEqual(zhAt);
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
