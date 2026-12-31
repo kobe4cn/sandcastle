@@ -43,6 +43,18 @@ export function heldByLabel(labels: readonly string[], watch: { prOpen: string; 
 }
 
 /**
+ * 带 picked 标签的议题按标签能不能进 toPrep：带 prepped / pr-open / stuck / needs-triage 中任一个都不进，和改之前
+ * `listIssues([picked], [prepped, prOpen, stuck, needsTriage])` 的 exclude 列表一样（带 pr-open、PR 还开着的票不重跑
+ * prep）。heldByLabel 只决定 noteLabelHolds 打哪一行日志，不决定进不进 toPrep。
+ * Can a picked ticket enter toPrep by its labels: any of prepped / pr-open / stuck / needs-triage keeps it out, the
+ * same as the former exclude list of `listIssues([picked], [prepped, prOpen, stuck, needsTriage])` (a pr-open ticket
+ * whose PR is still open never reruns prep). heldByLabel only picks noteLabelHolds's log line, never toPrep membership.
+ */
+export function entersPrep(labels: readonly string[], watch: { prepped: string; prOpen: string; needsTriage: string; stuck: string }): boolean {
+  return ![watch.prepped, watch.prOpen, watch.stuck, watch.needsTriage].some((l) => labels.includes(l));
+}
+
+/**
  * 同一张票同一个原因只放行一次：第一次出现、或者原因变了，返回 true 并记下；原因没变返回 false。
  * Lets a reason through once per ticket: true and remembered on first sight or when the reason changed, false while unchanged.
  */

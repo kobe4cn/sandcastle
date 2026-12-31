@@ -145,7 +145,7 @@ import { markSlotOnStart, queueWithSlot, SlotMarkingSet } from "./slot-state.ts"
 import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
-import { heldByLabel, pruneHeld, pruneSkips, skipOnce } from "./skip-log.ts";
+import { entersPrep, heldByLabel, pruneHeld, pruneSkips, skipOnce } from "./skip-log.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
 // 时间线的开工时刻与日志观测（#1200）：deliveryStartMs / readTimelineInput 是纯读取，console/ 不回导入 main.ts，无环。
@@ -6816,7 +6816,7 @@ async function schedule(): Promise<ScheduleResult> {
   // heldUntrusted, ETags would stop being dropped, and a 304's old rows would hold them right back.
   if (prepBase.ok) noteLabelHolds(picked);
   const toPrep = picked
-    .filter((issue) => !issue.labels.includes(LABEL.prepped) && heldByLabel(issue.labels, LABEL) === undefined)
+    .filter((issue) => entersPrep(issue.labels, LABEL))
     .filter((issue) => allowed(issue.number))
     .sort(byUrgency);
   let prepLimitedUntil: number | undefined;

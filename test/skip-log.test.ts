@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { heldByLabel, pruneHeld, pruneSkips, skipOnce } from "../src/skip-log.ts";
+import { entersPrep, heldByLabel, pruneHeld, pruneSkips, skipOnce } from "../src/skip-log.ts";
 
 const L = { prOpen: "sandcastle:pr-open", needsTriage: "needs-triage", stuck: "sandcastle:stuck" };
 const HAN = /\p{Script=Han}/u;
@@ -67,6 +67,29 @@ describe("heldByLabel：按标签进不了 prep 也进不了 plan 的 picked 议
     expect(heldByLabel(["Sandcastle", L.prOpen, L.stuck, L.needsTriage], L)).toBeUndefined();
     expect(heldByLabel(["Sandcastle", "sandcastle:prepped"], L)).toBeUndefined();
     expect(heldByLabel([], L)).toBeUndefined();
+  });
+});
+
+describe("entersPrep：toPrep 的标签过滤和改之前一样，带 prepped / pr-open / stuck / needs-triage 的票都不进", () => {
+  const P = { ...L, prepped: "sandcastle:prepped" };
+  it("只带 picked 的票进 toPrep", () => {
+    expect(entersPrep(["Sandcastle"], P)).toBe(true);
+    expect(entersPrep(["Sandcastle", "sandcastle:trusted"], P)).toBe(true);
+  });
+
+  it("只带 pr-open（没带 prepped，比如 prep 写坏正文后恢复时去掉了 prepped）的票不进 toPrep：PR 还开着不重跑 prep", () => {
+    expect(entersPrep(["Sandcastle", P.prOpen], P)).toBe(false);
+  });
+
+  it("带 pr-open 和 stuck、带 pr-open 和 needs-triage 的票都不进 toPrep", () => {
+    expect(entersPrep(["Sandcastle", P.prOpen, P.stuck], P)).toBe(false);
+    expect(entersPrep(["Sandcastle", P.prOpen, P.needsTriage], P)).toBe(false);
+  });
+
+  it("带 prepped、stuck、needs-triage 中任一个的票都不进 toPrep", () => {
+    expect(entersPrep(["Sandcastle", P.prepped], P)).toBe(false);
+    expect(entersPrep(["Sandcastle", P.stuck], P)).toBe(false);
+    expect(entersPrep(["Sandcastle", P.needsTriage], P)).toBe(false);
   });
 });
 
@@ -181,8 +204,10 @@ describe("main.ts 接线", () => {
     expect(schedule).toContain("const picked = prepBase.ok ? listIssues([LABEL.picked]) : [];");
     // 只在真查了列表的轮次核对：prep 暂停的轮次 picked 是空数组，拿它核对等于把 heldUntrusted 清空。 / Only passes that really listed recheck: in a prep-paused pass picked is empty, and rechecking against it would wipe heldUntrusted.
     expect(schedule).toContain("if (prepBase.ok) noteLabelHolds(picked);");
-    expect(schedule).toContain("heldByLabel(issue.labels, LABEL) === undefined");
-    expect(schedule).not.toContain("LABEL.stuck, LABEL.needsTriage]");
+    // toPrep 的标签过滤走 entersPrep（四个标签都排除，含 pr-open）；heldByLabel 只给 noteLabelHolds 决定打哪一行日志。
+    // toPrep's label filter goes through entersPrep (all four labels excluded, pr-open included); heldByLabel only picks noteLabelHolds's log line.
+    expect(schedule).toContain(".filter((issue) => entersPrep(issue.labels, LABEL))");
+    expect(schedule).not.toContain("heldByLabel(");
   });
 
   it("plan：本地已取消经去重打一行原因；不可信在安静模式由 holdUntrusted 打、满员照旧不打（验收标准 2）", () => {
