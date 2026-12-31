@@ -761,11 +761,12 @@ here collides with them. -->
 <span id="bd-slot-empty" hidden>${label("日志还没有输出", "The log has no output yet")}</span>
 <span id="bd-slot-fail" hidden>${label("日志读取失败", "Failed to read the log")}</span>
 <!-- 项目经验规则区块（#1331）的文案：区块标题、两组标题与空状态、四个操作按钮、四个确认句、超长与两种读
-失败提示、次数模板（{n} 调用处整串替换；次数为 1 另取单数句）与修改后采纳弹窗的标题 / 说明 / 保存。span 的
-id 不能和可见节点重名（getElementById 取先出现的那个），所以两组标题、超长提示与弹窗两句用 -title / -text 后缀。 / The
-project-lessons section's (#1331) copy: the section title, the two groups' headings and empty states, the four
-action buttons, the four confirm sentences, the over-limit and two read-failure notes, the count template ({n}
-swapped whole at the call site; a count of 1 takes its own singular line) and the edit dialog's title /
+失败提示、次数模板（{n} 调用处整串替换；次数为 1 另取单数句）、候选行下的提示（#1399：候选文本出自 agent 输出）与
+修改后采纳弹窗的标题 / 说明 / 保存。span 的 id 不能和可见节点重名（getElementById 取先出现的那个），所以两组标题、
+超长提示与弹窗两句用 -title / -text 后缀。 / The project-lessons section's (#1331) copy: the section title, the
+two groups' headings and empty states, the four action buttons, the four confirm sentences, the over-limit and two
+read-failure notes, the count template ({n} swapped whole at the call site; a count of 1 takes its own singular
+line), the hint under each candidate row (#1399: the text comes from agent output) and the edit dialog's title /
 explanation / save. A span's id must not repeat a visible node's (getElementById returns whichever comes first),
 hence the -title / -text suffixes on the group headings, the over-limit note and the dialog's two lines. -->
 <span id="lx-title" hidden>${label("项目经验规则", "Project lessons")}</span>
@@ -786,6 +787,7 @@ hence the -title / -text suffixes on the group headings, the over-limit note and
 <span id="lx-err-unreadable" hidden>${label("经验规则文件读不了，暂不显示。", "The lessons files can't be read; nothing is shown for now.")}</span>
 <span id="lx-count" hidden>${label("出现 {n} 次", "seen {n} times")}</span>
 <span id="lx-count-one" hidden>${label("出现 1 次", "seen once")}</span>
+<span id="lx-agent-text" hidden>${label("文本来自 agent 输出，建议改写后再采纳", "Text comes from agent output — consider editing before adopting")}</span>
 <span id="lx-dlg-title" hidden>${label("修改后采纳", "Adopt as edited")}</span>
 <span id="lx-dlg-cons-text" hidden>${label("保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。", "Saving writes the textbox's content into .sandcastle/lessons.md as a project lesson for coming sessions.")}</span>
 <span id="lx-dlg-save-text" hidden>${label("保存", "Save")}</span>
@@ -1635,10 +1637,11 @@ var BD = {
   }
 };
 // 项目经验规则区块（#1331）的文案包：标题、两组标题与空状态、四个操作、四个确认句、超长与两种读失败、次数
-// 模板（{n} 调用处整串替换）与修改后采纳弹窗的标题 / 说明 / 保存。 / The project-lessons section's (#1331)
-// copy bundle: the title, the two groups' headings and empty states, the four actions, the four confirm
-// sentences, over-limit plus the two read failures, the count template ({n} swapped whole at the call site) and
-// the edit dialog's title / explanation / save.
+// 模板（{n} 调用处整串替换）、候选行下的提示（#1399：候选文本出自 agent 输出）与修改后采纳弹窗的标题 / 说明 / 保存。
+// / The project-lessons section's (#1331) copy bundle: the title, the two groups' headings and empty states, the
+// four actions, the four confirm sentences, over-limit plus the two read failures, the count template ({n} swapped
+// whole at the call site), the hint under each candidate row (#1399: the text comes from agent output) and the
+// edit dialog's title / explanation / save.
 var LX = {
   title: label("lx-title"),
   pendingH: label("lx-pending-title"),
@@ -1658,6 +1661,7 @@ var LX = {
   errUnreadable: label("lx-err-unreadable"),
   count: label("lx-count"),
   countOne: label("lx-count-one"),
+  agentText: label("lx-agent-text"),
   dlgTitle: label("lx-dlg-title"),
   dlgCons: label("lx-dlg-cons-text"),
   dlgSave: label("lx-dlg-save-text")
@@ -8901,16 +8905,22 @@ function renderLessons(snap) {
   for (var j = 0; j < rules.length; j++) rList.appendChild(lessonRuleItem(rules[j]));
 }
 // 一条待批准候选的行（每行一个函数，闭包只捕获本行的局部值——列表循环里直接写回调会全捕获到最后一行的
-// var）。文本与 meta（议题号 #n、次数）只走 textContent；id 合法才有三个操作钮，采纳走 lessonPost 空体 +
-// confirm，修改后采纳开弹窗（不预订 busy——开弹窗本身不发请求，弹窗提交才发）。行上写 data-lx-id（照
-// focusRow 的 data-row-key，只用 setAttribute 写、getAttribute 比，不拼选择器），弹窗关闭后靠它把焦点
-// 还回本行第一个未禁用的按钮。 / One pending-candidate row (a function per row so the closures capture only
-// that row's locals — callbacks written inline in the list loop would all capture the var of the last row).
-// Text and meta (issue numbers #n, the count) go through textContent only; the three action buttons exist only
-// for a valid id, adopt riding lessonPost with an empty body plus a confirm, and adopt-as-edited opening the
-// dialog (no busy booking — opening sends nothing, the dialog's submit does). The row carries data-lx-id (like
-// focusRow's data-row-key, written with setAttribute and compared with getAttribute, never spliced into a
-// selector) so the dialog's close can hand focus back to this row's first enabled button.
+// var）。文本与 meta（议题号 #n、次数）只走 textContent；meta 下面、操作钮上面固定一行浅色提示（#1399：候选文本出自
+// agent 输出——采纳会把这段文字原样写进 lessons.md、注入以后的提示词，提醒维护者先改写）。提示无条件出现：文本总是
+// 来自 agent 输出，meta 整段省略时它照样在；单独用 lx-hint 一个 class，不复用 lx-meta。id 合法才有三个操作钮，
+// 采纳走 lessonPost 空体 + confirm，修改后采纳开弹窗（不预订 busy——开弹窗本身不发请求，弹窗提交才发）。行上写
+// data-lx-id（照 focusRow 的 data-row-key，只用 setAttribute 写、getAttribute 比，不拼选择器），弹窗关闭后靠它
+// 把焦点还回本行第一个未禁用的按钮。 / One pending-candidate row (a function per row so the closures capture
+// only that row's locals — callbacks written inline in the list loop would all capture the var of the last row).
+// Text and meta (issue numbers #n, the count) go through textContent only; between the meta and the action
+// buttons sits a fixed muted hint (#1399: the text comes from agent output — adopting writes it verbatim into
+// lessons.md and so into later prompts, so the maintainer is told to rewrite it first). The hint is
+// unconditional: the text always comes from agent output, so it stays even when the meta is omitted whole; it
+// takes the single class lx-hint and never reuses lx-meta. The three action buttons exist only for a valid id,
+// adopt riding lessonPost with an empty body plus a confirm, and adopt-as-edited opening the dialog (no busy
+// booking — opening sends nothing, the dialog's submit does). The row carries data-lx-id (like focusRow's
+// data-row-key, written with setAttribute and compared with getAttribute, never spliced into a selector) so the
+// dialog's close can hand focus back to this row's first enabled button.
 function lessonCandItem(c) {
   var li = document.createElement("li");
   li.className = "lx-item";
@@ -8930,6 +8940,10 @@ function lessonCandItem(c) {
     meta.textContent = parts.join(BD.sep);
     li.appendChild(meta);
   }
+  var hint = document.createElement("p");
+  hint.className = "lx-hint";
+  hint.textContent = LX.agentText;
+  li.appendChild(hint);
   var id = typeof c.id === "string" && /^[0-9a-f]{12}$/.test(c.id) ? c.id : null;
   if (id !== null) {
     li.setAttribute("data-lx-id", id);

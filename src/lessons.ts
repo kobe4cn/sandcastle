@@ -22,7 +22,7 @@
 // three call sites wrap recordLesson in try/catch so a failure only warns and never touches the main flow.
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { writeOnlyAtomic } from "./only-scope.ts";
 import { configDir } from "./profile.ts";
@@ -210,23 +210,58 @@ const isCandidate = (v: unknown): v is LessonCandidate =>
   && typeof v.count === "number" && Number.isSafeInteger(v.count) && v.count >= 0
   && (v.status === "pending" || v.status === "adopted" || v.status === "rejected");
 
+/** statLessonsFile 的三种结果：路径不存在、超过 LESSONS_FILE_MAX_BYTES、可以读。 / statLessonsFile's three outcomes: the path is missing, it is over LESSONS_FILE_MAX_BYTES, or it can be read. */
+export type LessonsFileSize = "missing" | "oversized" | "ok";
+
 /**
- * 读候选文件：没有文件回 null；坏 JSON、版本不对、observations / candidates 缺失或任何一项字段不对、超过
- * LESSONS_FILE_MAX_BYTES 都回 "corrupt"（调用方不覆盖、不生成候选，fail-closed）；其他读错误（权限等）照抛，
- * 只有 ENOENT 算没有（照 readOnlyFile 的口径）。
- * Reads the candidates file: no file returns null; bad JSON, a wrong version, missing observations / candidates or
- * any malformed entry, or a file over LESSONS_FILE_MAX_BYTES all return "corrupt" (the caller must not overwrite it
- * or propose candidates — fail-closed); any other read error (permissions…) throws — only ENOENT counts as missing,
- * following readOnlyFile.
+ * 读之前先 stat（#1399）：路径不存在回 "missing"（调用方按没有文件处理），超过 LESSONS_FILE_MAX_BYTES 回
+ * "oversized"（调用方当 corrupt、不读——不再把超限的文件整份读进内存才判超限）；stat 的其他错误（权限、路径上
+ * 某段不是目录等）照抛，口径与原来的读错误相同。不用 statSync 的 throwIfNoEntry: false：Node 22 上它把 ENOTDIR
+ * 也压成 undefined，「路径上某段不是目录」会被当成没有文件悄悄放过去，要到写的时候才报错。用 statSync 不用
+ * lstatSync：和 readFileSync 一样跟随符号链接，符号链接的行为不变；目录的 size 不到上限，照旧交给后面的
+ * readFileSync 报 EISDIR。上限按字节算，与 LESSONS_MAX（注入字符上限）不是一回事。
+ * Stats before reading (#1399): a missing path returns "missing" (callers treat it as no file), a size over
+ * LESSONS_FILE_MAX_BYTES returns "oversized" (callers treat it as corrupt and never read — an over-limit file is no
+ * longer loaded whole before being judged), and any other stat error (permissions, a path component that isn't a
+ * directory…) throws exactly like the read error used to. Not statSync's throwIfNoEntry: false — on Node 22 it also
+ * flattens ENOTDIR into undefined, so "a path component isn't a directory" would quietly pass as no file and only
+ * blow up at write time. statSync rather than lstatSync: like readFileSync it follows symlinks, so symlink behaviour
+ * is unchanged; a directory's size stays under the cap and still reaches readFileSync's EISDIR. The cap counts bytes,
+ * which is a different thing from LESSONS_MAX (the injected-character cap).
+ */
+export function statLessonsFile(path: string): LessonsFileSize {
+  let st: Stats;
+  try {
+    st = statSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    throw e;
+  }
+  return st.size > LESSONS_FILE_MAX_BYTES ? "oversized" : "ok";
+}
+
+/**
+ * 读候选文件：先 stat 再读——没有文件回 null；坏 JSON、版本不对、observations / candidates 缺失或任何一项字段
+ * 不对、超过 LESSONS_FILE_MAX_BYTES 都回 "corrupt"（调用方不覆盖、不生成候选，fail-closed），超限的文件不读；
+ * 其他读错误（权限等）照抛，只有 ENOENT 算没有（照 readOnlyFile 的口径）。
+ * Reads the candidates file after a stat: no file returns null; bad JSON, a wrong version, missing observations /
+ * candidates or any malformed entry, or a file over LESSONS_FILE_MAX_BYTES all return "corrupt" (the caller must not
+ * overwrite it or propose candidates — fail-closed), and an over-limit file is never read; any other read error
+ * (permissions…) throws — only ENOENT counts as missing, following readOnlyFile.
  */
 export function readLessonsFile(root: string): LessonsFile | null | "corrupt" {
+  const path = join(configDir(root), LESSONS_CANDIDATES_FILE);
   let raw: string;
   try {
-    raw = readFileSync(join(configDir(root), LESSONS_CANDIDATES_FILE), "utf8");
+    const size = statLessonsFile(path);
+    if (size === "missing") return null;
+    if (size === "oversized") return "corrupt";
+    raw = readFileSync(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
+  // stat 时还在上限内、读之前文件变大才走到这里。 / Only reached when the file grew after stat (it was within the cap then).
   if (raw.length > LESSONS_FILE_MAX_BYTES) return "corrupt";
   let data: unknown;
   try {
@@ -302,27 +337,32 @@ export const renderRuleLine = (id: string | null, text: string): string =>
 const RULE_LINE_RE = /^- (.+) <!-- lesson:([0-9a-f]{12}) -->$/;
 
 /**
- * 读 lessons.md（root 是项目根，路径在本层内部拼）：没有文件回 null；超过 LESSONS_FILE_MAX_BYTES 回 "corrupt"
- * （照 readLessonsFile 的口径，不把大文件整份读进内存）；其他读错误（权限等）照抛。解析按行：去首尾空白后匹配
+ * 读 lessons.md（root 是项目根，路径在本层内部拼）：先 stat 再读——没有文件回 null；超过 LESSONS_FILE_MAX_BYTES
+ * 回 "corrupt"（照 readLessonsFile 的口径，超限的文件不读）；其他读错误（权限等）照抛。解析按行：去首尾空白后匹配
  * `- 文本 <!-- lesson:12位hex -->` 的算控制台采纳的规则，其余当手写行原样保留（id null），空行不进 rules；
  * 整份原文放 raw（含空行与手写行），写回时除采纳 / 删除的那一行外原样保留（#1360）。规则文本里可能出现伪造的
  * marker（采纳时已中和成零宽空格版），且正则的贪婪匹配取最后一处 marker——真 id 总是赢。
- * Reads lessons.md (root is the project root; the path is joined inside this layer): no file returns null; over
- * LESSONS_FILE_MAX_BYTES returns "corrupt" (readLessonsFile's rule — a huge file is never loaded whole); any other
- * read error throws. Parsed line by line: after trimming, a line matching `- text <!-- lesson:12-hex -->` counts as
+ * Reads lessons.md (root is the project root; the path is joined inside this layer) after a stat: no file returns
+ * null; over LESSONS_FILE_MAX_BYTES returns "corrupt" (readLessonsFile's rule — an over-limit file is never read);
+ * any other read error throws. Parsed line by line: after trimming, a line matching `- text <!-- lesson:12-hex -->` counts as
  * a console-adopted rule, anything else is a hand-written line kept verbatim (id null), and blank lines don't enter
  * rules — the whole raw text goes into raw (blank and hand-written lines included), which write-back keeps verbatim
  * except the one line adopt / delete touch (#1360). A forged marker inside a rule text (neutralized into its
  * zero-width-space form at adopt time) can't win — and the regex is greedy, taking the last marker, which is always the real one.
  */
 export function readLessonsMd(root: string): LessonsMd | null | "corrupt" {
+  const path = join(configDir(root), LESSONS_MD_FILE);
   let raw: string;
   try {
-    raw = readFileSync(join(configDir(root), LESSONS_MD_FILE), "utf8");
+    const size = statLessonsFile(path);
+    if (size === "missing") return null;
+    if (size === "oversized") return "corrupt";
+    raw = readFileSync(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
+  // stat 时还在上限内、读之前文件变大才走到这里。 / Only reached when the file grew after stat (it was within the cap then).
   if (raw.length > LESSONS_FILE_MAX_BYTES) return "corrupt";
   const rules: LessonRule[] = [];
   for (const line of raw.split("\n")) {
