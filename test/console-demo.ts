@@ -44,7 +44,7 @@ import { runLockPath } from "../src/lifecycle.ts";
 import type { ResolvedNotifyTarget } from "../src/notify-targets.ts";
 import { CONFIG_FILE, DEFAULT_LABELS } from "../src/profile.ts";
 import { prLink } from "../src/leave-action.ts";
-import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
+import { readQueueSnapshot, writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import { buildTodo } from "../src/todo.ts";
 import { execRun, type CiConfig, type CiRun } from "../src/console/infra-ci.ts";
@@ -98,6 +98,11 @@ export const commentsFor = (): ForgeComment[] => [
 export const SANDBOX_ISSUE = "1103";
 /** 沙箱出错议题的标题。 / The sandbox-error issue's title. */
 export const SANDBOX_TITLE = "镜像拉不下来：沙箱起不来";
+/** 四位议题号的在跑交付（#1376 浏览器验收）的议题号与标题：演示的并发位置是 3 格，258 之外再有一个四位的 1346，
+ * 位置条的环里写「1346」。 / The issue number and title of the running delivery with a four-digit issue number
+ * (#1376's browser check): the demo's slot bar has 3 cells, so besides 258 a four-digit 1346 puts "1346" in a ring. */
+export const WIDE_ISSUE = "1346";
+export const WIDE_TITLE = "看板并发位置进度环放大";
 /** 沙箱出错的停评论（宿主机身份写的，无可选问题）：第一行带「Sandcastle 停下了：」前缀 + 分类前缀「沙箱出错：」，页面把它归成「出错停下」行、短标签「沙箱出错」；正文照旧进弹窗的摘录兜底。 / The sandbox error's stop comment (written by the host identity, no question to pick): the first line carries the "Sandcastle 停下了：" prefix plus the category prefix "沙箱出错：", filed by the page under the error-stopped reading with the short label "沙箱出错"; the body still feeds the dialog's excerpt fallback. */
 export const SANDBOX_STOP = [
   "Sandcastle 停下了：沙箱出错：WorktreeError: Provider 'podman' create failed",
@@ -722,17 +727,19 @@ export const DEMO_NOTIFY: ResolvedNotifyTarget[] = [
 export const DEMO_WEBHOOK_URL = "https://hooks.example.invalid/demo-webhook";
 
 // 看板规则卡（#1342）的演示数据：五条固定条目——protected 用两条假路径正则、humanMerge 写
-// sandcastle:human-merge、browser、parallel n:2（与演示传的 maxParallel: 2 一致）、onePr。演示不读真配置，
-// 放在模块级导出：演示入口与场景 e2e（#1343 的展开日志用例接 GET /api/rules）共用同一份数据。
+// sandcastle:human-merge、browser、parallel n:3（与演示传的 maxParallel: 3 一致，#1376 起从 2 调成 3：位置条
+// 258、1346 两格之外留一个空闲格）、onePr。演示不读真配置，放在模块级导出：演示入口与场景 e2e（#1343 的展开
+// 日志用例接 GET /api/rules）共用同一份数据。
 // / The board rules card's (#1342) demo data: five fixed entries — protected with two fake path regexes,
-// humanMerge as sandcastle:human-merge, browser, parallel n:2 (matching the demo's maxParallel: 2) and onePr.
+// humanMerge as sandcastle:human-merge, browser, parallel n:3 (matching the demo's maxParallel: 3 — raised
+// from 2 by #1376 so the bar keeps an idle cell beyond the 258 and 1346 cells) and onePr.
 // The demo never reads the real config; the module-level export lets the demo entry and the scenario e2e (the
 // #1343 log-expansion case wiring GET /api/rules) share one copy.
 export const demoRules: BoardRule[] = [
   { kind: "protected", paths: ["^\\.sandcastle/(PROJECT\\.md|config\\.[a-z]+)$", "^src/trust\\.ts$"] },
   { kind: "humanMerge", label: "sandcastle:human-merge" },
   { kind: "browser" },
-  { kind: "parallel", n: 2 },
+  { kind: "parallel", n: 3 },
   { kind: "onePr" }
 ];
 
@@ -790,11 +797,35 @@ const writeCiWaitingDelivery = (root: string): void => {
   });
 };
 
+/**
+ * 四位议题号的在跑交付（#1374 / #1376 浏览器验收）：议题 1346 在实现阶段干活、占一个槽位——位置条的环里写「1346」
+ * （不带 #、不被压扁），环下写「实现」。同时在队列快照补一行在跑票给标题（看板卡的标题只从待办 / 队列行 /
+ * 依赖图取，三处都没有会写「标题未取到」）。owner 照 writeScenarioFiles 的口径写当前进程（对不上会被判成遗留）。
+ * 只进 seedConsoleDemo、不并进 writeScenarioFiles——后者被 e2e 直接调用、断言在跑只有 258。
+ * / A running delivery with a four-digit issue number (#1374 / #1376's browser check): issue 1346 works in the
+ * implement phase and holds a slot — the slot bar's ring reads "1346" (no #, never squeezed) with "实现" under
+ * it. A running ticket joins the queue snapshot for the title (a board card's title comes only from the to-do
+ * list, a queue row, or the deps graph — with none it reads "title not fetched"). The owner is this process,
+ * matching writeScenarioFiles (a mismatch would judge it leftover). Only seedConsoleDemo calls it, kept out of
+ * writeScenarioFiles — e2e calls that one directly and asserts 258 is the only running delivery.
+ */
+const writeWideIssueDelivery = (root: string): void => {
+  saveDeliveryState(root, {
+    repo: root, issue: WIDE_ISSUE, delivery: newDeliveryId(WIDE_ISSUE, new Date(Date.now() - 20 * 60_000)), attempt: 1, attempts: 1,
+    phase: "implement", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+    slotState: "working",
+    resource: { providerId: "podman", owner: `${hostname()}:${process.pid}`, heartbeatAt: new Date().toISOString() },
+  });
+  const q = readQueueSnapshot(root);
+  if (q) writeQueueSnapshot(root, { ...q, tickets: [...q.tickets, { issue: WIDE_ISSUE, state: "running", title: WIDE_TITLE }] });
+};
+
 export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => {
   if (o?.stale === true) writeStaleLease(root);
   else writeFreshLease(root);
   writeScenarioFiles(root);
   writeCiWaitingDelivery(root);
+  writeWideIssueDelivery(root);
   writeTrendFiles(root);
   writeTimelineFiles(root, Date.now() - 8 * 24 * HOUR_MS);
   // 被中断议题 1211 的夹具同样排在趋势之后（events.jsonl 追加），时间也落在 8 天前。 / The interrupted
@@ -1234,7 +1265,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // --gh-fail（#1230 评审）：待办 / 依赖拉取失败、头一条卡住行没有 waitedMs。 / --gh-fail (#1230's review): the
   // to-do / deps pulls fail and the first stuck row has no waitedMs.
   const panels = args.includes("--gh-fail") ? failDemoPulls({ todo, deps: demoDepsPanel() }) : { todo, deps: demoDepsPanel() };
-  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 2, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root), projectsFile: factoryRegistry, rules: () => Promise.resolve(demoRules) });
+  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 3, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root), projectsFile: factoryRegistry, rules: () => Promise.resolve(demoRules) });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);

@@ -679,10 +679,12 @@ computed server-side, these spans only hold the sentences. -->
 <span id="bd-step-land" hidden>${label("落地", "Land")}</span>
 <span id="bd-step-other" hidden>${label("其他阶段", "Other phase")}</span>
 <span id="bd-pr" hidden>${label("PR #{n}", "PR #{n}")}</span>
-<!-- #1304 的文案：卡住卡的原因模板（归类 · 卡在 泳道名）、问题 / 摘录前缀、到议题回答的链接文案；待开工卡的
-等 #n 与分隔符。 / #1304's copy: the stuck card's reason template (category · stuck at lane), the question /
-excerpt prefixes, the answer-on-the-issue link text; the to-do card's waiting-on and separator. -->
-<span id="bd-why" hidden>${label("{c} · 卡在 {s}", "{c} · stuck at {s}")}</span>
+<!-- #1304 的文案：卡住卡细节块「卡在 <泳道名>」的模板（#1370 起归类原因只由卡片状态行的红字写，这里不再带）、
+问题 / 摘录前缀、到议题回答的链接文案；待开工卡的等 #n 与分隔符。 / #1304's copy: the stuck card's detail
+template "stuck at <lane>" (from #1370 the category reason is written by the card's red status row alone, no
+longer here), the question / excerpt prefixes, the answer-on-the-issue link text; the to-do card's waiting-on
+and separator. -->
+<span id="bd-why" hidden>${label("卡在 {s}", "stuck at {s}")}</span>
 <span id="bd-question" hidden>${label("问题：", "Question: ")}</span>
 <span id="bd-excerpt" hidden>${label("摘录：", "Excerpt: ")}</span>
 <span id="bd-answer" hidden>${label("到议题上回答", "Answer on the issue")}</span>
@@ -7522,12 +7524,14 @@ function boardLeftText(reason, code, lang, map) {
 // 产出，renderBoard 追加）；议题号先过 isIssueNum，不合法就没有 href、卡不可点（fail-closed）；标题与标签来自
 // forge（不可信）只走 textContent，区块里没有按钮。#1344 起 col 是卡的列键（renderBoard 传）：卡住列的卡根
 // 节点带 board-card-stuck（红色左边框）；头部在议题号后加类型圆点与类型名（boardType / boardTypeName 把标签名
-// 映射成 bug|feature|design|perf|other，取第一个命中的，都没命中画灰点不写名；每个原始标签的 .board-tag 再按
+// 映射成 bug|feature|design|perf|other，取第一个命中的；#1370 起都没命中但有标签时写第一个标签名、圆点仍是灰色，
+// 完全没标签只画灰点不建名字节点——右上角的名字一张卡只出现这一次，标签条跳过它；其余原始标签的 .board-tag 再按
 // 自己的名字带 board-type-<类> class，类型色只给圆点用）；整卡链接末尾加状态行 board-status，按列区分——在做
 // 画阶段名加进度条（board-prog > board-prog-fill，宽度 = boardStep(phase)/6，认不出的阶段不画条）；待审只在有
 // PR 时画（CI 档位短文案 ✓/✗/◌，unknown 仍写「CI 未知」、none 整段省略，boardLines 的「+a −d」按空格拆成
 // board-add / board-del 两个 span、回「—」整段省略）；已合并画绿色对勾加合并时间（fmtShort 回「—」时时间省略、
-// 对勾照画）；卡住画原因摘要（与细节行同一份归类文案、空串按 mode 兜底，没有 stuck 字段不画）。 / One basic
+// 对勾照画）；卡住画原因摘要（归类文案、空串按 mode 兜底，没有 stuck 字段不画；#1370 起这是原因文字在卡上唯一的
+// 一处，细节块只写「卡在 <阶段>」）。 / One basic
 // board card (#1303): the issue number, type labels
 // (from #1350 the full name rides the hover title) and title, plus the meta line drawn only when present (the
 // phase with its "step n/6" progress, the elapsed time, the PR number; from #1305 the +/- counts follow the PR
@@ -7542,15 +7546,17 @@ function boardLeftText(reason, code, lang, map) {
 // no buttons in the section. From #1344 col is the card's column key (passed by renderBoard): a stuck-column
 // card's root carries board-card-stuck (the red left border); the head gains a type dot plus the type name right
 // after the issue number (boardType / boardTypeName map label names to bug|feature|design|perf|other, first hit
-// wins, no hit draws the gray dot with no name; every original label's .board-tag also carries a
+// wins; from #1370 no hit with some labels writes the first label name over the still-gray dot, and no label at
+// all draws the gray dot with no name node — the top-right name appears once per card and the tag strip skips
+// it; every remaining original label's .board-tag also carries a
 // board-type-<类> class by its own name — type colors are dots-only); and the whole-card link ends with the
 // board-status row, per column — running draws the phase name plus a progress bar (board-prog >
 // board-prog-fill, width = boardStep(phase)/6, an unknown phase draws no bar); review draws only with a PR (the
 // CI tier's short text ✓/✗/◌, unknown still writing "CI unknown" and none omitting the whole segment, with
 // boardLines' "+a −d" split on the space into board-add / board-del spans, a "—" omitting that too); merged
 // draws a green check plus the merge time (an fmtShort "—" drops the time, the check stays); stuck draws the
-// reason summary (the same category copy the detail row uses, an empty one falling back by mode, nothing when
-// the stuck field is absent).
+// reason summary (the category copy, an empty one falling back by mode, nothing when the stuck field is absent;
+// from #1370 this is the reason text's only spot on the card — the detail block says "stuck at <phase>" alone).
 function boardCard(c, at, col) {
   var card = document.createElement("div");
   // #1344：卡住列的卡根节点带 board-card-stuck（红色左边框挂在样式上）。 / #1344: a stuck-column card's root
@@ -7571,10 +7577,28 @@ function boardCard(c, at, col) {
   num.textContent = "#" + c.issue;
   hm.appendChild(num);
   var labels = Array.isArray(c.labels) ? c.labels : [];
+  // #1370：右上角的名字先于标签条算——已知类型取命中的原始标签（boardTypeName）；没有已知类型但有标签时取第一个
+  // 非空字符串标签、按灰色写（圆点照旧由 boardType 定，没命中就是 other 灰点）；完全没有标签时回空串，下面
+  // 不建名字节点。标签来自 forge 返回，不可信，只走 textContent（ADR 0020）。 / #1370: the top-right name is
+  // computed before the tag strip — a known type takes the matching original label (boardTypeName); with no known
+  // type but some labels the first non-empty string label, written gray (the dot still comes from boardType, no
+  // hit meaning the gray other); with no label at all it reads the empty string and no name node is built below.
+  // Labels come from the forge, untrusted — textContent only (ADR 0020).
+  var tn = boardTypeName(labels);
+  for (var j = 0; tn === "" && j < labels.length; j++) {
+    if (typeof labels[j] === "string" && labels[j] !== "") tn = labels[j];
+  }
   // 每个原始标签的 .board-tag 按自己的名字带 board-type-<类> class（类型色只给圆点用，标签上的 class 只是
-  // 样式钩子）。 / Every original label's .board-tag carries a board-type-<类> class by its own name (type colors
-  // are dots-only, the class on a tag is just a stylesheet hook).
+  // 样式钩子）。#1370 起已经作为右上角名字显示的标签、以及前面画过的同名标签不再进标签条——同一个标签名一张卡
+  // 只出现一次，1440 宽五列的标签条不再被挤成省略号。 / Every original label's .board-tag carries a
+  // board-type-<类> class by its own name (type colors are dots-only, the class on a tag is just a stylesheet
+  // hook). From #1370 a label already shown as the top-right name, or sharing a name with an earlier tag, skips
+  // the tag strip — each label name appears once per card, and the strip at 1440 wide five columns no longer
+  // squeezes to an ellipsis.
+  var shown = [];
   for (var i = 0; i < labels.length; i++) {
+    if (labels[i] === tn || shown.indexOf(labels[i]) >= 0) continue;
+    shown.push(labels[i]);
     var tag = document.createElement("span");
     tag.className = "board-tag board-type-" + boardType([labels[i]]);
     tag.textContent = labels[i];
@@ -7584,21 +7608,24 @@ function boardCard(c, at, col) {
     hm.appendChild(tag);
   }
   head.appendChild(hm);
-  // #1344：类型圆点 + 类型名包进 span.board-type 排卡头最后（boardType 取第一个命中的标签，都没命中只画灰点
-  // 不写名）；样式 margin-left:auto 让它在 flex 卡头里靠右上角，议题号与标签在左段。 / #1344: the type dot plus
-  // type name wrap into a span.board-type placed last in the head (boardType takes the first matching label, no
-  // hit draws just the gray dot with no name); its margin-left:auto pins it top-right in the flex head, the
-  // issue number and tags on the left.
+  // #1344：类型圆点 + 类型名包进 span.board-type 排卡头最后（样式 margin-left:auto 让它在 flex 卡头里靠右上角，
+  // 议题号与其余标签在左段）；名字为空（完全没有标签）时只画圆点，不建空的文字节点。 / #1344: the type dot plus
+  // type name wrap into a span.board-type placed last in the head (its margin-left:auto pins it top-right in the
+  // flex head, the issue number and the remaining tags on the left); an empty name (no label at all) draws the
+  // dot alone and builds no empty text node.
   var typ = document.createElement("span");
   typ.className = "board-type";
   var dot = document.createElement("span");
   dot.className = "board-type-dot board-type-" + boardType(labels);
   typ.appendChild(dot);
-  var tn = boardTypeName(labels);
   if (tn !== "") {
     var tne = document.createElement("span");
     tne.className = "board-type-name";
     tne.textContent = tn;
+    // 容器 max-width:60% 会截断长名字，标签条里又不再有这个名字——完整原文进悬停 title。 / The container's
+    // max-width:60% truncates a long name and the tag strip no longer repeats it — the full text rides the hover
+    // title.
+    tne.title = tn;
     typ.appendChild(tne);
   }
   head.appendChild(typ);
@@ -7711,10 +7738,11 @@ function boardCard(c, at, col) {
   if (col === "stuck") {
     var sm = c.stuck && typeof c.stuck === "object" ? c.stuck : null;
     if (sm) {
-      // 原因摘要：与细节行同一份归类文案（空串按 mode 兜底），不带「卡在 泳道」后半；没有 stuck 字段（依赖
-      // 图来的卡）不画。 / The reason summary: the same category copy the detail row uses (an empty one falls
-      // back by mode), without the "stuck at lane" second half; nothing when the stuck field is absent (a
-      // deps-graph card).
+      // 原因摘要：归类文案（空串按 mode 兜底：待拍板落「等人拍板」、其余落「出错停下」）；#1370 起它是卡上原因
+      // 文字的唯一一处（细节块只写「卡在 <阶段>」）；没有 stuck 字段（依赖图来的卡）不画。 / The reason summary:
+      // the category copy (an empty one falls back by mode — a decide card to "awaiting a decision", anything
+      // else to "stopped on error"); from #1370 it is the reason text's only spot on the card (the detail block
+      // says "stuck at <phase>" alone); nothing when the stuck field is absent (a deps-graph card).
       var cat2 = typeof sm.category === "string" && sm.category !== "" ? sm.category : (sm.mode === "decide" ? BD.decide : IB.stError);
       var why = document.createElement("span");
       why.className = "board-st-stuck";
@@ -7728,9 +7756,9 @@ function boardCard(c, at, col) {
   return card;
 }
 // 看板卡的细节块（#1304）：#1348 起细节 div 由 renderBoard 追加进卡片容器 div.board-card 里、排在整卡链接
-// <a> 后面（容器内的兄弟；a 里不能嵌 a）。col 是卡的列键（renderBoard 传）。卡住卡画原因一句（归类短
-// 标签，空串按 mode 兜底：待拍板落「等人拍板」BD.decide、其余落「出错停下」IB.stError；带阶段时按 bd-why 模板拼「卡在 泳道名」，泳道名走 tlLaneName、
-// 认不出落「其他阶段」）——正文一行：有问题原文用问题（前缀「问题：」），没有退停下评论摘录（前缀「摘录：」），
+// <a> 后面（容器内的兄弟；a 里不能嵌 a）。col 是卡的列键（renderBoard 传）。卡住卡带阶段时先画「卡在 <泳道名>」
+// 一行（bd-why 模板，泳道名走 tlLaneName、认不出落「其他阶段」；#1370 起归类原因只在卡片状态行的红字里，这里不再
+// 重复，没有阶段整行不画）——正文一行：有问题原文用问题（前缀「问题：」），没有退停下评论摘录（前缀「摘录：」），
 // 都按码点截 120——#1344 起不再在 JS 里截断：前缀照旧、正文整段放进 .board-q 子 span（CSS pre-line 保留
 // 换行、line-clamp 收起），全文一律进该 span 的悬停 title（收起按版面、不足 120 码点也可能被收；服务端已按固定顺序清洗截 600，这里只管
 // 版面）——末行「到议题上回答」链接（与「等 #n」同样是 meta 行里不带类的 <a>；议题号先过
@@ -7744,9 +7772,9 @@ function boardCard(c, at, col) {
 // renderBoard 不追加。 / A board card's detail block (#1304): from #1348 the detail div is appended by renderBoard
 // into the card's div.board-card container, after the whole-card
 // link <a> (a sibling inside the container; an a can't nest an a). col is the card's column key (passed by renderBoard). A stuck card draws
-// the reason sentence (the short category, an empty one
-// falling back by mode — a decide card to "awaiting a decision" BD.decide, anything else to "stopped on error" IB.stError; with a stage the bd-why template appends "stuck at the
-// lane name" via tlLaneName, unknown falling to "other phase") — then one body line: the question verbatim with
+// the "stuck at <lane name>" row when it carries a stage (the bd-why template, the lane through tlLaneName, unknown falling to "other phase";
+// from #1370 the category reason lives on the card's red status row alone and is never repeated here — a card without a stage draws no such row)
+// — then one body line: the question verbatim with
 // the question prefix when present, the stop comment's excerpt with the excerpt prefix otherwise, both clipped at
 // 120 code points — from #1344 no JS-side clipping anymore: the prefix stays and the whole verbatim body moves
 // into a .board-q child span (CSS pre-line keeps the newlines, line-clamp collapses it), with the full text on
@@ -7769,16 +7797,19 @@ function boardDetail(c, col) {
   var rows = [];
   var s = c && c.stuck && typeof c.stuck === "object" ? c.stuck : null;
   if (s) {
-    // 归类空串时按 mode 兜底：待拍板落「等人拍板」，其余落「出错停下」。 / An empty category falls back by mode:
-    // a decide card to "awaiting a decision", anything else to "stopped on error".
-    var cat = IB.stError;
-    if (typeof s.category === "string" && s.category !== "") cat = s.category;
-    else if (s.mode === "decide") cat = BD.decide;
+    // #1370：归类原因（空串按 mode 兜底）只由卡片状态行的红字写（boardCard），这里不再重复一遍——有阶段时只写
+    // 「卡在 <泳道名>」（bd-why 模板，泳道名走 tlLaneName、认不出落「其他阶段」），没有阶段时整行不画。 /
+    // #1370: the category reason (an empty one falling back by mode) is written once by the card's red status row
+    // (boardCard) and never repeated here — with a stage this row only says "stuck at <lane>" (the bd-why
+    // template, the lane through tlLaneName, unknown falling to "other phase"); without a stage the row doesn't
+    // draw.
     var lane = typeof s.stage === "string" && s.stage !== "" ? tlLaneName(tlLabels(), s.stage) : null;
-    var why = document.createElement("div");
-    why.className = "board-card-meta";
-    why.textContent = lane === null ? cat : BD.why.split("{c}").join(cat).split("{s}").join(lane);
-    rows.push(why);
+    if (lane !== null) {
+      var why = document.createElement("div");
+      why.className = "board-card-meta";
+      why.textContent = BD.why.split("{s}").join(lane);
+      rows.push(why);
+    }
     var body = null;
     var prefix = "";
     if (typeof s.question === "string" && s.question !== "") {
@@ -7787,6 +7818,21 @@ function boardDetail(c, col) {
     } else if (typeof s.excerpt === "string" && s.excerpt !== "") {
       body = s.excerpt;
       prefix = BD.excerpt;
+      // #1376 验收打回：停评论的归类本就按正文开头认（「沙箱出错：…」），摘录于是以红字行已写过的归类开头——卡上
+      // 剥掉「归类 + 中英冒号」这段前缀，原因整卡只出现一次；剥完为空或后面不是冒号就照原文写。弹窗的摘录不动。 /
+      // #1376 verify bounce: the stop comment's category is read off the body's opening ("sandbox error: …"), so
+      // the excerpt opens with the category the red row already wrote — the card drops that "category + colon"
+      // prefix (either-width colon) so the reason shows once per card; when nothing would remain or no colon
+      // follows, the text stays verbatim. The dialog's excerpt is untouched.
+      var catx = typeof s.category === "string" ? s.category : "";
+      if (catx !== "" && body.indexOf(catx) === 0) {
+        var rest = body.slice(catx.length);
+        if (rest.charAt(0) === "：" || rest.charAt(0) === ":") {
+          rest = rest.slice(1);
+          while (rest.charAt(0) === " " || rest.charAt(0) === "\u3000") rest = rest.slice(1);
+          if (rest !== "") body = rest;
+        }
+      }
     }
     if (body !== null) {
       var line = document.createElement("div");
@@ -9402,87 +9448,100 @@ function boardRingDash(step, r) {
   return { len: c * (s / 6), gap: c - c * (s / 6) };
 }
 // 并发位置的圆环（#1346）：span.board-ring 里装一层 span.board-ring-disc（忙碌格先放真实的光晕层
-// span.board-ring-glow——伪元素动画 reduced-motion 的 * 规则停不掉，真元素才停得掉——再放 36×36 的内联 SVG）
-// 与环下阶段名 span.board-ring-phase。SVG 两个 circle：底环 .board-ring-track 与进度弧 .board-ring-arc，颜色
-// 全走语义色变量；弧长由 boardRingDash 给出，step 为 0（认不出的阶段）不建弧，rotate(-90) 让弧从 12 点起画。
-// 环里的议题号（或空闲文案）与环下阶段名只用 textContent（ADR 0020，快照内容不可信），svg 带 role="img" 与
-// aria-label（拼已有文案，不新增句子）；长议题号不降字号（页面字号档最小 12px），textLength 压进环的内径。
+// span.board-ring-glow——伪元素动画 reduced-motion 的 * 规则停不掉，真元素才停得掉——再放 48×48 的内联 SVG，
+// #1374 起放大）与环下文字 span.board-ring-phase。SVG 两个 circle：底环 .board-ring-track 与进度弧
+// .board-ring-arc，颜色全走语义色变量；弧长由 boardRingDash 给出，step 为 0（认不出的阶段）不建弧，rotate(-90)
+// 让弧从 12 点起画。环里只写议题号的数字（不带 #、12px、不用 textLength 压缩，#1374）：议题号过 isIssueNum 时
+// 四位以内原样写、环下写阶段名；超过四位按字符串取后四位写进环（isIssueNum 放行前导 0，不能转数字再切），
+// 环下写「#完整议题号 · 阶段名」；过不了 isIssueNum 时环里不建文字节点，环下写「#原文 · 阶段名」（收紧，
+// #1374 拍板的选项 A）。空闲格环里同样不建文字，环下写 BD.idle。环里与环下的文字都只走 textContent
+// （ADR 0020，快照内容不可信），svg 带 role="img" 与 aria-label（拼已有文案，不新增句子）。
 // / A parallel slot's ring (#1346): span.board-ring holds a span.board-ring-disc (a busy cell puts the real glow
 // layer span.board-ring-glow first — a pseudo-element's animation survives reduced-motion's * rule, a real
-// element's does not — then the 36×36 inline SVG) plus the phase span.board-ring-phase under the ring. The SVG
-// carries two circles: the track .board-ring-track and the progress arc .board-ring-arc, colors all from the
-// semantic variables; the arc length comes from boardRingDash, no arc at step 0 (an unrecognized phase), and
-// rotate(-90) starts the arc at 12 o'clock. The issue number (or the idle wording) inside the ring and the phase
-// under it ride textContent only (ADR 0020 — snapshot content is untrusted), the svg carries role="img" plus an
-// aria-label (assembled from existing copy, no new sentences); long issue numbers never step the font down (the
-// page's smallest type is 12px), textLength compresses them into the ring's inner diameter.
+// element's does not — then the 48×48 inline SVG, grown by #1374) plus the wording span.board-ring-phase under
+// the ring. The SVG carries two circles: the track .board-ring-track and the progress arc .board-ring-arc,
+// colors all from the semantic variables; the arc length comes from boardRingDash, no arc at step 0 (an
+// unrecognized phase), and rotate(-90) starts the arc at 12 o'clock. The ring holds only the issue number's
+// digits (no #, 12px, no textLength squeeze — #1374): a number passing isIssueNum writes up to four digits as
+// is with the phase under it; from five digits on the string's last four go in the ring (isIssueNum admits
+// leading zeros, so never slice a parsed number) and "#full number · phase" goes under; a number failing
+// isIssueNum builds no text node in the ring and "#raw · phase" goes under (fail closed, #1374's decided
+// option A). An idle ring builds no text either and reads BD.idle under it. The text in and under the ring
+// rides textContent only (ADR 0020 — snapshot content is untrusted), the svg carries role="img" plus an
+// aria-label (assembled from existing copy, no new sentences).
 function slotRing(r, idle) {
   var ring = document.createElement("span");
   ring.className = "board-ring";
   var disc = document.createElement("span");
   disc.className = "board-ring-disc";
+  var issue = idle ? "" : String(r.issue);
+  // 环里的数字只在忙碌格、且议题号过 isIssueNum 时才有；超过四位按字符串取后四位（前导 0 原样保留）。环下文字
+  // 缺省是阶段名（空闲格是 BD.idle），两种情况前补完整议题号：议题号过不了 isIssueNum（环里没字，原文只能在
+  // 环下看到），或超过四位（环里只有后四位）。 / The digits in the ring exist only for a busy cell whose issue
+  // number passes isIssueNum; from five digits the string's last four go in (leading zeros kept). The wording
+  // under the ring defaults to the phase (BD.idle when idle) and gains the whole number in two cases: the number
+  // fails isIssueNum (the ring stays blank, the raw text shows only under it), or it runs past four digits
+  // (the ring holds just the last four).
+  var ok = !idle && isIssueNum(issue);
+  var inRing = "";
+  if (ok) inRing = issue.length > 4 ? issue.slice(-4) : issue;
   var phase = idle ? BD.idle : boardStepName(r.phase);
-  var inRing = idle ? BD.idle : "#" + String(r.issue);
+  var under = phase;
+  if (!idle && (!ok || issue.length > 4)) under = "#" + issue + " · " + phase;
   if (!idle) {
     var glow = document.createElement("span");
     glow.className = "board-ring-glow";
     disc.appendChild(glow);
   }
   var svg = document.createElementNS(SVGNS, "svg");
-  svg.setAttribute("viewBox", "0 0 36 36");
-  svg.setAttribute("width", "36");
-  svg.setAttribute("height", "36");
+  svg.setAttribute("viewBox", "0 0 48 48");
+  svg.setAttribute("width", "48");
+  svg.setAttribute("height", "48");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", idle ? BD.idle : "#" + String(r.issue) + " " + phase);
+  svg.setAttribute("aria-label", idle ? BD.idle : "#" + issue + " " + phase);
   var track = document.createElementNS(SVGNS, "circle");
   track.setAttribute("class", "board-ring-track");
-  track.setAttribute("cx", "18");
-  track.setAttribute("cy", "18");
-  track.setAttribute("r", "15");
-  track.setAttribute("stroke-width", "3");
+  track.setAttribute("cx", "24");
+  track.setAttribute("cy", "24");
+  track.setAttribute("r", "20");
+  track.setAttribute("stroke-width", "4");
   track.setAttribute("fill", "none");
   svg.appendChild(track);
   var step = idle ? 0 : boardStep(r.phase);
   if (step > 0) {
-    var dash = boardRingDash(step, 15);
+    var dash = boardRingDash(step, 20);
     var arc = document.createElementNS(SVGNS, "circle");
     arc.setAttribute("class", "board-ring-arc");
-    arc.setAttribute("cx", "18");
-    arc.setAttribute("cy", "18");
-    arc.setAttribute("r", "15");
-    arc.setAttribute("stroke-width", "3");
+    arc.setAttribute("cx", "24");
+    arc.setAttribute("cy", "24");
+    arc.setAttribute("r", "20");
+    arc.setAttribute("stroke-width", "4");
     arc.setAttribute("fill", "none");
     arc.setAttribute("stroke-dasharray", dash.len + " " + dash.gap);
-    arc.setAttribute("transform", "rotate(-90 18 18)");
+    arc.setAttribute("transform", "rotate(-90 24 24)");
     svg.appendChild(arc);
   }
-  var txt = document.createElementNS(SVGNS, "text");
-  txt.setAttribute("x", "18");
-  txt.setAttribute("y", "22");
-  txt.setAttribute("text-anchor", "middle");
-  txt.setAttribute("class", "board-ring-text");
-  txt.textContent = inRing;
-  // 长议题号不降字号（页面字号档最小 12px，#1030 的整页守卫），textLength 把整串压进环的内径
-  // （spacingAndGlyphs 整体压缩，字距不散架）。四个字符起就压：「#258」在 12px / 600 下约 28px 宽，已经比
-  // r=15、描边 3 的内径 27px 宽，压到 24 两边各留 1.5px 不碰弧；三个字符以内与「空闲」放得下、原样。
-  // / A long issue number never steps the font down (the page's smallest type is 12px, #1030's whole-page
-  // guard); textLength compresses the run into the ring's inner diameter (spacingAndGlyphs squeezes it whole,
-  // the letter spacing never falls apart). The squeeze starts at four characters: "#258" at 12px / 600 runs
-  // ~28px wide, already wider than the 27px inner diameter of r=15 with a 3px stroke, so 24 leaves 1.5px clear
-  // of the arc on each side; three characters or fewer and the idle wording fit and stay as is.
-  if (inRing.length > 3) {
-    txt.setAttribute("textLength", "24");
-    txt.setAttribute("lengthAdjust", "spacingAndGlyphs");
+  // 环里的数字：x / y 都落在圆心 24，text-anchor 与 dominant-baseline 横竖居中；字号 12px 由样式给。四位数字
+  // 在 12px / 600 下约 28px 宽，落在 r=20、描边 4 的内径 36 里，不写 textLength。 / The digits in the ring: x
+  // and y both sit on the centre 24, centred across and down by text-anchor and dominant-baseline; the 12px
+  // size comes from the style. Four digits run ~28px wide at 12px / 600, inside the 36 inner diameter of r=20
+  // with a 4px stroke — no textLength.
+  if (inRing !== "") {
+    var txt = document.createElementNS(SVGNS, "text");
+    txt.setAttribute("x", "24");
+    txt.setAttribute("y", "24");
+    txt.setAttribute("text-anchor", "middle");
+    txt.setAttribute("dominant-baseline", "central");
+    txt.setAttribute("class", "board-ring-text");
+    txt.textContent = inRing;
+    svg.appendChild(txt);
   }
-  svg.appendChild(txt);
   disc.appendChild(svg);
   ring.appendChild(disc);
-  if (!idle) {
-    var ph = document.createElement("span");
-    ph.className = "board-ring-phase";
-    ph.textContent = phase;
-    ring.appendChild(ph);
-  }
+  var ph = document.createElement("span");
+  ph.className = "board-ring-phase";
+  ph.textContent = under;
+  ring.appendChild(ph);
   return ring;
 }
 // 一个忙碌位置的格：带合法议题号与日志名时是 <details>（空闲格与不带日志的忙碌格仍由 renderBoard 画 span）。
