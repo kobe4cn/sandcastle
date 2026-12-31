@@ -1,15 +1,17 @@
 // board-forge（#1378，工厂总览六-1）的测试：buildBoardForge 把 picked 列表按标签分成卡住 / 待审、原因取该议题
 // 最后一条 notify:stuck 事件、标题截 200 码点原因截 300 码点、stuckCards 按议题号升序；writeBoardForge 原子写 +
 // 失败只警告；readBoardForge 对缺失 / 坏 JSON / 顶层字段不对一律 undefined（不冒充 0），卡住列表里单张字段不对
-// 丢掉那张；writeBoardForgePass 是控制器一轮的写入步骤（列议题 / 读事件 / 写盘，失败只警告不抛）；main.ts 在
-// writeMetricsPass 里接线、不在 plan 里写。
+// 丢掉那张，路径不是普通文件（管道 / 目录 / 符号链接）就不读、同样 undefined；writeBoardForgePass 是控制器一轮的
+// 写入步骤（列议题 / 读事件 / 写盘，失败只警告不抛）；main.ts 在 writeMetricsPass 里接线、不在 plan 里写。
 // board-forge tests (#1378, factory overview part 6-1): buildBoardForge splits the picked listing into stuck / review
 // by label, takes the reason from the ticket's last notify:stuck event, clips titles to 200 and reasons to 300 code
 // points, and orders stuckCards by issue number; writeBoardForge writes atomically and only warns on failure;
-// readBoardForge returns undefined for a missing file / broken JSON / mistyped top-level fields (never posing as 0) and
-// drops a stuck card with a mistyped field; writeBoardForgePass is the controller's per-pass write step (list / read
+// readBoardForge returns undefined for a missing file / broken JSON / mistyped top-level fields (never posing as 0),
+// drops a stuck card with a mistyped field, and never reads a path that isn't a regular file (pipe / directory /
+// symlink), answering undefined there too; writeBoardForgePass is the controller's per-pass write step (list / read
 // events / write, failures only warn and never throw); main.ts wires it into writeMetricsPass, never into plan.
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -348,6 +350,31 @@ describe("writeBoardForge / readBoardForge", () => {
     expect(readBoardForge(root, 0)).toBeUndefined();
     // 没有文件时上限不改变结论。 / With no file the cap doesn't change the answer.
     expect(readBoardForge(tempDir(), 1)).toBeUndefined();
+  });
+
+  it("路径不是普通文件 → undefined、不读：是个目录时不读", () => {
+    const root = tempDir();
+    mkdirSync(join(root, BOARD_FORGE_JSON), { recursive: true });
+    expect(readBoardForge(root)).toBeUndefined();
+  });
+
+  it("路径不是普通文件 → undefined、不读：是个管道（FIFO）时立刻回，不卡在同步读上", () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    execFileSync("mkfifo", [join(root, BOARD_FORGE_JSON)]);
+    expect(readBoardForge(root)).toBeUndefined();
+  });
+
+  it("路径不是普通文件 → undefined、不读：是个符号链接时不跟——指过去的是合法快照也不读", () => {
+    const snap = build([listed(31, "卡住的票", [LABELS.stuck])]);
+    const real = tempDir();
+    writeBoardForge(real, snap);
+    // 对照：真文件直接读得回，符号链接那一份读不出出自链接本身。 / Control: the real file reads back directly, so the symlinked copy failing comes from the link itself.
+    expect(readBoardForge(real)).toEqual(snap);
+    const link = tempDir();
+    mkdirSync(join(link, ".sandcastle", "logs"), { recursive: true });
+    symlinkSync(join(real, BOARD_FORGE_JSON), join(link, BOARD_FORGE_JSON));
+    expect(readBoardForge(link)).toBeUndefined();
   });
 
   it("写失败只警告、不抛（验收标准 1、2）", () => {

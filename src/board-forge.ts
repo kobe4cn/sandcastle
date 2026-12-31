@@ -16,9 +16,10 @@
 // 页面一律走 textContent）。
 // 写：先临时文件再改名（`writeJsonAtomic`），失败只警告——快照是观测数据（ADR 0009），不能因为它写不进去拖累
 // 本轮其他动作。调度失败的轮次（列议题 / 读事件抛错）不写盘、沿用旧文件，连续失败超过过期阈值后读端按过期
-// 处理。读：文件缺失 / 读不了 / 坏 JSON / 顶层字段类型不对 / 数字不是有限非负整数，一律回 `undefined`
-// （不冒充 0）；卡住列表里单张字段不对就丢掉那张，其余照读，`stuck` 以实际读到的张数为准；标题 / 原因再按
-// 写端的上限截一次（文件是本机文件，可能被手改）。
+// 处理。读：先 `lstat` 确认是普通文件再读（照 gate-result.ts 的规矩，#1053）——管道会卡在打开上、设备读个没完，
+// 目录和符号链接也不读；文件缺失 / 读不了 / 不是普通文件 / 坏 JSON / 顶层字段类型不对 / 数字不是有限非负整数，
+// 一律回 `undefined`（不冒充 0）；卡住列表里单张字段不对就丢掉那张，其余照读，`stuck` 以实际读到的张数为准；
+// 标题 / 原因再按写端的上限截一次（文件是本机文件，可能被手改）。
 // The factory snapshot board-forge.json (#1378, factory overview part 6-1, parent #1323): every pass (including passes
 // whose slots are all full and that never call plan) the control process writes this project's "stuck" and "review"
 // tickets into `.sandcastle/logs/board-forge.json` from writeMetricsPass, and the factory overview and boardForDir only
@@ -45,11 +46,13 @@
 // Write: temp file then rename (`writeJsonAtomic`), failures only warn — the snapshot is observational data (ADR 0009)
 // and must not hold up the rest of the pass. A pass whose scheduling failed (listing or reading events threw) writes
 // nothing and keeps the old file; once failures outlast the staleness threshold the reader treats it as stale. Read:
-// a missing / unreadable file, broken JSON, mistyped top-level fields, or a number that isn't a finite non-negative
-// integer all return `undefined` (never posing as 0); a stuck card with a mistyped field is dropped and the rest
-// still read, `stuck` follows the cards actually read; titles / reasons clip once more by the writer's caps (the
-// file lives on this machine and can be hand-edited).
-import { readFileSync, statSync } from "node:fs";
+// `lstat` first and only a regular file is read (the gate-result.ts rule, #1053) — a pipe blocks on open, a device
+// never ends, and a directory or symlink isn't read either; a missing / unreadable / non-regular file, broken JSON,
+// mistyped top-level fields, or a number that isn't a finite non-negative integer all return `undefined` (never
+// posing as 0); a stuck card with a mistyped field is dropped and the rest still read, `stuck` follows the cards
+// actually read; titles / reasons clip once more by the writer's caps (the file lives on this machine and can be
+// hand-edited).
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { clipText } from "./console/redact.ts";
 import { writeJsonAtomic } from "./delivery-state.ts";
@@ -157,24 +160,32 @@ function readCard(v: unknown): BoardForgeCard | undefined {
 }
 
 /**
- * 读回工厂快照：文件缺失 / 读不了 / 坏 JSON / 顶层字段类型不对（含 `at` 解析不出时刻）/ 数字不是有限非负整数，
- * 一律回 `undefined`——读端据此显示「—」，不冒充 0。卡住列表里单张字段不对就丢掉那张，其余照读（顺序照文件）；
- * 多余字段不管。`stuck` 以实际读到的 `stuckCards` 张数为准，不取文件里的数：丢掉坏卡之后两者可能对不上，
- * 按张数算页面上的数字才和卡片一致。`maxBytes` 超上限整份回 `undefined`：文件是控制器原子重写的整份 JSON，
- * 超大即是损坏。
- * Read the factory snapshot back: a missing / unreadable file, broken JSON, mistyped top-level fields (including an
- * `at` that doesn't parse), or a number that isn't a finite non-negative integer all return `undefined` — the reader
- * shows "—" for that, never posing as 0. A stuck card with a mistyped field is dropped and the rest still read (in file
- * order); extra fields are ignored. `stuck` follows the `stuckCards` actually read, never the number in the file: once
- * bad cards are dropped the two can disagree, and only the count keeps the page's number matching its cards. Over the
- * `maxBytes` cap the whole file reads as `undefined`: the controller atomically rewrites it as one JSON document, so
- * oversized means corrupt.
+ * 读回工厂快照：先 `lstat` 确认是普通文件再读——控制台是同步读，路径上是个管道（FIFO）会卡在打开上、设备
+ * 文件读个没完，目录和符号链接（不跟）也一概不读（照 #1053 的规矩）。文件缺失 / 读不了 / 不是普通文件 /
+ * 坏 JSON / 顶层字段类型不对（含 `at` 解析不出时刻）/ 数字不是有限非负整数，一律回 `undefined`——读端据此
+ * 显示「—」，不冒充 0。卡住列表里单张字段不对就丢掉那张，其余照读（顺序照文件）；多余字段不管。`stuck` 以
+ * 实际读到的 `stuckCards` 张数为准，不取文件里的数：丢掉坏卡之后两者可能对不上，按张数算页面上的数字才和
+ * 卡片一致。`maxBytes` 超上限整份回 `undefined`：文件是控制器原子重写的整份 JSON，超大即是损坏。
+ * Read the factory snapshot back: `lstat` first and only a regular file is read — the console reads synchronously,
+ * so a pipe (FIFO) on the path blocks on open and a device file never ends, and a directory or symlink (never
+ * followed) isn't read either (the #1053 rule). A missing / unreadable / non-regular file, broken JSON, mistyped
+ * top-level fields (including an `at` that doesn't parse), or a number that isn't a finite non-negative integer all
+ * return `undefined` — the reader shows "—" for that, never posing as 0. A stuck card with a mistyped field is dropped
+ * and the rest still read (in file order); extra fields are ignored. `stuck` follows the `stuckCards` actually read,
+ * never the number in the file: once bad cards are dropped the two can disagree, and only the count keeps the page's
+ * number matching its cards. Over the `maxBytes` cap the whole file reads as `undefined`: the controller atomically
+ * rewrites it as one JSON document, so oversized means corrupt.
  */
 export function readBoardForge(root: string, maxBytes?: number): BoardForge | undefined {
   let text: string;
   try {
     const file = join(root, BOARD_FORGE_JSON);
-    if (maxBytes !== undefined && statSync(file).size > maxBytes) return undefined;
+    // 用 lstat 不用 stat：不跟随符号链接，链接本身不是普通文件就拒（照 gate-result.ts 的写法）。
+    // lstat rather than stat: it doesn't follow symlinks, so a link is rejected as the non-regular file it is (as
+    // gate-result.ts does).
+    const st = lstatSync(file);
+    if (!st.isFile()) return undefined;
+    if (maxBytes !== undefined && st.size > maxBytes) return undefined;
     text = readFileSync(file, "utf8");
   } catch {
     return undefined;
