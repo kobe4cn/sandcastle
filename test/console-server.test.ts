@@ -8047,7 +8047,7 @@ describe("startConsole", () => {
   // mid-animation settles every in-flight card first so nothing stacks, and reduced-motion or another route
   // stays instant (no inline styles, no classes). The repo has no real-browser test framework, so per the
   // decided comment on #1316 an in-process fake DOM calls renderBoard twice on the same document to lock it.
-  it("看板动效（#1345）：li[data-issue] 跨帧复用、换列 FLIP 与进出场淡入淡出、中途打断跳终态、reduced-motion 与别的路由不设内联样式不挂 class；最后一张卡离场时列保高、空态等节点移除后才出现（#1372）", async () => {
+  it("看板动效（#1345）：li[data-issue] 跨帧复用、换列 FLIP 与进出场淡入淡出、中途打断跳终态、reduced-motion 与别的路由不设内联样式不挂 class；最后一张卡离场时列保高、空态等节点移除后才出现（#1372）；淡出中途来软帧（CI 回包 / 日志展开）不截断淡出，待审列多张卡同帧离场也看得见淡出（#1372 验收打回）", async () => {
     const page = consolePage();
     const grab = (name: string) => {
       const s = page.indexOf("function " + name + "(");
@@ -8964,34 +8964,115 @@ describe("startConsole", () => {
     expect(lvEmpty.hidden).toBe(false);
     runClock();
     expect(clock).toHaveLength(0);
-    // ⑯（#1372）：淡出中途来软帧（CI 回包 / 日志展开，同一帧数据）——尾部清理照旧把淡出中的节点摘掉，
-    // 离场档案必须当场收尾：min-height 不留到 450ms 兜底才清，空态立即出现。 / ⑯ (#1372): a soft frame lands
-    // mid-fade (CI reply / log expansion, the same frame data) — the tail cleanup still detaches the fading node,
-    // so the leave record must finish right there: no min-height lingering until the 450ms fallback, and the
-    // empty state shows at once.
-    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [cd("902")] });
-    lv.draw({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] });
+    // 软帧直画：照 CI 回包 / 日志展开回包的写法拿同一帧数据 renderBoard(last, true)，不经 draw（那是常规帧）。
+    // / A direct soft frame: the way the CI reply / log-expansion reply do it, renderBoard(last, true) on the same
+    // frame data — never through draw (that is a regular frame).
+    const softDraw = (box: ReturnType<typeof mkApi>, columns: Record<string, unknown[]>): void => {
+      (box.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(snap(columns), true);
+    };
+    // ⑯（#1372 浏览器验收打回后改）：淡出中途来软帧（CI 回包 / 日志展开，同一帧数据）——淡出中的节点不摘，
+    // 留给它自己的 transitionend / 兜底收尾：li 还在列里、.board-leave 与绝对定位都在，min-height 保持、空态
+    // 藏着。旧写法在软帧的尾部清理里把节点摘掉并当场收尾；可待审列的 PR 集合一变就重拉 CI，回包只要落在淡出
+    // 结束之前，那一列的离场淡出就整段看不见（演示与验收实测回包只要几十毫秒）。淡出走完（transitionend）才
+    // 摘节点、清 min-height、露空态，兜底计时器跟着清空。
+    // / ⑯ (revised after #1372's browser-acceptance bounce): a soft frame lands mid-fade (CI reply / log
+    // expansion, the same frame data) — the fading node is not detached and is left to its own transitionend /
+    // fallback finish: the li stays in its column with .board-leave and the absolute position, the min-height
+    // holds and the empty state stays hidden. The old code detached and finished it right in the tail cleanup;
+    // but any change to the review column's PR set refetches CI, and a reply landing before the fade ended hid
+    // that column's whole leave fade (the demo and the acceptance measured the reply within tens of
+    // milliseconds). Only once the fade ends (transitionend) does the node drop, the min-height clear and the
+    // empty state show; the fallback timer drains with it.
+    const ls = mkApi("route-board", false);
+    const lsUl = ls.doc.getElementById("bd-list-merged");
+    ls.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("902")] });
+    ls.draw({ todo: [], running: [], stuck: [], review: [], merged: [] });
     flushRaf();
-    expect(lvUl.style.minHeight).toBe("50px");
-    expect(lvUl.kids).toEqual([lvBack]);
-    expect(lvBack.classList.contains("board-leave")).toBe(true);
-    (lv.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(snap({ todo: [cd("40")], running: [], stuck: [], review: [], merged: [] }), true);
-    expect(lvUl.kids).toHaveLength(0);
-    expect(lvBack.parentNode).toBeNull();
-    expect(lvUl.style.minHeight).toBe("");
-    expect(lvEmpty.hidden).toBe(false);
+    const lsFade = lsUl.kids[0]!;
+    const lsEmpty = ls.doc.getElementById("bd-e-merged");
+    expect(lsFade.classList.contains("board-leave")).toBe(true);
+    softDraw(ls, { todo: [], running: [], stuck: [], review: [], merged: [] });
+    expect(lsUl.kids).toEqual([lsFade]);
+    expect(lsFade.classList.contains("board-leave")).toBe(true);
+    expect(lsFade.style.position).toBe("absolute");
+    expect(lsUl.style.minHeight).toBe("50px");
+    expect(lsEmpty.hidden).toBe(true);
+    (lsFade.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(lsUl.kids).toHaveLength(0);
+    expect(lsFade.parentNode).toBeNull();
+    expect(lsUl.style.minHeight).toBe("");
+    expect(lsEmpty.hidden).toBe(false);
     runClock();
     expect(clock).toHaveLength(0);
-    // 两张卡同帧离场后来软帧：两个档案一起收尾，min-height 才清。 / Two cards leave in one frame, then a soft
-    // frame: both records finish together before the min-height clears.
-    l2.draw({ todo: [], running: [], stuck: [], review: [cd("1001"), cd("1002")], merged: [] });
-    l2.draw({ todo: [], running: [], stuck: [], review: [], merged: [] });
+    // 回包落在挂 .board-leave 的那一拍 rAF 之前也一样：节点留着，rAF 照常挂 class。 / The same when the reply
+    // lands before the rAF that hangs .board-leave: the node stays and the rAF still adds the class.
+    ls.draw({ todo: [], running: [], stuck: [], review: [], merged: [cd("902")] });
+    ls.draw({ todo: [], running: [], stuck: [], review: [], merged: [] });
+    const lsFade2 = lsUl.kids[0]!;
+    expect(lsFade2.classList.contains("board-leave")).toBe(false);
+    softDraw(ls, { todo: [], running: [], stuck: [], review: [], merged: [] });
+    expect(lsUl.kids).toEqual([lsFade2]);
+    expect(lsUl.style.minHeight).toBe("50px");
     flushRaf();
-    expect(l2Ul.style.minHeight).toBe("100px");
-    (l2.api.renderBoard as (s: Record<string, unknown>, soft?: boolean) => void)(snap({ todo: [], running: [], stuck: [], review: [], merged: [] }), true);
-    expect(l2Ul.kids).toHaveLength(0);
-    expect(l2Ul.style.minHeight).toBe("");
-    expect(l2.doc.getElementById("bd-e-review").hidden).toBe(false);
+    expect(lsFade2.classList.contains("board-leave")).toBe(true);
+    // 这一段走 450ms 兜底计时器收尾（transitionend 没来）。 / This stretch finishes on the 450ms fallback
+    // timer (no transitionend arrives).
+    runClock();
+    expect(lsUl.kids).toHaveLength(0);
+    expect(lsUl.style.minHeight).toBe("");
+    expect(lsEmpty.hidden).toBe(false);
+    expect(clock).toHaveLength(0);
+    // 两张卡同帧离场后来软帧（连着两帧：CI 回包之后再展开日志）：两张都留在列里，一张先收尾不清，最后一张
+    // 收尾才清、空态才出现。 / Two cards leave in one frame, then soft frames (two in a row: the CI reply,
+    // then a log expansion): both stay in the column, the first to finish does not clear, only the last one
+    // does and only then does the empty state show.
+    const ls2 = mkApi("route-board", false);
+    const ls2Ul = ls2.doc.getElementById("bd-list-review");
+    ls2.draw({ todo: [], running: [], stuck: [], review: [cd("1001"), cd("1002")], merged: [] });
+    const ls2E = ls2Ul.kids[0]!;
+    const ls2F = ls2Ul.kids[1]!;
+    ls2.draw({ todo: [], running: [], stuck: [], review: [], merged: [] });
+    flushRaf();
+    softDraw(ls2, { todo: [], running: [], stuck: [], review: [], merged: [] });
+    softDraw(ls2, { todo: [], running: [], stuck: [], review: [], merged: [] });
+    expect(ls2Ul.style.minHeight).toBe("100px");
+    expect(ls2Ul.kids).toEqual([ls2E, ls2F]);
+    expect(ls2E.classList.contains("board-leave")).toBe(true);
+    expect(ls2F.classList.contains("board-leave")).toBe(true);
+    expect(ls2.doc.getElementById("bd-e-review").hidden).toBe(true);
+    (ls2E.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(ls2Ul.style.minHeight).toBe("100px");
+    expect(ls2Ul.kids).toEqual([ls2F]);
+    expect(ls2.doc.getElementById("bd-e-review").hidden).toBe(true);
+    (ls2F.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(ls2Ul.style.minHeight).toBe("");
+    expect(ls2Ul.kids).toHaveLength(0);
+    expect(ls2.doc.getElementById("bd-e-review").hidden).toBe(false);
+    runClock();
+    expect(clock).toHaveLength(0);
+    // 软帧只跳过淡出中的那一个：号没过校验的卡每帧新建，它的旧节点排在淡出节点前面，照样摘掉——跳过的范围
+    // 收不住（整段第 n 位之后都不摘）时列里会一帧多攒一个。 / A soft frame skips only the fading one: a card
+    // whose number fails validation rebuilds every frame, and its old node — sitting ahead of the fading node —
+    // still drops; were the skip any wider (nothing past slot n dropped) the column would gain one per frame.
+    const ls3 = mkApi("route-board", false);
+    const ls3Ul = ls3.doc.getElementById("bd-list-todo");
+    const bad = { issue: "12x", title: "坏号卡", labels: [] };
+    ls3.draw({ todo: [cd("1001"), bad], running: [], stuck: [], review: [], merged: [] });
+    ls3.draw({ todo: [bad], running: [], stuck: [], review: [], merged: [] });
+    flushRaf();
+    expect(ls3Ul.kids).toHaveLength(2);
+    const ls3Fade = ls3Ul.kids[1]!;
+    expect(ls3Fade.getAttribute("data-issue")).toBe("1001");
+    expect(ls3Fade.classList.contains("board-leave")).toBe(true);
+    softDraw(ls3, { todo: [bad], running: [], stuck: [], review: [], merged: [] });
+    expect(ls3Ul.kids).toHaveLength(2);
+    expect(ls3Ul.kids[0]!.getAttribute("data-issue")).toBeNull();
+    expect(ls3Ul.kids[1]).toBe(ls3Fade);
+    expect(ls3Ul.style.minHeight).toBe("100px");
+    (ls3Fade.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(ls3Ul.kids).toHaveLength(1);
+    expect(ls3Fade.parentNode).toBeNull();
+    expect(ls3Ul.style.minHeight).toBe("");
     runClock();
     expect(clock).toHaveLength(0);
     // ⑰（#1372，验收标准 2）：reduced-motion 下一列最后一张卡离场——不设 min-height、节点立即移除、空态立即
@@ -9004,6 +9085,67 @@ describe("startConsole", () => {
     expect("minHeight" in lrmUl.style).toBe(false);
     expect(lrmUl.kids).toHaveLength(0);
     expect(lrm.doc.getElementById("bd-e-merged").hidden).toBe(false);
+    runClock();
+    expect(clock).toHaveLength(0);
+    expect(rafQ).toHaveLength(0);
+    // ⑱（#1372 浏览器验收打回，先红后绿）：待审列两张带 PR 号的卡同一帧离场、列变空。待审 PR 集合一变，
+    // renderBoard 就重拉 CI，回包（这里的 fetch 桩被拒，catch 同样重画）拿同一帧数据走软帧——真浏览器里几十
+    // 毫秒内就到。淡出中途断言两张 li 都还在列里、.board-leave 与绝对定位都在，ul 保持离场前的高度、空态没
+    // 出现；淡出走完 li 被移除、空态出现。进程内假 DOM 没有 CSS 引擎，「opacity 介于 0 和 1 之间」由样式锁
+    // （.board-leave 把 opacity 过渡到 0、400ms）加「class 挂着、节点没摘」保证，数值只能在真浏览器里量（验收
+    // 会话的事）。 / ⑱ (#1372's browser-acceptance bounce, red then green): two cards carrying PR numbers leave
+    // the review column in one frame and the column empties. Any change to the review PR set makes renderBoard
+    // refetch CI, and the reply (the fetch stub here rejects, the catch re-renders too) redraws the same frame
+    // data as a soft frame — within tens of milliseconds in a real browser. Mid-fade assert both li's stay in
+    // the column with .board-leave and the absolute position, the ul keeps the pre-leave height and the empty
+    // state has not appeared; once the fade ends the li's are removed and the empty state shows. The in-process
+    // fake DOM has no CSS engine, so "opacity between 0 and 1" rests on the style lock (.board-leave
+    // transitions opacity to 0 over 400ms) plus "the class is on and the node is not detached"; the numeric
+    // values can only be measured in a real browser (the verify session's job).
+    const lci = mkApi("route-board", false, true);
+    const lciUl = lci.doc.getElementById("bd-list-review");
+    const rcd = (issue: string, pr: string): Record<string, unknown> => ({ issue: issue, title: "待审卡" + issue, labels: [], pr: pr });
+    lci.draw({ todo: [], running: [], stuck: [], review: [rcd("1001", "1042"), rcd("959", "1043")], merged: [] });
+    // 首帧进路由那一次 CI 拉取先让它落定，下一帧重拉的回包才是落在淡出中途的那一个。 / Let the route-entry
+    // CI fetch of the first frame settle first, so the refetch reply of the next frame is the one landing
+    // mid-fade.
+    await new Promise((r) => setTimeout(r, 0));
+    const lciA = lciUl.kids[0]!;
+    const lciB = lciUl.kids[1]!;
+    expect("minHeight" in lciUl.style).toBe(false);
+    lci.draw({ todo: [], running: [], stuck: [], review: [], merged: [] });
+    flushRaf();
+    expect(lciUl.style.minHeight).toBe("100px");
+    expect(consoleStyle()).toContain(".board-leave { opacity:0; transition:opacity 400ms ease-out, transform 400ms ease-out; }");
+    // CI 回包的软帧落在淡出中途：微任务跑完后两张 li 都还在、class 与绝对定位都在，列高与空态都没动。
+    // / The CI reply's soft frame lands mid-fade: with the microtasks drained both li's are still there with
+    // the class and the absolute position, the column height and the empty state untouched.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(lciUl.style.minHeight).toBe("100px");
+    // 离场节点按议题号升序挂回列尾（boardPool 的整数键次序），DOM 先后不是约定，只断言两张都在。 / The leaving
+    // nodes re-append in ascending issue-number order (boardPool's integer-key order); their DOM order is no
+    // contract, so only assert both are there.
+    expect(lciUl.kids).toHaveLength(2);
+    expect(lciUl.kids).toEqual(expect.arrayContaining([lciA, lciB]));
+    expect(lciA.classList.contains("board-leave")).toBe(true);
+    expect(lciB.classList.contains("board-leave")).toBe(true);
+    expect(lciA.style.position).toBe("absolute");
+    expect(lciB.style.position).toBe("absolute");
+    expect(lci.doc.getElementById("bd-e-review").hidden).toBe(true);
+    // 结束：两张各自 transitionend 收尾，最后一张之后 li 全部移除、min-height 清空、空态出现。
+    // / The end: each finishes on its own transitionend; after the last one the li's are all removed, the
+    // min-height clears and the empty state shows.
+    (lciA.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(lciUl.style.minHeight).toBe("100px");
+    expect(lciUl.kids).toEqual([lciB]);
+    expect(lci.doc.getElementById("bd-e-review").hidden).toBe(true);
+    (lciB.listeners["transitionend"]?.[0] as ((ev?: { animationName?: string }) => void) | undefined)?.();
+    expect(lciUl.style.minHeight).toBe("");
+    expect(lciUl.kids).toHaveLength(0);
+    expect(lciA.parentNode).toBeNull();
+    expect(lciB.parentNode).toBeNull();
+    expect(lci.doc.getElementById("bd-e-review").hidden).toBe(false);
+    expect(lci.doc.getElementById("bd-e-review").textContent).toBe("没有等你评审的 PR");
     runClock();
     expect(clock).toHaveLength(0);
     expect(rafQ).toHaveLength(0);

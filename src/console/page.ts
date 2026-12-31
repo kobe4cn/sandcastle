@@ -8128,7 +8128,8 @@ function boardSettle() {
 // regular boardSettle there jumps the whole frame's FLIP and state motion to their end states (the review
 // measured the class and transform alive at 3ms, all gone at 14ms). A soft frame skips the settle and lets
 // in-flight animations finish on their own events / timers; the data is unchanged, so the measured old spot
-// equals the transformed current spot, the offset is zero, and no FLIP restarts either.
+// equals the transformed current spot, the offset is zero, and no FLIP restarts either. A leave fade in flight
+// stays in its column the same way (#1372: the tail cleanup in renderBoard skips nodes still fading).
 // 挂收尾：结束事件或兜底计时器——transitionend 配 450ms（#1345 的过渡），animationend 配时长最长的动画加
 // 200ms（#1347：抖动 .6s 先结束，光 1.2s 后结束，只有 board-glow 的 animationend 摘得到 class）。reduced-motion
 // 的全局 transition:none / animation:none 会让这两个事件都不触发，计时器必须有。only 是可选的 animationName
@@ -8234,7 +8235,9 @@ function boardFadeOut(el, ul, rect, heights) {
   });
   boardWait(a);
 }
-// 这张卡还有没收尾的离场档案吗（#1372）。 / Does this card still hold an unfinished leave record (#1372)?
+// 这张卡还有没收尾的离场档案吗（#1372）：renderBoard 的尾部清理靠它认出软帧里还在淡出的节点，那些不摘。
+// / Does this card still hold an unfinished leave record (#1372)? renderBoard's tail cleanup uses it to tell the
+// nodes still fading on a soft frame apart — those are not dropped.
 function boardLeavingLive(el) {
   for (var i = 0; i < boardAnim.length; i++) {
     if (boardAnim[i].leaving && boardAnim[i].el === el && !boardAnim[i].done) return boardAnim[i];
@@ -8513,19 +8516,27 @@ function renderBoard(snap, soft) {
   // 量新位置做 FLIP（先写后读，只排版一次）。 / #1345: whatever sits past slot n in each column is an old node
   // this frame no longer shows (column changers were already moved off by insertBefore), so drop it; only then
   // read every new spot for the FLIP (all writes before reads, a single layout).
+  // #1372 验收打回：还在淡出的离场节点不在这里摘，交给它自己的 transitionend / 450ms 兜底收尾。它们只会出现在
+  // 软帧里（常规帧开头的 boardSettle 已经收尾），而软帧（CI 回包 / 日志展开）画的就是上一帧的同一份数据，在途
+  // 动画本该走完；原先在这里摘掉，待审列的 PR 集合一变就重拉 CI，回包只要落在 400ms 淡出结束之前，那一列的
+  // 离场淡出就整段看不见（演示与验收实测回包只要几十毫秒，列当场塌成空态）。第 n 位之后从尾部往前摘、只跳过
+  // 这些淡出中的：别处的多余节点（号没过校验、每帧新建的旧卡）照摘，第 n 位之前是本帧的卡，不碰。
+  // / #1372 acceptance bounce: a node still fading out is not dropped here — it is left to its own transitionend /
+  // 450ms fallback. Such nodes only exist on a soft frame (a regular frame's opening boardSettle already finished
+  // them), and a soft frame (CI reply / log expansion) paints the very same data as the last frame, where in-flight
+  // motion is meant to run its course; dropping them here meant any change to the review column's PR set refetched
+  // CI, and a reply landing before the 400ms fade ended hid that column's whole leave fade (the demo and the
+  // acceptance measured the reply within tens of milliseconds — the column collapsed into its empty state at
+  // once). Past slot n the walk goes from the tail and skips only the fading ones: every other leftover (an
+  // unchecked number's per-frame rebuild) still drops, and slots before n are this frame's own cards, never
+  // touched.
   for (var q = 0; q < lists.length; q++) {
     var ul = lists[q].ul;
     if (ul.children == null) continue;
-    while (ul.children.length > lists[q].n) {
-      var tail = ul.children[ul.children.length - 1];
+    for (var t = ul.children.length - 1; t >= lists[q].n; t--) {
+      var tail = ul.children[t];
+      if (boardLeavingLive(tail)) continue;
       ul.removeChild(tail);
-      // 软帧（CI 回包 / 日志展开）跳过了开头的 boardSettle，刚摘掉的这张可能还在淡出：离场档案当场收尾，
-      // #1372 的 min-height 不留到 450ms 兜底才清、空态立即出现（常规帧开头已经收尾，走不到这里）。
-      // / A soft frame (CI reply / log expansion) skipped the opening boardSettle, so the node just detached may
-      // still be fading out: finish its leave record on the spot, so #1372's min-height does not linger until the
-      // 450ms fallback and the empty state shows at once (a regular frame settled up front and never gets here).
-      var live = boardLeavingLive(tail);
-      if (live) boardFinish(live);
     }
   }
   // FLIP 的 L-I-P：Last 量新 rect，Invert 按旧 rect 算位移把 transform 摆回起点，Play 交给 boardFly 的下一帧。
