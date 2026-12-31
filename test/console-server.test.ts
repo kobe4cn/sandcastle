@@ -7674,7 +7674,7 @@ describe("startConsole", () => {
           ],
           stuck: [
             { issue: "953", title: "无标签卡住", labels: [], stuck: { mode: "decide", stage: "implement", question: "要继续吗" } },
-            { issue: "1103", title: "建沙箱失败", labels: [], stuck: { mode: "error", category: "沙箱出错", stage: "prep", excerpt: "WorktreeError: create failed" } },
+            { issue: "1103", title: "建沙箱失败", labels: [], stuck: { mode: "error", category: "沙箱出错", stage: "prep", excerpt: "沙箱出错：WorktreeError: create failed" } },
           ],
           review: [],
           merged: [],
@@ -7703,6 +7703,14 @@ describe("startConsole", () => {
     expect(count([sandboxBox], "沙箱出错")).toBe(1);
     expect(sandboxBox.kids[0]!.kids[2]?.kids[0]?.textContent).toBe("沙箱出错");
     expect(sandboxBox.kids[1]!.kids[0]?.textContent).toBe("卡在 准备");
+    // 真实停评论的摘录以归类前缀开头（「沙箱出错：…」，归类本就按开头认）：卡上摘录剥掉这个前缀，原因整卡只出现
+    // 一次（#1376 验收打回）；正文其余部分与悬停 title 照旧。 / A real stop comment's excerpt opens with the
+    // category prefix ("沙箱出错：…" — the category is read off that opening): the card's excerpt drops it so the
+    // reason shows once per card (#1376 verify bounce); the rest of the body and the hover title stay.
+    const sandboxQ = sandboxBox.kids[1]!.kids[1]!;
+    expect(sandboxQ.textContent).toBe("摘录：");
+    expect(sandboxQ.kids[0]?.textContent).toBe("WorktreeError: create failed");
+    expect(sandboxQ.kids[0]?.title).toBe("WorktreeError: create failed");
     expect(count([noLabelBox], "等人拍板")).toBe(1);
     expect(noLabelBox.kids[1]!.kids[0]?.textContent).toBe("卡在 实现");
     // 英文文案：bd-why 模板换成英文份（真页面按终端语言渲染）后同一张卡写「stuck at <阶段>」，原因仍只在红字行。
@@ -7717,13 +7725,25 @@ describe("startConsole", () => {
         infra: { max: null },
         running: [],
         board: {
-          counts: { mergedToday: 0, running: 0, review: 0, stuck: 1 },
-          columns: { todo: [], running: [], stuck: [{ issue: "1103", title: "", labels: [], stuck: { mode: "error", category: "Sandbox error", stage: "prep" } }], review: [], merged: [] },
+          counts: { mergedToday: 0, running: 0, review: 0, stuck: 4 },
+          columns: { todo: [], running: [], stuck: [
+            { issue: "1103", title: "", labels: [], stuck: { mode: "error", category: "Sandbox error", stage: "prep" } },
+            { issue: "1105", title: "", labels: [], stuck: { mode: "error", category: "sandbox error", stage: "prep", excerpt: "sandbox error: WorktreeError: boom" } },
+            // 摘录只剩前缀：不剥成空行，原文照写。 / An excerpt that is nothing but the prefix isn't stripped to an empty line.
+            { issue: "1106", title: "", labels: [], stuck: { mode: "error", category: "sandbox error", stage: "prep", excerpt: "sandbox error:" } },
+            // 前缀后不是冒号（只是同词开头）：不剥。 / The category word without a colon after it: not stripped.
+            { issue: "1107", title: "", labels: [], stuck: { mode: "error", category: "sandbox error", stage: "prep", excerpt: "sandbox errors piled up" } },
+          ], review: [], merged: [] },
         },
       });
-      const enBox = enView.doc.getElementById("bd-list-stuck").kids[0]!.kids[0]!;
+      const enList = enView.doc.getElementById("bd-list-stuck").kids;
+      const enBox = enList[0]!.kids[0]!;
       expect(enBox.kids[0]!.kids[2]?.kids[0]?.textContent).toBe("Sandbox error");
       expect(enBox.kids[1]!.kids[0]?.textContent).toBe("stuck at 准备");
+      expect(enList[1]!.kids[0]!.kids[1]!.kids[1]!.kids[0]?.textContent).toBe("WorktreeError: boom");
+      expect(count([enList[1]!.kids[0]!], "sandbox error")).toBe(1);
+      expect(enList[2]!.kids[0]!.kids[1]!.kids[1]!.kids[0]?.textContent).toBe("sandbox error:");
+      expect(enList[3]!.kids[0]!.kids[1]!.kids[1]!.kids[0]?.textContent).toBe("sandbox errors piled up");
     } finally {
       BD.why = zhWhy;
     }

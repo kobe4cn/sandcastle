@@ -7818,6 +7818,21 @@ function boardDetail(c, col) {
     } else if (typeof s.excerpt === "string" && s.excerpt !== "") {
       body = s.excerpt;
       prefix = BD.excerpt;
+      // #1376 验收打回：停评论的归类本就按正文开头认（「沙箱出错：…」），摘录于是以红字行已写过的归类开头——卡上
+      // 剥掉「归类 + 中英冒号」这段前缀，原因整卡只出现一次；剥完为空或后面不是冒号就照原文写。弹窗的摘录不动。 /
+      // #1376 verify bounce: the stop comment's category is read off the body's opening ("sandbox error: …"), so
+      // the excerpt opens with the category the red row already wrote — the card drops that "category + colon"
+      // prefix (either-width colon) so the reason shows once per card; when nothing would remain or no colon
+      // follows, the text stays verbatim. The dialog's excerpt is untouched.
+      var catx = typeof s.category === "string" ? s.category : "";
+      if (catx !== "" && body.indexOf(catx) === 0) {
+        var rest = body.slice(catx.length);
+        if (rest.charAt(0) === "：" || rest.charAt(0) === ":") {
+          rest = rest.slice(1);
+          while (rest.charAt(0) === " " || rest.charAt(0) === "\u3000") rest = rest.slice(1);
+          if (rest !== "") body = rest;
+        }
+      }
     }
     if (body !== null) {
       var line = document.createElement("div");
