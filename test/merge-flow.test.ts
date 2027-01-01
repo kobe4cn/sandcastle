@@ -5,8 +5,9 @@ import { classifyFailure, EXTERNAL_QUOTA_REASON } from "../src/events.ts";
 import type { ForgePr, PrCheck } from "../src/forge.ts";
 import { messages } from "../src/i18n.ts";
 import type { ChecksWait, ChecksWaitOptions } from "../src/merge-checks.ts";
+import { pendingRequired } from "../src/merge-checks.ts";
 import { prHumanMergeHold, waitForChecks } from "../src/merge-checks.ts";
-import { type MergeFlowDeps, humanMergeGate, humanMergeGateAsHost, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, pushAfterRebaseMark, resetMergeFlowWarnings, sendBackHold, sendBacksAsHost, waitChecksOffSlot } from "../src/merge-flow.ts";
+import { type HumanMergeHold, type MergeFlowDeps, humanMergeGate, humanMergeGateAsHost, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, pushAfterRebaseMark, resetMergeFlowWarnings, sendBackHold, sendBacksAsHost, waitChecksOffSlot } from "../src/merge-flow.ts";
 import { isForgeQuota, untilForgeQuota } from "../src/schedule-quota.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { Author } from "../src/trust.ts";
@@ -105,6 +106,8 @@ const ok = { ok: true } as const;
 const order = ["ciWaiting.add 7", "signalSlotFreed", "release", "wait", "ciWaiting.delete 7", "reacquire"];
 const failList = "- ci（https://ci/1）";
 const timeoutList = "- lint";
+/** 假 mainBrokenHold / humanMergeHold 一次的返回值。 / One return value of the fake mainBrokenHold / humanMergeHold. */
+type Broken = ReturnType<NonNullable<MergeFlowDeps["mainBrokenHold"]>>;
 
 /**
  * 合并路径撞 forge 限流时应该抛错（#871）交给 untilForgeQuota 等待：断言确实抛了（resolve 即失败）、
@@ -1095,36 +1098,51 @@ describe("外部额度（#392）", () => {
   });
 });
 
+/** 给假依赖配上名单的读法：目标分支是 main，记下每次调用的 this 和分支名，按 rounds 回放（回放完后重复最后一个，Error 抛出）。 */
+// Equips the fake deps with a list reader: the target branch is main, every call's this and branch name are recorded, rounds replay in order (the last repeats, Errors throw).
+function withRequiredNames(f: ReturnType<typeof fakeDeps>, ...rounds: (string[] | null | Error)[]) {
+  const calls: unknown[][] = [];
+  f.d.baseBranch = "main";
+  f.d.forge.requiredCheckNames = function (this: unknown, base: string) {
+    calls.push([this, base]);
+    const r = rounds.length > 1 ? rounds.shift()! : rounds[0];
+    if (r instanceof Error) throw r;
+    return r;
+  };
+  return calls;
+}
+
+/** 把假 waitForChecks 换成记下第 4 个参数、回 ok 的版本。 / Replaces the fake waitForChecks with one that records its 4th argument and returns ok. */
+function recordOpts(f: ReturnType<typeof fakeDeps>) {
+  const opts: (ChecksWaitOptions | undefined)[] = [];
+  f.d.waitForChecks = async (_forge, _pr, _req, o) => {
+    opts.push(o);
+    return ok;
+  };
+  return opts;
+}
+
+/**
+ * 把假 waitForChecks 换成按顺序回放 rounds 的版本（回放完后重复最后一个），每次照样记一条 wait 事件，返回每次收到的第 4 个参数。
+ * Replaces the fake waitForChecks with one replaying rounds in order (the last repeats); each call still records a wait event, and every call's 4th argument is returned.
+ */
+function waitRounds(f: ReturnType<typeof fakeDeps>, ...rounds: ChecksWait[]) {
+  const opts: (ChecksWaitOptions | undefined)[] = [];
+  f.d.waitForChecks = async (_forge, _pr, _req, o) => {
+    f.events.push("wait");
+    opts.push(o);
+    const r = rounds.length > 1 ? rounds.shift()! : rounds[0];
+    return r;
+  };
+  return opts;
+}
+
 describe("required 模式按分支保护名单等还没出现的必需检查（#1425）", () => {
   const args = { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => ok };
   /** 读不到保护规则（null）时的提示。 / The hint when the protection rules can't be read (null). */
   const WARN_UNREADABLE = `  ⚠ 读不到目标分支的分支保护规则（没开保护或没有读保护规则的权限），按 PR 上已出现的必需检查判断（mergeRequires.checks: "required"）`;
   /** forge 读不了名单（没实现 requiredCheckNames，或没给目标分支名）时的提示。 / The hint when the forge can't read the list (no requiredCheckNames, or no target branch name). */
   const WARN_UNSUPPORTED = `  ⚠ forge 读不到分支保护的必需检查名单，按 PR 上已出现的必需检查判断（mergeRequires.checks: "required"）`;
-
-  /** 给假依赖配上名单的读法：目标分支是 main，记下每次调用的 this 和分支名，按 rounds 回放（回放完后重复最后一个，Error 抛出）。 */
-  // Equips the fake deps with a list reader: the target branch is main, every call's this and branch name are recorded, rounds replay in order (the last repeats, Errors throw).
-  function withRequiredNames(f: ReturnType<typeof fakeDeps>, ...rounds: (string[] | null | Error)[]) {
-    const calls: unknown[][] = [];
-    f.d.baseBranch = "main";
-    f.d.forge.requiredCheckNames = function (this: unknown, base: string) {
-      calls.push([this, base]);
-      const r = rounds.length > 1 ? rounds.shift()! : rounds[0];
-      if (r instanceof Error) throw r;
-      return r;
-    };
-    return calls;
-  }
-
-  /** 把假 waitForChecks 换成记下第 4 个参数、回 ok 的版本。 / Replaces the fake waitForChecks with one that records its 4th argument and returns ok. */
-  function recordOpts(f: ReturnType<typeof fakeDeps>) {
-    const opts: (ChecksWaitOptions | undefined)[] = [];
-    f.d.waitForChecks = async (_forge, _pr, _req, o) => {
-      opts.push(o);
-      return ok;
-    };
-    return opts;
-  }
 
   it("forge 能读名单：不提示，waitForChecks 收到的 requiredNames 以 forge 为 this、用裸分支名（不带 origin/）读名单", async () => {
     const f = fakeDeps({ checks: "required" });
@@ -1291,6 +1309,474 @@ describe("required 模式按分支保护名单等还没出现的必需检查（#
   });
 });
 
+describe("被分支保护挡回、必需检查还没结束时回去等检查（#1426）", () => {
+  const args = { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => ok };
+  const checkPending: PrCheck = { name: "check", state: "pending" };
+  const checkPass: PrCheck = { name: "check", state: "pass" };
+  const TIMEOUT = M.reasonChecksTimeout("- check", 30);
+  /** 一次完整让位的事件：进 ciWaiting → 让空位 → 放锁 → 等 → 移出 ciWaiting → 拿回锁。 / The events of one full off-slot wait. */
+  const SLOT = ["ciWaiting.add 7", "signalSlotFreed", "release", "wait", "ciWaiting.delete 7", "reacquire"];
+  const merges = (f: ReturnType<typeof fakeDeps>) => f.events.filter((e) => e.startsWith("mergePr"));
+  const waitsOf = (f: ReturnType<typeof fakeDeps>) => f.events.filter((e) => e === "wait").length;
+  const NO_REBASE = async (): Promise<{ ok: true }> => {
+    throw new Error("不该调 rebase / rebase must not be called");
+  };
+
+  /**
+   * required 模式的假依赖：名单按 names 回放；挡回之后那一次单轮判断时 PR 上的必需检查是 checks（Error 抛出）。
+   * Fake deps in the required mode: the list replays names; at the one-round judgment after a block the PR's required checks are checks (an Error throws).
+   */
+  function required(o: Opts, checks: PrCheck[] | Error, names: (string[] | null | Error)[] = [["check"]]) {
+    const f = fakeDeps({ checks: "required", ...o });
+    withRequiredNames(f, ...names);
+    f.d.forge.prChecks = () => {
+      if (checks instanceof Error) throw checks;
+      return checks;
+    };
+    return f;
+  }
+
+  /** 「查检查本身出错」的几种情形：挡回后那一次判断的入参。 / The "reading the checks fails" cases: the inputs of the judgment after a block. */
+  const broken: { name: string; checks: PrCheck[] | Error; names: (string[] | null | Error)[] }[] = [
+    { name: "prChecks 抛错", checks: Object.assign(new Error("gh failed"), { stderr: "gh: 500" }), names: [["check"]] },
+    { name: "读名单抛错（网络）", checks: [checkPending], names: [new Error("network"), ["check"]] },
+    { name: "名单畸形（空白串）", checks: [checkPending], names: [["check", " "]] },
+    { name: "名单读不出来（null）、PR 上也没有检查", checks: [], names: [null] },
+  ];
+
+  describe("mergeWhenReady", () => {
+    const run = (f: ReturnType<typeof fakeDeps>, rebase = NO_REBASE) => mergeWhenReady({ ...args, rebase }, f.d);
+
+    it("挡回 + 必需检查还在跑 → 回去等（议题照旧不占空位、放开宿主机锁），等到通过后再合并成功", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("merged");
+      expect(f.left).toEqual([]);
+      expect(waitsOf(f)).toBe(2);
+      expect(merges(f)).toEqual(["mergePr 42 squash", "mergePr 42 squash"]);
+      // 两次等待各是一轮完整的让位，进 ciWaiting 的次数和移出的一样多（结束时议题不在里面）。 / Each wait is one full off-slot round, entering ciWaiting as often as leaving it (so the ticket isn't in it at the end).
+      expect(f.events.filter((e) => SLOT.includes(e))).toEqual([...SLOT, ...SLOT]);
+      expect(f.events.filter((e) => e === "ciWaiting.add 7")).toHaveLength(f.events.filter((e) => e === "ciWaiting.delete 7").length);
+      // 没走 rebase 补救，终端也没有「被分支保护挡住，留 PR」。 / No rebase recovery, and no "blocked by branch protection; PR left open" line.
+      expect(f.logs).not.toContainEqual(expect.stringContaining("被分支保护挡住，留 PR"));
+    });
+
+    it("名单里还没在 PR 上出现的必需检查也算没结束：PR 上一个检查都没有 → 回去等，不按分支保护留 PR", async () => {
+      const f = required({ merges: [PROTECTED, true] }, []);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("merged");
+      expect(waitsOf(f)).toBe(2);
+      expect(merges(f)).toHaveLength(2);
+      expect(f.left).toEqual([]);
+    });
+
+    it("挡回 + 必需检查都结束了（全通过，挡的是审批等别的规则）→ 照旧按分支保护留 PR，不再等、不再合并、不 rebase", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPass]);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonBranchProtection(PROTECTED)]);
+      expect(waitsOf(f)).toBe(1);
+      expect(merges(f)).toHaveLength(1);
+      expect(f.logs).toContain("  ◐ #7 被分支保护挡住，留 PR #42");
+    });
+
+    it("挡回后回去等，等到截止时间 → 用超时原因留 PR，不再用分支保护原因；两次等待传给 waitForChecks 的 deadlineAt 是同一个", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      const t = 1_000_000;
+      f.d.now = () => t;
+      const waits = waitRounds(f, ok, { ok: false, why: "timeout", checks: [checkPending] });
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([TIMEOUT]);
+      expect(merges(f)).toHaveLength(1);
+      expect(waits.map((o) => o?.deadlineAt)).toEqual([t + 30 * 60_000, t + 30 * 60_000]);
+      // 截止时间和 waitForChecks 用同一个时钟（d.now 原样传下去）。 / The deadline and waitForChecks share one clock (d.now is passed down as is).
+      expect(waits.map((o) => o?.now)).toEqual([f.d.now, f.d.now]);
+      expect(f.logs).toContain("  ◐ #7 PR 上的检查超时没跑完，留 PR #42");
+      expect(f.logs).not.toContainEqual(expect.stringContaining("被分支保护挡住"));
+    });
+
+    it("回去等的过程里检查失败 → 按检查失败留 PR（原因列出失败的检查），不再用分支保护原因", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok, { ok: false, why: "fail", checks: [ci] });
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonChecksFailed(failList)]);
+      expect(merges(f)).toHaveLength(1);
+      expect(waitsOf(f)).toBe(2);
+      expect(f.logs).toContain("  ◐ #7 PR 上的检查没通过，留 PR #42");
+    });
+
+    it("回去等的过程里检查因 CI 额度没跑成 → 外部额度文案（#392）", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok, { ok: false, why: "fail", checks: [quotaCheck] });
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonChecksQuota(quotaList)]);
+      expect(merges(f)).toHaveLength(1);
+      expect(f.logs).toContain("  ◐ #7 检查被 CI 额度挡住（外部额度，不是代码失败），留 PR #42");
+    });
+
+    it("回去等撞 forge 限流到超时 → 抛限流错误交外层等待，不留 PR、不 rebase（#393/#871）", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok, { ok: false, why: "timeout", checks: [checkPending], quota: RATE_LIMIT });
+      await quotaThrow(run(f));
+      expect(f.left).toEqual([]);
+      expect(merges(f)).toHaveLength(1);
+      expect(waitsOf(f)).toBe(2);
+    });
+
+    it("合并被挡回时已经到了截止时间 → 不回去等，照旧按分支保护留 PR", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      let t = 0;
+      f.d.now = () => t;
+      f.d.waitForChecks = async () => {
+        f.events.push("wait");
+        // 第一次等待结束时正好到截止时间。 / The first wait ends right at the deadline.
+        t = 30 * 60_000;
+        return ok;
+      };
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonBranchProtection(PROTECTED)]);
+      expect(waitsOf(f)).toBe(1);
+      expect(merges(f)).toHaveLength(1);
+    });
+
+    it("回去等发现 PR 和目标分支冲突 → 走现有的 rebase 补救，不合并、不留 PR", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok, { ok: false, why: "conflict" });
+      let rebaseCalls = 0;
+      expect(await run(f, async () => (rebaseCalls++, ok))).toBe("merged");
+      expect(rebaseCalls).toBe(1);
+      expect(merges(f)).toHaveLength(1);
+      expect(f.left).toEqual([]);
+      expect(f.logs).toContain(`  ↻ #7 的 ${PR_CONFLICT}，先 rebase`);
+    });
+
+    it("回去等到通过后先重查 human-merge 标签 / 打回信号：等的过程中补上了标签 → 留 PR，不再合并", async () => {
+      const holds: HumanMergeHold[] = [undefined, { label: "sandcastle:human-merge" }];
+      const f = required({ merges: [PROTECTED, true], humanMerge: () => holds.shift() }, [checkPending]);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonHumanMerge("sandcastle:human-merge")]);
+      expect(merges(f)).toHaveLength(1);
+      expect(waitsOf(f)).toBe(2);
+    });
+
+    it("回去等到通过后先重查 main-broken：等的过程中开出了修复议题 → 留 PR，不再合并", async () => {
+      const holds: Broken[] = [undefined, { blocker: 31 }];
+      const f = required({ merges: [PROTECTED, true], hold: () => holds.shift() }, [checkPending]);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonMainBroken(31)]);
+      expect(merges(f)).toHaveLength(1);
+    });
+
+    it("回去等最多 3 次：第 4 次被挡回照旧按分支保护留 PR，不会无限循环", async () => {
+      const f = required({ merges: [PROTECTED, PROTECTED, PROTECTED, PROTECTED] }, [checkPending]);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonBranchProtection(PROTECTED)]);
+      expect(waitsOf(f)).toBe(4);
+      expect(merges(f)).toHaveLength(4);
+      expect(f.logs.filter((l) => l.includes("必需检查还没结束，回去等"))).toHaveLength(3);
+    });
+
+    it.each([["all"], ["none"]] as const)("checks 不是 required（%s）→ 照旧按分支保护留 PR，不回去等、不读名单", async (checks) => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      f.d.mergeRequires = { checks, timeoutMinutes: 30 };
+      const calls = withRequiredNames(f, ["check"]);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonBranchProtection(PROTECTED)]);
+      expect(waitsOf(f)).toBe(checks === "none" ? 0 : 1);
+      expect(merges(f)).toHaveLength(1);
+      expect(calls).toEqual([]);
+    });
+
+    it("forge 没有 prChecks（GitLab）→ 照旧按分支保护留 PR，不读名单", async () => {
+      const f = fakeDeps({ checks: "required", merges: [PROTECTED], noPrChecks: true });
+      const calls = withRequiredNames(f, ["check"]);
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonBranchProtection(PROTECTED)]);
+      expect(waitsOf(f)).toBe(0);
+      expect(merges(f)).toHaveLength(1);
+      expect(calls).toEqual([]);
+    });
+
+    it.each(broken)("查检查本身出错时照旧按分支保护留 PR，不当成「还有没结束的」也不回去等：$name", async ({ checks, names }) => {
+      const f = required({ merges: [PROTECTED, true] }, checks, names);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonBranchProtection(PROTECTED)]);
+      expect(waitsOf(f)).toBe(1);
+      expect(merges(f)).toHaveLength(1);
+    });
+
+    it("名单读不到（null）、PR 上有还在跑的必需检查 → 照样回去等（不靠名单也认得出没结束）", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending], [null]);
+      waitRounds(f, ok);
+      expect(await run(f)).toBe("merged");
+      expect(merges(f)).toHaveLength(2);
+      expect(waitsOf(f)).toBe(2);
+    });
+
+    it("日志：回去等之前打一行说明，等检查那行写离共用的截止时间还剩几分钟（向上取整），不再写满额的分钟数", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      // 第一次等待从 t = 0 开始（截止 30 分钟），被挡回时已经过去 5 分 01 秒 → 还剩不到 25 分钟，按 25 写。
+      // The first wait starts at t = 0 (deadline 30 minutes); 5m01s have passed when the merge is blocked → under 25 minutes left, written as 25.
+      let t = 0;
+      f.d.now = () => t;
+      f.d.waitForChecks = async () => {
+        f.events.push("wait");
+        return ok;
+      };
+      const inner = f.d.forge.mergePr.bind(f.d.forge);
+      f.d.forge.mergePr = (pr, method) => {
+        t = 5 * 60_000 + 1_000;
+        return inner(pr, method);
+      };
+      expect(await run(f)).toBe("merged");
+      expect(f.logs).toEqual([
+        "  ⧗ #7 等 PR #42 上的检查（最多 30 分钟，不占空位）",
+        "  ↻ #7 被分支保护挡回，必需检查还没结束，回去等",
+        "  ⧗ #7 等 PR #42 上的检查（最多 25 分钟，不占空位）",
+      ]);
+    });
+
+    it("挡回 + 有检查失败、同时还有必需检查在跑 → 也回去等；那一轮当场判失败，按检查失败留 PR", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [ci, checkPending]);
+      waitRounds(f, ok, { ok: false, why: "fail", checks: [ci] });
+      expect(await run(f)).toBe("left");
+      expect(f.left).toEqual([M.reasonChecksFailed(failList)]);
+      expect(waitsOf(f)).toBe(2);
+      expect(merges(f)).toHaveLength(1);
+    });
+  });
+
+  describe("mergeAfterPush", () => {
+    it("挡回 + 必需检查还在跑 → 回去等，等到通过后再合并成功并评论 rebasedMerged；被挡的那次不占 3 次合并重试", async () => {
+      const f = required({ merges: [PROTECTED, PROTECTED, PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok);
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: true });
+      expect(f.comments).toEqual([M.rebasedMerged(BASE)]);
+      // 3 次被挡回各回去等一次（用完 3 次上限），之后合并成功。 / Three blocks each go back to waiting once (using up the cap of 3), then the merge succeeds.
+      expect(waitsOf(f)).toBe(4);
+      expect(merges(f)).toHaveLength(4);
+      expect(f.events.filter((e) => e === "sleep 10000")).toHaveLength(4);
+      expect(f.events.filter((e) => SLOT.includes(e))).toEqual([...SLOT, ...SLOT, ...SLOT, ...SLOT]);
+      expect(f.events.filter((e) => e === "ciWaiting.add 7")).toHaveLength(f.events.filter((e) => e === "ciWaiting.delete 7").length);
+    });
+
+    it("挡回 + 必需检查都结束了（全通过）→ 照旧返回分支保护原因，不再等、不评论", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPass]);
+      waitRounds(f, ok);
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonBranchProtection(PROTECTED) });
+      expect(waitsOf(f)).toBe(1);
+      expect(merges(f)).toHaveLength(1);
+      expect(f.comments).toEqual([]);
+    });
+
+    it("挡回后回去等，等到截止时间 → 超时原因；两次等待的 deadlineAt 是第一次等待算下的那一个", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      let t = 0;
+      f.d.now = () => t;
+      const waits = waitRounds(f, ok, { ok: false, why: "timeout", checks: [checkPending] });
+      f.d.sleep = async (ms) => {
+        f.events.push(`sleep ${ms}`);
+        t += ms;
+      };
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: TIMEOUT });
+      expect(merges(f)).toHaveLength(1);
+      // 第二次等的截止时间是第一次开始等（t = 0）算下的，不含中间那 10 秒。 / The second wait's deadline was fixed when the first began (t = 0); the 10 seconds in between don't count.
+      expect(waits.map((o) => o?.deadlineAt)).toEqual([30 * 60_000, 30 * 60_000]);
+      expect(waits.map((o) => o?.now)).toEqual([f.d.now, f.d.now]);
+      expect(f.comments).toEqual([]);
+    });
+
+    it("回去等的过程里检查失败 → 检查失败原因", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok, { ok: false, why: "fail", checks: [ci] });
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonChecksFailed(failList) });
+      expect(merges(f)).toHaveLength(1);
+      expect(f.comments).toEqual([]);
+    });
+
+    it("回去等撞 forge 限流到超时 → 抛限流错误交外层等待，不按普通超时返回失败（#393/#871）", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok, { ok: false, why: "timeout", checks: [checkPending], quota: RATE_LIMIT });
+      await quotaThrow(mergeAfterPush("7", "42", f.d));
+      expect(merges(f)).toHaveLength(1);
+      expect(f.comments).toEqual([]);
+    });
+
+    it("回去等发现 PR 又和目标分支冲突 → rebaseMergeFailed，不再试合并", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      waitRounds(f, ok, { ok: false, why: "conflict" });
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.rebaseMergeFailed(PR_CONFLICT) });
+      expect(merges(f)).toHaveLength(1);
+    });
+
+    it("回去等到通过后先重查 main-broken：等的过程中开出了修复议题 → 返回失败并带 held，不再合并", async () => {
+      const holds: Broken[] = [undefined, { blocker: 31 }];
+      const f = required({ merges: [PROTECTED, true], hold: () => holds.shift() }, [checkPending]);
+      waitRounds(f, ok);
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonMainBroken(31), held: { line: "  ◐ #7 main 兜底测试失败，等 #31 修好，留 PR #42" } });
+      expect(merges(f)).toHaveLength(1);
+      expect(f.comments).toEqual([]);
+    });
+
+    it("回去等到通过后先重查 human-merge 标签：等的过程中 PR 上补上了标签 → 返回失败并带 held，不再合并", async () => {
+      const holds: HumanMergeHold[] = [undefined, { label: "sandcastle:human-merge", on: "pr" }];
+      const f = required({ merges: [PROTECTED, true], humanMerge: () => holds.shift() }, [checkPending]);
+      waitRounds(f, ok);
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonHumanMergePr("sandcastle:human-merge"), held: { line: "  ◐ #7 PR 上有 sandcastle:human-merge 标签，留 PR #42" } });
+      expect(merges(f)).toHaveLength(1);
+      expect(f.comments).toEqual([]);
+    });
+
+    it("回去等最多 3 次：第 4 次被挡回照旧返回分支保护原因，不写成 rebaseMergeFailed", async () => {
+      const f = required({ merges: [PROTECTED, PROTECTED, PROTECTED, PROTECTED] }, [checkPending]);
+      waitRounds(f, ok);
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonBranchProtection(PROTECTED) });
+      expect(waitsOf(f)).toBe(4);
+      expect(merges(f)).toHaveLength(4);
+      expect(f.comments).toEqual([]);
+    });
+
+    it("checks 不是 required（all）→ 照旧立刻返回分支保护原因，不回去等", async () => {
+      const f = required({ merges: [PROTECTED, true] }, [checkPending]);
+      f.d.mergeRequires = { checks: "all", timeoutMinutes: 30 };
+      waitRounds(f, ok);
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonBranchProtection(PROTECTED) });
+      expect(waitsOf(f)).toBe(1);
+      expect(merges(f)).toHaveLength(1);
+    });
+
+    it.each(broken)("查检查本身出错时照旧返回分支保护原因：$name", async ({ checks, names }) => {
+      const f = required({ merges: [PROTECTED, true] }, checks, names);
+      waitRounds(f, ok);
+      expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonBranchProtection(PROTECTED) });
+      expect(waitsOf(f)).toBe(1);
+      expect(merges(f)).toHaveLength(1);
+      expect(f.comments).toEqual([]);
+    });
+  });
+});
+
+describe("#1415 场景 e2e：必需检查是聚合检查、开 PR 时还没创建", () => {
+  const args = { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => ok };
+  /** 一次完整让位的事件（这里等检查用的是真的 waitForChecks，没有 wait 事件）。 / The events of one full off-slot wait (the real waitForChecks does the waiting here, so there's no wait event). */
+  const SLOT = ["ciWaiting.add 7", "signalSlotFreed", "release", "ciWaiting.delete 7", "reacquire"];
+  const merges = (f: ReturnType<typeof fakeDeps>) => f.events.filter((e) => e.startsWith("mergePr"));
+  /** 读不到保护规则（null）时的提示。 / The hint when the protection rules can't be read (null). */
+  const WARN_UNREADABLE = `  ⚠ 读不到目标分支的分支保护规则（没开保护或没有读保护规则的权限），按 PR 上已出现的必需检查判断（mergeRequires.checks: "required"）`;
+  /** gh 在必需检查还没结束时合并的报错原文（merge-checks.test.ts 同一句）。 / gh's verbatim error when merging while a required check is unfinished (the same sentence as in merge-checks.test.ts). */
+  const POLICY = "X Pull request #42 is not mergeable: the base branch policy prohibits the merge.";
+  /** CI 的节奏：开 PR 后一分钟内 PR 上一个检查都没有（宽限期过了就当作没有 CI 去合并），聚合检查 check 第 90 秒才出现。 / CI's rhythm: no check at all on the PR for the first minute (after the grace period that reads as no CI and the merge is tried), the aggregate check shows up at 90 seconds. */
+  const CHECK_APPEARS = 90_000;
+
+  /**
+   * 假时钟 + 真的 waitForChecks：d.now 和 waitForChecks 的 now / sleep 接同一个时钟，不真睡。
+   * A fake clock with the real waitForChecks: d.now and waitForChecks's now / sleep share one clock, nothing really sleeps.
+   */
+  function withClock(f: ReturnType<typeof fakeDeps>) {
+    let t = 0;
+    const c = {
+      now: () => t,
+      /** 不经过 Promise 把时钟往前拨（合并要花一点时间）。 / Moves the clock forward without a Promise (merging takes a moment). */
+      tick: (ms: number) => void (t += ms),
+      sleep: async (ms: number) => void (t += ms),
+    };
+    f.d.now = c.now;
+    f.d.sleep = c.sleep;
+    f.d.waitForChecks = (forge, pr, req, o) => waitForChecks(forge, pr, req, { ...o, now: c.now, sleep: c.sleep });
+    return c;
+  }
+
+  /** 聚合检查 check 在 CI_DONE 时通过：之前要么不存在（appearAt 之前），要么还在跑。 / The aggregate check passes at CI_DONE: before that it doesn't exist yet (until appearAt) or is still running. */
+  const check = (now: () => number, ciDone: number, appearAt = 0): PrCheck[] =>
+    now() < appearAt ? [] : [{ name: "check", state: now() >= ciDone ? "pass" : "pending" }];
+
+  it("名单只有聚合检查 check、PR 上先没有 check、门槛已过 → 不合并、一直等，check 出现并通过后才合并成功", async () => {
+    const f = fakeDeps({ checks: "required" });
+    f.d.mergeRequires = { checks: "required", timeoutMinutes: 45 };
+    const calls = withRequiredNames(f, ["check"]);
+    const c = withClock(f);
+    // CI 要 25 分钟左右：聚合检查 check 在那之前根本不存在（它 needs 别的 job）。 / CI takes about 25 minutes: the aggregate check doesn't exist before then (it needs other jobs).
+    const CI_DONE = 25 * 60_000;
+    f.d.forge.prChecks = () => check(c.now, CI_DONE, CI_DONE);
+    let rebaseCalls = 0;
+    const r = await mergeWhenReady({ ...args, rebase: async () => (rebaseCalls++, ok) }, f.d);
+    expect(r).toBe("merged");
+    // 等待期间一次都没试合并；check 出现并正好合并一次。 / Not one merge attempt while waiting; exactly one after check shows up and passes.
+    expect(merges(f)).toEqual(["mergePr 42 squash"]);
+    expect(f.left).toEqual([]);
+    expect(rebaseCalls).toBe(0);
+    expect(c.now()).toBe(CI_DONE);
+    expect(c.now()).toBeLessThan(45 * 60_000);
+    expect(f.logs).toEqual(["  ⧗ #7 等 PR #42 上的检查（最多 45 分钟，不占空位）"]);
+    expect(f.warns).toEqual([]);
+    expect(calls.length).toBeGreaterThan(1);
+  });
+
+  it("名单读不到（null）：第一次合并被挡回（check 还在跑）→ 回去等（议题不占空位）→ 通过后第二次合并成功", async () => {
+    const f = fakeDeps({ checks: "required", merges: [POLICY, true] });
+    f.d.mergeRequires = { checks: "required", timeoutMinutes: 45 };
+    const calls = withRequiredNames(f, null);
+    const c = withClock(f);
+    const CI_DONE = 25 * 60_000;
+    f.d.forge.prChecks = () => check(c.now, CI_DONE, CHECK_APPEARS);
+    // 第一次合并：平台想了一下才挡回（期间 check 出现了）。 / The first merge: the host takes a moment before rejecting it (check shows up meanwhile).
+    const inner = f.d.forge.mergePr.bind(f.d.forge);
+    let blocked = true;
+    f.d.forge.mergePr = (pr, method) => {
+      if (blocked) {
+        blocked = false;
+        c.tick(30_000);
+      }
+      return inner(pr, method);
+    };
+    expect(await mergeWhenReady(args, f.d)).toBe("merged");
+    expect(merges(f)).toEqual(["mergePr 42 squash", "mergePr 42 squash"]);
+    expect(f.left).toEqual([]);
+    expect(c.now()).toBe(CI_DONE);
+    // 回去等的那一轮照样完整让位。 / The resumed wait is one full off-slot round too.
+    expect(f.events).toEqual([...SLOT.slice(0, 4), ...SLOT.slice(4), "mergePr 42 squash", ...SLOT, "mergePr 42 squash"]);
+    expect(f.warns).toEqual([WARN_UNREADABLE]);
+    expect(calls.length).toBeGreaterThan(1);
+    // 回去等用的截止时间是第一次开始等（t = 0）算下的：过去 90 秒后还剩 44 分钟（向上取整）。 / The resumed wait keeps the deadline fixed when the first began (t = 0): 44 minutes left after 90 seconds (rounded up).
+    expect(f.logs).toEqual([
+      "  ⧗ #7 等 PR #42 上的检查（最多 45 分钟，不占空位）",
+      "  · #7 的 PR #42 上没有检查（没有 CI），只按门槛合并",
+      "  ↻ #7 被分支保护挡回，必需检查还没结束，回去等",
+      "  ⧗ #7 等 PR #42 上的检查（最多 44 分钟，不占空位）",
+    ]);
+  });
+
+  it("名单读不到（null）、回去等之后 CI 超过共用的截止时间 → 按超时留 PR（不再是分支保护原因），不重新计时", async () => {
+    const f = fakeDeps({ checks: "required", merges: [POLICY, true] });
+    f.d.mergeRequires = { checks: "required", timeoutMinutes: 45 };
+    withRequiredNames(f, null);
+    const c = withClock(f);
+    // CI 在第 46 分钟才好：从回去等那一刻（90 秒）重新算 45 分钟是等得到的，按第一次等待算下的截止时间（45 分钟）等不到。
+    // CI is only good at minute 46: reachable if the 45 minutes restarted at the resumed wait (90 seconds), out of reach on the deadline fixed at the first wait (45 minutes).
+    const CI_DONE = 46 * 60_000;
+    f.d.forge.prChecks = () => check(c.now, CI_DONE, CHECK_APPEARS);
+    const inner = f.d.forge.mergePr.bind(f.d.forge);
+    f.d.forge.mergePr = (pr, method) => {
+      c.tick(30_000);
+      return inner(pr, method);
+    };
+    expect(await mergeWhenReady(args, f.d)).toBe("left");
+    expect(merges(f)).toHaveLength(1);
+    expect(f.left).toEqual([M.reasonChecksTimeout("- check", 45)]);
+    expect(f.logs.slice(-2)).toEqual([
+      "  ⧗ #7 等 PR #42 上的检查（最多 44 分钟，不占空位）",
+      "  ◐ #7 PR 上的检查超时没跑完，留 PR #42",
+    ]);
+    expect(f.logs).not.toContainEqual(expect.stringContaining("被分支保护挡住，留 PR"));
+    expect(c.now()).toBe(45 * 60_000);
+  });
+});
+
 describe("英文文案", () => {
   it("main-broken 挡合并：PR 评论的原因和终端那行都是英文", async () => {
     setTermLanguage("en", {});
@@ -1344,6 +1830,28 @@ describe("英文文案", () => {
     await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: noRebase }, f.d);
     expect(f.left).toEqual([en.reasonChecksQuota(`- build (https://ci/9): ${QUOTA_NOTE}`)]);
     expect(en.reasonChecksQuota("- x")).not.toMatch(/[一-鿿]/);
+  });
+
+  it("被分支保护挡回、必需检查还没结束时回去等的终端行是英文、不带中文；超时留 PR 的原因也是英文（#1426）", async () => {
+    setTermLanguage("en", {});
+    const en = messages("en");
+    const f = fakeDeps({ checks: "required", merges: [PROTECTED, true] });
+    f.d.M = en;
+    // 时钟钉在 0：回去等那行写剩几分钟，不受真实时间跨分钟影响。 / The clock is pinned at 0: the resumed-wait line prints the minutes left, unaffected by the real clock crossing a minute.
+    f.d.now = () => 0;
+    withRequiredNames(f, ["check"]);
+    f.d.forge.prChecks = () => [{ name: "check", state: "pending" }];
+    waitRounds(f, ok, { ok: false, why: "timeout", checks: [{ name: "check", state: "pending" }] });
+    const r = await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } }, f.d);
+    expect(r).toBe("left");
+    expect(f.left).toEqual([en.reasonChecksTimeout("- check", 30)]);
+    expect(f.logs).toEqual([
+      "  ⧗ #7 waiting for checks on PR #42 (up to 30 minutes, not holding a slot)",
+      "  ↻ #7 blocked by branch protection while required checks are still running; waiting again",
+      "  ⧗ #7 waiting for checks on PR #42 (up to 30 minutes, not holding a slot)",
+      "  ◐ #7 checks on the PR still running at the deadline; PR #42 left open",
+    ]);
+    expect(f.logs.join("\n")).not.toMatch(/[一-鿿]/);
   });
 
   it("required 模式读不到必需检查名单：两种提示都是英文、不带中文", async () => {

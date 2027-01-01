@@ -11,7 +11,7 @@ import type { Forge, ForgeIssue, ForgePr, MergeMethod, PrCheck } from "./forge.t
 import type { Messages } from "./i18n.ts";
 import { splitChildren } from "./guide.ts";
 import { freshSendBacks } from "./issue-lists.ts";
-import { type ChecksWait, type ChecksWaitOptions, isBranchProtectionError, waitForChecks } from "./merge-checks.ts";
+import { type ChecksWait, type ChecksWaitOptions, isBranchProtectionError, pendingRequired, waitForChecks } from "./merge-checks.ts";
 import type { Project } from "./profile.ts";
 import { attempt } from "./shell.ts";
 import { t } from "./term.ts";
@@ -96,6 +96,15 @@ export type MergeFlowDeps = {
    * forge.prLabels and forge.viewPr, wired into humanMergeGate.
    */
   humanMergeHold?(): HumanMergeHold;
+  /**
+   * 现在的时间（毫秒时间戳；#1426）：算等检查的截止时间用，测试里注入假时钟。不给就是 Date.now。给了时它和 waitForChecks
+   * 轮询用的 now 是同一个函数（waitChecksOffSlot 原样传下去）：合并被分支保护挡回后回去等，用的是第一次等待算下的截止时间，
+   * 两边时钟不一样会把剩余时间算错。
+   * The current time (ms timestamp; #1426): for the wait's deadline; tests inject a fake clock. Defaults to Date.now. When given it is
+   * the same function waitForChecks polls with (passed down as is by waitChecksOffSlot): going back to waiting after a merge was
+   * blocked by branch protection uses the deadline fixed at the first wait, and different clocks on the two sides would miscount the time left.
+   */
+  now?: () => number;
   waitForChecks?: typeof waitForChecks;
   sleep?: (ms: number) => Promise<void>;
   log?: (msg: string) => void;
@@ -379,6 +388,7 @@ export function resetMergeFlowWarnings() {
 }
 
 const logOf = (d: MergeFlowDeps) => d.log ?? ((msg: string) => console.log(msg));
+const nowOf = (d: MergeFlowDeps) => d.now ?? Date.now;
 const warnOf = (d: MergeFlowDeps) => d.warn ?? ((msg: string) => console.warn(msg));
 
 /**
@@ -474,19 +484,30 @@ function requiredNamesOf(d: MergeFlowDeps): ChecksWaitOptions["requiredNames"] {
 
 /**
  * 等 PR 上的 forge 检查：等的时候议题留在 running 里但不算空位，并放开宿主机锁；等完先移出 ciWaiting 再重新拿锁。
+ * deadlineAt（#1426）是这次等待的截止时间：不给按「开始等的时间 + timeoutMinutes」算（第一次等）；被分支保护挡回后回去等时
+ * 传第一次等待算下的那一个，整个等待过程共用一个期限、不重新计时，终端那行写的是还剩的分钟数。
  * Wait for the forge checks on a PR: meanwhile the ticket stays in running but doesn't count as a slot, and the host lock is released; afterwards leave ciWaiting first, then take the lock again.
+ * deadlineAt (#1426) is this wait's deadline: without it "when the wait started + timeoutMinutes" applies (the first wait); when going back to
+ * waiting after a merge was blocked by branch protection it's the one fixed at the first wait, so the whole wait shares one deadline and never
+ * starts over, and the terminal line prints the minutes left.
  */
-export async function waitChecksOffSlot(issueId: string, pr: string, d: MergeFlowDeps): Promise<ChecksWait> {
+export async function waitChecksOffSlot(issueId: string, pr: string, d: MergeFlowDeps, deadlineAt?: number): Promise<ChecksWait> {
   if (d.mergeRequires.checks === "none" || !d.forge.prChecks) return { ok: true };
   d.ciWaiting.add(issueId);
   d.signalSlotFreed();
   d.host.release();
-  logOf(d)(t(`  ⧗ #${issueId} 等 PR #${pr} 上的检查（最多 ${d.mergeRequires.timeoutMinutes} 分钟，不占空位）`, `  ⧗ #${issueId} waiting for checks on PR #${pr} (up to ${d.mergeRequires.timeoutMinutes} minute${d.mergeRequires.timeoutMinutes === 1 ? "" : "s"}, not holding a slot)`));
+  // 第一次等写配置的 timeoutMinutes；回去等（给了 deadlineAt）写离共用的截止时间还剩的分钟数，向上取整、最少 1（#1426）。
+  // The first wait prints the configured timeoutMinutes; a resumed wait (deadlineAt given) prints the whole minutes left to the shared deadline, rounded up, at least 1 (#1426).
+  const minutes =
+    deadlineAt === undefined ? d.mergeRequires.timeoutMinutes : Math.max(1, Math.ceil((deadlineAt - nowOf(d)()) / 60_000));
+  logOf(d)(t(`  ⧗ #${issueId} 等 PR #${pr} 上的检查（最多 ${minutes} 分钟，不占空位）`, `  ⧗ #${issueId} waiting for checks on PR #${pr} (up to ${minutes} minute${minutes === 1 ? "" : "s"}, not holding a slot)`));
   // required 模式按分支保护的名单等还没出现的必需检查（#1425）；读不到名单时提示一次、照旧按 PR 上已出现的必需检查判断。
   // In the required mode the required checks not yet on the PR are waited for against branch protection's list (#1425); when the list can't be read, a hint prints once and the PR's already-present required checks are judged as before.
   const requiredNames = requiredNamesOf(d);
   try {
-    const r = await (d.waitForChecks ?? waitForChecks)(d.forge, pr, d.mergeRequires, { requiredNames });
+    // 时钟原样传下去（#1426）：截止时间和 waitForChecks 的轮询用同一个 now，假时钟的测试两边才对得上。
+    // The clock is passed down as is (#1426): the deadline and waitForChecks's polling share one now, so tests on a fake clock line up on both sides.
+    const r = await (d.waitForChecks ?? waitForChecks)(d.forge, pr, d.mergeRequires, { requiredNames, now: d.now, deadlineAt });
     if (r.ok && r.noChecks)
       logOf(d)(t(`  · #${issueId} 的 PR #${pr} 上没有检查（没有 CI），只按门槛合并`, `  · No checks on PR #${pr} for #${issueId} (no CI); merging on the gate alone`));
     return r;
@@ -497,9 +518,84 @@ export async function waitChecksOffSlot(issueId: string, pr: string, d: MergeFlo
 }
 
 /**
+ * 等检查没等到通过（失败 / 超时）时的收尾，第一次等和被分支保护挡回后的回去等（#1426）共用：撞 forge 限流的超时（#393）先抛出
+ * 限流错误交给外层 untilForgeQuota（门槛已经过了，不让出成果；额度恢复后从落地重跑，重跑照常等检查、跑全部合并检查，ADR 0002，
+ * 不走 leaveForHuman 留 PR，#871）；其余留 PR 给人，原因由 checksReason 出。返回 "left"。
+ * The wrap-up when the check wait didn't end in a pass (failure / timeout), shared by the first wait and the resumed wait after a merge
+ * was blocked by branch protection (#1426): a wait that timed out on a forge rate limit (#393) throws the quota error for the outer
+ * untilForgeQuota first (the gate already passed, so the result isn't given up; the rerun after the quota recovers waits for checks and
+ * runs every merge check again, ADR 0002, and never leaves the PR open through leaveForHuman, #871); anything else leaves the PR for a
+ * human with checksReason's reason. Returns "left".
+ */
+function leaveChecksFailed(issueId: string, pr: string, checks: Extract<ChecksWait, { why: "fail" | "timeout" }>, d: MergeFlowDeps): "left" {
+  const log = logOf(d);
+  if (checks.why === "timeout" && checks.quota) throw quotaError(checks.quota);
+  d.leaveForHuman(checksReason(checks, d));
+  // CI 额度（#392）：检查不是没通过、是没跑成，终端也写明外部额度，不写成普通的「检查没通过」。
+  // A CI quota (#392): the checks didn't fail, they couldn't run — the terminal says external quota too instead of a plain "checks failed".
+  if (checks.why === "fail" && quotaChecks(checks)) {
+    log(t(`  ◐ #${issueId} 检查被 CI 额度挡住（外部额度，不是代码失败），留 PR #${pr}`, `  ◐ #${issueId} checks couldn't run due to a CI quota (external, not a code failure); PR #${pr} left open`));
+  } else {
+    log(
+      checks.why === "fail"
+        ? t(`  ◐ #${issueId} PR 上的检查没通过，留 PR #${pr}`, `  ◐ #${issueId} checks on the PR failed; PR #${pr} left open`)
+        : t(`  ◐ #${issueId} PR 上的检查超时没跑完，留 PR #${pr}`, `  ◐ #${issueId} checks on the PR still running at the deadline; PR #${pr} left open`),
+    );
+  }
+  return "left";
+}
+
+/**
+ * 被分支保护挡回后最多回去等几次（#1426）：每次都要在共用的截止时间之内，到了截止时间照旧留给人。有上限是防平台一直报同样的
+ * 报错而检查列表里又一直有 pending（比如必需检查卡住不结束、或者挡回的其实是别的规则）时空转；上限之内再被挡就照旧按分支保护留 PR。
+ * The most resumed waits after a merge was blocked by branch protection (#1426): each has to fit before the shared deadline, and at the
+ * deadline the PR is left for a human as before. The cap keeps the loop from spinning when the host keeps rejecting with the same error while a
+ * check stays pending (a required check that never finishes, or a different rule doing the blocking); past the cap a block leaves the PR as branch protection again.
+ */
+const MAX_REWAITS = 3;
+
+/**
+ * 合并被分支保护挡回之后回去等必需检查（#1415 决定 3，#1426）：只有 required 模式、forge 能查检查、还没到共用的截止时间、且单轮判断
+ * （pendingRequired：PR 上的必需检查，加上名单里还没在 PR 上出现的）看得到还在跑的必需检查时才回去等——挡回多半是必需检查还没结束。
+ * 返回 undefined 表示不回去等，调用方照旧按分支保护留 PR：checks 不是 "required"、forge 没有 prChecks、已经到了截止时间、必需
+ * 检查都结束了（挡住的就是审批等别的规则，等也没用），或者查检查 / 读名单本身出错（不猜，沿用旧行为）。回去等仍走
+ * waitChecksOffSlot（不占空位、放开宿主机锁），截止时间是 deadlineAt（第一次等待算下的那一个，整个等待过程共用一个期限、不重新
+ * 计时）：等到通过返回 ok，超时 / 失败 / 冲突照常带原因回来，调用方按第一次等的同一条路收尾。有检查失败、同时还有必需检查在跑时
+ * 也回去等：那一轮当场判失败，PR 按检查失败留（事件里带得上失败的检查名）。
+ * After a merge was blocked by branch protection, go back to waiting for the required checks (#1415 decision 3, #1426): only in the required
+ * mode, with a forge that can list checks, before the shared deadline, and when the one-round judgment (pendingRequired: the PR's required
+ * checks plus the list's names not yet on the PR) sees one still running — the block most likely means a required check hasn't finished.
+ * undefined means no resumed wait and the caller leaves the PR as branch protection as before: checks isn't "required", the forge has no
+ * prChecks, the deadline has passed, every required check finished (a review or some other rule blocks, and waiting won't help), or reading
+ * the checks / the list itself failed (no guessing; the old behavior stands). The resumed wait goes through waitChecksOffSlot too (no slot,
+ * host lock released) with deadlineAt (fixed at the first wait; the whole wait shares one deadline and never starts over): a pass returns
+ * ok, a timeout / failure / conflict comes back with its reason as usual, and the caller wraps up on the same path as the first wait. With a
+ * failed check and a required one still running it waits again too: that round judges the failure at once and the PR is left as a check
+ * failure (the event carries the failed check's name).
+ */
+async function rewaitAfterProtection(issueId: string, pr: string, d: MergeFlowDeps, deadlineAt: number): Promise<ChecksWait | undefined> {
+  if (d.mergeRequires.checks !== "required" || !d.forge.prChecks) return undefined;
+  if (nowOf(d)() >= deadlineAt) return undefined;
+  let pending: PrCheck[];
+  try {
+    pending = pendingRequired(d.forge, pr, requiredNamesOf(d)?.() ?? null);
+  } catch {
+    // 查检查 / 读名单出错不等于「还有没结束的」，也不等于「都结束了」：不回去等，照旧按分支保护留 PR。
+    // A failed check / list read means neither "some are unfinished" nor "all finished": no resumed wait, the PR is left as branch protection as before.
+    return undefined;
+  }
+  if (pending.length === 0) return undefined;
+  logOf(d)(t(`  ↻ #${issueId} 被分支保护挡回，必需检查还没结束，回去等`, `  ↻ #${issueId} blocked by branch protection while required checks are still running; waiting again`));
+  return waitChecksOffSlot(issueId, pr, d, deadlineAt);
+}
+
+/**
  * land 的自动合并收尾：一致性检查过了先等检查再合并；合并失败时分支保护直接留 PR，其他情况走 rebase 补救。
+ * 被分支保护挡回、而必需检查还没结束时（required 模式，#1426）先回去等，共用第一次等待算下的截止时间：等到通过再合并，到了截止
+ * 时间按超时留 PR、等的过程里检查失败按检查失败留 PR；必需检查都结束了仍被挡的照旧按分支保护留 PR。
  * 返回 "merged"（直接合并或 rebase 后合并）或 "left"（已留 PR 给人）。
  * The auto-merge finish of land: when the integrity check passed, wait for checks then merge; on merge failure, branch protection leaves the PR at once, anything else goes to rebase recovery.
+ * When branch protection blocks the merge while a required check is still running (required mode, #1426) it goes back to waiting first, on the deadline fixed at the first wait: it merges once the wait passes, leaves the PR as a timeout at the deadline and as a check failure when a check fails during that wait; a block after every required check finished still leaves the PR as branch protection.
  * Returns "merged" (merged directly or after a rebase) or "left" (PR left for a human).
  * 整个过程议题上带着 markMerging 的标记，结束（含出错）时去掉。 / The ticket carries the markMerging mark throughout; it's removed at the end (including on errors).
  */
@@ -523,6 +619,11 @@ async function mergeWhenReadyMarked(
   const { issueId, pr, chainOk } = args;
   const log = logOf(d);
   let conflict = false;
+  // 等检查的截止时间（#1426）：第一次等待之前算下；被分支保护挡回、必需检查还没结束时回去等（下面的循环）沿用这同一个，
+  // 整个等待过程共用一个期限、不重新计时。
+  // The deadline of the check wait (#1426): fixed before the first wait; the resumed wait after a merge was blocked by branch protection
+  // while a required check is still running (the loop below) reuses it, so the whole wait shares one deadline and never starts over.
+  const deadlineAt = nowOf(d)() + d.mergeRequires.timeoutMinutes * 60_000;
   // 合并条件是门槛加 forge 检查：一致性检查过了才等检查，没过的走下面的 rebase 补救（里面会重新等）。
   // Merging requires the gate plus forge checks: only wait for checks when the integrity check passed; otherwise rebase recovery below waits again.
   if (chainOk) {
@@ -530,33 +631,13 @@ async function mergeWhenReadyMarked(
       warnedNoChecks = true;
       warnOf(d)(t(`  ⚠ forge 不支持查 PR 上的检查，按没有检查合并（mergeRequires.checks: "${d.mergeRequires.checks}"）`, `  ⚠ The forge can't list PR checks; merging as if there were none (mergeRequires.checks: "${d.mergeRequires.checks}")`));
     }
-    const checks = await waitChecksOffSlot(issueId, pr, d);
+    const checks = await waitChecksOffSlot(issueId, pr, d, deadlineAt);
     // 有冲突的 PR 平台不跑 CI：不试合并，直接走下面的 rebase 补救。
     // The host runs no CI on a conflicting PR: skip the merge attempt and go straight to rebase recovery below.
     if (!checks.ok && checks.why === "conflict") {
       log(t(`  ↻ #${issueId} 的 ${conflictNote(pr, d)}，先 rebase`, `  ↻ #${issueId}: ${conflictNote(pr, d)}; rebasing first`));
       conflict = true;
-    } else if (!checks.ok) {
-      // 等检查撞 forge 限流到超时（#393）：门槛已经过了，不让出成果——抛出限流错误交给外层 untilForgeQuota 等额度
-      // 恢复后从落地重跑（重跑照常等检查、跑全部合并检查，ADR 0002），不走 leaveForHuman 留 PR（#871）。
-      // A wait that timed out on a forge rate limit (#393): the gate already passed, so don't give the result up —
-      // throw the quota error for the outer untilForgeQuota to wait the quota out and rerun the landing (which waits
-      // for checks and runs every merge check again, ADR 0002) instead of leaveForHuman leaving the PR open (#871).
-      if (checks.why === "timeout" && checks.quota) throw quotaError(checks.quota);
-      d.leaveForHuman(checksReason(checks, d));
-      // CI 额度（#392）：检查不是没通过、是没跑成，终端也写明外部额度，不写成普通的「检查没通过」。
-      // A CI quota (#392): the checks didn't fail, they couldn't run — the terminal says external quota too instead of a plain "checks failed".
-      if (checks.why === "fail" && quotaChecks(checks)) {
-        log(t(`  ◐ #${issueId} 检查被 CI 额度挡住（外部额度，不是代码失败），留 PR #${pr}`, `  ◐ #${issueId} checks couldn't run due to a CI quota (external, not a code failure); PR #${pr} left open`));
-      } else {
-        log(
-          checks.why === "fail"
-            ? t(`  ◐ #${issueId} PR 上的检查没通过，留 PR #${pr}`, `  ◐ #${issueId} checks on the PR failed; PR #${pr} left open`)
-            : t(`  ◐ #${issueId} PR 上的检查超时没跑完，留 PR #${pr}`, `  ◐ #${issueId} checks on the PR still running at the deadline; PR #${pr} left open`),
-        );
-      }
-      return "left";
-    }
+    } else if (!checks.ok) return leaveChecksFailed(issueId, pr, checks, d);
   }
   // 等完检查、真正合并前先查一次 human-merge 标签和 PR 上的打回信号（#641、#913）、再查一次 main-broken
   // （ADR 0007）：等检查期间才补上的标签 / 等 CI 期间发的打回 / 开出的议题也能挡住。冲突 / 没过一致性检查的走
@@ -565,22 +646,46 @@ async function mergeWhenReadyMarked(
   // after the wait and right before the merge, so a label added, a send-back left while CI runs or a ticket opened
   // during the wait also holds. Conflicts / failed integrity checks go to rebase recovery below, which checks again
   // (in mergeAfterPush) before retrying the merge.
-  if (chainOk && !conflict) {
-    const hold = holdOf(issueId, pr, d);
-    if (hold) {
-      d.leaveForHuman(hold.reason);
-      log(hold.line);
-      return "left";
+  // 循环是因为合并可能被分支保护挡回、必需检查还没结束：回去等（rewaitAfterProtection，最多 MAX_REWAITS 次，#1426）之后回到
+  // 开头再走一遍——重查 human-merge 标签 / 打回信号 / main-broken（等的过程中也可能补上）后才合并，不会等完直接合。
+  // The loop exists because a merge can be blocked by branch protection while a required check is still running: after the resumed wait
+  // (rewaitAfterProtection, at most MAX_REWAITS times, #1426) it starts over — the human-merge label / send-back signals / main-broken are
+  // looked up again (they can appear during that wait too) before merging; a finished wait never merges directly.
+  for (let rewaits = 0; ; rewaits++) {
+    if (chainOk && !conflict) {
+      const hold = holdOf(issueId, pr, d);
+      if (hold) {
+        d.leaveForHuman(hold.reason);
+        log(hold.line);
+        return "left";
+      }
     }
-  }
-  let merged: ReturnType<typeof attempt<void>>;
-  if (conflict) merged = { ok: false, out: conflictNote(pr, d) };
-  else if (chainOk) merged = attempt(() => d.forge.mergePr(pr, d.mergeMethod));
-  else merged = { ok: false, out: args.brokenOut };
-  if (!merged.ok) {
-    // 分支保护（审批、必需检查、合并队列）挡住时 rebase 也解决不了，直接留 PR。
-    // When branch protection (reviews, required checks, merge queue) blocks the merge a rebase won't help; leave the PR open.
+    let merged: ReturnType<typeof attempt<void>>;
+    if (conflict) merged = { ok: false, out: conflictNote(pr, d) };
+    else if (chainOk) merged = attempt(() => d.forge.mergePr(pr, d.mergeMethod));
+    else merged = { ok: false, out: args.brokenOut };
+    if (merged.ok) return "merged";
     if (isBranchProtectionError(merged.out)) {
+      // 分支保护挡回、required 模式下必需检查还没结束：回去等（#1415 决定 3，最多 MAX_REWAITS 次）。只在 chainOk && !conflict
+      // 时判：这两种情况下 out 是 brokenOut / 冲突说明，不是 gh 的输出。
+      // Blocked by branch protection while a required check is still running (required mode): go back to waiting (#1415 decision 3, at most
+      // MAX_REWAITS times). Judged only with chainOk && !conflict: in those two cases out is brokenOut / the conflict note, not gh's output.
+      const again = chainOk && !conflict && rewaits < MAX_REWAITS ? await rewaitAfterProtection(issueId, pr, d, deadlineAt) : undefined;
+      // 等到了：回到循环开头，重查 human-merge 标签 / 打回信号 / main-broken 后再合并。
+      // The wait passed: back to the top of the loop, which looks up the human-merge label / send-back signals / main-broken again before merging.
+      if (again?.ok) continue;
+      if (again) {
+        if (again.why === "conflict") {
+          log(t(`  ↻ #${issueId} 的 ${conflictNote(pr, d)}，先 rebase`, `  ↻ #${issueId}: ${conflictNote(pr, d)}; rebasing first`));
+          conflict = true;
+          continue;
+        }
+        return leaveChecksFailed(issueId, pr, again, d);
+      }
+      // 不回去等（见 rewaitAfterProtection），或者回去等的次数用完：分支保护（审批、必需检查、合并队列）挡住时 rebase 也
+      // 解决不了，直接留 PR。
+      // No resumed wait (see rewaitAfterProtection), or the resumed waits are used up: when branch protection (reviews, required checks,
+      // merge queue) blocks the merge a rebase won't help; leave the PR open.
       d.leaveForHuman(d.M.reasonBranchProtection(merged.out.slice(0, 300)));
       log(t(`  ◐ #${issueId} 被分支保护挡住，留 PR #${pr}`, `  ◐ #${issueId} blocked by branch protection; PR #${pr} left open`));
       return "left";
@@ -607,21 +712,30 @@ async function mergeWhenReadyMarked(
       log(t(`  ◐ #${issueId} 合并失败，留 PR #${pr}`, `  ◐ #${issueId} merge failed; PR #${pr} left open`));
       return "left";
     }
+    break;
   }
   return "merged";
 }
 
 /**
  * rebase 补救 force-push 之后的尾段：等检查通过，再最多重试 3 次合并（每次前等 10 秒）。
- * 撞 forge 限流不占这 3 次：抛出限流错误交给外层等待（#871）。
+ * 撞 forge 限流不占这 3 次：抛出限流错误交给外层等待（#871）。合并被分支保护挡回、而必需检查还没结束时（required 模式，#1426）
+ * 也回去等（最多 MAX_REWAITS 次，另算、不占这 3 次：被挡的那次不算失败的重试），截止时间和第一次等待共用；回去等超时 / 失败
+ * 照第一次等的同一条路返回或抛出，必需检查都结束了仍被挡的照旧返回分支保护原因。
  * The tail of rebase recovery after the force-push: wait for checks to pass, then try merging up to 3 times (waiting 10 seconds before each).
- * A forge rate limit doesn't use those 3 tries: the quota error throws to the outer waiter (#871).
+ * A forge rate limit doesn't use those 3 tries: the quota error throws to the outer waiter (#871). A merge blocked by branch protection
+ * while a required check is still running (required mode, #1426) goes back to waiting too (at most MAX_REWAITS times, counted apart from
+ * the 3 tries: the blocked attempt isn't a failed retry), sharing the deadline with the first wait; a timeout / failure of that wait returns
+ * or throws on the same path as the first wait, and a block after every required check finished still returns the branch-protection reason.
  */
 export async function mergeAfterPush(issueId: string, pr: string, d: MergeFlowDeps): Promise<MergeResult> {
   const sleep = d.sleep ?? ((ms: number) => delay(ms));
+  // 等检查的截止时间（#1426）：第一次等待之前算下，被分支保护挡回后的回去等沿用这同一个（整个等待过程共用一个期限、不重新计时）。
+  // The deadline of the check wait (#1426): fixed before the first wait; the resumed wait after a merge was blocked by branch protection reuses it (the whole wait shares one deadline and never starts over).
+  const deadlineAt = nowOf(d)() + d.mergeRequires.timeoutMinutes * 60_000;
   // force-push 后 PR 上的检查重新跑：等它们通过再合并（等的时候放开宿主机锁、不占空位）。
   // After the force-push the PR's checks rerun: wait for them to pass before merging (releasing the host lock and the slot meanwhile).
-  const checks = await waitChecksOffSlot(issueId, pr, d);
+  const checks = await waitChecksOffSlot(issueId, pr, d, deadlineAt);
   // 等检查撞 forge 限流到超时（#393）：先抛出限流错误交给外层等待（#871），再轮不到 checksReason（CI 账单额度的
   // 留 PR 路径不在这里，checks.why 是 fail 时 checksReason 自己处理）。
   // A wait that timed out on a forge rate limit (#393): throw the quota error to the outer waiter first (#871), so
@@ -637,15 +751,40 @@ export async function mergeAfterPush(issueId: string, pr: string, d: MergeFlowDe
   if (hold) return { ok: false, reason: hold.reason, held: { line: hold.line } };
   // 平台重新计算可合并状态要一点时间。 / The forge needs a moment to recompute mergeability.
   let last = "";
-  for (let tries = 0; tries < 3; tries++) {
+  let tries = 0;
+  // 被分支保护挡回后回去等的次数（#1426）：另算，不占 3 次合并重试——被挡的那次不算失败的重试，回去等到通过后再合并。
+  // Resumed waits after a merge was blocked by branch protection (#1426): counted apart from the 3 merge retries — the blocked attempt isn't a failed retry; merging follows a resumed wait that passes.
+  let rewaits = 0;
+  while (tries < 3) {
+    tries++;
     await sleep(10_000);
     const merged = attempt(() => d.forge.mergePr(pr, d.mergeMethod));
     if (merged.ok) {
       d.forge.commentPr(pr, d.M.rebasedMerged(d.baseRef));
       return { ok: true };
     }
-    // 分支保护挡住的再重试也没用，直接交给人。 / Retrying won't get past branch protection; hand it to a human.
-    if (isBranchProtectionError(merged.out)) return { ok: false, reason: d.M.reasonBranchProtection(merged.out.slice(0, 300)) };
+    if (isBranchProtectionError(merged.out)) {
+      // 分支保护挡回、required 模式下必需检查还没结束：回去等（#1415 决定 3，最多 MAX_REWAITS 次，#1426）。
+      // Blocked by branch protection while a required check is still running (required mode): go back to waiting (#1415 decision 3, at most MAX_REWAITS times, #1426).
+      const again = rewaits < MAX_REWAITS ? await rewaitAfterProtection(issueId, pr, d, deadlineAt) : undefined;
+      if (again?.ok) {
+        // 回去等到通过：重查 human-merge 标签、打回信号和 main-broken（等的过程中也可能补上），被挡的那次不算重试，再合并。
+        // The resumed wait passed: look up the human-merge label, send-back signals and main-broken again (they can appear during that wait too); the blocked attempt isn't a retry, merge again.
+        const held = holdOf(issueId, pr, d);
+        if (held) return { ok: false, reason: held.reason, held: { line: held.line } };
+        rewaits++;
+        tries--;
+        continue;
+      }
+      if (again) {
+        if (again.why === "conflict") return { ok: false, reason: d.M.rebaseMergeFailed(conflictNote(pr, d)) };
+        if (again.why === "timeout" && again.quota) throw quotaError(again.quota);
+        return { ok: false, reason: checksReason(again, d) };
+      }
+      // 不回去等（见 rewaitAfterProtection），或者回去等的次数用完：再重试也过不了分支保护，直接交给人。
+      // No resumed wait (see rewaitAfterProtection), or the resumed waits are used up: retrying won't get past branch protection; hand it to a human.
+      return { ok: false, reason: d.M.reasonBranchProtection(merged.out.slice(0, 300)) };
+    }
     // forge 限流（#392）：重试也过不了限流，抛出限流错误交给外层 untilForgeQuota 等额度恢复后从落地重跑（#871）。
     // A forge rate limit (#392): retries can't get past it either — throw the quota error for the outer untilForgeQuota to wait the quota out and rerun the landing (#871).
     if (EXTERNAL_QUOTA.test(merged.out)) throw quotaError(merged.out);

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { PrCheck } from "../src/forge.ts";
 import { messages } from "../src/i18n.ts";
-import { checksVerdict, isBranchProtectionError, prAutoMergeBlock, prHumanMergeHold, waitForChecks } from "../src/merge-checks.ts";
+import { checksVerdict, isBranchProtectionError, pendingRequired, prAutoMergeBlock, prHumanMergeHold, waitForChecks } from "../src/merge-checks.ts";
 
 const pass = (name: string): PrCheck => ({ name, state: "pass" });
 const fail = (name: string): PrCheck => ({ name, state: "fail" });
@@ -84,6 +84,31 @@ describe("waitForChecks", () => {
     const forge = fakeForge([pass("a"), pending("b")]);
     expect(await waitForChecks(forge, "13", { checks: "all", timeoutMinutes: 2 }, c)).toEqual({ ok: false, why: "timeout", checks: [pending("b")] });
     expect(c.now()).toBe(2 * 60_000);
+  });
+
+  // #1426：被分支保护挡回后回去等检查时传第一次等待算下的截止时间，不从回去等的那一刻重新计时。
+  // #1426: going back to waiting after a branch-protection block passes the first wait's deadline instead of restarting the clock.
+  it("给了 deadlineAt：截止时间用它，不从开始等的时间重新算 timeoutMinutes（#1426）", async () => {
+    const c = clock();
+    // 第一次等待在 20 分钟前开始（timeoutMinutes 30）：从现在重新算 30 分钟不会超时，按共用的截止时间只剩 10 分钟。
+    // The first wait began 20 minutes ago (timeoutMinutes 30): 30 fresh minutes wouldn't time out, the shared deadline leaves 10.
+    await c.sleep(20 * 60_000);
+    const forge = fakeForge([pending("b")]);
+    const r = await waitForChecks(forge, "13", { checks: "all", timeoutMinutes: 30 }, { ...c, deadlineAt: 30 * 60_000 });
+    expect(r).toEqual({ ok: false, why: "timeout", checks: [pending("b")] });
+    expect(c.now()).toBe(30 * 60_000);
+    // 推进时钟那一次不算：之后每 30 秒一轮，正好 20 轮。 / The clock-advance call aside: one round every 30 seconds, exactly 20.
+    expect(c.slept.filter((ms) => ms === 30_000)).toHaveLength(20);
+  });
+
+  it("deadlineAt 已经过去：第一轮就按超时返回，不再等；空列表也不再当作没有 CI（#1426）", async () => {
+    const c = clock();
+    await c.sleep(31 * 60_000);
+    const pendingForge = fakeForge([pending("b")]);
+    expect(await waitForChecks(pendingForge, "13", { checks: "all", timeoutMinutes: 30 }, { ...c, deadlineAt: 30 * 60_000 })).toEqual({ ok: false, why: "timeout", checks: [pending("b")] });
+    expect(await waitForChecks(fakeForge([]), "13", { checks: "all", timeoutMinutes: 30 }, { ...c, deadlineAt: 30 * 60_000 })).toEqual({ ok: true, noChecks: true });
+    expect(c.now()).toBe(31 * 60_000);
+    expect(c.slept).toEqual([31 * 60_000]);
   });
 
   it("等检查时撞 forge 限流到超时：timeout 结果带 quota（最近一次报错的原文）（#393）", async () => {
@@ -377,6 +402,85 @@ describe("waitForChecks：required 模式按分支保护名单等还没出现的
     expect(await waitForChecks(forge, "7", required, { ...c, requiredNames: names.read })).toEqual({ ok: true });
     expect(names.count()).toBe(3);
     expect(c.slept).toEqual([30_000, 30_000]);
+  });
+});
+
+describe("pendingRequired：被分支保护挡回后的单轮判断（#1426）", () => {
+  /** 按顺序回放的 prChecks 假实现，记下每次调用的 PR 号和 requiredOnly。 / A prChecks fake replaying rounds, recording each call's PR and requiredOnly. */
+  const forgeWith = (...rounds: (PrCheck[] | Error)[]) => {
+    const calls: [string, boolean][] = [];
+    return {
+      calls,
+      prChecks(id: string, requiredOnly: boolean) {
+        calls.push([id, requiredOnly]);
+        const r = rounds.length > 1 ? rounds.shift()! : rounds[0];
+        if (r instanceof Error) throw r;
+        return r;
+      },
+    };
+  };
+
+  it("PR 上有还在跑的必需检查 → 回还在跑的那些；只读一轮，按 required 模式查（requiredOnly 为 true）", () => {
+    const forge = forgeWith([pass("lint"), pending("check")]);
+    expect(pendingRequired(forge, "42", null)).toEqual([pending("check")]);
+    expect(forge.calls).toEqual([["42", true]]);
+  });
+
+  it("有名单时名单里还没在 PR 上出现的也补成 pending：PR 上一个检查都没有也回「还在跑」", () => {
+    expect(pendingRequired(forgeWith([]), "42", ["check"])).toEqual([{ name: "check", state: "pending" }]);
+    expect(pendingRequired(forgeWith([pass("unit")]), "42", ["unit", "check"])).toEqual([{ name: "check", state: "pending" }]);
+  });
+
+  it("名单名字里的控制字符、反斜杠、近形字符、孤立代理项、超长串都按原文留着：补成 pending、按原文相等才算出现，不改写；空串 / 纯空白抛错", () => {
+    const tab = "ci\tjob";
+    const ansi = "ci\u001b[31m\u001b[0m";
+    const lf = "a\rb\nc\u0085d";
+    const lone = "a\ud800b";
+    const long = "x".repeat(5_000);
+    const names = [tab, ansi, lf, "ci\\job", "сi", lone, long];
+    // 结果只拿来判断还有没有没结束的检查，名字原样带出、不写进任何地方（同 PrCheck.name 的口径）。
+    // The result only tells whether some check is unfinished; the names come out as they are and are written nowhere (the PrCheck.name rule).
+    expect(pendingRequired(forgeWith([]), "42", names)).toEqual(names.map((name) => ({ name, state: "pending" })));
+    // PR 上有同名（原文相等）的才算出现：清洗过的名字、ASCII 的 ci 都对不上，照旧算还在跑。
+    // A check counts as present only under the verbatim name: cleaned names and the ASCII ci never match, so those still count as running.
+    const onPr = [pass(tab), pass("ci job"), pass(ansi.replace(/\u001b\[\d+m/g, "")), pass(lf.replace(/[\r\n\u0085]/g, "")), pass("ci")];
+    expect(pendingRequired(forgeWith(onPr), "42", names)).toEqual([ansi, lf, "ci\\job", "сi", lone, long].map((name) => ({ name, state: "pending" })));
+    for (const bad of [["check", ""], ["check", " ", "\t\n"]]) {
+      expect(() => pendingRequired(forgeWith([pass("check")]), "42", bad)).toThrow("non-blank string");
+    }
+  });
+
+  it("必需检查都结束了（全通过，或只有失败的）→ 空数组：挡的是审批等别的规则，调用方照旧按分支保护留 PR", () => {
+    expect(pendingRequired(forgeWith([pass("check")]), "42", ["check"])).toEqual([]);
+    expect(pendingRequired(forgeWith([fail("check")]), "42", ["check"])).toEqual([]);
+    expect(pendingRequired(forgeWith([]), "42", null)).toEqual([]);
+  });
+
+  it("有失败也还有没结束的 → 照回还在跑的：回去等的第一轮按失败判定，不会写成「被分支保护挡住」", () => {
+    expect(pendingRequired(forgeWith([fail("unit"), pending("check")]), "42", ["unit", "check"])).toEqual([pending("check")]);
+    expect(pendingRequired(forgeWith([fail("unit")]), "42", ["unit", "check"])).toEqual([{ name: "check", state: "pending" }]);
+  });
+
+  it("读检查抛错、返回不是检查列表、名单畸形（不是数组 / 有空白串或非字符串项）→ 原样抛出，不当成「没有没结束的检查」", () => {
+    const err = new Error("gh failed");
+    expect(() => pendingRequired(forgeWith(err), "42", null)).toThrow(err);
+    expect(() => pendingRequired(forgeWith([pass("check")]), "42", ["check", " "])).toThrow("non-blank string");
+    expect(() => pendingRequired(forgeWith([pass("check")]), "42", "not a list" as unknown as string[])).toThrow("not an array");
+    // 畸形返回靠双重断言模拟（forge 的类型不允许）；forge 没实现 prChecks 也抛错。
+    // Malformed returns are simulated with the double cast (the forge type forbids them); a forge without prChecks throws too.
+    const bad = { prChecks: () => undefined as unknown as PrCheck[] };
+    expect(() => pendingRequired(bad, "42", null)).toThrow("not an array");
+    expect(() => pendingRequired(bad, "42", ["check"])).toThrow("not an array");
+    const badItems = { prChecks: () => [null] as unknown as PrCheck[] };
+    expect(() => pendingRequired(badItems, "42", null)).toThrow(TypeError);
+    expect(() => pendingRequired({}, "42", null)).toThrow(TypeError);
+    // 读的时候 this 还是 forge 自己。
+    // The read keeps the forge as its this.
+    const bound = { prChecks(this: unknown) {
+      expect(this).toBe(bound);
+      return [pass("check")];
+    } };
+    expect(pendingRequired(bound, "42", null)).toEqual([]);
   });
 });
 

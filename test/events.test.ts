@@ -957,13 +957,15 @@ describe("recordFailedChecks：记最近一轮失败的检查名，给 rebase �
   });
 
   // 组合行为用例：真的 mergeAfterPush（不注入 waitForChecks，冲突那条除外）配 recordFailedChecks——main.ts 的 rebaseAndMerge 就是这么接的：
-  // 没合并且没被挡下、最近一轮有失败检查时，返回值才附 checks。mergeAfterPush 只调一次 waitForChecks（多轮轮询），判定的那一轮就是「最近一轮」。
+  // 没合并且没被挡下、最近一轮有失败检查时，返回值才附 checks。mergeAfterPush 里等检查是一轮轮轮询，判定的那一轮就是「最近一轮」；
+  // required 模式下被分支保护挡回后可能再等（#1426），那时以挡回之后读的那几轮为准（见下面 #1426 那条）。
   // A composed behaviour case: the real mergeAfterPush (waitForChecks not injected, except for the conflict case) with recordFailedChecks — how
   // rebaseAndMerge in main.ts wires it: checks are attached only when the PR wasn't merged, nothing held it and the latest round had failures.
-  // mergeAfterPush calls waitForChecks once (several rounds), and the round that decided is the "latest round".
+  // After that the wait for checks polls round by round, and the round that decided is the "latest round"; in the required mode a merge blocked
+  // by branch protection may go back to waiting (#1426), and then the rounds read after the block decide (see the #1426 case below).
   /** 照 main.ts 的接线：包 deps.forge → mergeAfterPush → 在返回值上附 checks。 / The main.ts wiring: wrap deps.forge → mergeAfterPush → attach checks to the result. */
   const PROTECTED = "GraphQL: Base branch policy prohibits the merge";
-  async function afterPush(prChecks: NonNullable<Forge["prChecks"]>, opts: { mergeOk?: boolean; branchProtection?: boolean; mainBrokenHold?: MergeFlowDeps["mainBrokenHold"]; mergeable?: MergeFlowDeps["forge"]["prMergeable"]; conflict?: boolean } = {}): Promise<MergeResult & { checks?: string[] }> {
+  async function afterPush(prChecks: NonNullable<Forge["prChecks"]>, opts: { mergeOk?: boolean; branchProtection?: boolean; mainBrokenHold?: MergeFlowDeps["mainBrokenHold"]; mergeable?: MergeFlowDeps["forge"]["prMergeable"]; conflict?: boolean; mergeRequires?: MergeFlowDeps["mergeRequires"] } = {}): Promise<MergeResult & { checks?: string[] }> {
     let now = 0;
     const deps: MergeFlowDeps = {
       forge: {
@@ -981,7 +983,7 @@ describe("recordFailedChecks：记最近一轮失败的检查名，给 rebase �
       mergeMethod: "squash",
       // 冲突那条要过完两轮空列表才判定，超时给 10 分钟、时钟由测试拨；其余各条 timeoutMinutes 0：第一轮就到点。 / The conflict case
       // needs two empty rounds to decide, so it gets 10 minutes and a test-driven clock; the rest use 0: the first round is past the deadline.
-      mergeRequires: { checks: "all", timeoutMinutes: opts.conflict ? 10 : 0 },
+      mergeRequires: opts.mergeRequires ?? { checks: "all", timeoutMinutes: opts.conflict ? 10 : 0 },
       M: messages("zh"),
       baseRef: "main",
       host: { release: () => {}, reacquire: async () => {} },
@@ -1024,6 +1026,34 @@ describe("recordFailedChecks：记最近一轮失败的检查名，给 rebase �
     expect(await afterPush(pass)).toStrictEqual({ ok: false, reason: M.rebaseMergeFailed("merge failed") });
     expect(await afterPush(pass, { branchProtection: true })).toStrictEqual({ ok: false, reason: M.reasonBranchProtection(PROTECTED) });
     expect(await afterPush(pass, { mergeOk: true })).toStrictEqual({ ok: true });
+  });
+
+  // #1426：required 模式下被分支保护挡回后先再读一轮必需检查（经过这层包装）。超时给 1 分钟：第一次等当轮就通过，测试不真等。
+  // #1426: in the required mode a merge blocked by branch protection first reads one more round of required checks (through this wrapper).
+  // The timeout is 1 minute: the first wait passes on its first round, so nothing really waits.
+  it("组合（#1426，required 模式）：被分支保护挡回后回去等、等到失败的带 checks；挡回后那轮只读到失败、没有还在跑的（不回去等，按分支保护留 PR）也带；必需检查都通过的不带", async () => {
+    setTermLanguage("zh", {});
+    const mergeRequires = { checks: "required", timeoutMinutes: 1 } as const;
+    const failed: PrCheck = { name: "ci", state: "fail", link: "https://example.test/ci" };
+    // 第一次等通过；挡回后那一轮：ci 失败、lint 还在跑 → 回去等，回去等的第一轮当场判失败。
+    // The first wait passes; the round after the block: ci failed, lint still running → a resumed wait, judged failed on its first round.
+    let rounds = 0;
+    const resumed = await afterPush(
+      () => {
+        rounds++;
+        return rounds === 1 ? [{ name: "ci", state: "pass" }] : [failed, { name: "lint", state: "pending" }];
+      },
+      { branchProtection: true, mergeRequires },
+    );
+    expect(resumed).toStrictEqual({ ok: false, reason: M.reasonChecksFailed("- ci（https://example.test/ci）"), checks: ["ci"] });
+    expect(rounds).toBeGreaterThanOrEqual(3);
+    // 挡回后那一轮只有失败的、没有还在跑的 → 不回去等，照旧按分支保护留 PR，带上那一轮读到的失败检查名。
+    // The round after the block has only a failure, nothing running → no resumed wait, the PR is left as branch protection as before, carrying that round's failed check names.
+    let n = 0;
+    const blocked = await afterPush(() => (++n === 1 ? [{ name: "ci", state: "pass" }] : [failed]), { branchProtection: true, mergeRequires });
+    expect(blocked).toStrictEqual({ ok: false, reason: M.reasonBranchProtection(PROTECTED), checks: ["ci"] });
+    // 必需检查都通过了（挡的是审批等别的规则）→ 不带。 / Every required check passed (a review or some other rule blocks) → none.
+    expect(await afterPush(() => [{ name: "ci", state: "pass" }], { branchProtection: true, mergeRequires })).toStrictEqual({ ok: false, reason: M.reasonBranchProtection(PROTECTED) });
   });
 });
 
