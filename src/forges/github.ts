@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { Forge, ForgeIssue, ForgePr, ForgeQuota, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
 import { errorLine } from "../lifecycle.ts";
 import { sh } from "../shell.ts";
+import { isValidBranchName } from "../target-branch.ts";
 import { t } from "../term.ts";
 import type { Author } from "../trust.ts";
 
@@ -153,6 +154,74 @@ const lines = (out: string) => out.split("\n").filter(Boolean);
  */
 const assertIssueNumber = (id: string): void => {
   if (!/^\d+$/.test(id)) throw new Error(t(`议题号不是纯数字：`, `Ticket number is not digits only: `) + id.slice(0, 50));
+};
+
+/**
+ * 报错里引用的原文：JSON 转义（控制字符不原样进终端、评论）后按码点截到 max，截过的末尾加「…」。
+ * A raw value quoted in an error: JSON-escaped (control characters never reach the terminal or comments raw), then
+ * clipped to max code points, with "…" appended when something was cut.
+ */
+const excerptOf = (value: unknown, max: number): string => {
+  const text = JSON.stringify(value) ?? String(value);
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
+};
+
+/**
+ * 保护规则返回畸形时抛的错（requiredChecksOf 用）：where 是出错的位置（stdout、contexts、checks[i].context），got 是
+ * 实际拿到的值。写成 function 声明：调用后控制流到不了下一条语句，类型收窄才生效（const 箭头函数不算）。
+ * The error thrown on a malformed protection response (used by requiredChecksOf): where is the offending spot
+ * (stdout, contexts, checks[i].context), got the value actually received. Declared as a function statement: control
+ * never reaches the next statement after calling it, which is what makes the type narrowing stick (a const arrow function wouldn't).
+ */
+function malformedProtection(where: string, want: string, got: unknown): never {
+  throw new Error(
+    t(
+      `GitHub 分支保护的必需检查返回畸形：${where} 应为 ${want}，实际：`,
+      `GitHub's required status checks protection came back malformed: ${where} should be ${want}, got `,
+    ) + excerptOf(got, 200),
+  );
+}
+
+/**
+ * REST required_status_checks 的返回 → 必需检查名单（requiredCheckNames 用）：返回不可信，逐项校验后才取
+ * contexts[] 与 checks[].context 的并集——去重、保持出现顺序（contexts 在前）。任何一处类型不对都抛错：
+ * 读到一半的名单不能当成「没有必需检查」放行（fail-closed）。名字原样返回，清洗是写入端的事（同 PrCheck.name）。
+ * The REST required_status_checks response → the required-check list (for requiredCheckNames): the response is
+ * untrusted, so every piece is validated before taking the union of contexts[] and checks[].context — deduplicated,
+ * first-seen order (contexts first). Any type mismatch throws: a half-read list must never pass as "no required
+ * checks" (fail-closed). Names come back verbatim; cleaning is the writer's job (as with PrCheck.name).
+ */
+const requiredChecksOf = (raw: string): string[] => {
+  const parse = (text: string): unknown => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return malformedProtection("stdout", "JSON", text);
+    }
+  };
+  const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  const isName = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+  const parsed = parse(raw);
+  if (!isPlainObject(parsed)) malformedProtection("stdout", t("对象", "an object"), parsed);
+  const { contexts, checks } = parsed;
+  if (!Array.isArray(contexts)) malformedProtection("contexts", t("数组", "an array"), contexts);
+  if (!Array.isArray(checks)) malformedProtection("checks", t("数组", "an array"), checks);
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: unknown, where: string): void => {
+    if (!isName(name)) malformedProtection(where, t("非空字符串", "a non-empty string"), name);
+    if (!seen.has(name)) {
+      seen.add(name);
+      names.push(name);
+    }
+  };
+  contexts.forEach((context: unknown, i: number) => add(context, `contexts[${i}]`));
+  checks.forEach((check: unknown, i: number) => {
+    if (!isPlainObject(check)) malformedProtection(`checks[${i}]`, t("对象", "an object"), check);
+    add(check.context, `checks[${i}].context`);
+  });
+  return names;
 };
 
 /**
@@ -689,6 +758,26 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         }
         return { name: r.name, state, ...(r.link ? { link: r.link } : {}), ...(description ? { description } : {}) };
       });
+    },
+    requiredCheckNames(base) {
+      // 分支名来自任何人都能打的 branch: 标签和配置，要拼进 gh 的参数：不合法直接抛、不调 gh（同 assertIssueNumber）。
+      // Branch names come from the branch: label anyone can set and from config, and go into gh's arguments: an illegal
+      // one throws without calling gh (as assertIssueNumber does).
+      if (!isValidBranchName(base)) throw new Error(t(`分支名不合法：`, `Invalid branch name: `) + excerptOf(base, 50));
+      let raw: string;
+      try {
+        raw = gh(["api", `repos/{owner}/{repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`]);
+      } catch (e) {
+        // 只有 gh 明确报 404（没开保护、经典 token 缺 admin）或 403（权限不足）才算读不到保护规则、回 null；
+        // 网络、500 都是抛出——调用方要分得清「读不到」和「没有必需检查」。
+        // Only gh's explicit 404 (no protection, or a classic token without admin) or 403 (not enough permission) means the
+        // protection rules can't be read, returning null; network failures and 500s throw — callers must tell "can't read"
+        // apart from "no required checks".
+        const msg = String((e as { stderr?: unknown }).stderr || (e as Error).message);
+        if (/\(HTTP 40[34]\)/.test(msg)) return null;
+        throw e;
+      }
+      return requiredChecksOf(raw);
     },
     prMergeable(id) {
       // 有冲突的 PR 上 GitHub 不跑 pull_request 工作流，检查一直为空 / GitHub doesn't run pull_request workflows on a conflicting PR, so its checks stay empty

@@ -342,6 +342,18 @@ export interface Forge {
    */
   prChecks?(id: string, requiredOnly: boolean): PrCheck[];
   /**
+   * 目标分支的分支保护要求的必需检查名单（去重、保持出现顺序），base 是裸分支名（不带 `origin/`）。回 null = 读不到保护规则
+   * （没开保护、没权限：GitHub 的 404 / 403）；回空数组 = 分支受保护、但没要求任何检查。其他错误（网络、返回畸形）抛出，
+   * 不当成「没有必需检查」。已知缺口：用 rulesets（`rules/branches/{b}`）配的必需检查不在名单里。
+   * 可选：只有 GitHub 实现；不实现这个方法的 forge 读不到名单。
+   * The required check names a target branch's protection asks for (deduplicated, first-seen order); base is the bare
+   * branch name (no `origin/`). null means the protection rules can't be read (no protection, no permission: GitHub's
+   * 404 / 403); an empty array means the branch is protected but requires no checks. Every other error (network, a
+   * malformed response) throws — never "no required checks". Known gap: required checks configured through rulesets
+   * (`rules/branches/{b}`) aren't in the list. Optional: only GitHub implements it; a forge without it can't read the list.
+   */
+  requiredCheckNames?(base: string): string[] | null;
+  /**
    * PR 能否干净地合进目标分支：有冲突为 "conflicting"，平台还没算出来为 "unknown"，其余为 "clean"。出错就抛。
    * 可选：不实现这个方法的 forge 不做冲突判断，PR 上没有检查时照旧按宽限期等。
    * Whether the PR merges cleanly into its base: "conflicting" when it conflicts, "unknown" while the host is still computing, otherwise "clean". Throws on error.

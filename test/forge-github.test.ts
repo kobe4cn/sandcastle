@@ -460,6 +460,182 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(() => failing("", "error connecting to api.github.com").prChecks!("13", false)).toThrow();
   });
 
+  it("requiredCheckNames：发 gh api 读分支保护的必需检查，回 contexts 与 checks[].context 的并集（去重、保持出现顺序），分支名带 / 时 URL 编码", () => {
+    // 响应形状照 REST 文档：contexts 是老字段（字符串），checks 带 app_id
+    // The response shape follows the REST docs: contexts is the legacy field (strings), checks carries app_id
+    const both = fakeGh(
+      JSON.stringify({
+        url: "https://api.github.com/repos/o/r/branches/main/protection/required_status_checks",
+        strict: true,
+        contexts: ["ci", "lint / typecheck"],
+        checks: [
+          { context: "lint / typecheck", app_id: 15368 },
+          { context: "ci", app_id: 15368 },
+          { context: "build", app_id: null },
+        ],
+      }),
+    );
+    expect(both.forge.requiredCheckNames!("main")).toEqual(["ci", "lint / typecheck", "build"]);
+    expect(both.calls).toEqual([["api", "repos/{owner}/{repo}/branches/main/protection/required_status_checks"]]);
+    // 只有 contexts 里有 / only contexts has entries
+    expect(fakeGh(JSON.stringify({ contexts: ["ci"], checks: [] })).forge.requiredCheckNames!("main")).toEqual(["ci"]);
+    // 只有 checks 里有 / only checks has entries
+    expect(fakeGh(JSON.stringify({ contexts: [], checks: [{ context: "ci", app_id: 1 }] })).forge.requiredCheckNames!("main")).toEqual(["ci"]);
+    // 受保护但没配必需检查：[]（读得到、只是没有），不是 null
+    // Protected with nothing required: [] (read fine, there just isn't any), not null
+    expect(fakeGh(JSON.stringify({ strict: false, contexts: [], checks: [] })).forge.requiredCheckNames!("main")).toEqual([]);
+    // 名字原样返回：控制字符、反斜杠、近形字符、超长串都不归一，只有完全相同的才去重（清洗是写入端的事，同 PrCheck.name）
+    // Names come back verbatim: control characters, backslashes, look-alikes and very long strings aren't normalized,
+    // and only exact duplicates collapse (cleaning is the writer's job, as with PrCheck.name)
+    const odd = ["ci\tbuild", "ci\\build", "сheck", "check", "x".repeat(5000)];
+    expect(fakeGh(JSON.stringify({ contexts: [...odd, odd[0]], checks: [{ context: odd[1] }] })).forge.requiredCheckNames!("main")).toEqual(odd);
+    // 分支名带 /：编码成 %2F / A branch name with a slash: encoded as %2F
+    const slashed = fakeGh(JSON.stringify({ contexts: [], checks: [] }));
+    expect(slashed.forge.requiredCheckNames!("release/1.x")).toEqual([]);
+    expect(slashed.calls).toEqual([["api", "repos/{owner}/{repo}/branches/release%2F1.x/protection/required_status_checks"]]);
+  });
+
+  it("requiredCheckNames：gh 报 404（没开保护、经典 token 缺 admin）或 403（权限不足）回 null，其他 gh 错误原样抛出", () => {
+    // 照宿主机 gh 2.103.3 实测：出错时退出码 1，stderr 一行「gh: <message> (HTTP <code>)」，stdout 还带着响应体
+    // As measured with gh 2.103.3 on the host: on error it exits 1, stderr is one line "gh: <message> (HTTP <code>)" and stdout still carries the body
+    const body = '{"message":"Resource not accessible by integration","status":"403"}';
+    const failing = (stderr: string) => {
+      const err = Object.assign(new Error(`Command failed: gh api\n${body}\n${stderr}`), { stdout: body, stderr });
+      const forge = githubForge(() => {
+        throw err;
+      });
+      return { forge, err };
+    };
+    // 没开保护 / no protection configured
+    expect(failing("gh: Branch not protected (HTTP 404)").forge.requiredCheckNames!("main")).toBeNull();
+    // 分支不存在，或经典 token 缺 admin（GitHub 对没权限看的分支一律回 Not Found）
+    // No such branch, or a classic token without admin (GitHub answers Not Found for any branch the token can't see)
+    expect(failing("gh: Not Found (HTTP 404)").forge.requiredCheckNames!("main")).toBeNull();
+    // 权限不足 / not enough permission
+    expect(failing("gh: Resource not accessible by integration (HTTP 403)").forge.requiredCheckNames!("main")).toBeNull();
+    // stderr 为空、状态码只在 message 里时也认（照 issueState 的写法）
+    // Empty stderr with the status only in the message also counts (as issueState does)
+    const noStderr = githubForge(() => {
+      throw new Error("Command failed: gh api\ngh: Branch not protected (HTTP 404)");
+    });
+    expect(noStderr.requiredCheckNames!("main")).toBeNull();
+    // 其余错误原样抛出（同一个错误对象，不包装）：500、401、429、网络、超时，以及不是「(HTTP 404)」这个形状的 404
+    // Every other error rethrows as-is (the same object, unwrapped): 500, 401, 429, network, timeout, and a 404 that
+    // doesn't come in the "(HTTP 404)" shape
+    for (const stderr of [
+      "gh: Server Error (HTTP 500)",
+      "gh: Bad credentials (HTTP 401)",
+      "gh: You have exceeded a secondary rate limit. (HTTP 429)",
+      "HTTP 404: Not Found",
+      "error connecting to api.github.com",
+      "command timed out (600s): gh api repos/{owner}/{repo}/branches/main/protection/required_status_checks",
+    ]) {
+      const { forge, err } = failing(stderr);
+      let thrown: unknown;
+      try {
+        forge.requiredCheckNames!("main");
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown, stderr).toBe(err);
+    }
+  });
+
+  it.each([
+    ["空串", ""],
+    ["shell 元字符", "main; rm -rf /"],
+    ["命令替换", "$(id)"],
+    ["空格", "a b"],
+    ["换行", "a\nb"],
+    ["控制字符", "a\u0000b"],
+    ["非 ASCII", "中文"],
+    ["..", "a..b"],
+    ["HEAD", "HEAD"],
+    ["以 - 开头", "-x"],
+    ["以 / 开头", "/main"],
+    ["以 / 结尾", "main/"],
+    ["//", "a//b"],
+    ["以 . 开头的段", ".hidden"],
+    [".lock 结尾的段", "a.lock"],
+  ])("requiredCheckNames：分支名不合法（%s）时不调 gh、直接抛错", (_why, bad) => {
+    const { forge, calls } = fakeGh(JSON.stringify({ contexts: [], checks: [] }));
+    expect(() => forge.requiredCheckNames!(bad)).toThrow("分支名不合法：");
+    expect(calls).toEqual([]);
+  });
+
+  it("requiredCheckNames：分支名不合法的报错带分支名（JSON 转义、按码点截到 50）", () => {
+    const caught = (bad: string): string => {
+      try {
+        fakeGh("").forge.requiredCheckNames!(bad);
+      } catch (e) {
+        return (e as Error).message;
+      }
+      throw new Error("should have thrown");
+    };
+    expect(caught("main; rm -rf /")).toBe('分支名不合法："main; rm -rf /"');
+    // 控制字符不原样进报错 / Control characters don't reach the message raw
+    expect(caught("a\nb\u001b[31m")).toBe('分支名不合法："a\\nb\\u001b[31m"');
+    // 超长的不合法分支名：只留前 49 个码点 / An over-long illegal name: only the first 49 code points survive
+    expect(caught(`${"x".repeat(200)};`)).toBe(`分支名不合法："${"x".repeat(49)}…`);
+    setTermLanguage("en", {});
+    expect(caught("a b")).toBe('Invalid branch name: "a b"');
+  });
+
+  it("requiredCheckNames：返回畸形（不是 JSON、不是对象、contexts / checks 不是数组、元素不是非空字符串）时抛错，不当成读不到", () => {
+    const caught = (out: string): string | undefined => {
+      try {
+        fakeGh(out).forge.requiredCheckNames!("main");
+      } catch (e) {
+        return (e as Error).message;
+      }
+      return undefined;
+    };
+    const shapes: [string, string][] = [
+      ["空输出", ""],
+      ["不是 JSON", "<html>sign in</html>"],
+      ["null", "null"],
+      ["数组", "[]"],
+      ["字符串", '"ci"'],
+      ["数字", "42"],
+      ["两个字段都缺", "{}"],
+      ["缺 checks", JSON.stringify({ contexts: ["ci"] })],
+      ["缺 contexts", JSON.stringify({ checks: [{ context: "ci" }] })],
+      ["contexts 是字符串", JSON.stringify({ contexts: "ci", checks: [] })],
+      ["contexts 是 null", JSON.stringify({ contexts: null, checks: [] })],
+      ["checks 是对象", JSON.stringify({ contexts: [], checks: { context: "ci" } })],
+      ["contexts 的元素是空串", JSON.stringify({ contexts: [""], checks: [] })],
+      ["contexts 的元素只有空白", JSON.stringify({ contexts: ["  "], checks: [] })],
+      ["contexts 的元素是数字", JSON.stringify({ contexts: ["ci", 1], checks: [] })],
+      ["contexts 的元素是 null", JSON.stringify({ contexts: [null], checks: [] })],
+      ["contexts 的元素是数组", JSON.stringify({ contexts: [["ci"]], checks: [] })],
+      ["checks 的元素是字符串", JSON.stringify({ contexts: [], checks: ["ci"] })],
+      ["checks 的元素是 null", JSON.stringify({ contexts: [], checks: [null] })],
+      ["checks 的元素缺 context", JSON.stringify({ contexts: [], checks: [{ app_id: 1 }] })],
+      ["checks 元素的 context 是空串", JSON.stringify({ contexts: [], checks: [{ context: "" }] })],
+      ["checks 元素的 context 是数字", JSON.stringify({ contexts: [], checks: [{ context: 1 }] })],
+      ["合法项旁边的畸形项", JSON.stringify({ contexts: ["ci", ""], checks: [] })],
+    ];
+    for (const [why, out] of shapes) {
+      expect(caught(out), why).toBeTypeOf("string");
+    }
+    // 报错写明出错的位置和原文：原文 JSON 转义（控制字符不原样进终端、评论）、按码点截到 200
+    // The error names the spot and quotes the raw value: JSON-escaped (no raw control characters in the terminal or
+    // comments) and clipped at 200 code points
+    const tooLong = caught(JSON.stringify({ contexts: "y".repeat(5000), checks: [] })) ?? "";
+    expect(tooLong).toContain('contexts 应为 数组，实际："' + "y".repeat(199) + "…");
+    expect(tooLong).not.toContain("y".repeat(200));
+    expect(caught(`<html>${"y".repeat(5000)}`)).toContain('stdout 应为 JSON，实际："<html>' + "y".repeat(193) + "…");
+    expect(caught(JSON.stringify({ contexts: [], checks: [{ context: 1 }] }))).toContain("checks[0].context 应为 非空字符串，实际：1");
+    expect(caught(JSON.stringify({ contexts: "ci", checks: [] }))).toContain('contexts 应为 数组，实际："ci"');
+    expect(caught(JSON.stringify({ contexts: ["ci"] }))).toContain("checks 应为 数组，实际：undefined");
+    expect(caught("<html>\u001b[31m</html>")).toContain('stdout 应为 JSON，实际："<html>\\u001b[31m</html>"');
+    expect(caught("[]")).toContain("stdout 应为 对象，实际：[]");
+    // 英文文案 / English wording
+    setTermLanguage("en", {});
+    expect(caught("[]")).toContain("malformed: stdout should be an object, got []");
+    expect(caught(JSON.stringify({ contexts: [""], checks: [] }))).toContain("contexts[0] should be a non-empty string, got \"\"");
+  });
+
   it.each([
     [{ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }, "conflicting"],
     [{ mergeable: "MERGEABLE", mergeStateStatus: "DIRTY" }, "conflicting"],

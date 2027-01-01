@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Forge 新增可选方法 `requiredCheckNames`，从 GitHub 分支保护读出目标分支的必需检查名单（#1424，父议题 #1415）：GitHub 实现（`src/forges/github.ts`）调 `gh api repos/{owner}/{repo}/branches/<base>/protection/required_status_checks`，回 `contexts[]` 与 `checks[].context` 的并集（去重、保持出现顺序）；gh 报 HTTP 404（没开保护、经典 token 缺 admin）或 HTTP 403（权限不足）时回 `null`，表示读不到保护规则（回空数组则是分支受保护、但没要求任何检查），网络错误、500 等其他 gh 错误照旧抛出，返回畸形（不是 JSON、不是对象、`contexts` / `checks` 不是数组、元素不是非空字符串）同样抛错——读到一半的名单不当成「没有必需检查」；分支名不合法时不调 gh、直接抛错，带 `/` 的分支名在 URL 里编码成 `%2F`。GitLab 不实现这个方法（`src/forge.ts` 上是可选的，`redactingForge` 不用改）；本议题只加读取能力、不接进合并流程，流水线行为不变——`mergeRequires.checks: "required"` 改读保护名单的入口在 #1425；用 rulesets 配的必需检查不在名单里。（closes #1424）
+
 - 控制台浅色主题下琥珀横幅的正文对比度提到 4.5:1 以上（#1423）：数据过期横幅和项目警告横幅的正文画在淡琥珀底上，浅色主题下原先直接拿 `--warn` 当文字色，对比度只有约 4.39:1，低于设计规范对正文的 4.5:1。现在 `src/console/page-style.ts` 新增文字色 token `--warn-text`——浅色是 `--warn` 往 `--fg` 调深的混色（约 5.4:1），深色仍指回 `--warn`——两条琥珀横幅的正文和加粗标题改用它；横幅的边框、背景、图标颜色和 `--warn` 本身都没动，深色主题的横幅配色、离线横幅不变。对比度由 `test/console-contrast.test.ts` 按主题色值算出来锁住。（closes #1423）
 
 - 控制台总览页的启动警告横幅改用警告配色、图标与文字同行，队列表窄屏不再撑宽页面（#1419）：项目警告横幅 `#banner-warnings` 原先只有 `.banner` 一个类，边框和文字是默认色、图标单独占一行，认不出是警告。现在它带 `banner-warn` 修饰类，和数据过期横幅共用一条配色规则（`--warn` 的文字与图标颜色、40% 边框、10% 背景，浅色和深色各取主题里的警告色），图标在左、与首行文字上对齐，文字区占满剩余宽度，多条警告每条一段；离线、数据过期两条横幅不变。总览页的队列表 `#queue` 照运行表包进 `.table-scroll`（`src/console/page.ts`、样式在 `src/console/page-style.ts`）：状态格里的「已结束（快照未更新）」不折行，英文 390px 宽下曾把表格撑到 392px、页面出横向滚动条，现在表格在自己的容器里横向滚动。演示启动器 `test/console-demo.ts` 新增 `--warnings`（帧里带一句固定的假警告）和 `--queue-ended`（队列里 258 那行变成「已结束（快照未更新）」）两个开关，给浏览器验收用。（closes #1419）

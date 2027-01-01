@@ -163,6 +163,7 @@ describe("redactingForge", () => {
     expect(absent.tokenLogin).toBeUndefined();
     expect(absent.issueUrl).toBeUndefined();
     expect(absent.prMergeable).toBeUndefined();
+    expect(absent.requiredCheckNames).toBeUndefined();
 
     const withChecks = recordingForge();
     const calls: string[] = [];
@@ -170,6 +171,11 @@ describe("redactingForge", () => {
     const wrapped = redactingForge(withChecks, redactKnown);
     expect(wrapped.prChecks?.("9", false)).toEqual([]);
     expect(calls).toEqual(["9"]);
+    // requiredCheckNames（#1424 新加的可选方法）靠展开原样带过去，redactingForge 不用改
+    // requiredCheckNames (the optional method added in #1424) carries over through the spread, with no redactingForge change
+    const withNames = recordingForge();
+    withNames.requiredCheckNames = (base) => [base];
+    expect(redactingForge(withNames, redactKnown).requiredCheckNames?.("main")).toEqual(["main"]);
     expect(wrapped.name).toBe("fake");
     expect(wrapped.tokenEnv).toBe("GH_TOKEN");
 
