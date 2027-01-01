@@ -33,9 +33,9 @@
 // GitHub / GitLab forges each get one success case locking the argv arrays and "the sentence only in the body arg";
 // the audit log writes one line per confirmation (the sentence redacted and capped at 200), previews write none.
 import { request } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, matchApiRoute, type ManageDeps } from "../src/console/actions.ts";
 import { DISPATCH_NOTE } from "../src/console/dispatch.ts";
@@ -1090,22 +1090,28 @@ describe("人工决定路由（#1004）", () => {
     // another temp dir: one good project (the secret planted in its display name) plus a missing path.
     const registry = join(tempDir(), "projects.json");
     writeFileSync(registry, JSON.stringify([{ path: good, name: `工厂 ${secret}` }, { path: join(tempDir(), "gone") }]));
-    const c = await started({ root: tempDir(), projectsFile: registry });
+    // 控制台自己的目录（这里不是 sandpipe 项目）没登记：照样排最前面出一张带 unregistered 的卡（#1408）。
+    // The console's own directory (no sandpipe project here) is unregistered: its flagged card still rides first (#1408).
+    const root = tempDir();
+    const c = await started({ root, projectsFile: registry });
     const cookie = await cookieFor(c);
     const r = await rawApi(c.port, "/api/factory", { cookie });
     expect(r.status).toBe(200);
     const out = JSON.parse(r.body) as {
       empty: boolean; error?: string;
       totals: { running: number; mergedToday: number; review: number | null; stuck: number | null; revertRate: number | null; forgeIncomplete: boolean };
-      projects: { name: string; path: string; error?: string; controller: string; counts: { running: number; mergedToday: number }; revertRate: number | null }[];
+      projects: { name: string; path: string; error?: string; unregistered?: boolean; controller: string; counts: { running: number; mergedToday: number }; revertRate: number | null }[];
     };
     expect(out.empty).toBe(false);
     expect(out.error).toBeUndefined();
-    expect(out.projects).toHaveLength(2);
+    expect(out.projects).toHaveLength(3);
+    // 当前项目的目录不是 sandpipe 项目：出的是 notProject 错卡、带 unregistered，不计入合计（#1408）。
+    // The current project's directory is no sandpipe project: a notProject errored card with unregistered, outside the totals (#1408).
+    expect(out.projects[0]).toMatchObject({ path: realpathSync(root), error: "notProject", unregistered: true });
     // 好卡：在做 1、今日合并 1、30 天 1 合并 0 回滚 → 回滚率 0；没有租约 → offline。 / The good card: 1
     // running, 1 merged today, 1 merge in 30 days with 0 reverts → rate 0; no lease → offline.
-    expect(out.projects[0]).toMatchObject({ name: "工厂 ***", path: good, controller: "offline", counts: { running: 1, mergedToday: 1 }, revertRate: 0, merged30: 1, reverted30: 0 });
-    expect(out.projects[1]?.error).toBe("missing");
+    expect(out.projects[1]).toMatchObject({ name: "工厂 ***", path: good, controller: "offline", counts: { running: 1, mergedToday: 1 }, revertRate: 0, merged30: 1, reverted30: 0 });
+    expect(out.projects[2]?.error).toBe("missing");
     // 合计只加好卡；好项目没有工厂快照，待审 / 卡住是 null（不是 0）并标出不全。 / The totals sum the good cards only; the good project has no factory snapshot, so review / stuck are null (never 0) and flagged incomplete.
     expect(out.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0, review: null, stuck: null, forgeIncomplete: true });
     expect(r.body).not.toContain(secret);
@@ -1204,10 +1210,13 @@ describe("人工决定路由（#1004）", () => {
     const cookie = await cookieFor(c);
     const r = await rawApi(c.port, "/api/factory", { cookie });
     expect(r.status).toBe(200);
-    const out = JSON.parse(r.body) as { projects: { name: string; path: string }[] };
-    expect(out.projects).toHaveLength(2);
-    expect(out.projects[0]).toMatchObject({ name: "甲 ***", path: a });
-    expect(out.projects[1]).toMatchObject({ name: "乙 ***", path: b });
+    const out = JSON.parse(r.body) as { projects: { name: string; path: string; unregistered?: boolean }[] };
+    // 第一张是控制台自己的目录（没登记，#1408），两张登记的卡排在后面。 / The first card is the console's own
+    // directory (unregistered, #1408); the two registered cards follow it.
+    expect(out.projects).toHaveLength(3);
+    expect(out.projects[0]?.unregistered).toBe(true);
+    expect(out.projects[1]).toMatchObject({ name: "甲 ***", path: a });
+    expect(out.projects[2]).toMatchObject({ name: "乙 ***", path: b });
     // 整串响应里两个 token 都不出现（含逐前缀）。 / Neither token appears anywhere in the whole body (prefixes too).
     for (const token of [tokenA, tokenB]) {
       expect(r.body).not.toContain(token);
@@ -1241,8 +1250,10 @@ describe("人工决定路由（#1004）", () => {
       const c = await started({ root: tempDir(), projectsFile: registry });
       const r = await rawApi(c.port, "/api/factory", { cookie: await cookieFor(c) });
       expect(r.status).toBe(200);
-      const out = JSON.parse(r.body) as { projects: { name: string }[] };
-      expect(out.projects.map((p) => p.name)).toEqual(["甲 ***", "乙 ***"]);
+      const out = JSON.parse(r.body) as { projects: { name: string; unregistered?: boolean }[] };
+      // 第一张是控制台自己的目录（没登记，#1408）。 / The first card is the console's own directory (unregistered, #1408).
+      expect(out.projects[0]?.unregistered).toBe(true);
+      expect(out.projects.slice(1).map((p) => p.name)).toEqual(["甲 ***", "乙 ***"]);
       for (const token of [tokenA, tokenB]) {
         for (let n = 4; n <= token.length; n++) expect(r.body).not.toContain(token.slice(0, n));
       }
@@ -1255,24 +1266,83 @@ describe("人工决定路由（#1004）", () => {
   it("GET /api/factory：登记文件坏 → 200 带 error 不抛（fail-closed）；空登记表 → empty:true（#1321 验收标准 1）", async () => {
     const bad = join(tempDir(), "projects.json");
     writeFileSync(bad, "这不是 json");
-    const c = await started({ root: tempDir(), projectsFile: bad });
+    const root = tempDir();
+    const c = await started({ root, projectsFile: bad });
     const cookie = await cookieFor(c);
     const r = await rawApi(c.port, "/api/factory", { cookie });
     expect(r.status).toBe(200);
-    const out = JSON.parse(r.body) as { empty: boolean; error?: string; projects: unknown[] };
+    const out = JSON.parse(r.body) as { empty: boolean; error?: string; projects: { path: string; unregistered?: boolean }[] };
     expect(out.empty).toBe(false);
     expect(out.error).toContain("登记文件不是合法 JSON");
-    expect(out.projects).toEqual([]);
-    // 空登记表没有卡、empty:true、没有 error。 / An empty registry carries no cards, empty:true, no error.
+    // 登记坏了照样给出当前项目的卡（#1408）：这里 root 不是 sandpipe 项目，所以是带标志的错卡。
+    // A broken registry still answers the current project's card (#1408): root is no sandpipe project here, so a flagged errored card.
+    expect(out.projects).toMatchObject([{ path: realpathSync(root), error: "notProject", unregistered: true }]);
+    // 空登记表：empty:true、没有 error，只有当前项目的卡（#1408）。 / An empty registry: empty:true, no error, and only the current project's card (#1408).
     const empty = join(tempDir(), "projects.json");
     writeFileSync(empty, "[]");
-    const c2 = await started({ root: tempDir(), projectsFile: empty });
+    const root2 = tempDir();
+    const c2 = await started({ root: root2, projectsFile: empty });
     const r2 = await rawApi(c2.port, "/api/factory", { cookie: await cookieFor(c2) });
     expect(r2.status).toBe(200);
-    const out2 = JSON.parse(r2.body) as { empty: boolean; error?: string; projects: unknown[] };
+    const out2 = JSON.parse(r2.body) as { empty: boolean; error?: string; projects: { path: string; unregistered?: boolean }[] };
     expect(out2.empty).toBe(true);
     expect(out2.error).toBeUndefined();
-    expect(out2.projects).toEqual([]);
+    expect(out2.projects).toMatchObject([{ path: realpathSync(root2), error: "notProject", unregistered: true }]);
+  });
+
+  it("GET /api/factory 始终带当前项目的卡（#1408 验收标准 1）：控制台 root 是没登记的 sandpipe 项目 → 卡带 unregistered:true、排最前面、计入合计；root 经符号链接打开而已登记真实路径 → 只出登记的那张、不带标志；登记文件不存在 → empty:true 加当前项目卡", async () => {
+    const mk = (): string => {
+      const d = tempDir();
+      mkdirSync(join(d, ".sandcastle"), { recursive: true });
+      writeFileSync(join(d, ".sandcastle", CONFIG_FILE), "// 测试项目\n");
+      return d;
+    };
+    // 当前项目：一条在跑交付、一条刚发生的合并。 / The current project: one running delivery and one just-now merge.
+    const root = mk();
+    saveDeliveryState(root, {
+      repo: root, issue: "1408", delivery: "d-1408", attempt: 1, attempts: 1,
+      phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40), slotState: "working",
+    });
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    writeFileSync(join(root, MERGES_FILE), `${JSON.stringify({ issue: "7", pr: "70", at: new Date().toISOString() })}\n`);
+    const other = mk();
+    type Overview = {
+      empty: boolean; error?: string;
+      totals: { running: number; mergedToday: number; revertRate: number | null; review: number | null; stuck: number | null; forgeIncomplete: boolean };
+      projects: { name: string; path: string; unregistered?: boolean; error?: string; counts: { running: number; mergedToday: number } }[];
+    };
+    // 登记里只有别的项目：当前项目卡带标志排最前面，在做 / 今日合并把它加进合计。 / The registry holds only
+    // another project: the current project's flagged card rides first, and running / merged today count it in.
+    const registry = join(tempDir(), "projects.json");
+    writeFileSync(registry, JSON.stringify([{ path: other, name: "别的项目" }]));
+    const c = await started({ root, projectsFile: registry });
+    const out = JSON.parse((await rawApi(c.port, "/api/factory", { cookie: await cookieFor(c) })).body) as Overview;
+    expect(out).toMatchObject({ empty: false });
+    expect(out.error).toBeUndefined();
+    expect(out.projects.map((p) => p.name)).toEqual([basename(root), "别的项目"]);
+    expect(out.projects[0]).toMatchObject({ path: realpathSync(root), unregistered: true, counts: { running: 1, mergedToday: 1 } });
+    expect(out.projects[0]?.error).toBeUndefined();
+    expect(out.projects[1]).not.toHaveProperty("unregistered");
+    expect(out.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0, review: null, stuck: null, forgeIncomplete: true });
+    // 当前项目经符号链接打开、登记的是真实路径：按真实路径认出来，只出登记的那张、不带标志、合计不重复加。
+    // The current project opened through a symlink while the registry holds the real path: recognized by real path,
+    // so only the registered card appears, without the flag, and the totals never count it twice.
+    const viaLink = join(tempDir(), "link");
+    symlinkSync(root, viaLink);
+    writeFileSync(registry, JSON.stringify([{ path: root, name: "本店" }, { path: other, name: "别的项目" }]));
+    const c2 = await started({ root: viaLink, projectsFile: registry });
+    const out2 = JSON.parse((await rawApi(c2.port, "/api/factory", { cookie: await cookieFor(c2) })).body) as Overview;
+    expect(out2.projects.map((p) => p.name)).toEqual(["本店", "别的项目"]);
+    expect(JSON.stringify(out2)).not.toContain("unregistered");
+    expect(out2.totals).toMatchObject({ running: 1, mergedToday: 1 });
+    // 登记文件不存在：按空表读，empty:true，当前项目卡照出、计入合计。 / A missing registry file reads as an
+    // empty one: empty:true, with the current project's card still there and inside the totals.
+    const c3 = await started({ root, projectsFile: join(tempDir(), "projects.json") });
+    const out3 = JSON.parse((await rawApi(c3.port, "/api/factory", { cookie: await cookieFor(c3) })).body) as Overview;
+    expect(out3).toMatchObject({ empty: true });
+    expect(out3.error).toBeUndefined();
+    expect(out3.projects).toMatchObject([{ path: realpathSync(root), unregistered: true, counts: { running: 1, mergedToday: 1 } }]);
+    expect(out3.totals).toMatchObject({ running: 1, mergedToday: 1 });
   });
 
   it("文案分两路：终端语言 en 时响应 message 是英文，评论正文仍按项目语言（SANDPIPE_LANG=zh）是中文", async () => {

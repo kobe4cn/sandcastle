@@ -763,16 +763,19 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       }
       // 工厂总览（#1321，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405。数据在请求时按
       // 登记文件（o.projectsFile，缺省 projectsFile(process.env)）逐个项目现算（factory.ts 只读本机文件、
-      // 不跑 git、不访问网络，ADR 0018 / 0020），不缓存、不进每 2 秒的 SSE line()；整串 JSON 过控制台脱敏
+      // 不跑 git、不访问网络，ADR 0018 / 0020；控制台自己的目录 o.root 一并传进去，没登记时照样出一张带
+      // unregistered 的当前项目卡，#1408），不缓存、不进每 2 秒的 SSE line()；整串 JSON 过控制台脱敏
       // 再返回（卡上的名字与路径在序列化前已逐个清洗，这里是兜底）；读盘或计算抛错回 200 带空总览（总览
       // 是派生视图，缺数据按「没有」读，不给 500）。
       // The factory overview (#1321, a GET read route): rides on the cookie (the read 401 happened in the auth
       // layer), non-GET 405. The data is computed fresh per request from the registry (o.projectsFile, defaulting
       // to projectsFile(process.env)), project by project (factory.ts only reads local files — no git, no
-      // network, ADR 0018 / 0020), uncached and never inside the SSE line() every 2 seconds; the whole JSON
-      // string passes the console's redaction before returning (each card's name and path are cleaned one by one
-      // before serialization, this is the backstop); an unexpected throw while reading still answers 200 with
-      // the empty overview (the overview is a derived view, missing data reads as "none", never 500).
+      // network, ADR 0018 / 0020; the console's own directory o.root is passed along too, so an unregistered
+      // current project still gets a card with unregistered, #1408), uncached and never inside the SSE line()
+      // every 2 seconds; the whole JSON string passes the console's redaction before returning (each card's name
+      // and path are cleaned one by one before serialization, this is the backstop); an unexpected throw while
+      // reading still answers 200 with the empty overview (the overview is a derived view, missing data reads as
+      // "none", never 500).
       if (route.kind === "factory") {
         if (req.method !== "GET") {
           deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
@@ -780,7 +783,7 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         let body: string;
         try {
-          body = JSON.stringify(factoryFor(readProjects(o.projectsFile ?? projectsFile()), { now: o.now?.() ?? Date.now(), maxBytes: MAX_BYTES }));
+          body = JSON.stringify(factoryFor(readProjects(o.projectsFile ?? projectsFile()), { now: o.now?.() ?? Date.now(), maxBytes: MAX_BYTES, root: o.root }));
         } catch {
           body = JSON.stringify(emptyFactory(o.now?.() ?? Date.now()));
         }

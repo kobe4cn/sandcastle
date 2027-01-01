@@ -109,7 +109,7 @@ const fail = (zh: string, en: string): void => {
  * unreadable, in a symlink loop, or just deleted — fall back to the resolved one: registry paths are untrusted input,
  * so one bad path only affects its own comparison and must not throw out of add / remove.
  */
-function canonical(p: string): string {
+export function canonical(p: string): string {
   try {
     return realpathSync(resolve(p));
   } catch {
@@ -127,7 +127,7 @@ function canonical(p: string): string {
  * directory is gone both sides fall back to the resolved spelling, so remove keeps working. A registry that already
  * holds the same directory twice loses both rows on one remove.
  */
-function sameProject(entryPath: string, target: string): boolean {
+export function sameProject(entryPath: string, target: string): boolean {
   const entry = [resolve(entryPath), canonical(entryPath)];
   return [resolve(target), canonical(target)].some((p) => entry.includes(p));
 }

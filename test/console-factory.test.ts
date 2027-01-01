@@ -5,9 +5,9 @@
 // and controller state), an errored card (missing / notProject / broken) touches only itself, the totals sum the
 // good cards and divide the revert rate's summed numerator and denominator, the ok:false and empty-registry
 // branches, lease-injected online / offline / otherHost, and name / path cleaning.
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BOARD_FORGE_JSON, writeBoardForge, type BoardForge, type BoardForgeCard, type BoardForgeReviewCard } from "../src/board-forge.ts";
 import { emptyFactory, factoryFor, type Factory } from "../src/console/factory.ts";
@@ -16,6 +16,7 @@ import { saveDeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { CONFIG_FILE } from "../src/profile.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
+import { readProjects } from "../src/projects.ts";
 import { QUEUE_JSON } from "../src/queue-snapshot.ts";
 import { writeRevertsFile, type RevertRecord } from "../src/reverts.ts";
 import { runLockPath } from "../src/lifecycle.ts";
@@ -487,6 +488,207 @@ describe("factoryFor 合计与登记两支", () => {
     expect(cardOf(f, a).revertRate).toBeNull();
     expect(f.totals.revertRate).toBeNull();
     expect(f.totals).toEqual({ running: 0, mergedToday: 0, revertRate: null, review: null, stuck: null, forgeIncomplete: true });
+  });
+});
+
+describe("factoryFor 始终带当前项目的卡（#1408 验收标准 1）", () => {
+  /** 建一个指向 dir 的符号链接（链接自己放在另一个临时目录里）。 / A symlink to dir (the link itself sits in another temp dir). */
+  const linkTo = (dir: string): string => {
+    const link = join(tempDir(), "link");
+    symlinkSync(dir, link);
+    return link;
+  };
+
+  it("登记表为空、登记文件不存在：当前项目照样出一张卡，带 unregistered:true、路径是真实路径，计入合计；empty 仍是 true", () => {
+    const root = mkProject();
+    seedRunning(root, "500");
+    seedMerges(root, [{ issue: "501", pr: "1501", at: new Date(NOW - HOUR).toISOString() }]);
+    seedForge(root, { review: 2, cards: [{ issue: 61, title: "等人审的" }] });
+    writeConsoleRecord(root, { pid: process.pid, port: 4321, startedAt: new Date(NOW).toISOString() });
+    // 两种来路都算「没有登记」：直接给的空表，和 readProjects 读一个不存在的文件（它按空表回）。 / Both count as
+    // "nothing registered": a hand-built empty list, and readProjects on a missing file (which answers an empty list).
+    for (const list of [{ ok: true as const, list: [] }, readProjects(join(tempDir(), "projects.json"))]) {
+      const f = factoryFor(list, { now: NOW, root });
+      expect(f.empty).toBe(true);
+      expect(f.error).toBeUndefined();
+      expect(f.projects).toHaveLength(1);
+      const c = f.projects[0]!;
+      expect(c.unregistered).toBe(true);
+      expect(c).not.toHaveProperty("error");
+      expect(c.path).toBe(realpathSync(root));
+      expect(c.name).toBe(basename(root));
+      // 和已登记项目的卡同一条路：数字、快照、控制台地址都照常出。 / The same road as a registered card: numbers, snapshot, console address all as usual.
+      expect(c.counts).toEqual({ running: 1, mergedToday: 1, review: 2, stuck: 1 });
+      expect(c.consoleUrl).toBe("http://127.0.0.1:4321/");
+      expect(f.totals).toEqual({ running: 1, mergedToday: 1, review: 2, stuck: 1, revertRate: 0, forgeIncomplete: false });
+    }
+  });
+
+  it("登记里没有当前项目：当前项目卡排最前面、带 unregistered:true，其余卡与顺序不变，合计把它一起加进去", () => {
+    const a = mkProject();
+    seedRunning(a, "510");
+    const root = mkProject();
+    seedRunning(root, "511");
+    seedRunning(root, "512");
+    seedMerges(root, [{ issue: "513", pr: "1513", at: new Date(NOW - HOUR).toISOString() }]);
+    seedForge(root, { review: 1, cards: [{ issue: 62, title: "等人审的" }] });
+    const f = factoryFor(reg({ path: a, name: "甲" }), { now: NOW, root });
+    expect(f.empty).toBe(false);
+    expect(f.error).toBeUndefined();
+    expect(f.projects.map((p) => p.name)).toEqual([basename(root), "甲"]);
+    expect(f.projects[0]).toMatchObject({ unregistered: true, path: realpathSync(root), counts: { running: 2, mergedToday: 1, review: 1, stuck: 1 } });
+    expect(f.projects[1]).not.toHaveProperty("unregistered");
+    // 在做 2 + 1、今日合并 1 + 0；待审 / 卡住只有当前项目有数据（1 / 1），甲缺数据所以标出不全。
+    // Running 2 + 1 and merged today 1 + 0; only the current project carries review / stuck (1 / 1), and 甲 lacks the data, so the totals are flagged incomplete.
+    expect(f.totals).toEqual({ running: 3, mergedToday: 1, review: 1, stuck: 1, revertRate: 0, forgeIncomplete: true });
+  });
+
+  it("当前项目已登记：只出一张卡、没有 unregistered 键，显示名与顺序照登记表，合计不重复加", () => {
+    const root = mkProject();
+    seedRunning(root, "520");
+    seedMerges(root, [{ issue: "521", pr: "1521", at: new Date(NOW - HOUR).toISOString() }]);
+    const other = mkProject();
+    const f = factoryFor(reg({ path: other, name: "别的" }, { path: root, name: "本店" }), { now: NOW, root });
+    expect(f.empty).toBe(false);
+    expect(f.projects).toHaveLength(2);
+    expect(f.projects.map((p) => p.name)).toEqual(["别的", "本店"]);
+    expect(f.projects[1]).toMatchObject({ name: "本店", path: root, counts: { running: 1, mergedToday: 1 } });
+    expect(JSON.stringify(f)).not.toContain("unregistered");
+    expect(f.totals).toMatchObject({ running: 1, mergedToday: 1, revertRate: 0 });
+  });
+
+  it("同一目录的不同写法算同一个项目：登记写法是符号链接、当前项目经符号链接打开、上级目录是软链接（/var ↔ /private/var 的形状）都只出一张不带标志的卡；没登记时卡上的路径是真实路径", () => {
+    const root = mkProject();
+    seedRunning(root, "530");
+    const viaLink = linkTo(root);
+    // /var ↔ /private/var 的形状：路径本身不是链接，是上级目录里有一段软链接，真实路径与写法不同。
+    // The /var ↔ /private/var shape: the path itself is no link, a parent component is, so the real path differs from the spelling.
+    const realParent = tempDir();
+    const deep = join(realParent, "proj");
+    mkdirSync(join(deep, ".sandcastle"), { recursive: true });
+    writeFileSync(join(deep, ".sandcastle", CONFIG_FILE), "// 测试项目\n");
+    const viaParent = join(linkTo(realParent), "proj");
+    expect(viaParent).not.toBe(realpathSync(viaParent));
+    seedRunning(deep, "531");
+    // 登记写法是链接、root 是真实路径；登记与 root 都是上级目录带链接的写法；登记是真实写法、root 经链接打开。
+    // The registered spelling is the link and root the real path; both spell the path through a linked parent;
+    // the registry holds the real spelling and root is opened through the link.
+    for (const [registered, current] of [[viaLink, root], [viaParent, deep], [deep, viaParent]] as const) {
+      const f = factoryFor(reg({ path: registered, name: "登记的写法" }), { now: NOW, root: current });
+      expect(f.projects).toHaveLength(1);
+      expect(f.projects[0]).toMatchObject({ name: "登记的写法", path: registered, counts: { running: 1 } });
+      expect(f.projects[0]).not.toHaveProperty("unregistered");
+      expect(f.totals.running).toBe(1);
+    }
+    // 没登记、当前项目经符号链接打开：卡上的路径是真实路径，不是链接的写法。
+    // Not registered and the current project opened through the link: the card's path is the real path, not the link's spelling.
+    const other = mkProject();
+    const f = factoryFor(reg(other), { now: NOW, root: viaLink });
+    expect(f.projects.map((p) => p.path)).toEqual([realpathSync(root), other]);
+    expect(f.projects[0]).toMatchObject({ unregistered: true, counts: { running: 1 } });
+    expect(f.totals.running).toBe(1);
+  });
+
+  it("登记文件损坏（ok:false）：error 与文案原样、empty:false，另外照样给出当前项目的卡并计入合计；没给 root 时照旧没有卡", () => {
+    const root = mkProject();
+    seedRunning(root, "540");
+    seedMerges(root, [{ issue: "541", pr: "1541", at: new Date(NOW - HOUR).toISOString() }]);
+    const bad = { ok: false as const, error: "登记文件不是合法 JSON：x" };
+    const f = factoryFor(bad, { now: NOW, root });
+    expect(f).toMatchObject({ at: new Date(NOW).toISOString(), empty: false, error: "登记文件不是合法 JSON：x" });
+    expect(f.projects).toHaveLength(1);
+    expect(f.projects[0]).toMatchObject({ unregistered: true, path: realpathSync(root), counts: { running: 1, mergedToday: 1 } });
+    expect(f.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0, review: null, stuck: null, forgeIncomplete: true });
+    // 没给 root：照旧只有 error、没有卡。 / Without root: still only the error and no cards.
+    expect(factoryFor(bad, { now: NOW })).toMatchObject({ empty: false, error: bad.error, projects: [] });
+  });
+
+  it("当前项目卡是错卡时（root 不是 sandpipe 项目）：照样出卡、带标志、排最前面，但不计入合计；空表时合计全 0", () => {
+    const root = mkPlainDir();
+    const a = mkProject();
+    seedRunning(a, "550");
+    const f = factoryFor(reg(a), { now: NOW, root });
+    expect(f.projects).toHaveLength(2);
+    expect(f.projects[0]).toMatchObject({ unregistered: true, error: "notProject", path: realpathSync(root) });
+    expect(f.totals.running).toBe(1);
+    const e = factoryFor({ ok: true, list: [] }, { now: NOW, root });
+    expect(e).toMatchObject({ empty: true, totals: { running: 0, mergedToday: 0, revertRate: null, review: null, stuck: null, forgeIncomplete: false } });
+    expect(e.projects).toHaveLength(1);
+  });
+
+  it("旧登记文件把当前项目存成两条（#1397 之前的写法）：只出一张卡、不带标志、合计不重复加；别的项目重复登记不在这次范围内", () => {
+    const root = mkProject();
+    seedRunning(root, "555");
+    const f = factoryFor(reg({ path: root, name: "旧写法甲" }, { path: linkTo(root), name: "旧写法乙" }), { now: NOW, root });
+    expect(f.projects).toHaveLength(1);
+    expect(f.projects[0]).toMatchObject({ name: "旧写法甲", path: root, counts: { running: 1 } });
+    expect(JSON.stringify(f)).not.toContain("unregistered");
+    expect(f.totals.running).toBe(1);
+    // 别的项目存成两条照旧两张卡（去重只管当前项目）；当前项目没在里面，所以另出一张带标志的排最前面。
+    // Another project stored twice still folds into two cards (the dedupe covers only the current project); the
+    // current project is not among them, so its flagged card rides first.
+    const b = mkProject();
+    seedRunning(b, "556");
+    const other = factoryFor(reg(b, linkTo(b)), { now: NOW, root });
+    expect(other.projects).toHaveLength(3);
+    expect(other.projects[0]).toMatchObject({ unregistered: true, path: realpathSync(root) });
+    expect(other.projects.slice(1).map((p) => p.counts.running)).toEqual([1, 1]);
+    expect(other.totals.running).toBe(3);
+  });
+
+  it("登记表里的坏路径不挡当前项目卡：空串、控制字符（NUL / BEL / TAB / 换行 / 回车）、反斜杠、零宽字符、双向控制符、近形字符、超长、相对路径（含 resolve 后正好落在 root 上的写法）只出自己的错卡，不算当前项目已登记，factoryFor 不抛", () => {
+    const root = mkProject();
+    seedRunning(root, "570");
+    // 相对写法 resolve 后就是 root：没有「只认绝对路径」这一条时它会被当成已登记，当前项目只剩一张 missing 错卡。
+    // A relative spelling that resolves onto root: without the absolute-rows-only rule it would pass as registered
+    // and leave the current project with nothing but a missing errored card.
+    const ontoRoot = relative(process.cwd(), root);
+    expect(ontoRoot).not.toBe("");
+    expect(isAbsolute(ontoRoot)).toBe(false);
+    const bad = ["", ".", ontoRoot, `x\u0000y`, `x\u0007y`, `${root}\n`, `${root}\t`, `${root}\r`, `${root}\\`, `${root}\u200b`, `${root}\u202e`, root.replace("sandpipe", "sаndpipe"), "a".repeat(5000)];
+    expect(() => factoryFor(reg(...bad), { now: NOW, root })).not.toThrow();
+    const f = factoryFor(reg(...bad), { now: NOW, root });
+    // 坏路径各出一张错卡排在后面；当前项目卡照出在最前面，合计只算它。 / Each bad path folds its own errored
+    // card behind; the current project's card still rides first, and the totals hold only it.
+    expect(f.projects).toHaveLength(bad.length + 1);
+    expect(f.projects[0]).toMatchObject({ unregistered: true, path: realpathSync(root), counts: { running: 1 } });
+    expect(f.projects.slice(1).every((c) => c.error !== undefined && c.unregistered === undefined)).toBe(true);
+    // 卡上的路径文本按 sanitizeText 的口径剥掉控制字符与双向控制符（\t 与 \n 是它写明的例外，保留——页面走
+    // textContent），超长的那条按 200 码点截断；和已登记项目的卡是同一条清洗链。 / Each card's path text is stripped
+    // of control characters and bidi controls the way sanitizeText defines it (\t and \n are its documented exceptions
+    // and survive — the page renders textContent) and the overlong one is clipped to 200 code points: the same cleaning
+    // chain as a registered card's.
+    for (const c of f.projects) expect(c.path).not.toMatch(/[\u0000-\u0008\u000B-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/);
+    expect(Array.from(f.projects[bad.length]!.path)).toHaveLength(200);
+    expect(f.totals.running).toBe(1);
+  });
+
+  it("当前项目卡与同一目录登记后的卡只差一个标志：路径照旧脱敏（目录名里埋着登记的秘密值）、超 200 码点截断", async () => {
+    const { registerSecret, resetSecretsForTest } = await import("../src/redact.ts");
+    registerSecret("hush-current-secret");
+    try {
+      // 两个真实项目：目录名里埋秘密值的，和目录名长过截断上限的。 / Two real projects: one whose directory
+      // name hides the registered secret, one whose directory name outruns the clip cap.
+      const mk = (base: string, name: string): string => {
+        const d = join(base, name);
+        mkdirSync(join(d, ".sandcastle"), { recursive: true });
+        writeFileSync(join(d, ".sandcastle", CONFIG_FILE), "// 测试项目\n");
+        return d;
+      };
+      const secretDir = mk(tempDir(), "hush-current-secret");
+      const longDir = mk(tempDir(), "p".repeat(220));
+      const registered = factoryFor(reg(realpathSync(secretDir), realpathSync(longDir)), { now: NOW });
+      for (const [i, root] of [secretDir, longDir].entries()) {
+        const f = factoryFor({ ok: true, list: [] }, { now: NOW, root });
+        expect(f.projects).toEqual([{ ...registered.projects[i], unregistered: true }]);
+        expect(f.totals).toEqual(registered.totals);
+      }
+      expect(JSON.stringify(factoryFor({ ok: true, list: [] }, { now: NOW, root: secretDir }))).not.toContain("hush-current-secret");
+      const long = factoryFor({ ok: true, list: [] }, { now: NOW, root: longDir }).projects[0]!;
+      expect(Array.from(long.path)).toHaveLength(200);
+    } finally {
+      resetSecretsForTest();
+    }
   });
 });
 
