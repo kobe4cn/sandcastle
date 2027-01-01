@@ -8,9 +8,10 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, gateFailureEvidence, landLeaveEvent, MAX_BYTES, mergeFailureClass, readEvents, REASON, failureRecorded, reasonText, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, gateFailureEvidence, landLeaveEvent, MAX_BYTES, mergeFailureClass, readEvents, REASON, failureRecorded, reasonText, recordFailedChecks, withMergeEvents } from "../src/events.ts";
 import type { Forge, PrCheck } from "../src/forge.ts";
-import { type MergeFlowDeps, mergeWhenReady } from "../src/merge-flow.ts";
+import { type MergeFlowDeps, mergeAfterPush, type MergeResult, mergeWhenReady } from "../src/merge-flow.ts";
+import { waitForChecks } from "../src/merge-checks.ts";
 import { messages } from "../src/i18n.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -824,6 +825,208 @@ describe("withMergeEvents：检查失败留 PR 的事件带失败检查名（#14
   });
 });
 
+// recordFailedChecks（#1413）：withMergeEvents 里「包 forge.prChecks、记最近一轮失败检查名」的那一层抽成导出函数。rebase 补救路径
+// （main.ts 的 rebaseAndMerge → mergeAfterPush）自己建 mergeDeps，捕获不到 finishMerge 给 mergeWhenReady 包过的 forge，靠它在 main.ts
+// 里包。口径同 #1411：只记 state 为 fail 的项，命中外部额度一个都不记，抛错的这一轮算空，清洗同 failedCheckNames。
+// recordFailedChecks (#1413): the "wrap forge.prChecks, remember the latest round's failed names" layer of withMergeEvents, extracted and
+// exported. The rebase rescue path (rebaseAndMerge → mergeAfterPush in main.ts) builds its own mergeDeps and can't capture the forge
+// finishMerge wrapped for mergeWhenReady, so main.ts wraps there with this. Same rules as #1411: only state "fail" items, nothing on an
+// external quota, a throwing round counts as none, sanitized by failedCheckNames.
+describe("recordFailedChecks：记最近一轮失败的检查名，给 rebase 补救路径用（#1413）", () => {
+  /** 只带 prChecks 的假 forge：显式标上 Forge 的类型，箭头函数的参数和返回值由上下文定型。 / A fake forge with prChecks only: typed as Forge's, so the arrow's parameters and return value are contextually typed. */
+  const wired = (prChecks: NonNullable<Forge["prChecks"]>): Pick<Forge, "prChecks"> => ({ prChecks });
+  it("有 fail 的一轮记下名字，下一轮没有 fail 就清空；包装后的 prChecks 以原 forge 为 this、参数和返回值原样，forge 上其他属性照旧读；没调过时是空", () => {
+    const seen: unknown[] = [];
+    let round: PrCheck[] = [
+      { name: "ci", state: "fail", link: "https://example.test/ci", description: "AssertionError: expected 1 to be 2" },
+      { name: "lint", state: "pass" },
+      { name: "e2e", state: "fail" },
+      { name: "typecheck", state: "pending" },
+    ];
+    const forge = {
+      owner: "orig",
+      prChecks(this: unknown, id: string, requiredOnly: boolean): PrCheck[] {
+        seen.push([this === forge, id, requiredOnly]);
+        return round;
+      },
+    };
+    const rec = recordFailedChecks(forge);
+    expect(rec.failed()).toStrictEqual([]);
+    expect(rec.forge).not.toBe(forge);
+    expect(rec.forge.prChecks).toHaveLength(2);
+    // merge-checks 的调法：forge.prChecks(id, requiredOnly) / called the way merge-checks calls it: forge.prChecks(id, requiredOnly)
+    expect(rec.forge.prChecks!("8", true)).toBe(round);
+    expect(seen).toEqual([[true, "8", true]]);
+    expect(rec.forge.owner).toBe("orig");
+    expect(rec.failed()).toStrictEqual(["ci", "e2e"]);
+    // 下一轮还在跑、没有失败项 / the next round is still running with nothing failed
+    round = [{ name: "ci", state: "pending" }];
+    expect(rec.forge.prChecks!("9", false)).toBe(round);
+    expect(seen[1]).toEqual([true, "9", false]);
+    expect(rec.failed()).toStrictEqual([]);
+    // 每次取到的是快照：改它不影响记录 / each call gets a snapshot: changing it doesn't touch the record
+    round = [{ name: "ci", state: "fail" }];
+    rec.forge.prChecks!("8", false);
+    rec.failed().push("forged");
+    expect(rec.failed()).toStrictEqual(["ci"]);
+  });
+
+  it("prChecks 抛错原样抛，这一轮算空、不留上一轮的检查名；返回畸形列表（非数组、项不是对象、名字不是字符串或为空）时不带，返回值原样交回下游", () => {
+    // 假 forge 故意违反 PrCheck[] 的返回类型（转一下类型只为编译过）：真 forge 走网络，返回什么都有可能
+    // The fake forge breaks the PrCheck[] return type on purpose (the cast only makes it compile): a real forge reads off the wire, so anything can come back
+    let round: unknown = [{ name: "ci", state: "fail" }];
+    const rec = recordFailedChecks(wired(() => { if (round instanceof Error) throw round; return round as PrCheck[]; }));
+    rec.forge.prChecks!("8", false);
+    expect(rec.failed()).toStrictEqual(["ci"]);
+    round = new Error("gh: 502");
+    expect(() => rec.forge.prChecks!("8", false)).toThrow("gh: 502");
+    expect(rec.failed()).toStrictEqual([]);
+    for (const bad of [undefined, null, "ci", [{ state: "fail" }], [null, { name: 5, state: "fail" }], [{ name: "", state: "fail" }], { length: 1, 0: { name: "ci", state: "fail" } }, [{ name: "ci", state: "FAILED" }]]) {
+      round = bad;
+      const r = recordFailedChecks(wired(() => { if (round instanceof Error) throw round; return round as PrCheck[]; }));
+      expect(r.forge.prChecks!("8", false)).toBe(bad);
+      expect(r.failed(), JSON.stringify(bad)).toStrictEqual([]);
+    }
+  });
+
+  it("forge 没有 prChecks 时原样回同一个 forge（可选方法靠「存在与否」判断），failed() 一直是空", () => {
+    const inner: Pick<Forge, "prChecks"> = {};
+    const rec = recordFailedChecks(inner);
+    expect(rec.forge).toBe(inner);
+    expect("prChecks" in rec.forge).toBe(false);
+    expect(rec.forge.prChecks).toBeUndefined();
+    expect(rec.failed()).toStrictEqual([]);
+  });
+
+  it("清洗与 withMergeEvents 同一套：控制字符、ANSI 转义、双向与零宽等格式字符剥掉，近形字符 / 引号 / 反斜杠 / 孤立代理项原样留着，登记过的秘密脱敏，超长的按码点截到 100 字，最多 10 个；失败项的 description 命中外部额度时一个都不记", () => {
+    registerSecret("rebase-path-hush");
+    const dirty = recordFailedChecks(
+      wired(() => [
+        { name: "ci\u0000\u001b[31m\b\tname\r\n", state: "fail" },
+        { name: "tok rebase-path-hush end", state: "fail" },
+        { name: "x".repeat(99) + "🧪🧪", state: "fail" },
+        { name: "", state: "fail" },
+        ...Array.from({ length: 12 }, (_, i): PrCheck => ({ name: `job ${i}`, state: "fail" })),
+      ]),
+    );
+    dirty.forge.prChecks!("8", false);
+    expect(dirty.failed()).toStrictEqual(["ciname", "tok *** end", "x".repeat(99) + "🧪", "job 0", "job 1", "job 2", "job 3", "job 4", "job 5", "job 6"]);
+    const quota = recordFailedChecks(
+      wired(() => [
+        { name: "build", state: "fail", description: "The job was not started because recent account payments have failed or your spending limit needs to be increased" },
+        { name: "ci", state: "fail" },
+        { name: "lint", state: "pass", description: "spending limit reached" },
+      ]),
+    );
+    quota.forge.prChecks!("8", false);
+    expect(quota.failed()).toStrictEqual([]);
+    // 同 #1411 的其余几类：双向、零宽、BOM、软连字符这些格式字符也剥掉；近形字符和西里尔字母原样留着；引号 / 反斜杠 / 孤立代理项
+    // 不是控制字符、原样留着；恰好 100 个码点不截、101 个截到 100；夹着 ANSI 转义或零宽字符的秘密拼回整段再脱敏；清洗后一个字
+    // 都剩不下的不带。
+    // / The remaining classes from #1411: bidi, zero-width, BOM and soft-hyphen format characters are stripped too; look-alikes
+    // and Cyrillic letters stay; quotes / backslashes / a lone surrogate aren't control characters and stay; exactly 100 code
+    // points go uncut and 101 are clipped to 100; a secret split by an ANSI escape or a zero-width character is whole again
+    // before redaction; a name left with nothing is dropped.
+    registerSecret("rp-hush-a");
+    registerSecret("rp-hush-b");
+    const odd = recordFailedChecks(
+      wired(() => [
+        { name: "\u202Eevil\u2066(job)\u2069 \u0085 x\u2028y\u2029\u200E\u200F", state: "fail" },
+        { name: "a\u200Bb\u200Cc\u200Dd\u2060e\uFEFFf\u00ADg", state: "fail" },
+        { name: "проверка ﬁｃｉ", state: "fail" },
+        { name: "z".repeat(100), state: "fail" },
+        { name: "z".repeat(101), state: "fail" },
+        { name: 'quote"back\\slash\ud800', state: "fail" },
+        { name: "ansi-\u001b[31mrp-hush-a", state: "fail" },
+        { name: "zw-\u200Brp\u2060-hush-b", state: "fail" },
+        { name: "\u0000\t\u200B\uFEFF", state: "fail" },
+        { name: "\u001b[0m", state: "fail" },
+      ]),
+    );
+    odd.forge.prChecks!("8", false);
+    expect(odd.failed()).toStrictEqual(["evil(job)  xy", "abcdefg", "проверка ﬁｃｉ", "z".repeat(100), "z".repeat(100), 'quote"back\\slash\ud800', "ansi-***", "zw-***"]);
+  });
+
+  it("每次调用新建一份记录：两个实例包同一个 forge，互不影响", () => {
+    const shared = wired(() => [{ name: "ci", state: "fail" }]);
+    const a = recordFailedChecks(shared);
+    const b = recordFailedChecks(shared);
+    a.forge.prChecks!("8", false);
+    expect(a.failed()).toStrictEqual(["ci"]);
+    expect(b.failed()).toStrictEqual([]);
+  });
+
+  // 组合行为用例：真的 mergeAfterPush（不注入 waitForChecks，冲突那条除外）配 recordFailedChecks——main.ts 的 rebaseAndMerge 就是这么接的：
+  // 没合并且没被挡下、最近一轮有失败检查时，返回值才附 checks。mergeAfterPush 只调一次 waitForChecks（多轮轮询），判定的那一轮就是「最近一轮」。
+  // A composed behaviour case: the real mergeAfterPush (waitForChecks not injected, except for the conflict case) with recordFailedChecks — how
+  // rebaseAndMerge in main.ts wires it: checks are attached only when the PR wasn't merged, nothing held it and the latest round had failures.
+  // mergeAfterPush calls waitForChecks once (several rounds), and the round that decided is the "latest round".
+  /** 照 main.ts 的接线：包 deps.forge → mergeAfterPush → 在返回值上附 checks。 / The main.ts wiring: wrap deps.forge → mergeAfterPush → attach checks to the result. */
+  const PROTECTED = "GraphQL: Base branch policy prohibits the merge";
+  async function afterPush(prChecks: NonNullable<Forge["prChecks"]>, opts: { mergeOk?: boolean; branchProtection?: boolean; mainBrokenHold?: MergeFlowDeps["mainBrokenHold"]; mergeable?: MergeFlowDeps["forge"]["prMergeable"]; conflict?: boolean } = {}): Promise<MergeResult & { checks?: string[] }> {
+    let now = 0;
+    const deps: MergeFlowDeps = {
+      forge: {
+        prChecks,
+        ...(opts.mergeable ? { prMergeable: opts.mergeable } : {}),
+        // 合并要么成功、要么抛给定的报错（每轮一次，最多重试 3 次）；照 gh 的失败带上 stderr，attempt 的 out 就是这段原文。
+        // Merging either succeeds or throws the given error (once per try, 3 tries at most); like a gh failure it carries stderr, so attempt's out is that verbatim text.
+        mergePr: () => {
+          if (opts.mergeOk) return;
+          const out = opts.branchProtection ? PROTECTED : "merge failed";
+          throw Object.assign(new Error(out), { stderr: out });
+        },
+        commentPr: () => {},
+      },
+      mergeMethod: "squash",
+      // 冲突那条要过完两轮空列表才判定，超时给 10 分钟、时钟由测试拨；其余各条 timeoutMinutes 0：第一轮就到点。 / The conflict case
+      // needs two empty rounds to decide, so it gets 10 minutes and a test-driven clock; the rest use 0: the first round is past the deadline.
+      mergeRequires: { checks: "all", timeoutMinutes: opts.conflict ? 10 : 0 },
+      M: messages("zh"),
+      baseRef: "main",
+      host: { release: () => {}, reacquire: async () => {} },
+      ciWaiting: new Set<string>(),
+      signalSlotFreed: () => {},
+      leaveForHuman: () => {},
+      log: () => {},
+      warn: () => {},
+      sleep: async () => { now += 1; },
+      ...(opts.conflict ? { waitForChecks: (f: Parameters<typeof waitForChecks>[0], pr: string, req: Parameters<typeof waitForChecks>[2]) => waitForChecks(f, pr, req, { now: () => now, pollMs: 0 }) } : {}),
+      ...(opts.mainBrokenHold ? { mainBrokenHold: opts.mainBrokenHold } : {}),
+    };
+    const rec = recordFailedChecks(deps.forge);
+    const r = await mergeAfterPush("10", "8", { ...deps, forge: rec.forge });
+    if (!r.ok && !r.held && rec.failed().length > 0) return { ...r, checks: rec.failed() };
+    return r;
+  }
+  const M = messages("zh");
+
+  it("组合：必需检查失败时返回值带失败检查名（清洗后、只有 fail 的项，reason 文案里的名字是 forge 给的原文），原因是「检查没通过」", async () => {
+    setTermLanguage("zh", {});
+    const r = await afterPush(() => [{ name: "ci", state: "fail", link: "https://example.test/ci" }, { name: "lint", state: "pass" }, { name: "e2e\u001b[31m", state: "fail" }, { name: "typecheck", state: "pending" }]);
+    expect(r).toStrictEqual({ ok: false, reason: M.reasonChecksFailed(`- ci（https://example.test/ci）\n- e2e\u001b[31m`), checks: ["ci", "e2e"] });
+  });
+
+  it("组合：检查超时（prChecks 一直报错也等到超时）、和目标分支冲突、CI 额度——都不带 checks", async () => {
+    setTermLanguage("zh", {});
+    expect(await afterPush(() => [{ name: "lint", state: "pending" }])).toStrictEqual({ ok: false, reason: M.reasonChecksTimeout("- lint", 0) });
+    expect(await afterPush(() => { throw new Error("gh: 502"); })).toStrictEqual({ ok: false, reason: M.reasonChecksTimeout("", 0) });
+    expect(await afterPush(() => [], { conflict: true, mergeable: () => "conflicting" })).toStrictEqual({ ok: false, reason: M.rebaseMergeFailed("PR #8 和 main 有冲突") });
+    expect(await afterPush(() => [{ name: "ci", state: "fail", description: "spending limit reached" }])).toStrictEqual({ ok: false, reason: M.reasonChecksQuota("- ci：spending limit reached") });
+  });
+
+  it("组合：检查通过后留 PR 的都不带——被 main-broken 挡下（held）、合并三次都没成、被分支保护挡下；合并成功是 ok: true", async () => {
+    setTermLanguage("zh", {});
+    const pass: NonNullable<Forge["prChecks"]> = () => [{ name: "ci", state: "pass" }];
+    const held = await afterPush(pass, { mainBrokenHold: () => ({ blocker: 9 }) });
+    expect(held).toMatchObject({ ok: false, reason: expect.stringContaining("#9"), held: { line: expect.any(String) } });
+    expect(held).not.toHaveProperty("checks");
+    expect(await afterPush(pass)).toStrictEqual({ ok: false, reason: M.rebaseMergeFailed("merge failed") });
+    expect(await afterPush(pass, { branchProtection: true })).toStrictEqual({ ok: false, reason: M.reasonBranchProtection(PROTECTED) });
+    expect(await afterPush(pass, { mergeOk: true })).toStrictEqual({ ok: true });
+  });
+});
+
 // 七类失败各一条，全部经各出口实际调用的 failureEventFor / mergeFailureClass 产生（验收 3）；
 // 在真实运行里分别构造这七类的方法写在 PR 正文里，供维护者合并前核对。
 // One event per failure class, each produced through failureEventFor / mergeFailureClass exactly as the exits call them
@@ -1059,5 +1262,30 @@ describe("main.ts 接线（#1411）", () => {
     // main.ts 有顶层副作用、不能 import：接线靠源码盯——mergeDeps 的 forge 交给 withMergeEvents，leave 经 closed.leave 接到 leaveForHuman
     // main.ts has top-level side effects and can't be imported: the wiring is watched through its source — mergeDeps's forge goes to withMergeEvents, leave reaches leaveForHuman through closed.leave
     expect(src).toMatch(/withMergeEvents\(mergeDeps\(issue, pr, host\), closed\.leave\(\(reason, event\) => leaveForHuman\(issue, pr, reason, event, /);
+  });
+
+  // rebase 补救路径（#1413）：这条路径自己建 mergeDeps，捕获不到 finishMerge 包过的 forge，所以在这里另包一层（每次进函数新建一份记录，
+  // untilAfterLimit 重跑也一样）；merge-flow.ts 不改（ADR 0003），checks 只附在 rebaseAndMerge 的返回值上。
+  // The rebase rescue path (#1413): it builds its own mergeDeps and can't capture the forge finishMerge wrapped, so it wraps here instead (a fresh
+  // record per call, untilAfterLimit reruns included); merge-flow.ts is untouched (ADR 0003), checks ride only on rebaseAndMerge's return value.
+  it("rebaseAndMerge：mergeDeps 的 forge 经 recordFailedChecks 包一层再交给 mergeAfterPush；没合并且没被挡下、最近一轮有失败检查时返回值才附 checks", () => {
+    const rebase = fn("async function rebaseAndMerge(");
+    expect(rebase).toMatch(/^async function rebaseAndMerge\([^)]*\): Promise<MergeResult & \{ checks\?: string\[\] \}>/);
+    expect(rebase).toMatch(/const rec = recordFailedChecks\(deps\.forge\);\n\s*const r = await mergeAfterPush\(issue\.id, pr, \{ \.\.\.deps, forge: rec\.forge \}\);\n\s*if \(!r\.ok && !r\.held && rec\.failed\(\)\.length > 0\) return \{ \.\.\.r, checks: rec\.failed\(\) \};\n\s*return r;/);
+    // mergeAfterPush 只调这一次：merge 为 false 的那条（留给人审前的 rebase）在前面就返回了，到不了等检查。 / mergeAfterPush is called
+    // exactly once: the merge=false variant (the rebase before leaving for review) returns earlier and never waits for checks.
+    expect(rebase.match(/mergeAfterPush\(/g)).toHaveLength(1);
+    expect(rebase.indexOf('if (!merge) {')).toBeLessThan(rebase.indexOf("mergeAfterPush("));
+  });
+
+  it("rebase 阶段的事件：finishMerge 的 rebase 闭包带 checks: rr.checks（merge 阶段照旧跳过）；rebaseIfConflicting 那条不带", () => {
+    const finish = fn("async function finishMerge(");
+    expect(finish).toMatch(/recordIssueFailure\(rr\.reason, \{ issue: issue\.id, phase: "rebase", class: mergeFailureClass\(rr\), notify: "leftForHuman", checks: rr\.checks \}\);\n\s*rebaseEvent = true;/);
+    expect(finish.match(/phase: "rebase", class: mergeFailureClass/g)).toHaveLength(1);
+    // rebaseIfConflicting 走 merge=false，到不了 mergeAfterPush：事件照旧不带 checks。 / rebaseIfConflicting runs with merge=false and
+    // never reaches mergeAfterPush: its event carries no checks, as before.
+    const conflicting = fn("async function rebaseIfConflicting(");
+    expect(conflicting).toMatch(/recordIssueFailure\(r\.reason, \{ issue: issue\.id, phase: "rebase", class: mergeFailureClass\(r\), notify: "leftForHuman" \}\);/);
+    expect(conflicting).not.toMatch(/\bchecks\b|recordFailedChecks/);
   });
 });

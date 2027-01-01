@@ -66,14 +66,16 @@ export type FailureEvent = {
   /** 限额的恢复时间（ISO，#636）；认不出重置时间时是估算，不写。 / The limit's recovery time (ISO, #636); an estimate when the reset time was unreadable, absent then. */
   until?: string;
   /**
-   * 检查失败留 PR 时失败的检查名（#1411）：只有 merge 阶段的检查失败事件带。名字来自 forge、不可信，写端已清洗——
+   * 检查失败留 PR 时失败的检查名（#1411；rebase 补救路径 #1413 起同样带）：只有 merge 阶段（等完检查有失败）和 rebase
+   * 阶段（rebase 补救 force-push 之后等检查有失败）的检查失败事件带。名字来自 forge、不可信，写端已清洗——
    * 剥控制字符、脱敏、每个截到 100 字、最多 10 个；读端只校验是字符串数组。超时、main-broken / human-merge 挡下、
    * 冲突等非检查失败的留 PR 不带；失败描述命中外部额度（CI 额度）的也不带。
-   * Names of the checks that failed when a failed check leaves the PR (#1411): only the merge-phase check-failure event
-   * carries it. The names come from the forge and are untrusted, sanitized on the way in — control characters stripped,
-   * redacted, each cut to 100 chars, at most 10; the read side only checks for an array of strings. A leave from a timeout,
-   * a main-broken / human-merge hold, a conflict or any other non-check failure carries none; neither does a failure
-   * whose description hits the external quota (CI billing).
+   * Names of the checks that failed when a failed check leaves the PR (#1411; carried on the rebase rescue path too since
+   * #1413): only the merge-phase (a failure after waiting for checks) and the rebase-phase (a failure after waiting for
+   * checks post force-push in rebase recovery) check-failure events carry it. The names come from the forge and are
+   * untrusted, sanitized on the way in — control characters stripped, redacted, each cut to 100 chars, at most 10; the
+   * read side only checks for an array of strings. A leave from a timeout, a main-broken / human-merge hold, a conflict
+   * or any other non-check failure carries none; neither does a failure whose description hits the external quota (CI billing).
    */
   checks?: string[];
 };
@@ -625,25 +627,57 @@ function failedCheckNames(checks: unknown): string[] {
 }
 
 /**
+ * 给 forge 记下「最近一轮失败的检查名」（#1413 从 withMergeEvents 里抽出，rebase 补救路径复用）：forge.prChecks 有实现时回一层
+ * Proxy——原函数照原 forge 为 this 调用、参数和返回值原样，只是每调一次先清空、再按这一轮的返回值重算（见 failedCheckNames；先清空，
+ * 所以原函数抛错的这一轮算空——抛出的错照旧交给 merge-checks 的 waitForChecks 去重试，这层包装自己不抛、也不改返回值）；没有实现时
+ * 原样回同一个 forge（可选方法靠「存在与否」判断）。failed() 取最近一轮的快照：waitForChecks 的轮询里有 fail 的那一轮当场判定返回，
+ * 所以留 PR 后取到的就是判定的那一轮——超时（还在跑或报错）、空列表（冲突）都是空。每次调用是一份独立的记录，多次进入
+ * （untilAfterLimit 重跑）各记各的。
+ * Remembers "the latest round's failed check names" for a forge (extracted from withMergeEvents by #1413, reused by the rebase
+ * rescue path): when forge.prChecks is implemented it returns a Proxy layer — the original still runs with the original forge
+ * as this, arguments and return value untouched — that only clears the record before each call and recomputes it from that
+ * round's return (see failedCheckNames; cleared first, so a round whose original throws counts as none — the throw still
+ * goes to merge-checks's waitForChecks to be retried, and this layer neither throws on its own nor changes the return value);
+ * without one it returns the very same forge (optional methods are judged by presence). failed() is a snapshot of the latest
+ * round: a polling round with a fail decides and returns at once, so what is read after the PR is left is the deciding round
+ * — a timeout (still running or erroring) or an empty list (a conflict) reads empty. Each call is its own record, so
+ * re-entering (an untilAfterLimit rerun) starts fresh.
+ */
+export function recordFailedChecks<F extends Pick<Forge, "prChecks">>(forge: F): { forge: F; failed(): string[] } {
+  let failed: string[] = [];
+  const recording = (orig: NonNullable<F["prChecks"]>): F => {
+    const prChecks: NonNullable<F["prChecks"]> = (id, requiredOnly) => {
+      failed = [];
+      const checks = orig.call(forge, id, requiredOnly);
+      failed = failedCheckNames(checks);
+      return checks;
+    };
+    // Proxy 上 prChecks 以外的属性原样读。 / Every property on the Proxy but prChecks reads through unchanged.
+    return new Proxy(forge, { get: (target, prop) => (prop === "prChecks" ? prChecks : Reflect.get(target, prop)) });
+  };
+  return { forge: forge.prChecks ? recording(forge.prChecks) : forge, failed: () => [...failed] };
+}
+
+/**
  * 给 finishMerge 传给 mergeWhenReady 的 deps 包上事件（S09b，#274；merge-flow.ts 不能改，ADR 0003）：mainBrokenHold /
  * humanMergeHold 返回非空（有 main-broken 议题、议题带 human-merge 标签，或列议题 / 读标签出错的 fail-closed）时记下 held，
  * 随后的 leaveForHuman 记 merge / policy（ADR 0007，和 rebase 补救里 held 经 mergeFailureClass 归 policy 一致，
  * human-merge 同口径 #641）；rebase 闭包已记过事件（rebaseRecorded）时传 null，一次失败一条事件；其余留 PR 记 merge
- * 阶段、类别交给分类器。检查失败留 PR 的那条事件带失败检查名（#1411）：forge.prChecks 有实现时换成一层 Proxy，原函数照原
- * forge 为 this 调用、参数和返回值原样，只是每调一次记下这一轮失败的检查名（见 failedCheckNames；merge-checks 的
- * checksVerdict 在 try 外面跑，这层包装不能抛也不能改它的输入）。上面两条分支优先、都不带名字；其余留 PR 时最近一轮有失败的
- * 检查就带上 checks，没有（超时、检查已通过后因别的缘故留 PR、mergeRequires.checks 为 none 或 forge 没实现 prChecks）就不带。
+ * 阶段、类别交给分类器。检查失败留 PR 的那条事件带失败检查名（#1411）：forge 经 recordFailedChecks 包一层，记下最近一轮
+ * 失败的检查名（rebase 补救路径自己建 mergeDeps、捕获不到这里包的 forge，rebase 阶段的事件由 main.ts 的 rebaseAndMerge 用
+ * 同一个函数另包）。上面两条分支优先、都不带名字；其余留 PR 时最近一轮有失败的检查就带上 checks，没有（超时、检查已通过后
+ * 因别的缘故留 PR、mergeRequires.checks 为 none 或 forge 没实现 prChecks）就不带。
  * Wrap the deps finishMerge hands mergeWhenReady with events (S09b, #274; merge-flow.ts can't change, ADR 0003): a non-empty
  * mainBrokenHold / humanMergeHold (an open main-broken ticket, the ticket's human-merge label, or the fail-closed listing /
  * label-read error) marks it held, and the following leaveForHuman records merge / policy (ADR 0007, matching held → policy
  * via mergeFailureClass on the rebase path; human-merge takes the same route, #641); when the rebase closure already
  * recorded one (rebaseRecorded) it passes null — one failure, one event; other leave-PR exits record the merge phase
  * with the class left to the classifier. The event for a failed check leaving the PR carries the failed check names (#1411):
- * when forge.prChecks is implemented it is swapped for a Proxy layer — the original still runs with the original forge as
- * this, arguments and return value untouched — that only remembers the round's failed check names on each call (see
- * failedCheckNames; merge-checks runs checksVerdict outside its try, so this layer must neither throw nor alter what it is
- * given). The two branches above come first and carry no names; on the other leave-PR exits the latest round's failed checks
- * go out as checks, and without any (a timeout, a leave for another reason after the checks passed, mergeRequires.checks
+ * the forge goes through recordFailedChecks, which remembers the latest round's failed names (the rebase rescue path
+ * builds its own mergeDeps and can't capture the forge wrapped here, so main.ts's rebaseAndMerge wraps for the rebase-phase
+ * event with the same function separately). The two branches above come first and carry no names; on the other leave-PR
+ * exits the latest round's failed
+ * checks go out as checks, and without any (a timeout, a leave for another reason after the checks passed, mergeRequires.checks
  * "none" or a forge without prChecks) the field is absent.
  */
 export function withMergeEvents<D extends { forge: Pick<Forge, "prChecks">; leaveForHuman(reason: string): void; mainBrokenHold?(): unknown; humanMergeHold?(): unknown }>(
@@ -652,26 +686,13 @@ export function withMergeEvents<D extends { forge: Pick<Forge, "prChecks">; leav
   rebaseRecorded: () => boolean,
 ): D {
   let held = false;
-  // 最近一轮检查里失败的检查名：forge.prChecks 每调一次重算，抛错的这一轮算空。
-  // Failed check names from the latest round: recomputed on every forge.prChecks call; a round that throws counts as none.
-  let failed: string[] = [];
-  const forge = d.forge;
-  // 只在原方法存在时包（可选方法靠「存在与否」判断，没有就原样传下去）；Proxy 上其余属性原样读。
-  // Wrapped only when the original exists (optional methods are judged by presence; otherwise the forge passes through as is); every other property reads through the Proxy unchanged.
-  const recording = (orig: NonNullable<D["forge"]["prChecks"]>): D["forge"] => {
-    const prChecks: NonNullable<D["forge"]["prChecks"]> = (id, requiredOnly) => {
-      failed = [];
-      const checks = orig.call(forge, id, requiredOnly);
-      failed = failedCheckNames(checks);
-      return checks;
-    };
-    return new Proxy(forge, { get: (target, prop) => (prop === "prChecks" ? prChecks : Reflect.get(target, prop)) });
-  };
+  // 最近一轮检查里失败的检查名，和包过的 forge 都从 recordFailedChecks 来（#1413 抽出）。 / The latest round's failed check names and the wrapped forge both come from recordFailedChecks (extracted by #1413).
+  const { forge, failed } = recordFailedChecks(d.forge);
   const hold = d.mainBrokenHold;
   const humanHold = d.humanMergeHold;
   return {
     ...d,
-    forge: forge.prChecks ? recording(forge.prChecks) : forge,
+    forge,
     mainBrokenHold:
       hold &&
       (() => {
@@ -687,9 +708,10 @@ export function withMergeEvents<D extends { forge: Pick<Forge, "prChecks">; leav
         return h;
       }),
     leaveForHuman: (reason: string) => {
+      const checks = failed();
       if (rebaseRecorded()) leave(reason, null);
       else if (held) leave(reason, { phase: "merge", class: "policy" });
-      else if (failed.length > 0) leave(reason, { phase: "merge", checks: failed });
+      else if (checks.length > 0) leave(reason, { phase: "merge", checks });
       else leave(reason, { phase: "merge" });
     },
   };
