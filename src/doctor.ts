@@ -20,7 +20,7 @@ import { browserSetupWarning } from "./browser-gate.ts";
 import { noisyTestCommands } from "./test-commands.ts";
 import { daySpend } from "./budget.ts";
 import { claimDecision, claimTtlMs, claimant } from "./claim.ts";
-import { detectProject } from "./detect.ts";
+import { detectProject, type ProjectFacts } from "./detect.ts";
 import type { Forge, IssueState } from "./forge.ts";
 import { listRunnerPages, parseRunnerItems } from "./gitlab-runners.ts";
 import { blockersOf } from "./guide.ts";
@@ -118,6 +118,49 @@ function readConfigText(configFile: string): string {
 export function gateRunsE2e(script: string, e2e?: string): boolean {
   if (/playwright/.test(script)) return true;
   return !!e2e && script.includes(e2e);
+}
+
+/** 项目有没有页面：配了 browser.pagePaths，或探测到网页界面。 / Whether the project has pages: browser.pagePaths is set, or a web UI was detected. */
+function projectHasPages(project: Pick<Project, "browser"> | undefined, facts: Pick<ProjectFacts, "webUi">): boolean {
+  return (project?.browser.pagePaths.length ?? 0) > 0 || facts.webUi;
+}
+
+/**
+ * e2eGateWarning 的结论：warn 是有页面且门槛没跑浏览器 e2e（text 是提示怎么接的那句话），ok 是有页面且门槛跑了，skip 是没有页面或取不到门槛文本。
+ * What e2eGateWarning concluded: warn is pages without browser e2e in the gate (text says how to wire it up), ok is pages with e2e in the gate, skip is no pages or no gate text.
+ */
+type E2eGateWarning = { kind: "warn"; text: string } | { kind: "ok" } | { kind: "skip" };
+
+/**
+ * 项目有页面、门槛却没跑浏览器 e2e 时的提示（#1410）：doctor 的「浏览器 e2e」一项、sandpipe run 的启动警告、控制台总览页的横幅
+ * 共用这一个函数，判定和文案只写这一份。只提醒，不是 enforce 模式的确认项或豁免项。
+ * gate.script 是用户代码：抛错、或回的不是字符串，算 skip（这一项跳过，不算不通过）；project 读不到、没有页面时也是 skip。
+ * The hint for pages without browser e2e in the gate (#1410): doctor's "Browser e2e" row, sandpipe run's startup warning and the console overview's banner
+ * share this one function, so the judgement and text are written once. A reminder only, not an enforce-mode confirmation or exemption.
+ * gate.script is user code: a throw, or a return that isn't a string, is a skip (the row is skipped, not failed); an unreadable project or no pages is a skip too.
+ */
+export function e2eGateWarning(
+  project: (Pick<Project, "browser"> & { gate: Pick<Project["gate"], "script"> }) | undefined,
+  facts: Pick<ProjectFacts, "webUi" | "commands">,
+): E2eGateWarning {
+  if (!project || !projectHasPages(project, facts)) return { kind: "skip" };
+  let script: string;
+  try {
+    script = project.gate.script({ baseRef: "origin/main" });
+  } catch {
+    return { kind: "skip" };
+  }
+  // 类型上声明回字符串、运行时未必是：不是字符串算取不到门槛文本，跳过（不拿它去匹配，也不往外抛）。
+  // The declared string return isn't guaranteed at runtime: anything but a string counts as no gate text and skips (no matching on it, no throw).
+  if (typeof script !== "string") return { kind: "skip" };
+  if (gateRunsE2e(script, facts.commands.e2e)) return { kind: "ok" };
+  return {
+    kind: "warn",
+    text: t(
+      `项目有页面，但门槛没跑浏览器 e2e：改坏页面时拦不住。把 e2e 命令接进 gate.script（装 @playwright/test，用 Playwright 的 webServer 在门槛里起 dev server），依赖的服务写进 gate.services（沙箱访问用 isolation.env 配合 toContainerHost），接法见 ${manual("config", termLanguage())} 的「浏览器验收」一节`,
+      `The project has pages but the gate runs no browser e2e: broken pages slip through. Add the e2e command to gate.script (install @playwright/test and start the dev server inside the gate with Playwright's webServer), put the services it depends on into gate.services (the sandbox reaches them through isolation.env with toContainerHost), following the Browser check section of ${manual("config", termLanguage())}`,
+    ),
+  };
 }
 
 /**
@@ -461,7 +504,7 @@ export async function diagnose(opts: {
   // 下面「浏览器 e2e」一项也用探测结果，detectProject 只跑一次。
   // The Browser e2e check below uses the same detection, so detectProject runs once.
   const facts = detectProject(cwd);
-  const hasPages = (project?.browser.pagePaths.length ?? 0) > 0 || facts.webUi;
+  const hasPages = projectHasPages(project, facts);
   if (doc && hasPages) {
     const name = t("浏览器验收", "Browser check");
     if (doc.hasBrowser) add(name, "ok", t("PROJECT.md 写了浏览器验收", "PROJECT.md has a browser check"));
@@ -490,28 +533,16 @@ export async function diagnose(opts: {
   }
 
   // ---- 浏览器 e2e ---- / Browser e2e
-  // 有页面但门槛没跑浏览器 e2e：改坏页面时门槛拦不住，提示怎么接（#66 期望 4）。不依赖 PROJECT.md，配置加载失败时跳过；
-  // gate.script 是用户代码，取门槛文本要包 try/catch，抛错时这一项跳过而不是不通过。
-  // Pages but no browser e2e in the gate: broken pages slip past the gate, so hint how to wire it up (#66, item 4). Doesn't depend on PROJECT.md; skipped when the config fails to load;
-  // gate.script is user code, so reading the gate text is wrapped in try/catch and a throw skips this check instead of failing it.
-  if (project && hasPages) {
+  // 有页面但门槛没跑浏览器 e2e：改坏页面时门槛拦不住，提示怎么接（#66 期望 4）。判定和文案在 e2eGateWarning——run 的启动警告、
+  // 控制台总览页也用它（#1410），这里只把结论落成一项。不依赖 PROJECT.md；配置加载失败、没有页面或取不到门槛文本时不出现这一项。
+  // Pages but no browser e2e in the gate: broken pages slip past the gate, so hint how to wire it up (#66, item 4). The judgement and text live in e2eGateWarning —
+  // run's startup warning and the console overview use it too (#1410) — and this only turns the outcome into a row. No dependency on PROJECT.md; the row is absent
+  // when the config fails to load, there are no pages, or the gate text can't be read.
+  if (project) {
     const name = t("浏览器 e2e", "Browser e2e");
-    try {
-      if (gateRunsE2e(project.gate.script({ baseRef: "origin/main" }), facts.commands.e2e))
-        add(name, "ok", t("门槛跑了浏览器 e2e", "The gate runs browser e2e"));
-      else
-        add(
-          name,
-          "warn",
-          t(
-            `项目有页面，但门槛没跑浏览器 e2e：改坏页面时拦不住。把 e2e 命令接进 gate.script（装 @playwright/test，用 Playwright 的 webServer 在门槛里起 dev server），依赖的服务写进 gate.services（沙箱访问用 isolation.env 配合 toContainerHost），接法见 ${manual("config", termLanguage())} 的「浏览器验收」一节`,
-            `The project has pages but the gate runs no browser e2e: broken pages slip through. Add the e2e command to gate.script (install @playwright/test and start the dev server inside the gate with Playwright's webServer), put the services it depends on into gate.services (the sandbox reaches them through isolation.env with toContainerHost), following the Browser check section of ${manual("config", termLanguage())}`,
-          ),
-        );
-    } catch {
-      // 取不到门槛文本：跳过这一项
-      // No gate text: skip this check
-    }
+    const gate = e2eGateWarning(project, facts);
+    if (gate.kind === "warn") add(name, "warn", gate.text);
+    else if (gate.kind === "ok") add(name, "ok", t("门槛跑了浏览器 e2e", "The gate runs browser e2e"));
   }
 
   // ---- 合并条件 ---- / Merge requirements

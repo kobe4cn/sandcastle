@@ -16,18 +16,18 @@
 import { request } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { consoleRecordPath } from "../src/console/console-record.ts";
 import { consolePage } from "../src/console/page.ts";
 import { consoleStyle } from "../src/console/page-style.ts";
 import type { ManageDeps } from "../src/console/actions.ts";
-import { startConsole } from "../src/console/server.ts";
+import { startConsole, startupWarnings } from "../src/console/server.ts";
 import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { PHASES } from "../src/models.ts";
-import { CONFIG_FILE } from "../src/profile.ts";
+import { CONFIG_FILE, resolveProject } from "../src/profile.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
@@ -10977,5 +10977,202 @@ describe("startConsole", () => {
       }
       expect(r.out).toContain("Usage: sandpipe ui [--port <port>]");
     }
+  });
+
+  // —— 项目警告（#1410）：有页面但门槛没跑浏览器 e2e 那句，和 doctor 同一个函数（e2eGateWarning）。控制台启动时算一次
+  // （startupWarnings），每帧带在 warnings 键里、整串照旧过脱敏，总览页画成横幅；读不到项目时是空数组。 / Project
+  // warnings (#1410): the pages-without-browser-e2e line from the same function as doctor (e2eGateWarning). The console
+  // computes it once at startup (startupWarnings), every frame carries it under the warnings key with the whole string
+  // redacted as usual, and the overview draws it as a banner; an unreadable project gives an empty array.
+  /** 最小项目，门槛脚本由用例给；browser 给了就是有页面的项目。 / A minimal project with the gate script supplied by the case; with browser it's a project that has pages. */
+  const paged = (script: () => string, over: { browser?: { pagePaths: RegExp[] }; language?: "zh" | "en" } = {}) =>
+    resolveProject({ install: { onSandboxReady: "x" }, isolation: { env: () => ({}) }, gate: { script, testFile: /t/, typecheck: "true" }, ...over });
+
+  it("startupWarnings（#1410 验收标准 2）：有页面但门槛没跑 e2e 给 doctor 那一句中文文案；门槛跑了 e2e、没有页面、gate.script 抛错、探测抛错都给空数组、不往外抛", () => {
+    setTermLanguage("zh", {});
+    const root = tempDir();
+    const pages = { pagePaths: [/\.tsx$/] };
+    const warned = startupWarnings(paged(() => "pnpm test", { browser: pages }), root);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toMatch(/^项目有页面，但门槛没跑浏览器 e2e：改坏页面时拦不住。/);
+    expect(warned[0]).toContain("docs/config.zh-CN.md");
+    // 门槛跑了 e2e / 没有页面 / gate.script 抛错 / 探测抛错（目录不存在）：都是空数组。 / e2e in the gate / no
+    // pages / gate.script throwing / detection throwing (a missing directory): all empty arrays.
+    expect(startupWarnings(paged(() => "pnpm exec playwright test", { browser: pages }), root)).toEqual([]);
+    expect(startupWarnings(paged(() => "pnpm test"), root)).toEqual([]);
+    expect(
+      startupWarnings(
+        paged(() => {
+          throw new Error("配置读不了");
+        }, { browser: pages }),
+        root,
+      ),
+    ).toEqual([]);
+    expect(startupWarnings(paged(() => "pnpm test", { browser: pages }), join(root, "nope"))).toEqual([]);
+  });
+
+  it("startupWarnings 英文项目（#1410 验收标准 2）：文案是 doctor 英文版那一句（手册路径是 docs/config.md），整句不出现中文", () => {
+    setTermLanguage("en", {});
+    try {
+      const warned = startupWarnings(paged(() => "uv run pytest", { browser: { pagePaths: [/\.tsx$/] }, language: "en" }), tempDir());
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).toMatch(/^The project has pages but the gate runs no browser e2e: /);
+      expect(warned[0]).toContain("docs/config.md");
+      expect(warned[0]).not.toMatch(/[一-鿿]/);
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("SSE 帧带 warnings（#1410 验收标准 2）：传了启动警告每帧原样带、整串照旧过脱敏；没传是空数组", async () => {
+    const root = tempDir();
+    // 秘密值写在 .sandcastle/.env，警告文案里夹着它：帧的整串脱敏要把这一处也换掉。 / The secret sits in
+    // .sandcastle/.env and the warning text carries it: the frame's whole-string redaction must swap this occurrence too.
+    mkdirSync(join(root, ".sandcastle"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle", ".env"), "E2E_TOKEN=sse-e2e-secret-9911\n");
+    const prev = process.cwd();
+    process.chdir(root);
+    try {
+      // 文案里再夹换行、假帧、TAB、CR、反斜杠和孤立代理项：JSON 转义后帧仍是完整的一帧，解析回来原样。 / The text also
+      // carries newlines, a fake frame, TAB, CR, a backslash and a lone surrogate: JSON escaping keeps it one whole
+      // frame and it parses back verbatim.
+      const odd = "换行\n\n data: 假帧\n\tTab\r回车\\反斜杠 \ud800";
+      const c = await startConsole({ root, port: 0, warnings: ["项目有页面，但门槛没跑浏览器 e2e（sse-e2e-secret-9911）", "", odd] });
+      servers.push(c);
+      const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie: await cookieFor(c) } });
+      const chunk = await firstChunk(res);
+      expect(chunk).not.toContain("sse-e2e-secret-9911");
+      const snap = JSON.parse(chunk.slice("data: ".length)) as { warnings: string[] };
+      expect(snap.warnings).toEqual(["项目有页面，但门槛没跑浏览器 e2e（***）", "", odd]);
+    } finally {
+      process.chdir(prev);
+    }
+    const bare = await started();
+    const res = await fetch(`http://127.0.0.1:${bare.port}/events`, { headers: { cookie: await cookieFor(bare) } });
+    const snap = JSON.parse((await firstChunk(res)).slice("data: ".length)) as { warnings: string[] };
+    expect(snap.warnings).toEqual([]);
+  });
+
+  it("总览页的项目警告横幅（#1410 验收标准 2）：默认 hidden 的 role=status 横幅排在数据过期横幅之后；帧里 warnings 的非空字符串逐条画成一段，只用 createElement + textContent", () => {
+    const page = consolePage();
+    const staleAt = page.indexOf('<div class="banner banner-stale" id="banner-stale" role="status" hidden>');
+    const warnAt = page.indexOf('<div class="banner" id="banner-warnings" role="status" hidden>');
+    expect(staleAt).toBeGreaterThan(0);
+    expect(warnAt).toBeGreaterThan(staleAt);
+    expect(warnAt).toBeLessThan(page.indexOf('id="skeleton"'));
+    expect(page).toContain('<div id="banner-warnings-body"></div>');
+    // 每帧都过 renderBanners。 / Every frame goes through renderBanners.
+    expect(page).toContain("renderBanners(snap);");
+    // 抠出 renderBanners 配假 DOM 真跑（在线快照：只走到警告横幅这一段）。 / renderBanners is lifted out and run on a
+    // fake DOM (an online snapshot: only the warning banner part runs).
+    const at = page.indexOf("function renderBanners(");
+    const body = page.slice(at, page.indexOf("\n}\n", at) + 3);
+    expect(body).not.toContain("innerHTML");
+    class El {
+      kids: El[] = [];
+      tag = "";
+      text = "";
+      hidden = true;
+      get textContent(): string {
+        return this.text;
+      }
+      // 赋值照真 DOM：先清空子节点。 / Assignment follows the real DOM: the children go first.
+      set textContent(v: string) {
+        this.kids = [];
+        this.text = v;
+      }
+      appendChild(c: El): void {
+        this.kids.push(c);
+      }
+      get children(): El[] {
+        return this.kids;
+      }
+    }
+    const created: El[] = [];
+    const box = new El();
+    const bodyEl = new El();
+    // 在线快照下离线横幅只是被藏起来，给个空元素接住。 / On an online snapshot the offline banner is merely hidden; an empty element takes it.
+    const offline = new El();
+    const document = {
+      getElementById: (id: string): El => {
+        if (id === "banner-warnings") return box;
+        if (id === "banner-warnings-body") return bodyEl;
+        if (id === "banner-offline") return offline;
+        throw new Error(`意外的 id / unexpected id: ${id}`);
+      },
+      createElement: (tag: string): El => {
+        const e = new El();
+        e.tag = tag;
+        created.push(e);
+        return e;
+      },
+    };
+    // 抠出来的是函数声明：拼上调用再跑。 / What's lifted is a function declaration: append the call before running it.
+    const render = (snap: unknown): void => new Function("snap", "document", `${body}\nrenderBanners(snap);`)(snap, document);
+    const texts = (): string[] => bodyEl.kids.map((k) => k.textContent);
+    // 没有警告（帧里没这个键、空数组、不是数组）：横幅藏着，什么都不画。 / No warnings (the key missing, an empty
+    // array, not an array): the banner stays hidden and nothing is drawn.
+    for (const snap of [{ controller: "online" }, { controller: "online", warnings: [] }, { controller: "online", warnings: "一句话" }]) {
+      render(snap);
+      expect(box.hidden).toBe(true);
+      expect(texts()).toEqual([]);
+    }
+    expect(created).toHaveLength(0);
+    // 有警告：横幅显示，逐条一段、文字原样。 / With warnings: the banner shows, one paragraph each, the text verbatim.
+    render({ controller: "online", warnings: ["第一句", "第二句"] });
+    expect(box.hidden).toBe(false);
+    expect(texts()).toEqual(["第一句", "第二句"]);
+    expect(bodyEl.kids.map((k) => k.tag)).toEqual(["p", "p"]);
+    // 同一帧内容再来一次不重画：role="status" 是播报区，每 2 秒重画会让读屏反复念。 / The same content again
+    // redraws nothing: role="status" is an announcement region, and redrawing every 2 seconds would make screen readers repeat it.
+    render({ controller: "online", warnings: ["第一句", "第二句"] });
+    expect(created).toHaveLength(2);
+    // 带标签、转义与控制字符（TAB / LF / CR / ESC / BEL）、反斜杠、双向覆盖符、近形字符（全角、西里尔字母）、孤立代理项、
+    // 超长的字符串只是一个文本节点；数字、null、对象、数组、空白串、空串不成段。 / Strings carrying markup,
+    // escapes and control characters (TAB / LF / CR / ESC / BEL), backslashes, a bidi override, look-alike characters
+    // (fullwidth, Cyrillic), a lone surrogate or a huge length stay a single text node; numbers, null, objects, arrays,
+    // blank and empty strings make no paragraph.
+    const hostile = [
+      "<img src=x onerror=alert(1)>",
+      "\u001b[31m\u0007红\u202e色",
+      "长".repeat(3000),
+      "\t第一行\n第二行\r\\u003c反斜杠\\",
+      "ＷАRN「项目有页面」ⲅun",
+      "\ud800孤立代理项",
+    ];
+    render({ controller: "online", warnings: [...hostile, 7, null, {}, ["x"], "   ", ""] });
+    expect(box.hidden).toBe(false);
+    expect(texts()).toEqual(hostile);
+    expect(created).toHaveLength(8);
+    expect(created.slice(2).every((e) => e.tag === "p" && e.kids.length === 0)).toBe(true);
+    // 警告没了：横幅藏起来、已画的段落清掉。 / The warnings are gone: the banner hides and the drawn paragraphs go.
+    render({ controller: "online", warnings: [] });
+    expect(box.hidden).toBe(true);
+    expect(texts()).toEqual([]);
+  });
+
+  it("ui() 的项目警告接线源码锁（#1410 验收标准 2）：读到项目配置后按项目语言算一次 startupWarnings 交给 startConsole；探测只出现在 startupWarnings 里，不进每 2 秒的快照——ui() 成功路径测试跑不起来，靠源码锁钉住", () => {
+    const src = readFileSync(resolve("src/console/server.ts"), "utf8");
+    expect(src).toContain('import { e2eGateWarning } from "../doctor.ts";');
+    expect(src).toContain("e2eGateWarning(project, detectProject(root))");
+    // detectProject 全文件只出现这一次，而且在 startupWarnings 的函数体里（line() 和快照都不探测）。 / detectProject
+    // appears exactly once in the whole file, inside startupWarnings's body (neither line() nor the snapshot detects).
+    const fn = src.indexOf("export function startupWarnings(");
+    const detect = src.indexOf("detectProject(");
+    expect(fn).toBeGreaterThan(0);
+    expect(detect).toBeGreaterThan(fn);
+    expect(detect).toBeLessThan(src.indexOf("\n}\n", fn));
+    expect(src.indexOf("detectProject(", detect + 1)).toBe(-1);
+    // 接线在 try 块里：读不到项目时 warnings 保持空数组，服务照常起。 / The wiring sits in the try block: with the
+    // project unreadable warnings stays an empty array and the server still starts.
+    const tryAt = src.indexOf("const project = await loadOnce();");
+    const wired = "setTermLanguage(project.language);\n    warnings = startupWarnings(project, root);";
+    const wiredAt = src.indexOf(wired);
+    expect(tryAt).toBeGreaterThan(0);
+    expect(wiredAt).toBeGreaterThan(tryAt);
+    expect(wiredAt).toBeLessThan(src.indexOf("manage = {", tryAt));
+    expect(src).toContain("dispatchOnRemote, rules, warnings })");
+    expect(src).toContain("warnings: o.warnings ?? []");
+    expect(src.match(/startupWarnings\(/g)).toHaveLength(2);
   });
 });
