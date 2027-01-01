@@ -24,7 +24,8 @@ import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import type { Forge } from "../src/forge.ts";
 import type { InfraBackend } from "../src/console/infra-env.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
-import { startConsole } from "../src/console/server.ts";
+import { startConsole, startupWarnings } from "../src/console/server.ts";
+import { consolePage } from "../src/console/page.ts";
 import { consoleStyle } from "../src/console/page-style.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
 import type { CiConfig, CiRun } from "../src/console/infra-ci.ts";
@@ -34,7 +35,9 @@ import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
-import { DEFAULT_LABELS } from "../src/profile.ts";
+import { DEFAULT_LABELS, resolveProject } from "../src/profile.ts";
+import { MERGES_FILE } from "../src/metrics.ts";
+import type { CiDrift } from "../src/console/ci-drift.ts";
 import { canonical } from "../src/projects.ts";
 import { buildTodo } from "../src/todo.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -44,6 +47,7 @@ import { newDeliveryId, saveDeliveryState } from "../src/delivery-state.ts";
 // the fake forge moved into test/console-demo.ts (#1062: the demo and the e2e share this one copy).
 import { AGENT_LOGIN, commentsFor, demoDeps, DEMO_RUNNING_DELIVERY, DEMO_STALE_CONSOLE_PORT, DEMO_WEBHOOK_URL, demoDepsPanel, gatherFor, HOST_LOGIN, ISSUE, makeForge, PR_OPEN_ISSUE, PR_OPEN_PR, seedConsoleDemo, seedFactoryDemo, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
 import { consoleRecordPath } from "../src/console/console-record.ts";
+import { bannerDoc } from "./console-dom.ts";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -112,7 +116,8 @@ const firstChunk = async (res: Response): Promise<string> => {
   return new TextDecoder().decode(value);
 };
 
-type Snap = ConsoleSnapshot & { todo?: TodoState; dispatch?: boolean };
+/** 一帧快照：快照本体加帧里另带的键——待办、派活开关、启动警告（#1410）、门槛与 CI 的近期一致性（#1412）。 / A frame: the snapshot plus the keys the frame adds — to-do, the dispatch switch, startup warnings (#1410), gate-vs-CI agreement (#1412). */
+type Snap = ConsoleSnapshot & { todo?: TodoState; dispatch?: boolean; warnings?: string[]; ciDrift?: CiDrift };
 
 /** 新开一条 /events 读首帧快照（SSE 间隔是常量，不能在同一连接上等第二帧），读完 cancel。 / Opens a NEW /events connection and reads the first frame's snapshot (the SSE interval is a constant — never wait for a second frame on the same connection), then cancels. */
 const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> => {
@@ -1977,6 +1982,95 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
     setTermLanguage("en", {});
     try {
       await expectJump("Open console", "Sign in with the token link printed in that console's terminal", "Data as of", "1 more", "Current project · not registered");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+});
+
+// —— 门槛过、CI 挂的场景（#1412，#1406 场景收尾）：门槛没接浏览器 e2e 的项目，控制台总览页出现 #1410 的 e2e 警告；
+// events.jsonl 里 2 条检查失败留 PR + merges.jsonl 里 3 条合并时再出现「门槛和 CI 可能不一致」（最近 5 个里 2 个），
+// 1 条失败 + 4 条合并不出现。用干净的 tmp root（不用 seedConsoleDemo：它的 writeTrendFiles 会写大量 merges 进分母）；
+// SSE 间隔是常量，每组数据各起一个控制台读首帧，再用页面里抠出来的 renderBanners 把这一帧画到假 DOM 上。
+// / The "passed the gate but failed CI" scenario (#1412, closing #1406's scenario): in a project whose gate has no
+// browser e2e the console overview shows #1410's e2e warning; with two check-failure PRs in events.jsonl plus three
+// merges in merges.jsonl it also shows "gate and CI may disagree" (2 of the last 5), and with one failure plus four
+// merges it doesn't. Each data set uses a clean tmp root (not seedConsoleDemo, whose writeTrendFiles writes many
+// merges into the denominator) and its own console to read the first frame (the SSE interval is a constant), and the
+// frame is then drawn by the page's lifted renderBanners onto a fake DOM.
+describe("门槛过、CI 挂的场景 e2e（#1412）", () => {
+  const at = (min: number): string => new Date(Date.UTC(2026, 0, 20) + min * 60_000).toISOString();
+  /** 干净的 root（带新鲜租约）：merges.jsonl 写 merges 条合并、events.jsonl 写 left 条 merge 阶段带 checks 的留 PR，交错着放、留 PR 更新。 / A clean root: merges.jsonl with merges merges, events.jsonl with left merge-phase PRs carrying checks, interleaved with the left PRs newer. */
+  const rootWith = (merges: number, left: number): string => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    // 控制器在跑（新鲜租约）：帧是在线快照，renderBanners 只走到警告横幅。 / The controller is running (a fresh
+    // lease): the frame is an online snapshot and renderBanners only reaches the warning banner.
+    writeFreshLease(root);
+    const rows = (xs: unknown[]): string => xs.map((x) => `${JSON.stringify(x)}\n`).join("");
+    writeFileSync(join(root, MERGES_FILE), rows(Array.from({ length: merges }, (_, i) => ({ issue: String(500 + i), pr: String(900 + i), at: at(2 * i) }))));
+    const events: FailureEvent[] = Array.from({ length: left }, (_, i) => ({ at: at(2 * i + 1), issue: String(700 + i), delivery: `${700 + i}-20260120040000`, phase: "merge", class: "code", reason: "检查失败：build / failed checks: build", checks: ["build"] }));
+    if (events.length > 0) writeFileSync(join(root, EVENTS_FILE), rows(events));
+    return root;
+  };
+  /** 门槛没接浏览器 e2e、有页面的项目（pnpm test 里没有 e2e，配了 browser.pagePaths）。 / A project with pages whose gate has no browser e2e (pnpm test runs none, browser.pagePaths set). */
+  const projectWith = (language: "zh" | "en"): ReturnType<typeof resolveProject> =>
+    resolveProject({ install: { onSandboxReady: "x" }, isolation: { env: () => ({}) }, gate: { script: () => "pnpm test", testFile: /t/, typecheck: "true" }, browser: { pagePaths: [/\.tsx$/] }, language });
+  /** 起控制台读首帧：启动警告照 ui() 的接法（先按项目语言设终端语言）交给 startConsole。 / Starts a console and reads the first frame: the startup warnings go to startConsole the way ui() wires them (terminal language set from the project first). */
+  const frameFor = async (root: string, language: "zh" | "en" = "zh"): Promise<Snap> => {
+    setTermLanguage(language, {});
+    const c = await startConsole({ root, port: 0, warnings: startupWarnings(projectWith(language), root) });
+    servers.push(c);
+    return firstFrame(c, await cookieFor(c));
+  };
+  /** 把一帧交给页面里抠出来的 renderBanners（当前终端语言的那一页），回警告横幅里各段的文字；BANNER.ciDrift 取页面隐藏 span 的原文。 / Hands a frame to the page's lifted renderBanners (the page in the current terminal language) and returns the warning banner's paragraphs; BANNER.ciDrift is the page's own hidden span text. */
+  const bannerLines = (snap: Snap): string[] => {
+    const page = consolePage();
+    const at = page.indexOf("function renderBanners(");
+    const body = page.slice(at, page.indexOf("\n}\n", at) + 3);
+    const span = /<span id="b-ci-drift" hidden>([^<]*)<\/span>/.exec(page);
+    expect(span).not.toBeNull();
+    const { doc, body: warnBody } = bannerDoc();
+    new Function("snap", "document", "BANNER", `${body}\nrenderBanners(snap);`)(snap, doc, { ciDrift: span === null ? "" : span[1] });
+    return warnBody.kids.map((k) => k.textContent);
+  };
+  const e2eWarning = /^项目有页面，但门槛没跑浏览器 e2e/;
+
+  it("门槛没接 e2e、还没有任何合并与留 PR 记录：总览页出现 e2e 警告一行，没有门槛与 CI 的提示", async () => {
+    const snap = await frameFor(rootWith(0, 0));
+    expect(snap.controller).toBe("online");
+    expect(snap.warnings).toHaveLength(1);
+    expect(snap.warnings![0]).toMatch(e2eWarning);
+    expect(snap.ciDrift).toEqual({ failed: 0, total: 0, warn: false });
+    expect(bannerLines(snap)).toEqual(snap.warnings);
+  });
+
+  it("2 条检查失败留 PR + 3 条合并：总览页同时出现 e2e 警告和「门槛和 CI 可能不一致」（最近 5 个流水线 PR 里 2 个）", async () => {
+    const snap = await frameFor(rootWith(3, 2));
+    expect(snap.ciDrift).toEqual({ failed: 2, total: 5, warn: true });
+    const lines = bannerLines(snap);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(e2eWarning);
+    expect(lines[1]).toContain("门槛和 CI 可能不一致");
+    expect(lines[1]).toContain("最近 5 个流水线 PR 里 2 个");
+    expect(lines[1]).toContain("sandpipe doctor");
+    expect(lines[1]).toBe("门槛和 CI 可能不一致（最近 5 个流水线 PR 里 2 个门槛过、CI 挂），跑 sandpipe doctor 核对");
+  });
+
+  it("1 条检查失败留 PR + 4 条合并：比例到了 20% 但不满 2 条，总览页只有 e2e 警告一行", async () => {
+    const snap = await frameFor(rootWith(4, 1));
+    expect(snap.ciDrift).toEqual({ failed: 1, total: 5, warn: false });
+    expect(bannerLines(snap)).toEqual([expect.stringMatching(e2eWarning)]);
+  });
+
+  it("英文项目：两条提示都是英文、整段不带中文", async () => {
+    try {
+      const snap = await frameFor(rootWith(3, 2), "en");
+      expect(snap.ciDrift).toEqual({ failed: 2, total: 5, warn: true });
+      const lines = bannerLines(snap);
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toBe("Gate and CI may disagree (2 of the last 5 pipeline PRs passed the gate but failed CI); run sandpipe doctor to check");
+      expect(lines.join("\n")).not.toMatch(/[一-鿿]/);
     } finally {
       setTermLanguage("zh", {});
     }

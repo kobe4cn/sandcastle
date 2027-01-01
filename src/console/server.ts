@@ -59,6 +59,7 @@ import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraE
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
 import { isStaleRecord, runningDeliveries, stripOwner } from "./run-panel.ts";
 import { boardFor } from "./board.ts";
+import { ciDrift } from "./ci-drift.ts";
 import { boardRules, type BoardRule } from "./rules.ts";
 import { readMerges } from "../metrics.ts";
 import { ciWaitingOf } from "./infra-slots.ts";
@@ -352,10 +353,20 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // never throwing), folding them into five columns that ride out with the snapshot; the board cleans titles /
   // reasons in the fixed order internally, and the whole JSON string passes one more redact (every string the page
   // gets is redacted). The instant uses o.now (injected in tests), the same clock as the snapshot.
+  // #1412 起两份记录先存成局部变量：同一份再给 ciDrift（console/ci-drift.ts）算最近 20 个流水线 PR 里「门槛过、CI 挂」的
+  // 条数与比例，随帧的 ciDrift 键下发（只有数字和布尔）——每帧不多读文件。
+  // Since #1412 the two files land in locals first: the same copy also feeds ciDrift (console/ci-drift.ts), which
+  // counts the "passed the gate but failed CI" PRs among the latest 20 pipeline PRs and ships the counts in the
+  // frame's ciDrift key (numbers and a boolean only) — no extra file read per frame.
   const line = (): string => {
     const deps = o.deps?.state();
     const snap = consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null, o.pollIntervalMs ?? null, deps);
     const todo = o.todo?.state();
+    // merges.jsonl 与 events.jsonl 每帧只读这一次：看板（boardFor）与门槛 / CI 的近期一致性（ciDrift）共用同一份。
+    // merges.jsonl and events.jsonl are read exactly once per frame here: the board (boardFor) and the gate-vs-CI
+    // agreement (ciDrift) share this one copy.
+    const merges = readMerges(o.root, MAX_BYTES);
+    const events = readEvents(o.root, MAX_BYTES);
     return redact(
       JSON.stringify({
         ...snap,
@@ -363,13 +374,18 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         // Startup warnings (#1410): the array of strings ui() computed at startup, carried verbatim by every frame
         // (the whole string redacted as usual); an empty array when absent.
         warnings: o.warnings ?? [],
+        // 门槛与 CI 的近期一致性（#1412）：最近 20 个流水线 PR 里「门槛过、CI 挂」的条数与要不要提示，每帧现算；
+        // 页面在 warn 为真时追加进项目警告横幅。
+        // Gate-vs-CI agreement (#1412): how many of the latest 20 pipeline PRs passed the gate but failed CI, and
+        // whether to warn — computed fresh every frame; the page appends it to the project warning banner when warn is true.
+        ciDrift: ciDrift(merges, events),
         board: boardFor({
           running: snap.running,
           queue: snap.queue,
           ...(todo === undefined ? {} : { todo }),
           ...(deps === undefined ? {} : { deps }),
-          merges: readMerges(o.root, MAX_BYTES),
-          events: readEvents(o.root, MAX_BYTES),
+          merges,
+          events,
           now: o.now?.() ?? Date.now(),
           redact,
         }),

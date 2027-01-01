@@ -1052,6 +1052,7 @@ gate / review / limit / transient / other (§5). -->
 <span id="b-norecord" hidden>${label("没有记录", "no record")}</span>
 <span id="b-snap-pre" hidden>${label("数据来自", "Data is from the snapshot")}</span>
 <span id="b-snap-post" hidden>${label("前的快照", " ago.")}</span>
+<span id="b-ci-drift" hidden>${label("门槛和 CI 可能不一致（最近 {n} 个流水线 PR 里 {m} 个门槛过、CI 挂），跑 sandpipe doctor 核对", "Gate and CI may disagree ({m} of the last {n} pipeline PRs passed the gate but failed CI); run sandpipe doctor to check")}</span>
 <span id="r-empty-none" hidden>${label("没有在跑的交付", "No running deliveries")}</span>
 <span id="r-empty-offline" hidden>${label("控制器离线，这里显示的是最后一次快照的数据；没有在跑的交付。启动控制器（sandpipe run）后这里恢复实时。", "The controller is offline, so this shows the last snapshot's data; nothing is running. It goes live again once the controller starts (sandpipe run).")}</span>
 <span id="loc-run" hidden>${label("运行中", "Running")}</span>
@@ -1486,7 +1487,8 @@ var BANNER = {
   noLease: label("b-nolease"),
   noRecord: label("b-norecord"),
   snapPre: label("b-snap-pre"),
-  snapPost: label("b-snap-post")
+  snapPost: label("b-snap-post"),
+  ciDrift: label("b-ci-drift")
 };
 var RUN_EMPTY = {
   none: label("r-empty-none"),
@@ -5537,8 +5539,10 @@ document.getElementById("log-more").addEventListener("click", resumeLog);
 // one), how old the data is, that writes queue into the request file, and the start command; tickAgo raises and
 // lowers the "data stale" one by how long SSE has been down.
 // 项目警告横幅（#1410）也在这里收放：文案来自帧的 warnings（服务端启动时算好，和 doctor 同一句），每帧核对。
+// 门槛与 CI 不一致的那句（#1412）也进这个横幅：帧的 ciDrift.warn 为真时接在项目警告后面。
 // The project warning banner (#1410) is raised and lowered here too: its text comes from the frame's warnings
-// (computed once at startup on the server, the same sentence as doctor's), checked on every frame.
+// (computed once at startup on the server, the same sentence as doctor's), checked on every frame. The
+// gate-vs-CI line (#1412) joins the same banner: when the frame's ciDrift.warn is true it follows the project warnings.
 function renderBanners(snap) {
   // 只认非空字符串，逐条画成一段，只用 createElement + textContent（ADR 0020）；和已画的一样就不动——role="status"
   // 是播报区，每 2 秒重画会让读屏反复念；没有可画的就藏起来。
@@ -5550,6 +5554,19 @@ function renderBanners(snap) {
         return typeof w === "string" && w.trim() !== "";
       })
     : [];
+  // 门槛与 CI 不一致（#1412）：帧里 ciDrift.warn 严格为 true、两个条数都是非负整数时才读文案（BANNER）并把 {m} / {n}
+  // 换成条数，push 进同一个 warns 数组——和项目警告走同一条「逐个比 textContent、没变不重画」的路，不另外 append
+  // （每帧都判为变化会让 role="status" 反复朗读）。warn 不为真或条数畸形时什么都不画，也不碰 BANNER。
+  // Gate vs CI (#1412): only when the frame's ciDrift.warn is strictly true and both counts are non-negative
+  // integers is the sentence (BANNER) read, {m} / {n} swapped for the counts, and the line pushed onto the same
+  // warns array — it takes the project warnings' one road of comparing textContent and skipping unchanged redraws,
+  // never a separate append (which would read as a change every frame and make role="status" repeat itself). With
+  // warn not true or a malformed count nothing is drawn and BANNER is never touched.
+  var drift = snap.ciDrift;
+  if (drift && drift.warn === true && typeof drift.failed === "number" && Number.isInteger(drift.failed) && drift.failed >= 0 && typeof drift.total === "number" && Number.isInteger(drift.total) && drift.total >= 0) {
+    var driftLine = BANNER.ciDrift.split("{m}").join(String(drift.failed)).split("{n}").join(String(drift.total));
+    if (driftLine.trim() !== "") warns.push(driftLine);
+  }
   var warnBox = document.getElementById("banner-warnings");
   var warnBody = document.getElementById("banner-warnings-body");
   var drawn = warnBody.children;

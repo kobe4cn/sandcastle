@@ -31,8 +31,9 @@ import { CONFIG_FILE, resolveProject } from "../src/profile.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
+import { EVENTS_FILE } from "../src/events.ts";
 import { demoRules } from "./console-demo.ts";
-import { BOARD_BD, boardSandbox, boardWorld } from "./console-dom.ts";
+import { bannerDoc, BOARD_BD, boardSandbox, boardWorld } from "./console-dom.ts";
 import { stuckCategoryLabels } from "../src/console/stuck.ts";
 
 // lblOf 桩（#1230）：页面函数改走 lblOf 查标签表，抠出来真跑时桩要连 LBL_UNKNOWN 一起给——用例里的查表全部
@@ -11149,6 +11150,177 @@ describe("startConsole", () => {
     render({ controller: "online", warnings: [] });
     expect(box.hidden).toBe(true);
     expect(texts()).toEqual([]);
+  });
+
+  // —— 门槛与 CI 的近期一致性（#1412，父议题 #1406）：每帧的 ciDrift 由 merges.jsonl 与 events.jsonl 现算（console/ci-drift.ts
+  // 的纯函数，口径见它的单测），warn 为真时页面在项目警告后面追加一段、提醒跑 sandpipe doctor 核对。
+  // / Gate-vs-CI agreement (#1412, parent #1406): each frame's ciDrift is computed from merges.jsonl and events.jsonl
+  // (the pure function in console/ci-drift.ts, its rules covered by that module's unit tests); when warn is true the
+  // page appends one paragraph after the project warnings, pointing at sandpipe doctor.
+  it("SSE 帧带 ciDrift（#1412 验收标准 2）：每帧按 merges.jsonl 与 events.jsonl 现算最近 20 个流水线 PR 里「门槛过、CI 挂」的条数；没有记录是 { failed: 0, total: 0, warn: false }", async () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    const at = (min: number): string => new Date(Date.UTC(2026, 0, 20) + min * 60_000).toISOString();
+    const rows = (xs: unknown[]): string => xs.map((x) => `${JSON.stringify(x)}\n`).join("");
+    writeFileSync(join(root, MERGES_FILE), rows([1, 2, 3].map((i) => ({ issue: String(i), pr: String(100 + i), at: at(i) }))));
+    writeFileSync(join(root, EVENTS_FILE), rows([
+      { at: at(4), issue: "7", delivery: "7-1", phase: "merge", class: "code", reason: "检查失败 / checks failed", checks: ["build"] },
+      { at: at(5), issue: "8", delivery: "8-1", phase: "merge", class: "code", reason: "检查失败 / checks failed", checks: ["build"] },
+      // 不计入的两条：等检查超时留 PR（不带 checks）、门槛阶段的失败（不是 merge）。 / Two that never count: a PR
+      // left after the checks timed out (no checks) and a gate-phase failure (not merge).
+      { at: at(6), issue: "9", delivery: "9-1", phase: "merge", class: "transient", reason: "等检查超时 / checks timed out" },
+      { at: at(7), issue: "10", delivery: "10-1", phase: "gate", class: "code", reason: "门槛失败 / gate failed", checks: ["build"] },
+      // 坏行照旧跳过。 / A broken line is skipped as usual.
+      "{not json",
+    ]));
+    const c = await startConsole({ root, port: 0, warnings: ["项目有页面，但门槛没跑浏览器 e2e"] });
+    servers.push(c);
+    const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie: await cookieFor(c) } });
+    const snap = JSON.parse((await firstChunk(res)).slice("data: ".length)) as { ciDrift: unknown; warnings: string[] };
+    // 3 条合并 + 2 条检查失败留 PR：2 / 5 到 20% 且满 2 条。 / Three merges plus two PRs left by failed checks:
+    // 2 / 5 reaches 20% with at least two.
+    expect(snap.ciDrift).toEqual({ failed: 2, total: 5, warn: true });
+    expect(snap.warnings).toEqual(["项目有页面，但门槛没跑浏览器 e2e"]);
+    // 没有任何记录的 root：零、不提示；帧里照样带这个键。 / A root with no records at all: zero, no warning, the key still present.
+    const bare = await started();
+    const bareRes = await fetch(`http://127.0.0.1:${bare.port}/events`, { headers: { cookie: await cookieFor(bare) } });
+    const bareSnap = JSON.parse((await firstChunk(bareRes)).slice("data: ".length)) as { ciDrift: unknown };
+    expect(bareSnap.ciDrift).toEqual({ failed: 0, total: 0, warn: false });
+  });
+
+  it("line() 的接线源码锁（#1412 验收标准 2）：merges.jsonl 与 events.jsonl 每帧只读一次，看板和 ciDrift 共用同一份；帧里只有数字和布尔，不走别的文件读取", () => {
+    const src = readFileSync(resolve("src/console/server.ts"), "utf8");
+    expect(src).toContain('import { ciDrift } from "./ci-drift.ts";');
+    const at = src.indexOf("const line = (): string => {");
+    expect(at).toBeGreaterThan(0);
+    const body = src.slice(at, src.indexOf("const clients = new Set<Client>();", at));
+    expect(body.match(/readMerges\(o\.root, MAX_BYTES\)/g)).toHaveLength(1);
+    expect(body.match(/readEvents\(o\.root, MAX_BYTES\)/g)).toHaveLength(1);
+    expect(body.match(/\bciDrift\(/g)).toHaveLength(1);
+    // 读出来的先存局部变量，再同时交给 ciDrift 与 boardFor。 / What was read lands in locals first, then goes to
+    // both ciDrift and boardFor.
+    const mergesAt = body.indexOf("const merges = readMerges(o.root, MAX_BYTES);");
+    const eventsAt = body.indexOf("const events = readEvents(o.root, MAX_BYTES);");
+    const driftAt = body.indexOf("ciDrift: ciDrift(merges, events),");
+    const boardAt = body.indexOf("board: boardFor({");
+    expect(mergesAt).toBeGreaterThan(0);
+    expect(eventsAt).toBeGreaterThan(mergesAt);
+    expect(driftAt).toBeGreaterThan(eventsAt);
+    expect(boardAt).toBeGreaterThan(driftAt);
+    expect(body).toContain("merges,\n          events,\n");
+  });
+
+  it("总览页的门槛与 CI 不一致提示（#1412 验收标准 2）：隐藏 span b-ci-drift 是中文那一句、BANNER 带 ciDrift；帧里 ciDrift.warn 为真时在 warnings 后面追加一段、{m} / {n} 换成条数，只用 createElement + textContent；warn 不为真、条数不是非负整数时不画也不读 BANNER；两帧相同不重画", () => {
+    const page = consolePage();
+    const line = "门槛和 CI 可能不一致（最近 {n} 个流水线 PR 里 {m} 个门槛过、CI 挂），跑 sandpipe doctor 核对";
+    expect(page).toContain(`<span id="b-ci-drift" hidden>${line}</span>`);
+    expect(page).toContain('ciDrift: label("b-ci-drift")');
+    // 抠出 renderBanners 配假 DOM 真跑（在线快照：只走到警告横幅这一段）。 / renderBanners is lifted out and run on
+    // a fake DOM (an online snapshot: only the warning banner part runs).
+    const at = page.indexOf("function renderBanners(");
+    const body = page.slice(at, page.indexOf("\n}\n", at) + 3);
+    expect(body).not.toContain("innerHTML");
+    // 假 DOM 用共享件（test/console-dom.ts 的 bannerDoc）。 / The fake DOM is the shared one (bannerDoc in test/console-dom.ts).
+    const { doc: document, box, body: bodyEl, created } = bannerDoc();
+    // BANNER 只要有 ciDrift 这一句；读到别的键、或 warn 不为真时被读到，都算错。 / BANNER carries just the ciDrift
+    // sentence; reading any other key, or being read at all while warn isn't true, is a failure.
+    let bannerReads = 0;
+    const bannerFor = (text: string): Record<string, string> =>
+      new Proxy({}, {
+        get: (_t, key: string): string => {
+          bannerReads++;
+          if (key !== "ciDrift") throw new Error(`读了 BANNER.${key} / read BANNER.${key}`);
+          return text;
+        },
+      });
+    const render = (snap: unknown, banner: Record<string, string> = bannerFor(line)): void => {
+      bannerReads = 0;
+      new Function("snap", "document", "BANNER", `${body}\nrenderBanners(snap);`)(snap, document, banner);
+    };
+    const texts = (): string[] => bodyEl.kids.map((k) => k.textContent);
+    const drift = (failed: number, total: number, warn: boolean) => ({ failed, total, warn });
+    // 帧里没有 ciDrift、warn 为假：不画、横幅藏着，也不去读 BANNER。 / No ciDrift in the frame, or warn false:
+    // nothing drawn, the banner hidden, BANNER never read.
+    for (const snap of [
+      { controller: "online" },
+      { controller: "online", ciDrift: drift(0, 0, false) },
+      { controller: "online", ciDrift: drift(2, 5, false) },
+      { controller: "online", ciDrift: { failed: 2, total: 5 } },
+      { controller: "online", ciDrift: { failed: 2, total: 5, warn: "true" } },
+      { controller: "online", ciDrift: { failed: 2, total: 5, warn: 1 } },
+      { controller: "online", ciDrift: [] },
+      { controller: "online", ciDrift: "warn" },
+      { controller: "online", ciDrift: null },
+    ]) {
+      render(snap);
+      expect(box.hidden).toBe(true);
+      expect(texts()).toEqual([]);
+      expect(bannerReads).toBe(0);
+    }
+    expect(created).toHaveLength(0);
+    // warn 为真：横幅显示，一句话、{m} / {n} 换成条数，只用 createElement + textContent。 / warn true: the banner
+    // shows one sentence with {m} / {n} replaced by the counts, createElement + textContent only.
+    render({ controller: "online", ciDrift: drift(2, 5, true) });
+    expect(box.hidden).toBe(false);
+    expect(texts()).toEqual(["门槛和 CI 可能不一致（最近 5 个流水线 PR 里 2 个门槛过、CI 挂），跑 sandpipe doctor 核对"]);
+    expect(created.map((e) => [e.tag, e.kids.length])).toEqual([["p", 0]]);
+    expect(bannerReads).toBe(1);
+    // 同一帧再来一次不重画：role="status" 是播报区。 / The same frame again redraws nothing: role="status" is an
+    // announcement region.
+    render({ controller: "online", ciDrift: drift(2, 5, true) });
+    expect(created).toHaveLength(1);
+    // 条数变了才重画。 / Only a changed count redraws.
+    render({ controller: "online", ciDrift: drift(3, 10, true) });
+    expect(texts()).toEqual(["门槛和 CI 可能不一致（最近 10 个流水线 PR 里 3 个门槛过、CI 挂），跑 sandpipe doctor 核对"]);
+    expect(created).toHaveLength(2);
+    // 与 #1410 的 e2e 警告并存：两条都在，项目警告在前、门槛与 CI 提示在后；warnings 过滤空串后编号不变。
+    // / Alongside #1410's e2e warning: both present, the project warning first and the gate-vs-CI line after it;
+    // the line still lands after warnings have dropped their blank strings.
+    render({ controller: "online", warnings: ["项目有页面，但门槛没跑浏览器 e2e", "  ", ""], ciDrift: drift(4, 20, true) });
+    expect(texts()).toEqual(["项目有页面，但门槛没跑浏览器 e2e", "门槛和 CI 可能不一致（最近 20 个流水线 PR 里 4 个门槛过、CI 挂），跑 sandpipe doctor 核对"]);
+    render({ controller: "online", ciDrift: drift(2, 5, true) });
+    // 条数不是非负有限整数（负数、小数、字符串、NaN、无穷、缺失）时 warn 写着 true 也不画、不读 BANNER。
+    // / A count that isn't a non-negative finite integer (negative, fractional, a string, NaN, infinite, missing)
+    // draws nothing and never reads BANNER even with warn set to true.
+    for (const bad of [
+      { failed: -1, total: 5, warn: true },
+      { failed: 1.5, total: 5, warn: true },
+      { failed: "2", total: 5, warn: true },
+      { failed: NaN, total: 5, warn: true },
+      { failed: Infinity, total: 5, warn: true },
+      { failed: 2, total: 5.5, warn: true },
+      { failed: 2, total: -5, warn: true },
+      { failed: 2, total: "5", warn: true },
+      { failed: 2, warn: true },
+      { total: 5, warn: true },
+      { failed: null, total: 5, warn: true },
+    ]) {
+      render({ controller: "online", ciDrift: bad });
+      expect(box.hidden).toBe(true);
+      expect(texts()).toEqual([]);
+      expect(bannerReads).toBe(0);
+    }
+    // 提示退回去以后：横幅藏起来、已画的段落清掉。 / Once the warning goes away: the banner hides and the drawn paragraphs go.
+    render({ controller: "online", ciDrift: drift(2, 11, false) });
+    expect(box.hidden).toBe(true);
+    expect(texts()).toEqual([]);
+    // 文案是空白（隐藏 span 被清空）时不成段。 / A blank sentence (the hidden span emptied) makes no paragraph.
+    render({ controller: "online", ciDrift: drift(2, 5, true) }, bannerFor("  "));
+    expect(box.hidden).toBe(true);
+    expect(texts()).toEqual([]);
+  });
+
+  it("总览页门槛与 CI 提示的英文文案（#1412 验收标准 2）：英文页面的 b-ci-drift 是英文那一句，同 id 的 span 不带中文版", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      const en = "Gate and CI may disagree ({m} of the last {n} pipeline PRs passed the gate but failed CI); run sandpipe doctor to check";
+      expect(page).toContain(`<span id="b-ci-drift" hidden>${en}</span>`);
+      expect(page).not.toContain('<span id="b-ci-drift" hidden>门槛和 CI 可能不一致');
+      expect(en).not.toMatch(/[一-鿿]/);
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
   });
 
   it("ui() 的项目警告接线源码锁（#1410 验收标准 2）：读到项目配置后按项目语言算一次 startupWarnings 交给 startConsole；探测只出现在 startupWarnings 里，不进每 2 秒的快照——ui() 成功路径测试跑不起来，靠源码锁钉住", () => {
