@@ -495,6 +495,10 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(forge.listAllOpenPrs).toBeUndefined();
   });
 
+  it("不实现 requiredCheckNames（#1424：读分支保护的必需检查名单只支持 GitHub，GitLab 保持现状）", () => {
+    expect(gitlabForge(() => "").requiredCheckNames).toBeUndefined();
+  });
+
   it("prLabels 实时读 MR 的标签：labels 缺失时给空数组；glab 出错时原样往外抛、不吞成空列表（#913）", () => {
     const { forge, calls } = fakeGlab(JSON.stringify({ iid: 5, state: "opened", source_branch: "b", labels: ["Sandcastle", "sandcastle:human-merge"] }));
     expect(forge.prLabels!("5")).toEqual(["Sandcastle", "sandcastle:human-merge"]);
