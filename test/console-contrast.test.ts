@@ -5,7 +5,8 @@
 // 底色进非文字清单；--action / --warn / --running / --ok 四个语义色被看板统计与状态行当文字用，浅深两套都
 // 加按文字 4.5:1 的锁。#1423 再加两条：琥珀横幅（数据过期、项目警告）的正文画在它自己的淡琥珀底上（--warn
 // 混 --surface 的 color-mix），浅色文字 token --warn-text 对这块底 ≥ 4.5:1，深色两份块都把 --warn-text 指回
-// --warn、配色不变。比值按 WCAG 相对亮度公式算，失败时在断言消息里写 token 名和比值。
+// --warn、配色不变。#1428 的收件箱「提醒」徽章和写操作确认弹窗的后果说明同理（文字同样用 --warn-text），各对自己
+// 规则里的淡琥珀底算。比值按 WCAG 相对亮度公式算，失败时在断言消息里写 token 名和比值。
 // The console's token contrast (#1029 dark, #1077 light): parse the two dark token blocks and the light :root
 // block out of the page-style.ts source and lock three things — the two dark blocks are identical (no
 // preprocessing, so dark is written twice); dark per §9: non-text tokens ≥ 3:1 against --surface / --bg
@@ -16,8 +17,9 @@
 // 4.5:1 lock in both themes. #1423 adds two more: the amber banners (stale data, project warnings) draw their
 // text on their own pale amber background (a color-mix of --warn into --surface) — in light the text token
 // --warn-text must reach 4.5:1 against it, and in dark both blocks point --warn-text back at --warn so the
-// colors stay. Ratios follow the WCAG relative-luminance formula; assertion messages name the token and the
-// ratio.
+// colors stay. #1428's inbox "reminder" badge and the write dialogs' consequence note follow suit (their text
+// is --warn-text too), each computed against the pale amber ground in its own rule. Ratios follow the WCAG
+// relative-luminance formula; assertion messages name the token and the ratio.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -89,13 +91,23 @@ function colorMix(decl: string): { from: string; pct: number; to: string } | und
  * (#1423): the text sits on the rule's own pale amber background, and the background's two tokens and ratio are
  * read from here rather than hard-coded in a test. */
 const AMBER_RULE = SRC.match(/\.banner-stale, \.banner-warn \{([^}]*)\}/)?.[1] ?? "";
+/** 收件箱「提醒」徽章的规则（#1428）。 / The inbox "reminder" badge's rule (#1428). */
+const BADGE_REM_RULE = SRC.match(/\.ib-badge-rem \{([^}]*)\}/)?.[1] ?? "";
+/** 写操作确认弹窗里后果说明的规则（#1428）。 / The write dialogs' consequence note rule (#1428). */
+const DC_CONS_RULE = SRC.match(/\.dc-cons \{([^}]*)\}/)?.[1] ?? "";
+/** #1428 的两条规则：和琥珀横幅同病——文字画在淡琥珀底上，文字色改用 --warn-text。 / #1428's two rules: they
+    share the amber banners' condition — text on a pale amber ground — and move their text color to --warn-text. */
+const AMBER_TEXT_RULES = [
+  ["收件箱「提醒」徽章 / the inbox reminder badge .ib-badge-rem", BADGE_REM_RULE],
+  ["写操作确认弹窗的后果说明 / the write dialogs' consequence note .dc-cons", DC_CONS_RULE],
+] as const;
 
-/** 某一套主题的 token 表下，横幅的底色：底色的 color-mix 从共用规则里取，取不到就报错——算的必须就是页面上画的
- * 那块底。 / The banner's background under one theme's token table: the background's color-mix is read from the
- * shared rule and is an error when it can't be — what gets computed must be the background actually painted. */
-const bannerBackground = (theme: Record<string, string>): string => {
-  const bg = colorMix(AMBER_RULE.match(/background:\s*([^;]+);/)?.[1] ?? "");
-  if (!bg) throw new Error("琥珀横幅规则的背景不是 color-mix(in srgb,var(--x) N%,var(--y)) 的写法 / the amber banner rule's background isn't written as color-mix(in srgb,var(--x) N%,var(--y))");
+/** 某一套主题的 token 表下，一条规则的底色：底色的 color-mix 从规则自己身上取，取不到就报错——算的必须就是页面上
+ * 画的那块底。 / A rule's background under one theme's token table: the background's color-mix is read from the
+ * rule itself and is an error when it can't be — what gets computed must be the background actually painted. */
+const ruleBackground = (rule: string, theme: Record<string, string>): string => {
+  const bg = colorMix(rule.match(/background:\s*([^;]+);/)?.[1] ?? "");
+  if (!bg) throw new Error("规则的背景不是 color-mix(in srgb,var(--x) N%,var(--y)) 的写法 / the rule's background isn't written as color-mix(in srgb,var(--x) N%,var(--y))");
   return mix(theme[bg.from], bg.pct, theme[bg.to]);
 };
 
@@ -192,9 +204,27 @@ describe("consoleStyle 深色 token 对比度", () => {
     for (const [name, block] of [["手动钉成深色的块 / the manual dark block", manualBlock], ["跟随系统的深色块 / the system-following dark block", mediaBlock]] as const) {
       expect(block, name).toContain("--warn-text:var(--warn);");
     }
-    const bg = bannerBackground(manual);
+    const bg = ruleBackground(AMBER_RULE, manual);
     expect(contrast(manual["warn"], bg), `--warn ${manual["warn"]} 对 / vs banner background ${bg}: ${contrast(manual["warn"], bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
     expect(contrast(manual["warn"], manual["surface-2"]), `--warn ${manual["warn"]} 对 / vs --surface-2 ${manual["surface-2"]}: ${contrast(manual["warn"], manual["surface-2"]).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // #1428：收件箱「提醒」徽章和写操作确认弹窗的后果说明深色外观不变——文字从 --warn 换成 --warn-text，而两份深色块
+  // 都把 --warn-text 指回 --warn，画出来的还是原来那个 --warn；底色、边框没动，--warn 对各自的淡琥珀底本来就够。
+  // 底色从各条规则自己身上取，不在测试里并成一份。
+  // #1428: in dark the inbox "reminder" badge and the write dialogs' consequence note look the same as before —
+  // the text goes from --warn to --warn-text, and both dark blocks point --warn-text straight back at --warn, so
+  // what gets painted is still the old --warn; the ground and the border are untouched, and --warn already
+  // clears the bar on each pale amber ground. Each ground is read from its own rule, not merged into one here.
+  it("深色收件箱「提醒」徽章与写操作后果说明配色不变：文字仍画成 --warn，对各自淡琥珀底的对比度 ≥ 4.5:1 / dark inbox reminder badge and consequence note are unchanged: the text still paints as --warn, contrasting ≥ 4.5:1 against their own pale amber grounds", () => {
+    for (const [name, block] of [["手动钉成深色的块 / the manual dark block", manualBlock], ["跟随系统的深色块 / the system-following dark block", mediaBlock]] as const) {
+      expect(block, name).toContain("--warn-text:var(--warn);");
+    }
+    for (const [name, rule] of AMBER_TEXT_RULES) {
+      expect(rule, name).toContain("color:var(--warn-text);");
+      const bg = ruleBackground(rule, manual);
+      expect(contrast(manual["warn"], bg), `${name}: --warn ${manual["warn"]} 对 / vs background ${bg}: ${contrast(manual["warn"], bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });
 
@@ -208,6 +238,17 @@ describe("consoleStyle 深色 token 对比度", () => {
 // separator (docs/design/console.md §8/§9 wording); locking it would contradict the "light borders stay" decision.
 const lightBlock = SRC.match(/:root\s*\{([^}]*)\}/)?.[1] ?? "";
 const light = tokens(lightBlock);
+
+/** 浅色 --warn-text 的实际色值：它是 color-mix 混出来的，两个 token 名和比例都从浅色块里取，不在测试里写死；不是
+ * 这个写法就报错。 / The light --warn-text's real color: it is a color-mix, and both token names and the ratio
+ * are read from the light block rather than hard-coded; an error when it isn't written that way. */
+const lightWarnText = (): string => {
+  const text = colorMix(lightBlock.match(/--warn-text:\s*([^;]+);/)?.[1] ?? "");
+  if (!text) throw new Error("浅色 --warn-text 不是 color-mix(in srgb,var(--x) N%,var(--y)) 的写法 / light --warn-text isn't written as color-mix(in srgb,var(--x) N%,var(--y))");
+  expect(light[text.from], `缺 token / missing token: --${text.from}`).toBeTruthy();
+  expect(light[text.to], `缺 token / missing token: --${text.to}`).toBeTruthy();
+  return mix(light[text.from], text.pct, light[text.to]);
+};
 
 describe("consoleStyle 浅色 token 对比度", () => {
   it("浅色文字 token 对 --surface 和 --bg 的对比度 ≥ 4.5:1 / light text tokens contrast ≥ 4.5:1 against --surface and --bg", () => {
@@ -279,13 +320,28 @@ describe("consoleStyle 浅色 token 对比度", () => {
     // 算的得是规则实际画的颜色：正文用 --warn-text，底色是规则自己的 color-mix。 / What gets computed must be
     // what the rule paints: the text is --warn-text, the background the rule's own color-mix.
     expect(AMBER_RULE).toContain("color:var(--warn-text);");
-    const text = colorMix(lightBlock.match(/--warn-text:\s*([^;]+);/)?.[1] ?? "");
-    if (!text) throw new Error("浅色 --warn-text 不是 color-mix(in srgb,var(--x) N%,var(--y)) 的写法 / light --warn-text isn't written as color-mix(in srgb,var(--x) N%,var(--y))");
-    expect(light[text.from], `缺 token / missing token: --${text.from}`).toBeTruthy();
-    expect(light[text.to], `缺 token / missing token: --${text.to}`).toBeTruthy();
-    const textColor = mix(light[text.from], text.pct, light[text.to]);
-    const bg = bannerBackground(light);
+    const textColor = lightWarnText();
+    const bg = ruleBackground(AMBER_RULE, light);
     expect(contrast(textColor, bg), `--warn-text ${textColor} 对 / vs banner background ${bg}: ${contrast(textColor, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
     expect(contrast(textColor, light["surface-2"]), `--warn-text ${textColor} 对 / vs --surface-2 ${light["surface-2"]}: ${contrast(textColor, light["surface-2"]).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // #1428：收件箱「提醒」徽章（.ib-badge-rem）和写操作确认弹窗的后果说明（.dc-cons）与琥珀横幅同病——文字画在
+  // 「--warn 混 --surface」的淡琥珀底上，浅色 --warn 直接当文字只有 4.39:1，所以文字同样改用 --warn-text。底色的
+  // token 名和比例从各条规则自己身上取（两处写法一样也不在测试里并成一份）：改了混色比例这条测试跟着重算，掉到
+  // 4.5 以下就红。两处里面没有画在 --surface-2 上的 code，不像横幅那样另锁 --surface-2。
+  // #1428: the inbox "reminder" badge (.ib-badge-rem) and the write dialogs' consequence note (.dc-cons) share
+  // the amber banners' condition — text on a pale amber ground (--warn mixed into --surface) where light --warn
+  // as text is only 4.39:1, so the text likewise moves to --warn-text. Each ground's token names and ratio are
+  // read from its own rule (the two are written alike but are not merged into one in the test): change a ratio
+  // and this test recomputes, going red under 4.5. Neither holds code on --surface-2, so unlike the banner there
+  // is no extra --surface-2 lock.
+  it("浅色收件箱「提醒」徽章与写操作后果说明的文字是 --warn-text，对各自淡琥珀底的对比度 ≥ 4.5:1 / light inbox reminder badge and write-dialog consequence note draw their text in --warn-text, contrasting ≥ 4.5:1 against their own pale amber grounds", () => {
+    const textColor = lightWarnText();
+    for (const [name, rule] of AMBER_TEXT_RULES) {
+      expect(rule, name).toContain("color:var(--warn-text);");
+      const bg = ruleBackground(rule, light);
+      expect(contrast(textColor, bg), `${name}: --warn-text ${textColor} 对 / vs background ${bg}: ${contrast(textColor, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

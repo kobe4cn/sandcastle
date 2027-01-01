@@ -21,8 +21,9 @@ export function consoleStyle(): string {
    --surface-2 / 两种混色底）都 ≥ 4.5:1（#1077 把 --muted 从 #64748B 调到 #586579，表头对 --surface-2 从
    4.34 提到 5.40），--border 属纯装饰分隔线、不按非文字 3:1 要求。琥珀横幅的正文另有一个派生 token
    --warn-text（#1423）：它画在 --warn 10% 混 --surface 的淡琥珀底上，浅色 --warn 直接当文字只有 4.39:1，所以
-   往 --fg 调深（85% --warn）；深色 --warn 对这块底本来就有 8.6:1，两份深色块把它原样指回 --warn——不写会
-   继承浅色那行的混色值。 / Tokens: light is the default; the two dark blocks are identical (written twice for
+   往 --fg 调深（85% --warn）；收件箱「提醒」徽章和写操作确认弹窗的后果说明（#1428）是同一种淡琥珀底、同样
+   不到 4.5:1，文字也用它，底和描边照旧混 --warn；深色 --warn 对这块底本来就有 8.6:1，两份深色块把它原样指回
+   --warn——不写会继承浅色那行的混色值。 / Tokens: light is the default; the two dark blocks are identical (written twice for
    want of preprocessing). Dark non-text tokens meet §9's ≥ 3:1
    against --surface / --bg, so dividers sit a notch brighter than typical dark themes — intentional; light
    text tokens meet §8/§9's ≥ 4.5:1 against all five backgrounds (--surface / --bg / --surface-2 / the two
@@ -30,8 +31,10 @@ export function consoleStyle(): string {
    --surface-2 from 4.34 to 5.40), while --border is a purely decorative separator outside the non-text 3:1
    requirement. --warn-text is a derived token for the amber banners' text (#1423): it sits on a pale amber
    background (--warn mixed 10% into --surface) where light --warn as text is only 4.39:1, so light darkens it
-   toward --fg (85% --warn); dark --warn already clears 8.6:1 there, and both dark blocks point it straight
-   back at --warn — left out, they would inherit the light block's mixed value. */
+   toward --fg (85% --warn); the inbox "reminder" badge and the write dialogs' consequence note (#1428) sit on
+   the same pale amber ground, fall short of 4.5:1 the same way and take --warn-text for their text too, their
+   ground and border still mixing --warn; dark --warn already clears 8.6:1 there, and both dark blocks point it
+   straight back at --warn — left out, they would inherit the light block's mixed value. */
 :root {
   --bg:#F8FAFC; --surface:#FFFFFF; --surface-2:#F1F5F9; --fg:#0F172A; --muted:#586579; --border:#E2E8F0; --border-strong:#CBD5E1;
   --action:#DC2626; --warn:#B45309; --running:#2563EB; --ok:#15803D; --idle:#64748B;
@@ -244,11 +247,14 @@ main button:hover { background:var(--surface-2); }
 .ib-wait { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; white-space:nowrap; }
 /* 超时（§1）：红字加时钟图标。 / Overdue (§1): red text with the clock icon. */
 .ib-overdue { display:inline-flex; align-items:center; gap:4px; color:var(--action); font-weight:600; }
-/* 级别徽章（§2：底 10%、描边 30%、文字用 token 本身；需要动作红、提醒琥珀）。 / Level badges (§2: a 10%
-   ground, a 30% border, the token itself as text; action red, reminders amber). */
+/* 级别徽章（§2：底 10%、描边 30%；需要动作红，文字用 token 本身；提醒琥珀，文字用调深的 --warn-text——浅色 --warn
+   对这块淡琥珀底只有 4.39:1，#1428；图标走 currentColor、跟着文字一起变，底和描边照旧混 --warn）。 / Level badges
+   (§2: a 10% ground, a 30% border; action red with the token itself as text; reminders amber with the darkened
+   --warn-text as text — light --warn is only 4.39:1 on this pale amber ground (#1428); the icon follows the text
+   through currentColor, and the ground and border still mix --warn). */
 .ib-badge { display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 10px; border-radius:999px; border:1px solid; font-size:12px; white-space:nowrap; justify-self:start; }
 .ib-badge-act { color:var(--action); border-color:color-mix(in srgb,var(--action) 30%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
-.ib-badge-rem { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 30%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
+.ib-badge-rem { color:var(--warn-text); border-color:color-mix(in srgb,var(--warn) 30%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
 /* 主按钮（§1：需要动作实心——底 --fg、字 --bg；提醒描边沿用 main button 的外观）。 / The primary button (§1:
    solid at the action level — a --fg ground with --bg text; reminders keep the main button's outlined look). */
 .ib-primary-act { background:var(--fg); color:var(--bg); border-color:var(--fg); }
@@ -345,9 +351,11 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
    / The allow dialog's Protected path list (#1059 review note 2): the default margins pulled in, rows can
    break, entries indented as a list. */
 .ap-paths { margin:0 0 12px; padding-left:20px; font-size:13px; overflow-wrap:anywhere; }
-/* 后果预览：琥珀提醒（将要发生的写操作）；错误行红、已决定提示灰。 / The consequence preview: an amber note
-   (the write about to happen); the error line red, the already-decided note muted. */
-.dc-cons { margin:0 0 12px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:var(--r); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:13px; overflow-wrap:anywhere; }
+/* 后果预览：琥珀提醒（将要发生的写操作）；错误行红、已决定提示灰。文字用 --warn-text 而不是 --warn：浅色 --warn 对
+   这块淡琥珀底不到 4.5:1（#1428），边框和底照旧混 --warn。 / The consequence preview: an amber note (the write
+   about to happen); the error line red, the already-decided note muted. The text is --warn-text, not --warn: light
+   --warn falls short of 4.5:1 on this pale amber ground (#1428); the border and ground still mix --warn. */
+.dc-cons { margin:0 0 12px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:var(--r); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn-text); font-size:13px; overflow-wrap:anywhere; }
 .dc-error { margin:0 0 12px; color:var(--action); font-size:13px; overflow-wrap:anywhere; }
 .dc-decided { margin:0 0 12px; color:var(--muted); font-size:13px; }
 .dc-btns { display:flex; justify-content:flex-end; gap:8px; }
@@ -1011,11 +1019,14 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .fc-card-open-hint { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 /* 卡住票列表与数据时间（#1380）：列表去掉符号；整块逐字符可换行、最小宽 0——200 码点的标题、300 码点的原因在
    390 宽的单列卡里也要折行，不能把卡撑破；议题号与原因用 muted，和标题分得开；「不全」小标照 .ib-badge-rem 的
-   琥珀做法，不换行（劈成两行就认不出是一个标记）。 / The stuck list and the data time (#1380): the list drops
-   its markers; the whole block breaks anywhere at a zero minimum width — a 200-code-point title or 300-code-point
-   reason must wrap even in a 390-wide single-column card instead of bursting it; the issue number and the reason
-   read muted to stand apart from the title; the "incomplete" tag follows .ib-badge-rem's amber approach and
-   never wraps (split over two lines it stops reading as one tag). */
+   琥珀做法，不换行（劈成两行就认不出是一个标记）——描边和底相同，文字还用 --warn、没跟着 #1428 换成 --warn-text
+   （这里和上面 .fc-unreg 的浅色对比度同样不到 4.5:1，留给后续议题）。 / The stuck list and the data time
+   (#1380): the list drops its markers; the whole block breaks anywhere at a zero minimum width — a 200-code-point
+   title or 300-code-point reason must wrap even in a 390-wide single-column card instead of bursting it; the
+   issue number and the reason read muted to stand apart from the title; the "incomplete" tag follows .ib-badge-rem's
+   amber approach and never wraps (split over two lines it stops reading as one tag) — same border and ground, but
+   its text is still --warn and did not move to --warn-text with #1428 (here and in .fc-unreg above, light contrast
+   still falls short of 4.5:1; left for a later issue). */
 .fc-stuck { display:flex; flex-direction:column; gap:2px; min-width:0; overflow-wrap:anywhere; }
 .fc-stuck-h { color:var(--muted); font-size:12px; }
 .fc-stuck-list { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:2px; min-width:0; }

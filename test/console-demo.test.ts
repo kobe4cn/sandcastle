@@ -28,7 +28,7 @@ import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_FORGE_REVIEW, DEMO_STUCK_CARDS, DEMO_FORGE_STALE_MS, DEMO_STALE_CONSOLE_PORT, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, demoWarnings, DEMO_WARNING, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_FORGE_REVIEW, DEMO_STUCK_CARDS, DEMO_FORGE_STALE_MS, DEMO_STALE_CONSOLE_PORT, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, demoWarnings, DEMO_WARNING, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, TRIAGE_ISSUE, TRIAGE_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
 import type { BoardForgeCard } from "../src/board-forge.ts";
 import { MERGES_FILE, readMerges } from "../src/metrics.ts";
 import { boardSandbox, boardWorld, BOARD_BD, type MotionEl } from "./console-dom.ts";
@@ -1611,6 +1611,10 @@ describe("控制台演示启动器（#1062）", () => {
     const bare = await firstFrame({ port }, (auth.headers.get("set-cookie") ?? "").split(";")[0]);
     expect(bare.warnings).toEqual([]);
     expect(bare.queue?.rows.find((r) => r.issue === "258")?.state).toBe("running");
+    // 不带开关（#1428）：待办里没有待分诊行——收件箱「提醒」徽章的那行演示数据只在带了 --triage 时出现。 / Without
+    // the switch (#1428): no needs-triage row among the to-dos — the demo row behind the inbox "reminder" badge
+    // only appears with --triage on.
+    expect(bare.todo?.items.filter((i) => i.kind === "needsTriage")).toEqual([]);
     // SIGTERM 后干净退出（退出码 0）：close() 连面板定时器一起清。 / A clean exit after SIGTERM (code 0): close()
     // clears the panel's timer too.
     const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
@@ -1687,6 +1691,36 @@ describe("控制台演示启动器（#1062）", () => {
     expect(page.status).toBe(200);
     expect(page.body).toContain('<div class="banner banner-warn" id="banner-warnings" role="status" hidden>');
     expect(page.body).toContain('<div class="table-scroll">\n<table id="queue">');
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    child.kill("SIGTERM");
+    const code = await Promise.race([exited, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`子进程没退出 / child did not exit: ${out.join("")}`)), 5000))]);
+    expect(code).toBe(0);
+  }, 30_000);
+
+  // —— #1428 浏览器验收的开关：--triage 往假 forge 里加一张带 needs-triage 标签的议题，收件箱才有「提醒」级的行、
+  // 徽章（.ib-badge-rem）才画得出来。不带开关时夹具不变（见上面不带开关的 spawn 用例）。—— The switch for #1428's
+  // browser check: --triage adds one needs-triage ticket to the fake forge, so the inbox gets a reminder-level row
+  // and its badge (.ib-badge-rem) gets drawn. Without the switch the fixture is unchanged (see the bare spawn
+  // case above).
+  it("spawn 真进程带 --triage（#1428）：首帧待办多一条待分诊行（带那张假议题的号和标题），卡住行不变；SIGTERM 干净退出", async () => {
+    const dir = tempDir();
+    const urlFile = join(dir, "console-url");
+    const child = spawn(process.execPath, ["--import", TSX, DEMO, "--port", "0", "--url-file", urlFile, "--triage"], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, SANDPIPE_LANG: "zh" } });
+    children.push(child);
+    const out: string[] = [];
+    child.stdout?.on("data", (c: Buffer) => out.push(c.toString()));
+    child.stderr?.on("data", (c: Buffer) => out.push(c.toString()));
+    await until(() => existsSync(urlFile) && readFileSync(urlFile, "utf8").trim() !== "");
+    const url = readFileSync(urlFile, "utf8").trim();
+    const port = Number(new URL(url).port);
+    const cookie = await cookieFor({ port, url });
+    const snap = await firstFrame({ port }, cookie);
+    // 提醒级那行：类别 needsTriage，议题号和标题都是开关加的那张假议题——标题不写死就落回卡住议题的标题。
+    // / The reminder-level row: kind needsTriage, with the number and title of the fake ticket the switch added —
+    // without its own title it would fall back to the stuck ticket's title.
+    expect(snap.todo?.items.filter((i) => i.kind === "needsTriage")).toMatchObject([{ issue: TRIAGE_ISSUE, title: TRIAGE_TITLE }]);
+    // 开关只加不减：卡住行照旧是 953 和 1103 两张。 / The switch only adds: the stuck rows are still 953 and 1103.
+    expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue).sort()).toEqual([ISSUE, SANDBOX_ISSUE].sort());
     const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
     child.kill("SIGTERM");
     const code = await Promise.race([exited, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`子进程没退出 / child did not exit: ${out.join("")}`)), 5000))]);
