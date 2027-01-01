@@ -28,7 +28,7 @@ import { lessonId } from "../src/lessons.ts";
 import { resetSecretsForTest, registerSecret } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { BoardRule } from "../src/console/rules.ts";
-import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_FORGE_REVIEW, DEMO_STUCK_CARDS, DEMO_FORGE_STALE_MS, DEMO_STALE_CONSOLE_PORT, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
+import { demoCi, demoDeps, demoDepsPanel, failDemoPulls, moveDemoToMerged, moveDemoToStuck, seedConsoleDemo, seedFactoryDemo, writeTrendFiles, demoMergedPhases, startDemoMergedDrain, DEMO_DEPS_ERROR, DEMO_FORGE_REVIEW, DEMO_STUCK_CARDS, DEMO_FORGE_STALE_MS, DEMO_STALE_CONSOLE_PORT, DEMO_TODO_ERROR, DEMO_WEBHOOK_URL, demoRules, demoWarnings, DEMO_WARNING, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, REVIEWED_SUMMARY, SANDBOX_ISSUE, SANDBOX_STOP, SANDBOX_TITLE, STUCK_BODY, STUCK_TITLE, WIDE_ISSUE, WIDE_TITLE } from "./console-demo.ts";
 import type { BoardForgeCard } from "../src/board-forge.ts";
 import { MERGES_FILE, readMerges } from "../src/metrics.ts";
 import { boardSandbox, boardWorld, BOARD_BD, type MotionEl } from "./console-dom.ts";
@@ -110,7 +110,10 @@ const nonceOf = async (c: { port: number }, cookie: string): Promise<string> => 
 const postForm = (c: { port: number }, cookie: string, path: string, nonce: string, body: string): Promise<{ status: number | undefined; body: string }> =>
   rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, body, contentType: "application/x-www-form-urlencoded" });
 
-type Snap = ConsoleSnapshot & { todo?: TodoState; deps?: DepsState; board?: Board; dispatch?: boolean };
+// warnings 是 #1410 起帧里带的启动警告（类型上没并进 ConsoleSnapshot，这里补上给 --warnings 的断言用）。 / warnings is the
+// startup warnings the frame has carried since #1410 (not merged into ConsoleSnapshot's type; added here for the
+// --warnings assertions).
+type Snap = ConsoleSnapshot & { todo?: TodoState; deps?: DepsState; board?: Board; dispatch?: boolean; warnings?: string[] };
 
 /** 新开一条 /events 读首帧快照（SSE 间隔是常量，不能在同一连接上等第二帧），读完 cancel。 / Opens a NEW /events connection and reads the first frame's snapshot (the SSE interval is a constant — never wait for a second frame on the same connection), then cancels. */
 const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> => {
@@ -1602,6 +1605,12 @@ describe("控制台演示启动器（#1062）", () => {
     expect(auth.status).toBe(302);
     // cookie 名带端口（#1381）。 / The cookie name carries the port (#1381).
     expect((auth.headers.get("set-cookie") ?? "").startsWith(`sandpipe_ui_${port}=`)).toBe(true);
+    // 不带开关（#1419）：首帧 warnings 为空、队列的 258 行还在跑——警告横幅和「已结束」行只在带了 --warnings / --queue-ended
+    // 时才出现。 / Without the switches (#1419): the first frame's warnings are empty and the queue's 258 row still
+    // runs — the warning banner and the "ended" row only appear with --warnings / --queue-ended on.
+    const bare = await firstFrame({ port }, (auth.headers.get("set-cookie") ?? "").split(";")[0]);
+    expect(bare.warnings).toEqual([]);
+    expect(bare.queue?.rows.find((r) => r.issue === "258")?.state).toBe("running");
     // SIGTERM 后干净退出（退出码 0）：close() 连面板定时器一起清。 / A clean exit after SIGTERM (code 0): close()
     // clears the panel's timer too.
     const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
@@ -1647,6 +1656,50 @@ describe("控制台演示启动器（#1062）", () => {
     const code = await Promise.race([exited, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`子进程没退出 / child did not exit: ${out.join("")}`)), 5000))]);
     expect(code).toBe(0);
   }, 30_000);
+
+  // —— #1419 浏览器验收的两个开关：--warnings 给 startConsole 传一句固定的假警告（总览页的警告横幅才有东西可画），
+  // --queue-ended 把在跑的 258 挪成已结束（队列里多一行「已结束（快照未更新）」，用来看窄屏下队列表在容器里横向滚动）。
+  // —— The two switches for #1419's browser check: --warnings hands startConsole one fixed fake warning (so the
+  // overview's warning banner has a line to draw) and --queue-ended moves the running 258 to ended (the queue gains
+  // an "ended (snapshot not updated)" row, there to watch the queue table scroll inside its wrapper on narrow screens).
+  it("spawn 真进程带 --warnings --queue-ended（#1419）：首帧 warnings 是那一句假警告、队列 258 行 ended；SIGTERM 干净退出", async () => {
+    const dir = tempDir();
+    const urlFile = join(dir, "console-url");
+    // 语言钉死中文：子进程的文案跟 SANDPIPE_LANG 走，不随宿主机的 locale 变。 / The language is pinned to Chinese:
+    // the child's copy follows SANDPIPE_LANG, never the host's locale.
+    const child = spawn(process.execPath, ["--import", TSX, DEMO, "--port", "0", "--url-file", urlFile, "--warnings", "--queue-ended"], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, SANDPIPE_LANG: "zh" } });
+    children.push(child);
+    const out: string[] = [];
+    child.stdout?.on("data", (c: Buffer) => out.push(c.toString()));
+    child.stderr?.on("data", (c: Buffer) => out.push(c.toString()));
+    await until(() => existsSync(urlFile) && readFileSync(urlFile, "utf8").trim() !== "");
+    const url = readFileSync(urlFile, "utf8").trim();
+    const port = Number(new URL(url).port);
+    const cookie = await cookieFor({ port, url });
+    const snap = await firstFrame({ port }, cookie);
+    expect(snap.warnings).toEqual([DEMO_WARNING.zh]);
+    // 队列快照里 258 还停在 running、交付记录已收尾：这一行画成 ended。 / The queue snapshot still lists 258 as
+    // running while its delivery record has wrapped up: the row draws as ended.
+    expect(snap.queue?.rows.find((r) => r.issue === "258")?.state).toBe("ended");
+    // 页面骨架带着 #1419 改过的两处结构：警告修饰类的横幅、包在滚动容器里的队列表。 / The page skeleton carries
+    // both structures #1419 changed: the banner with its warning modifier and the queue table in its scroll wrapper.
+    const page = await rawApi(port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<div class="banner banner-warn" id="banner-warnings" role="status" hidden>');
+    expect(page.body).toContain('<div class="table-scroll">\n<table id="queue">');
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    child.kill("SIGTERM");
+    const code = await Promise.race([exited, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`子进程没退出 / child did not exit: ${out.join("")}`)), 5000))]);
+    expect(code).toBe(0);
+  }, 30_000);
+
+  it("假警告随终端语言（#1419）：demoWarnings 中文是那句提示的中文，终端语言是英文时取英文句，始终只有一句", () => {
+    expect(demoWarnings()).toEqual([DEMO_WARNING.zh]);
+    setTermLanguage("en", {});
+    expect(demoWarnings()).toEqual([DEMO_WARNING.en]);
+    setTermLanguage("zh", {});
+    expect(demoWarnings()).toEqual([DEMO_WARNING.zh]);
+  });
 
   it("演示夹具带派活（#1327）：demoDeps 起的服务首帧 dispatch 为 true、页面带派活卡；createIssue 从 2001 起自增；演示没预置 only.txt，确认后回 unrestricted:true、不写文件、审计一行 ok:true", async () => {
     const root = tempDir();

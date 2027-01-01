@@ -37,6 +37,7 @@ import { LESSONS_MD_FILE, lessonId, writeLessonsFile } from "../src/lessons.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
 import { messages } from "../src/i18n.ts";
 import { reviewedComment } from "../src/resume-state.ts";
+import { t } from "../src/term.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
 import { REVERTS_FILE } from "../src/reverts.ts";
 import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
@@ -1273,12 +1274,23 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
   return { forge: kind.startsWith("gitlab") ? "gitlab" : "github", checks: "required", run, now };
 };
 
-// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] ——
-// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] ——
+// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] [--warnings] [--queue-ended] ——
+// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] [--warnings] [--queue-ended] ——
 
 /** 端口默认 5190（PROJECT.md 的浏览器验收步骤写死它）；--url-file 默认 /tmp/console-url。 / The port defaults to 5190 (the PROJECT.md browser steps pin it); --url-file defaults to /tmp/console-url. */
 const DEFAULT_PORT = 5190;
 const DEFAULT_URL_FILE = "/tmp/console-url";
+
+/** --warnings 用的假启动警告（#1419 浏览器验收）：照 doctor「浏览器 e2e」那句提示的前半句写死（不带手册链接），中英各一份。
+ * / The fake startup warning behind --warnings (#1419's browser check): a fixed copy of the first half of doctor's
+ * "Browser e2e" hint (no manual link), one per language. */
+export const DEMO_WARNING = {
+  zh: "项目有页面，但门槛没跑浏览器 e2e：改坏页面时拦不住。把 e2e 命令接进 gate.script（装 @playwright/test，用 Playwright 的 webServer 在门槛里起 dev server），依赖的服务写进 gate.services（沙箱访问用 isolation.env 配合 toContainerHost）。",
+  en: "The project has pages but the gate runs no browser e2e: broken pages slip through. Add the e2e command to gate.script (install @playwright/test and start the dev server inside the gate with Playwright's webServer), put the services it depends on into gate.services (the sandbox reaches them through isolation.env with toContainerHost).",
+};
+
+/** --warnings 交给 startConsole 的启动警告：只有 DEMO_WARNING 这一句。 / The startup warnings --warnings hands to startConsole: just the one DEMO_WARNING line. */
+export const demoWarnings = (): string[] => [t(DEMO_WARNING.zh, DEMO_WARNING.en)];
 
 if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   const args = process.argv.slice(2);
@@ -1300,6 +1312,16 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // 夹具全部写进临时 root，不碰仓库自己的 .sandcastle。 / All fixtures go into the temp root, never the repo's own .sandcastle.
   const root = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-"));
   seedConsoleDemo(root, { stale: args.includes("--stale") });
+  // --queue-ended（#1419 浏览器验收）：夹具写完后把在跑的 258 挪成已合并——队列快照还停在 running、交付记录已收尾，队列里
+  // 这一行的状态是「已结束（快照未更新）」，窄屏下用它看队列表在自己的滚动容器里滚、不撑宽整页。 / --queue-ended
+  // (#1419's browser check): with the fixtures written, the running 258 moves to merged — the queue snapshot still
+  // says running while its delivery record has wrapped up, so the row's state reads "ended (snapshot not updated)",
+  // there to watch the queue table scroll inside its own wrapper instead of widening the page on narrow screens.
+  if (args.includes("--queue-ended")) moveDemoToMerged(root);
+  // --warnings（#1419 浏览器验收）：给 startConsole 传一句固定的假警告，总览页的警告横幅才有东西可画；不带开关时
+  // 不传，横幅照旧藏着。 / --warnings (#1419's browser check): hands startConsole one fixed fake warning so the
+  // overview's warning banner has a line to draw; without the switch nothing is passed and the banner stays hidden.
+  const warnings = args.includes("--warnings") ? demoWarnings() : undefined;
   // --merged-drain [<毫秒 / ms>]（#1372 浏览器验收）：已合并列唯一的那张 #902 每个周期离场一次、再回来——淡出期间
   // 列保高、卡在原位可见，节点移除后空态才出现。周期不写或不是正整数就用默认值。 / --merged-drain [<ms>] (#1372's
   // browser check): the merged column's only card, #902, leaves once per period and comes back — the column keeps its
@@ -1349,7 +1371,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // --gh-fail（#1230 评审）：待办 / 依赖拉取失败、头一条卡住行没有 waitedMs。 / --gh-fail (#1230's review): the
   // to-do / deps pulls fail and the first stuck row has no waitedMs.
   const panels = args.includes("--gh-fail") ? failDemoPulls({ todo, deps: demoDepsPanel() }) : { todo, deps: demoDepsPanel() };
-  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 3, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root), projectsFile: factoryRegistry, rules: () => Promise.resolve(demoRules) });
+  const console_ = await startConsole({ root, port, todo: panels.todo, manage, deps: panels.deps, maxParallel: 3, notify: DEMO_NOTIFY, infra: { backend: "podman", podman: demoPodman }, ci: demoCi(ciKind, Date.now, root), projectsFile: factoryRegistry, rules: () => Promise.resolve(demoRules), warnings });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);

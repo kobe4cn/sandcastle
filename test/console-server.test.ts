@@ -11054,10 +11054,56 @@ describe("startConsole", () => {
     expect(snap.warnings).toEqual([]);
   });
 
+  it("警告横幅用警告配色、图标与文字横排，总览队列表包在 .table-scroll 里（#1419 验收标准 1、3）", () => {
+    const page = consolePage();
+    const style = consoleStyle();
+    // 骨架：警告横幅带 banner-warn 修饰类，图标和文字容器是它的直接子节点（下面的子选择器靠这一层）。 / The
+    // skeleton: the warning banner carries the banner-warn modifier, the icon and the text box its direct children
+    // (the child selectors below rely on that).
+    expect(page).toContain('<div class="banner banner-warn" id="banner-warnings" role="status" hidden>\n<svg class="i" aria-hidden="true"><use href="#i-warn"/></svg>\n<div id="banner-warnings-body"></div>\n</div>');
+    // 配色与数据过期横幅共用一条规则：--warn 的文字、40% 边框、10% 背景，浅色 / 深色都取各自的 --warn（不新增颜色变量）。 /
+    // The colors share one rule with the stale-data banner: --warn text, a 40% border and a 10% background, taking
+    // each theme's own --warn (no new color token).
+    const colored = style.split("\n").find((l) => l.startsWith(".banner-stale, .banner-warn {")) ?? "";
+    expect(colored).toContain("color:var(--warn);");
+    expect(colored).toContain("border-color:color-mix(in srgb,var(--warn) 40%,transparent);");
+    expect(colored).toContain("background:color-mix(in srgb,var(--warn) 10%,var(--surface));");
+    expect(style).toContain("--warn:#B45309;");
+    expect(style).toContain("--warn:#FBBF24;");
+    // 图标固定宽度、颜色跟 --warn。 / The icon keeps a fixed width and takes --warn.
+    expect(style).toContain("svg.i { width:16px; height:16px; flex:none;");
+    expect(style).toContain(".banner-warn > svg { margin-top:2px; color:var(--warn); }");
+    // 横排：图标在左、上对齐，文字区占满剩余宽度、放不下时在图标右边换行；多条警告每条一段、段间留白。 / Row
+    // layout: the icon sits on the left, top-aligned, the text box fills the rest and wraps beside the icon when out
+    // of room; each warning is its own paragraph with a little space between them.
+    expect(style).toContain(".banner-warn { flex-direction:row; align-items:flex-start; gap:8px; }");
+    expect(style).toContain(".banner-warn > div { flex:1; min-width:0; overflow-wrap:anywhere; }");
+    expect(style).toContain("#banner-warnings-body p + p { margin-top:4px; }");
+    // 顺序锁：横排与 .banner 的纵排同优先级，排在它后面才盖得住。 / Order lock: the row rule ties .banner's column
+    // rule on specificity, so it only wins from later in the sheet.
+    expect(style.indexOf(".banner-warn { flex-direction:row")).toBeGreaterThan(style.indexOf(".banner { display:flex; flex-direction:column;"));
+    // 其余横幅不动：.banner 本身仍纵排，离线红横幅、数据过期横幅的配色规则原样，没有跟着改横排。 / The other
+    // banners stay as they were: .banner itself still stacks, the offline and stale banners' color rules are
+    // untouched and neither switches to a row.
+    expect(style).toContain(".banner { display:flex; flex-direction:column; gap:2px; padding:12px 16px; margin:0 0 16px; border:1px solid; border-radius:8px; font-size:13px; }");
+    expect(style).toContain(".banner-offline { color:var(--action); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }");
+    expect(style).toContain(".banner-stale b { color:var(--warn); }");
+    for (const line of style.split("\n").filter((l) => l.startsWith(".banner"))) {
+      expect(line.includes("flex-direction:row")).toBe(line.startsWith(".banner-warn {"));
+    }
+    // 队列表照 #running 包一层 .table-scroll：状态格 nowrap，窄屏在容器里横向滚动、不撑宽整页。 / The queue table
+    // sits in a .table-scroll wrapper like #running: the state cell is nowrap, so on narrow screens the table
+    // scrolls inside the wrapper instead of widening the page.
+    expect(style).toContain("td.st { white-space:nowrap; }");
+    expect(style).toContain(".table-scroll { overflow-x:auto; }");
+    expect(page).toContain('<div class="table-scroll">\n<table id="queue">');
+    expect(page).toContain('<tbody id="queue-body"></tbody>\n</table>\n</div>');
+  });
+
   it("总览页的项目警告横幅（#1410 验收标准 2）：默认 hidden 的 role=status 横幅排在数据过期横幅之后；帧里 warnings 的非空字符串逐条画成一段，只用 createElement + textContent", () => {
     const page = consolePage();
     const staleAt = page.indexOf('<div class="banner banner-stale" id="banner-stale" role="status" hidden>');
-    const warnAt = page.indexOf('<div class="banner" id="banner-warnings" role="status" hidden>');
+    const warnAt = page.indexOf('<div class="banner banner-warn" id="banner-warnings" role="status" hidden>');
     expect(staleAt).toBeGreaterThan(0);
     expect(warnAt).toBeGreaterThan(staleAt);
     expect(warnAt).toBeLessThan(page.indexOf('id="skeleton"'));

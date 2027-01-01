@@ -257,15 +257,25 @@ main button:disabled { opacity:.5; cursor:not-allowed; }
    invisible to the eye but present for screen readers (display:none keeps some of them from announcing). */
 .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0; }
 
-/* ---------- 横幅（§6：离线红、数据过期琥珀） / Banners (§6: offline in red, stale data in amber) ---------- */
+/* ---------- 横幅（§6：离线红、数据过期与项目警告琥珀） / Banners (§6: offline in red, stale data and project warnings in amber) ---------- */
 .banner { display:flex; flex-direction:column; gap:2px; padding:12px 16px; margin:0 0 16px; border:1px solid; border-radius:8px; font-size:13px; }
 .banner b { font-size:14px; }
 .banner p { margin:0; }
 .banner code { font:12px var(--mono); background:var(--surface-2); border:1px solid var(--border); border-radius:4px; padding:1px 6px; }
 .banner-offline { color:var(--action); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
 .banner-offline b { color:var(--action); }
-.banner-stale { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 40%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
+.banner-stale, .banner-warn { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 40%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
 .banner-stale b { color:var(--warn); }
+/* 项目警告横幅（#1419）横排：图标在左、和首行文字上对齐（13px 正文的行高是 19.5px，16px 的图标下移 2px），文字区占满剩余宽度、
+   放不下的长词就地折行，多条警告每条一段。只给这一条改：.banner、离线与数据过期横幅照旧纵排（图标单独一行）。 / The
+   project warning banner (#1419) lays out as a row: the icon sits left, top-aligned with the first line (the 13px
+   text's line box is 19.5px, so the 16px icon drops 2px), the text box fills the rest and long words break in place,
+   and each warning is its own paragraph. Only this banner changes: .banner, the offline and the stale banners keep
+   stacking (the icon on its own line). */
+.banner-warn { flex-direction:row; align-items:flex-start; gap:8px; }
+.banner-warn > svg { margin-top:2px; color:var(--warn); }
+.banner-warn > div { flex:1; min-width:0; overflow-wrap:anywhere; }
+#banner-warnings-body p + p { margin-top:4px; }
 
 /* 骨架屏：六条占位行上一道微光扫过（§6 首次加载；reduced-motion 时静止）。 / The skeleton: a shimmer sweeping
    over six placeholder rows (§6's first load; static under reduced-motion). */
