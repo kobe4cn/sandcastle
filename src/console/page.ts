@@ -147,7 +147,7 @@ try {
 <p>${label("实时连接已断开超过 10 秒，页面不再自动刷新；重连后会恢复。", "The live feed has been down for over 10 seconds and the page stops auto-refreshing; it recovers on reconnect.")}</p>
 </div>
 </div>
-<div class="banner" id="banner-warnings" role="status" hidden>
+<div class="banner banner-warn" id="banner-warnings" role="status" hidden>
 <svg class="i" aria-hidden="true"><use href="#i-warn"/></svg>
 <div id="banner-warnings-body"></div>
 </div>
@@ -213,10 +213,12 @@ textContent. -->
 <p class="lease card-empty" id="queue-running" hidden></p>
 <p class="lease card-empty" id="queue-note" hidden></p>
 <p class="lease card-empty" id="queue-at" hidden></p>
+<div class="table-scroll">
 <table id="queue">
 <thead><tr><th>${label("议题号", "Issue")}</th><th>${label("状态", "State")}</th><th>${label("没开工的原因", "Why not started")}</th></tr></thead>
 <tbody id="queue-body"></tbody>
 </table>
+</div>
 <p class="lease card-empty" id="queue-empty" hidden>${label("没有候选议题", "No candidate tickets")}</p>
 </section>
 </div>

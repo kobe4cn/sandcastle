@@ -322,13 +322,17 @@ describe("控制台场景走通 e2e（#1009）", () => {
   // elapsed cells carry cell-nowrap so they never fold on narrow screens; headers were already nowrap globally;
   // the board page's three narrow-screen rules (#1306: five columns fall to one, the counters to two, the type
   // tags wrap) are locked inside the ≤900px media-query block too.
-  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 中间宽度与窄屏（≤1100px）能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap、看板 ≤900px 三条规则（#1306）、工厂卡「打开控制台」链接与提示 anywhere（#1382）；英文夹具再断言一遍", async () => {
+  it("窄屏不横向溢出（#1284）：#running、#issue-runs、#notify-table、趋势页 #tr-daily-table 与 #tr-fail-table（#1289）各在 .table-scroll 里，#notify-denied 中间宽度与窄屏（≤1100px）能换行、趋势 SVG max-width:100%、运行表阶段与时长两格 nowrap、看板 ≤900px 三条规则（#1306）、工厂卡「打开控制台」链接与提示 anywhere（#1382）、总览队列表（#1419）；英文夹具再断言一遍", async () => {
     // 页面结构断言随服务端语言跑一遍（标签随语言变，结构不变）；样式断言语言无关，一并放进每组。
     // / The page-structure assertions run once per server language (labels follow the language, the structure
     // doesn't change); the style assertions are language-independent and ride along in each group.
     const expectNarrowSafe = async (srv: { port: number; url: string }): Promise<void> => {
       const page = (await rawApi(srv.port, "/", { cookie: await cookieFor(srv) })).body;
       expect(page).toContain('<div class="table-scroll">\n<table id="running">');
+      // 总览队列表（#1419）：状态格 nowrap，英文「ended (snapshot not updated)」在 390px 下把表撑到 392px。
+      // / The overview queue table (#1419): the state cell is nowrap, and the English "ended (snapshot not
+      // updated)" pushed the table to 392px at 390px wide.
+      expect(page).toContain('<div class="table-scroll">\n<table id="queue">');
       expect(page).toContain('<div class="table-scroll"><table id="issue-runs"></table></div>');
       expect(page).toContain('<div class="table-scroll"><table id="notify-table"></table></div>');
       // 趋势页两张展开数据表也在滚动容器里（#1289：Failure causes 展开后英文 390px 溢出到 400px）。
