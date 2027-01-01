@@ -5,7 +5,7 @@ import { classifyFailure, EXTERNAL_QUOTA_REASON } from "../src/events.ts";
 import type { ForgePr, PrCheck } from "../src/forge.ts";
 import { messages } from "../src/i18n.ts";
 import type { ChecksWait, ChecksWaitOptions } from "../src/merge-checks.ts";
-import { prHumanMergeHold } from "../src/merge-checks.ts";
+import { prHumanMergeHold, waitForChecks } from "../src/merge-checks.ts";
 import { type MergeFlowDeps, humanMergeGate, humanMergeGateAsHost, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, pushAfterRebaseMark, resetMergeFlowWarnings, sendBackHold, sendBacksAsHost, waitChecksOffSlot } from "../src/merge-flow.ts";
 import { isForgeQuota, untilForgeQuota } from "../src/schedule-quota.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -1239,6 +1239,24 @@ describe("required 模式按分支保护名单等还没出现的必需检查（#
     expect(f.left).toEqual([M.reasonChecksTimeout("- ci\n- lint", 0)]);
     expect(f.events).not.toContain("mergePr 42 squash");
     expect(f.logs).not.toContain("  · #7 的 PR #42 上没有检查（没有 CI），只按门槛合并");
+  });
+
+  it("用真的 waitForChecks：名单非空、PR 上没有检查且和目标分支冲突 → 走 rebase 补救，不等到超时留 PR", async () => {
+    const f = fakeDeps({ checks: "required" });
+    f.d.mergeRequires = { checks: "required", timeoutMinutes: 45 };
+    f.d.forge.prChecks = () => [];
+    f.d.forge.prMergeable = () => "conflicting";
+    withRequiredNames(f, ["ci"]);
+    // 真的 waitForChecks，只换成假时钟（不真等 30 秒）。 / The real waitForChecks, with only a fake clock swapped in (no real 30-second wait).
+    let t = 0;
+    f.d.waitForChecks = (forge, pr, req, o) => waitForChecks(forge, pr, req, { ...o, now: () => t, sleep: async (ms) => void (t += ms) });
+    let rebaseCalls = 0;
+    const r = await mergeWhenReady({ ...args, rebase: async () => (rebaseCalls++, ok) }, f.d);
+    expect(r).toBe("merged");
+    expect(rebaseCalls).toBe(1);
+    expect(f.left).toEqual([]);
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(t).toBeLessThan(45 * 60_000);
   });
 
   it("rebase 补救路径（mergeAfterPush）同样读名单", async () => {

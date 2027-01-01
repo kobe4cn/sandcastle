@@ -224,16 +224,34 @@ describe("waitForChecks：required 模式按分支保护名单等还没出现的
     return { read, count: () => n };
   }
 
-  it("名单里在 PR 上还没出现的检查按 pending 计入：PR 列表先空、再 pending、再 pass → ok，不触发「没有检查」也不查可合并状态", async () => {
+  it("名单里在 PR 上还没出现的检查按 pending 计入：PR 列表先空、再 pending、再 pass → ok，不触发「没有检查」", async () => {
     const c = clock();
-    // PR 和目标分支「冲突」也照等：名单非空时不再走空列表那条（含冲突判断），等不到就超时留 PR。
-    // A "conflicting" PR waits too: a non-empty list never takes the empty-list route (conflict check included) and times out to a PR left open.
-    const forge = withMergeable(fakeForge([], [pending("ci")], [pass("ci")]), "conflicting");
+    // 可合并状态照旧只在 PR 原始列表为空的那一轮查（冲突判断按 PR 上实际的检查列表来）；不冲突时补出的 pending 让它接着等。
+    // Mergeability is still queried only on the round whose raw PR list is empty (the conflict check follows the PR's actual checks); with no conflict the added pending keeps it waiting.
+    const forge = withMergeable(fakeForge([], [pending("ci")], [pass("ci")]), "clean");
     const opts = { ...c, requiredNames: () => ["ci"] };
     expect(await waitForChecks(forge, "7", required, opts)).toEqual({ ok: true });
     expect(c.slept).toEqual([30_000, 30_000]);
-    expect(forge.mergeableCalls).toEqual([]);
+    expect(forge.mergeableCalls).toEqual(["7"]);
     expect(forge.calls).toEqual([["7", true], ["7", true], ["7", true]]);
+  });
+
+  it("名单非空、PR 上一个检查都没有且和目标分支冲突：连续两轮冲突照旧返回 conflict，不等到超时", async () => {
+    const c = clock();
+    const forge = withMergeable(fakeForge([]), "conflicting");
+    const r = await waitForChecks(forge, "7", { checks: "required", timeoutMinutes: 45 }, { ...c, requiredNames: () => ["ci"] });
+    expect(r).toEqual({ ok: false, why: "conflict" });
+    expect(c.slept).toEqual([30_000]);
+    expect(forge.mergeableCalls).toEqual(["7", "7"]);
+  });
+
+  it("名单非空、PR 上一个检查都没有且不冲突：过了宽限期也不当作没有 CI，一直等到超时", async () => {
+    const c = clock();
+    const forge = withMergeable(fakeForge([]), "clean");
+    const r = await waitForChecks(forge, "7", { checks: "required", timeoutMinutes: 5 }, { ...c, requiredNames: () => ["ci"] });
+    expect(r).toEqual({ ok: false, why: "timeout", checks: [pending("ci")] });
+    expect(c.now()).toBe(5 * 60_000);
+    expect(forge.mergeableCalls.length).toBeGreaterThan(2);
   });
 
   it("名单里的检查一直没出现：等到超时，未完成列表里含还没出现的那几个（按名单顺序、去重）", async () => {

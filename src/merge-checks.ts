@@ -52,12 +52,15 @@ export type ChecksWaitOptions = {
    * required 模式下每轮读一次目标分支的分支保护必需检查名单（#1425；main.ts 里是 forge.requiredCheckNames）：回数组时，
    * 名单里还没在 PR 上出现的检查补成 pending 一起等，PR 上一个检查都没有也不当作「没有 CI」；回 null（读不到保护规则）
    * 或不给这个函数时不补、按原规则等。抛错（网络、返回畸形）当作这一轮还在跑、下一轮重读，不当成「没有必需检查」。
+   * 冲突判断照旧按 PR 上实际的检查列表来：PR 上为空的轮次照查 prMergeable，连续两轮冲突仍返回 conflict。
    * checks 为 "all" / "none" 时不调。
    * Reads the target branch's required-check list from branch protection once per round in the required mode (#1425;
    * forge.requiredCheckNames in main.ts): with an array, the names not yet on the PR are added as pending and waited
    * for, and a PR without a single check isn't taken as "no CI" either; with null (the rules can't be read) or without
    * this function nothing is added and the old rules apply. A throw (network, malformed response) counts as still
-   * running for that round and is reread next round, never as "no required checks". Not called for checks "all" / "none".
+   * running for that round and is reread next round, never as "no required checks". The conflict check still follows
+   * the PR's actual checks: rounds where the PR has none still ask prMergeable, and two conflicting rounds in a row
+   * still return conflict. Not called for checks "all" / "none".
    */
   requiredNames?: () => string[] | null;
 };
@@ -67,12 +70,15 @@ export type ChecksWaitOptions = {
  * 检查列表为空的轮次先问 prMergeable：连续两轮都说 PR 和目标分支冲突就返回 conflict（平台不会跑 CI），不等满宽限期。
  * required 模式按分支保护的必需检查名单等还没出现的检查（#1425，opts.requiredNames）：名单里在 PR 上还没出现的补成 pending，
  * PR 上一个必需检查都还没有时不再当作「没有 CI」，一直等到它出现并结束或超时；读名单抛错和 prChecks 抛错同样处理。
+ * 冲突判断照旧看 PR 上实际的检查列表（补名单之前）：它为空的轮次照查 prMergeable，连续两轮冲突照样返回 conflict。
  * 最近一轮报错是外部额度（forge 限流）时超时结果带 quota（报错原文）；轮询一旦成功（含空列表）就清掉记下的报错。
  * Poll the PR's checks until all pass, one fails, or the timeout hits. Passes at once when checks is "none" or the forge has no prChecks; a prChecks error counts as pending for that round.
  * On rounds with an empty list, ask prMergeable first: two rounds in a row reporting a conflict with the base return conflict (the host won't run CI) without waiting out the grace period.
  * In the required mode the checks not yet on the PR are waited for against branch protection's required-check list (#1425, opts.requiredNames):
  * the list's names missing on the PR are added as pending, a PR without a single required check yet is no longer taken
  * as "no CI", and the wait lasts until they show up and finish or the timeout hits; a list read error is handled like a prChecks error.
+ * The conflict check still looks at the PR's actual checks (before the list fills anything in): rounds where those are
+ * empty still ask prMergeable, and two conflicting rounds in a row still return conflict.
  * When the most recent round's error is an external quota (forge rate limit) the timeout result carries quota (the verbatim error); one successful poll (an empty list included) clears the remembered error.
  */
 export async function waitForChecks(
@@ -95,13 +101,16 @@ export async function waitForChecks(
   let lastError: string | undefined;
   for (;;) {
     let checks: PrCheck[] | undefined;
+    // PR 上实际的检查列表（补名单之前）：冲突判断只看它（#1425）。 / The PR's actual checks (before the list fills anything in): the conflict check looks only at these (#1425).
+    let raw: PrCheck[] = [];
     try {
-      checks = forge.prChecks(pr, req.checks === "required");
+      raw = forge.prChecks(pr, req.checks === "required");
+      checks = raw;
       // 读名单也在这个 try 里：它抛错时这一轮同样算还在跑（上面读到的检查一并作废），下一轮重读（#1425）。
       // The list is read inside this try too: when it throws this round likewise counts as still running (the checks read above are dropped with it) and is reread next round (#1425).
       if (opts.requiredNames && req.checks === "required") {
         const names = opts.requiredNames();
-        if (names) checks = withMissingRequired(checks, names);
+        if (names) checks = withMissingRequired(raw, names);
       }
     } catch (e) {
       // 网络抖动：当作这一轮还在跑 / Network hiccup: treat this round as pending
@@ -111,15 +120,22 @@ export async function waitForChecks(
     const expired = now() >= deadline;
     if (checks) {
       lastError = undefined;
-      if (checks.length === 0) {
-        // 连续两轮都冲突才算：刚 force-push 完平台可能还报着旧提交的冲突 / Only two conflicting rounds in a row count: right after a force-push the host may still report the old commit's conflict
+      if (raw.length === 0) {
+        // 冲突判断按 PR 上实际的检查列表来：名单补出了 pending 也照查（冲突的 PR 平台不跑 CI，名单里的检查永远不会出现，#1425）。
+        // 连续两轮都冲突才算：刚 force-push 完平台可能还报着旧提交的冲突。
+        // The conflict check follows the PR's actual checks: it runs even when the list added pending ones (the host runs no CI on a conflicting PR, so the listed checks would never show up, #1425).
+        // Only two conflicting rounds in a row count: right after a force-push the host may still report the old commit's conflict.
         const conflicting = prConflicts(forge, pr);
         if (conflicting && conflictSeen) return { ok: false, why: "conflict" };
         conflictSeen = conflicting;
-        // 宽限期过了（或已到超时）仍为空：当作没有 CI；冲突待确认时多等一轮 / Still empty after the grace period (or at the timeout): treat as no CI; wait one more round while a conflict awaits confirmation
-        if ((now() - start >= emptyGraceMs && !conflictSeen) || expired) return { ok: true, noChecks: true };
       } else {
         conflictSeen = false;
+      }
+      if (checks.length === 0) {
+        // 宽限期过了（或已到超时）仍为空：当作没有 CI；冲突待确认时多等一轮。名单补出了 pending 时不走这里（#1425）。
+        // Still empty after the grace period (or at the timeout): treat as no CI; wait one more round while a conflict awaits confirmation. Not reached when the list added pending ones (#1425).
+        if ((now() - start >= emptyGraceMs && !conflictSeen) || expired) return { ok: true, noChecks: true };
+      } else {
         const v = checksVerdict(checks);
         if (v.kind === "pass") return { ok: true };
         if (v.kind === "fail") return { ok: false, why: "fail", checks: v.failed };
