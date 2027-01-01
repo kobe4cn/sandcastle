@@ -1,8 +1,10 @@
 // 看板假 DOM 共享件（#1316 拍板：e2e 用进程内假 DOM 调 renderBoard，真浏览器留给验收会话）。
-// #1345 的动效沙箱从此抽到这里，#1347 的演示场景 e2e 复用同一套元素与沙箱。
+// #1345 的动效沙箱从此抽到这里，#1347 的演示场景 e2e 复用同一套元素与沙箱。#1412 起警告横幅（renderBanners 抠出来跑）
+// 用的最小假元素与 document 也在这里：控制台的单测和场景 e2e 共用。
 // / Shared fake DOM for the board (#1316 decided: e2e drives renderBoard on an in-process fake DOM; real
 // browser checks stay with the verify session). The #1345 motion sandbox is lifted here, and the #1347 demo
-// scenario e2e reuses the same elements and sandbox.
+// scenario e2e reuses the same elements and sandbox. Since #1412 the minimal fake element and document for the
+// warning banner (renderBanners lifted out and run) live here too, shared by the console's unit tests and scenario e2e.
 import { consolePage } from "../src/console/page.ts";
 import { stuckCategoryLabels } from "../src/console/stuck.ts";
 
@@ -326,4 +328,67 @@ export function boardSandbox(w: BoardWorld, route: string, reduce: boolean): {
 // 造一张最简卡：议题号 + 标题 + 空标签。 / Build a minimal card: issue number + title + empty labels.
 export function cd(issue: string): Record<string, unknown> {
   return { issue: issue, title: "卡" + issue, labels: [] };
+}
+
+/**
+ * 文本类假元素（给抠出来跑的横幅渲染函数用）：textContent 赋值照真 DOM 先清空子节点，appendChild / children 可断言。
+ * 看板的 MotionEl 要一个 BoardWorld，这里什么都不依赖。
+ * / A plain text fake element (for lifted banner renderers): assigning textContent clears the children first,
+ * as the real DOM does; appendChild / children are assertable. The board's MotionEl needs a BoardWorld — this one
+ * depends on nothing.
+ */
+export class TextEl {
+  kids: TextEl[] = [];
+  tag = "";
+  text = "";
+  hidden = true;
+  constructor(tag = "") {
+    this.tag = tag;
+  }
+  get textContent(): string {
+    return this.text;
+  }
+  set textContent(v: string) {
+    this.kids = [];
+    this.text = v;
+  }
+  appendChild(c: TextEl): void {
+    this.kids.push(c);
+  }
+  get children(): TextEl[] {
+    return this.kids;
+  }
+}
+
+/**
+ * 给抠出来的 renderBanners 配的最小 document：只认警告横幅与离线横幅三个 id，别的 id 一律抛（在线快照下只走到警告横幅）；
+ * createElement 造出的元素都记进 created。box 是横幅本身，body 是逐段落进去的容器。
+ * / The minimal document for the lifted renderBanners: only the warning banner's and the offline banner's three
+ * ids are known and any other id throws (an online snapshot only reaches the warning banner); every createElement
+ * result lands in created. box is the banner itself, body the container the paragraphs go into.
+ */
+export function bannerDoc(): { doc: { getElementById(id: string): TextEl; createElement(tag: string): TextEl }; box: TextEl; body: TextEl; created: TextEl[] } {
+  const created: TextEl[] = [];
+  const box = new TextEl();
+  const body = new TextEl();
+  // 在线快照下离线横幅只是被藏起来，给个空元素接住。 / On an online snapshot the offline banner is merely hidden; an empty element takes it.
+  const offline = new TextEl();
+  const ids: Record<string, TextEl> = { "banner-warnings": box, "banner-warnings-body": body, "banner-offline": offline };
+  return {
+    box,
+    body,
+    created,
+    doc: {
+      getElementById: (id: string): TextEl => {
+        const el = ids[id];
+        if (el === undefined) throw new Error(`意外的 id / unexpected id: ${id}`);
+        return el;
+      },
+      createElement: (tag: string): TextEl => {
+        const e = new TextEl(tag);
+        created.push(e);
+        return e;
+      },
+    },
+  };
 }
