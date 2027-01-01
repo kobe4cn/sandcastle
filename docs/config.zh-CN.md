@@ -108,7 +108,7 @@ PROJECT.md 的「安全与部署」是可选节（英文项目写 `## Security &
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `autoMerge` | `true` | `false` 时全部通过的议题也只留 PR 等人合并（onboard 生成 `false`，见 onboarding-checklist.zh-CN.md） |
-| `mergeRequires` | `{ checks: "all", timeoutMinutes: 30 }` | 自动合并除了门槛还要等什么：`checks` 取 `"all"`（PR 上的检查全部通过）、`"required"`（只看必需检查）或 `"none"`（只看门槛，给 CI 不可靠的项目用）。PR 上没有检查时不阻塞合并。有检查失败、或等了 `timeoutMinutes` 分钟还没跑完时留 PR（`sandcastle:pr-open`），评论列出是哪些检查。等的时候这个议题不占实现的空位 |
+| `mergeRequires` | `{ checks: "all", timeoutMinutes: 30 }` | 自动合并除了门槛还要等什么：`checks` 取 `"all"`（PR 上的检查全部通过）、`"required"`（只看必需检查）或 `"none"`（只看门槛，给 CI 不可靠的项目用）。PR 上没有检查时不阻塞合并。有检查失败、或等了 `timeoutMinutes` 分钟还没跑完时留 PR（`sandcastle:pr-open`），评论列出是哪些检查。因检查失败留 PR 时，`.sandcastle/logs/events.jsonl` 里的这条失败事件也带上失败的检查名（`checks`，清洗过、最多 10 个）；超时等其他原因留 PR 的事件不带。等的时候这个议题不占实现的空位 |
 | `language` | `"zh"` | issue、PR、评论用的语言，`"zh"` 或 `"en"`：脚本写的固定文字（PR 正文、评论、自动开的议题）和 agent 写的内容都跟着变，验收说明的三个小标题也按语言检查。终端输出也跟着变（设 `SANDPIPE_LANG=zh\|en` 可以单独指定；没有项目配置时看 `LANG`）。提交信息的语言看 PROJECT.md「提交」一节。onboard 取 `--lang`，没给时按最近的提交信息判断，提交少于 5 条时按项目文档的主要语言（PROJECT.md 草稿会注明是推断的） |
 | `maxParallel` | 2 | 同时实现的议题数，上限看测试依赖的服务和机器负载。资源参考：默认按每槽 2 CPU、4 GiB 内存估（#475 实测：本仓库一个议题的沙箱峰值约 3.8 CPU、0.5 GiB；测试并行吃满机器的项目单个沙箱可持续 6 CPU、峰值 6 GiB），这类项目在 `runPolicy.resources` 写实际用量，doctor 按它估；门槛单独排队但同时只跑一个、另占一个槽（共 `maxParallel + 1` 个），再留 1 CPU、2 GiB 给控制进程；macOS 上按 Podman 虚拟机的大小算，约配 `(maxParallel + 1) × 2 + 1` 个 CPU、`(maxParallel + 1) × 4 + 2` GiB 内存（`podman machine set --cpus N --memory M`，M 的单位是 MiB，即 GiB × 1024）；同一台机器跑多个控制进程（ADR 0014）或其他项目时，`maxParallel` 按所有槽位的总数算。`sandpipe doctor` 的「机器资源」会按机器配置提示建议值 |
 | `remote` / `baseBranch` | `origin` / `main` | |

@@ -2298,6 +2298,8 @@ function recordIssueFailure(
     evidence?: string;
     /** 同一条交付的同一种失败只记一次（#868 落地重跑）。 / Record this delivery's same failure only once (#868 landing reruns). */
     once?: boolean;
+    /** 检查失败留 PR 时的失败检查名（#1411）：只有 finishMerge 经 withMergeEvents 的留 PR 出口给。 / Failed check names when a failed check leaves the PR (#1411): only finishMerge's leave-PR exit via withMergeEvents passes them. */
+    checks?: string[];
   },
 ): void {
   try {
@@ -2318,6 +2320,7 @@ function recordIssueFailure(
       profile: ctx.profile,
       until: ctx.until,
       evidence: ctx.evidence,
+      checks: ctx.checks,
     });
     // once（#868）：落地撞 forge 限流后从头重跑，同一条失败已经在事件文件里就不再记。 / once (#868): landing reruns from the top after a forge rate limit; an identical failure already in the events file isn't recorded again.
     if (ctx.once && failureRecorded(readEvents(process.cwd()), ev)) return;
@@ -2356,7 +2359,7 @@ function recordLessonSafe(obs: LessonObservationInput): void {
   }
 }
 
-function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass; reason?: string } | null = { phase: "land" }, action?: string, notifyEvent: NotifyEvent = "leftForHuman") {
+function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass; reason?: string; checks?: string[] } | null = { phase: "land" }, action?: string, notifyEvent: NotifyEvent = "leftForHuman") {
   forge.addLabel(issue.id, LABEL.prOpen);
   forge.commentPr(pr, M.notMerged(reason));
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。action 是「需要你做」段（#669），由调用方按出口拼好传入，只进通知。
@@ -2369,7 +2372,8 @@ function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase:
   // The leave-for-human exit appends one failure event (S09b, #274): policy blocks (protected paths, the browser check, a
   // reviewer-requested human review #864) come in as an explicit policy from the caller (with a fixed English reason when
   // one applies, #394); call sites that already recorded this same failure pass null — one failure, one event (this ticket's decided comment).
-  if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, reason: event.reason, notify: notifyEvent });
+  // event 里的 checks（#1411）是检查失败留 PR 的失败检查名，原样进事件；其余出口的 event 不带。 / An event's checks (#1411) are the failed check names of a failed-check leave; every other exit's event has none.
+  if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, reason: event.reason, notify: notifyEvent, checks: event.checks });
 }
 
 /** 「需要你做」段里的 PR 链接（#669）：从议题链接改写（leave-action.ts 的 prLink）；issueUrl 有缓存，各出口现取不贵。 / The PR link for the "what you need to do" section (#669): rewritten from the ticket link (prLink in leave-action.ts); issueUrl is cached, so per-exit calls are cheap. */
@@ -4851,6 +4855,11 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // 返回非空（含 fail-closed）时 leaveForHuman 记 merge / policy，和 rebase 路径的 held → policy 一致（ADR 0007）。
   // A direct main-broken hold after the checks (merge-flow's holdOf) is policy too: withMergeEvents also wraps mainBrokenHold,
   // so a non-empty result (fail-closed included) makes leaveForHuman record merge / policy, matching held → policy on the rebase path (ADR 0007).
+  // 检查失败留 PR 的那条事件带上失败的检查名（#1411）：withMergeEvents 包 forge.prChecks 记下最近一轮失败的检查，随 event 传进
+  // leaveForHuman；超时、held、冲突等其余出口的 event 不带 checks。
+  // The event for a failed check leaving the PR carries the failed check names (#1411): withMergeEvents wraps forge.prChecks to
+  // remember the latest round's failed checks and passes them along in event to leaveForHuman; the other exits (a timeout, held,
+  // a conflict) carry no checks.
   let rebaseEvent = false;
   // 等检查 / 合并的每个出口前再查一次议题状态（#1232）：落地入口查过没关，等 CI 期间人手动合并了 PR 或关了议题时，
   // mergePr 会失败、流程接着走 rebase 补救（开沙箱、可能 force-push），然后给已关闭的议题贴 pr-open、在已合并的
