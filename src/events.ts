@@ -596,15 +596,16 @@ const CHECK_NAME_CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 /**
  * 从一轮检查里挑出失败检查名，清洗到能写进事件（#1411）。只看 state 为 fail 的项——同 merge-checks 的 checksVerdict
  * 「有 fail 就算 fail」，但不引那个函数：merge-checks 值依赖本文件的 EXTERNAL_QUOTA，反过来引值会成环（#1200）。
- * 有失败项的一轮里任何一项的 description 命中外部额度（EXTERNAL_QUOTA）时一个都不带——口径同 merge-flow 的 quotaChecks，
- * 那种留 PR 是额度问题、不是检查没过。名字来自 forge、不可信：先剥 ANSI 转义和上面这些字符，再脱敏，最后按码点截到
+ * 失败项的 description 命中外部额度（EXTERNAL_QUOTA）时一个都不带——口径同 merge-flow 的 quotaChecks，它读的是
+ * checksVerdict 的失败项（通过或还在跑的项带额度字样不算），那种留 PR 是额度问题、不是检查没过。名字来自 forge、不可信：先剥 ANSI 转义和上面这些字符，再脱敏，最后按码点截到
  * CHECK_NAME_MAX_CHARS——先剥再脱敏，夹着转义或不可见字符的秘密拼回整段才会被换掉；先脱敏再截，跨在截断点上的秘密
  * 不会剩半截；清洗后为空的跳过，最多 CHECK_NAMES_MAX 个、按 forge 给的顺序、不去重。forge 的返回畸形（不是数组、项不是对象、名字不是字符串）时回空，返回值本身原样交给 merge-checks。
  * Pick the failed check names out of one round of checks, sanitized for the event (#1411). Only state "fail" items count — the
  * same "any fail means fail" rule as checksVerdict in merge-checks, without importing it: merge-checks value-imports
- * EXTERNAL_QUOTA from this file, so importing back would form a cycle (#1200). In a round with a failed item, any item's
- * description hitting the external quota (EXTERNAL_QUOTA) means none are carried — the same rule as merge-flow's
- * quotaChecks, since that leave is a quota problem rather than a failing check. Names come from the forge and are untrusted:
+ * EXTERNAL_QUOTA from this file, so importing back would form a cycle (#1200). A failed item's description hitting the
+ * external quota (EXTERNAL_QUOTA) means none are carried — the same rule as merge-flow's quotaChecks, which reads
+ * checksVerdict's failed items (quota wording on a passing or pending item does not count), since that leave is a quota
+ * problem rather than a failing check. Names come from the forge and are untrusted:
  * ANSI escapes and the characters above are stripped first, then the name is redacted, then clipped to CHECK_NAME_MAX_CHARS
  * code points — strip before redacting so a secret split by escapes or invisible characters is whole again when it is
  * replaced, and redact before clipping so a secret straddling the cut leaves no half behind; names that come out empty are skipped, at most
