@@ -536,7 +536,7 @@ describe("factoryFor 始终带当前项目的卡（#1408 验收标准 1）", () 
     expect(f.empty).toBe(false);
     expect(f.error).toBeUndefined();
     expect(f.projects.map((p) => p.name)).toEqual([basename(root), "甲"]);
-    expect(f.projects[0]).toMatchObject({ unregistered: true, path: root, counts: { running: 2, mergedToday: 1, review: 1, stuck: 1 } });
+    expect(f.projects[0]).toMatchObject({ unregistered: true, path: realpathSync(root), counts: { running: 2, mergedToday: 1, review: 1, stuck: 1 } });
     expect(f.projects[1]).not.toHaveProperty("unregistered");
     // 在做 2 + 1、今日合并 1 + 0；待审 / 卡住只有当前项目有数据（1 / 1），甲缺数据所以标出不全。
     // Running 2 + 1 and merged today 1 + 0; only the current project carries review / stuck (1 / 1), and 甲 lacks the data, so the totals are flagged incomplete.
@@ -584,7 +584,7 @@ describe("factoryFor 始终带当前项目的卡（#1408 验收标准 1）", () 
     // Not registered and the current project opened through the link: the card's path is the real path, not the link's spelling.
     const other = mkProject();
     const f = factoryFor(reg(other), { now: NOW, root: viaLink });
-    expect(f.projects.map((p) => p.path)).toEqual([root, other]);
+    expect(f.projects.map((p) => p.path)).toEqual([realpathSync(root), other]);
     expect(f.projects[0]).toMatchObject({ unregistered: true, counts: { running: 1 } });
     expect(f.totals.running).toBe(1);
   });
@@ -597,7 +597,7 @@ describe("factoryFor 始终带当前项目的卡（#1408 验收标准 1）", () 
     const f = factoryFor(bad, { now: NOW, root });
     expect(f).toMatchObject({ at: new Date(NOW).toISOString(), empty: false, error: "登记文件不是合法 JSON：x" });
     expect(f.projects).toHaveLength(1);
-    expect(f.projects[0]).toMatchObject({ unregistered: true, path: root, counts: { running: 1, mergedToday: 1 } });
+    expect(f.projects[0]).toMatchObject({ unregistered: true, path: realpathSync(root), counts: { running: 1, mergedToday: 1 } });
     expect(f.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0, review: null, stuck: null, forgeIncomplete: true });
     // 没给 root：照旧只有 error、没有卡。 / Without root: still only the error and no cards.
     expect(factoryFor(bad, { now: NOW })).toMatchObject({ empty: false, error: bad.error, projects: [] });
@@ -609,7 +609,7 @@ describe("factoryFor 始终带当前项目的卡（#1408 验收标准 1）", () 
     seedRunning(a, "550");
     const f = factoryFor(reg(a), { now: NOW, root });
     expect(f.projects).toHaveLength(2);
-    expect(f.projects[0]).toMatchObject({ unregistered: true, error: "notProject", path: root });
+    expect(f.projects[0]).toMatchObject({ unregistered: true, error: "notProject", path: realpathSync(root) });
     expect(f.totals.running).toBe(1);
     const e = factoryFor({ ok: true, list: [] }, { now: NOW, root });
     expect(e).toMatchObject({ empty: true, totals: { running: 0, mergedToday: 0, revertRate: null, review: null, stuck: null, forgeIncomplete: false } });
@@ -631,7 +631,7 @@ describe("factoryFor 始终带当前项目的卡（#1408 验收标准 1）", () 
     seedRunning(b, "556");
     const other = factoryFor(reg(b, linkTo(b)), { now: NOW, root });
     expect(other.projects).toHaveLength(3);
-    expect(other.projects[0]).toMatchObject({ unregistered: true, path: root });
+    expect(other.projects[0]).toMatchObject({ unregistered: true, path: realpathSync(root) });
     expect(other.projects.slice(1).map((p) => p.counts.running)).toEqual([1, 1]);
     expect(other.totals.running).toBe(3);
   });
@@ -651,7 +651,7 @@ describe("factoryFor 始终带当前项目的卡（#1408 验收标准 1）", () 
     // 坏路径各出一张错卡排在后面；当前项目卡照出在最前面，合计只算它。 / Each bad path folds its own errored
     // card behind; the current project's card still rides first, and the totals hold only it.
     expect(f.projects).toHaveLength(bad.length + 1);
-    expect(f.projects[0]).toMatchObject({ unregistered: true, path: root, counts: { running: 1 } });
+    expect(f.projects[0]).toMatchObject({ unregistered: true, path: realpathSync(root), counts: { running: 1 } });
     expect(f.projects.slice(1).every((c) => c.error !== undefined && c.unregistered === undefined)).toBe(true);
     // 卡上的路径文本按 sanitizeText 的口径剥掉控制字符与双向控制符（\t 与 \n 是它写明的例外，保留——页面走
     // textContent），超长的那条按 200 码点截断；和已登记项目的卡是同一条清洗链。 / Each card's path text is stripped
@@ -677,7 +677,7 @@ describe("factoryFor 始终带当前项目的卡（#1408 验收标准 1）", () 
       };
       const secretDir = mk(tempDir(), "hush-current-secret");
       const longDir = mk(tempDir(), "p".repeat(220));
-      const registered = factoryFor(reg(secretDir, longDir), { now: NOW });
+      const registered = factoryFor(reg(realpathSync(secretDir), realpathSync(longDir)), { now: NOW });
       for (const [i, root] of [secretDir, longDir].entries()) {
         const f = factoryFor({ ok: true, list: [] }, { now: NOW, root });
         expect(f.projects).toEqual([{ ...registered.projects[i], unregistered: true }]);

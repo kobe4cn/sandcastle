@@ -33,7 +33,7 @@
 // GitHub / GitLab forges each get one success case locking the argv arrays and "the sentence only in the body arg";
 // the audit log writes one line per confirmation (the sentence redacted and capped at 200), previews write none.
 import { request } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -1107,7 +1107,7 @@ describe("人工决定路由（#1004）", () => {
     expect(out.projects).toHaveLength(3);
     // 当前项目的目录不是 sandpipe 项目：出的是 notProject 错卡、带 unregistered，不计入合计（#1408）。
     // The current project's directory is no sandpipe project: a notProject errored card with unregistered, outside the totals (#1408).
-    expect(out.projects[0]).toMatchObject({ path: root, error: "notProject", unregistered: true });
+    expect(out.projects[0]).toMatchObject({ path: realpathSync(root), error: "notProject", unregistered: true });
     // 好卡：在做 1、今日合并 1、30 天 1 合并 0 回滚 → 回滚率 0；没有租约 → offline。 / The good card: 1
     // running, 1 merged today, 1 merge in 30 days with 0 reverts → rate 0; no lease → offline.
     expect(out.projects[1]).toMatchObject({ name: "工厂 ***", path: good, controller: "offline", counts: { running: 1, mergedToday: 1 }, revertRate: 0, merged30: 1, reverted30: 0 });
@@ -1276,7 +1276,7 @@ describe("人工决定路由（#1004）", () => {
     expect(out.error).toContain("登记文件不是合法 JSON");
     // 登记坏了照样给出当前项目的卡（#1408）：这里 root 不是 sandpipe 项目，所以是带标志的错卡。
     // A broken registry still answers the current project's card (#1408): root is no sandpipe project here, so a flagged errored card.
-    expect(out.projects).toMatchObject([{ path: root, error: "notProject", unregistered: true }]);
+    expect(out.projects).toMatchObject([{ path: realpathSync(root), error: "notProject", unregistered: true }]);
     // 空登记表：empty:true、没有 error，只有当前项目的卡（#1408）。 / An empty registry: empty:true, no error, and only the current project's card (#1408).
     const empty = join(tempDir(), "projects.json");
     writeFileSync(empty, "[]");
@@ -1287,7 +1287,7 @@ describe("人工决定路由（#1004）", () => {
     const out2 = JSON.parse(r2.body) as { empty: boolean; error?: string; projects: { path: string; unregistered?: boolean }[] };
     expect(out2.empty).toBe(true);
     expect(out2.error).toBeUndefined();
-    expect(out2.projects).toMatchObject([{ path: root2, error: "notProject", unregistered: true }]);
+    expect(out2.projects).toMatchObject([{ path: realpathSync(root2), error: "notProject", unregistered: true }]);
   });
 
   it("GET /api/factory 始终带当前项目的卡（#1408 验收标准 1）：控制台 root 是没登记的 sandpipe 项目 → 卡带 unregistered:true、排最前面、计入合计；root 经符号链接打开而已登记真实路径 → 只出登记的那张、不带标志；登记文件不存在 → empty:true 加当前项目卡", async () => {
@@ -1320,7 +1320,7 @@ describe("人工决定路由（#1004）", () => {
     expect(out).toMatchObject({ empty: false });
     expect(out.error).toBeUndefined();
     expect(out.projects.map((p) => p.name)).toEqual([basename(root), "别的项目"]);
-    expect(out.projects[0]).toMatchObject({ path: root, unregistered: true, counts: { running: 1, mergedToday: 1 } });
+    expect(out.projects[0]).toMatchObject({ path: realpathSync(root), unregistered: true, counts: { running: 1, mergedToday: 1 } });
     expect(out.projects[0]?.error).toBeUndefined();
     expect(out.projects[1]).not.toHaveProperty("unregistered");
     expect(out.totals).toEqual({ running: 1, mergedToday: 1, revertRate: 0, review: null, stuck: null, forgeIncomplete: true });
@@ -1341,7 +1341,7 @@ describe("人工决定路由（#1004）", () => {
     const out3 = JSON.parse((await rawApi(c3.port, "/api/factory", { cookie: await cookieFor(c3) })).body) as Overview;
     expect(out3).toMatchObject({ empty: true });
     expect(out3.error).toBeUndefined();
-    expect(out3.projects).toMatchObject([{ path: root, unregistered: true, counts: { running: 1, mergedToday: 1 } }]);
+    expect(out3.projects).toMatchObject([{ path: realpathSync(root), unregistered: true, counts: { running: 1, mergedToday: 1 } }]);
     expect(out3.totals).toMatchObject({ running: 1, mergedToday: 1 });
   });
 
