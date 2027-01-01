@@ -654,12 +654,12 @@ describe("withMergeEvents：检查失败留 PR 的事件带失败检查名（#14
       expect(out.got, description).toStrictEqual([{ phase: "merge" }]);
       expect(out.lines[0].checks, description).toBeUndefined();
     }
-    // 同一轮里通过的检查带额度字样也算：merge-flow 就按额度留 PR（quotaChecks 看的是整轮）/ a passing check's quota wording in the same failed round counts too: merge-flow leaves that PR as a quota case (quotaChecks reads the whole round)
+    // 只看失败项的 description，和 merge-flow 的 quotaChecks（r.checks = checksVerdict 的 failed）一致：通过的检查带额度字样不算，照带失败项的名字 / only failed items' descriptions count, matching merge-flow's quotaChecks (r.checks = checksVerdict's failed): a passing check's quota wording does not, and the failed names are carried
     const mixed = recorder();
     const dm = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "build", state: "fail", description: "tests failed" }, { name: "test", state: "pass", description: "spending limit reached" }] }, leaveForHuman: noop }, mixed.leave, () => false);
     dm.forge.prChecks!("8", false);
     dm.leaveForHuman("检查被 CI 额度挡住");
-    expect(mixed.out.got).toStrictEqual([{ phase: "merge" }]);
+    expect(mixed.out.got).toStrictEqual([{ phase: "merge", checks: ["build"] }]);
     // 没有失败项时额度字样不起作用：本来就不带 / quota wording without a failed item changes nothing: nothing is carried anyway
     const pendingQuota = recorder();
     const dp = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "build", state: "pending", description: "rate limit exceeded" }] }, leaveForHuman: noop }, pendingQuota.leave, () => false);
@@ -792,6 +792,18 @@ describe("withMergeEvents：检查失败留 PR 的事件带失败检查名（#14
     const { d, merged } = mergeFlowDeps((_id, requiredOnly) => [{ name: requiredOnly ? "ci (required)" : "ci", state: "fail" }, { name: "lint", state: "pass" }], {});
     expect(await run(d, leave)).toBe("left");
     expect(out.got).toStrictEqual([{ phase: "merge", checks: ["ci"] }]);
+    expect(merged).toEqual([]);
+  });
+
+  it("组合：失败项没有额度字样、通过项有时，留 PR 的原因是「检查没通过」，事件带失败项的名字（口径同 merge-flow 的 quotaChecks）", async () => {
+    setTermLanguage("zh", {});
+    const { leave, out } = recorder();
+    const M = messages("zh");
+    const reasons: string[] = [];
+    const { d, merged } = mergeFlowDeps(() => [{ name: "build", state: "fail", description: "tests failed" }, { name: "test", state: "pass", description: "spending limit reached" }], {});
+    expect(await run(d, (reason, event) => { reasons.push(reason); leave(reason, event); })).toBe("left");
+    expect(reasons).toStrictEqual([M.reasonChecksFailed("- build")]);
+    expect(out.got).toStrictEqual([{ phase: "merge", checks: ["build"] }]);
     expect(merged).toEqual([]);
   });
 
