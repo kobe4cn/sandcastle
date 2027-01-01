@@ -11087,14 +11087,16 @@ describe("startConsole", () => {
     // 顺序锁：横排与 .banner 的纵排同优先级，排在它后面才盖得住。 / Order lock: the row rule ties .banner's column
     // rule on specificity, so it only wins from later in the sheet.
     expect(style.indexOf(".banner-warn { flex-direction:row")).toBeGreaterThan(style.indexOf(".banner { display:flex; flex-direction:column;"));
-    // 其余横幅不动：.banner 本身仍纵排，离线红横幅的两条配色规则原样（正文和加粗标题仍是 --action，#1423 没碰
-    // 它），数据过期横幅的加粗标题跟正文同用 --warn-text，都没有改横排。 / The other banners stay as they were:
-    // .banner itself still stacks, the offline banner's two color rules are untouched (text and bold title still
-    // --action, #1423 leaves it alone), the stale banner's bold title follows its text in --warn-text, and
-    // neither switches to a row.
+    // 其余横幅的排法不动：.banner 本身仍纵排，都没有改横排。离线红横幅的两条配色规则自 #1431 起正文和加粗标题用
+    // --action-text（浅色往 --fg 调深的派生 token，深色指回 --action），40% 描边和 10% 背景仍混 --action——红底
+    // 照旧；数据过期横幅的加粗标题跟正文同用 --warn-text。 / The other banners keep their layout: .banner
+    // itself still stacks and none switches to a row. Since #1431 the offline banner's two color rules put the
+    // text and bold title in --action-text (a token derived by darkening toward --fg in light, pointing back at
+    // --action in dark) while the 40% border and 10% background still mix --action — the red ground stays; the
+    // stale banner's bold title follows its text in --warn-text.
     expect(style).toContain(".banner { display:flex; flex-direction:column; gap:2px; padding:12px 16px; margin:0 0 16px; border:1px solid; border-radius:8px; font-size:13px; }");
-    expect(style).toContain(".banner-offline { color:var(--action); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }");
-    expect(style).toContain(".banner-offline b { color:var(--action); }");
+    expect(style).toContain(".banner-offline { color:var(--action-text); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }");
+    expect(style).toContain(".banner-offline b { color:var(--action-text); }");
     expect(style).toContain(".banner-stale b { color:var(--warn-text); }");
     for (const line of style.split("\n").filter((l) => l.startsWith(".banner"))) {
       expect(line.includes("flex-direction:row")).toBe(line.startsWith(".banner-warn {"));

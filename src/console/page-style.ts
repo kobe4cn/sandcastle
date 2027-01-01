@@ -23,8 +23,10 @@ export function consoleStyle(): string {
    --warn-text（#1423）：它画在 --warn 10% 混 --surface 的淡琥珀底上，浅色 --warn 直接当文字只有 4.39:1，所以
    往 --fg 调深（85% --warn）；收件箱「提醒」徽章和写操作确认弹窗的后果说明（#1428）是同一种淡琥珀底、同样
    不到 4.5:1，文字也用它，底和描边照旧混 --warn；深色 --warn 对这块底本来就有 8.6:1，两份深色块把它原样指回
-   --warn——不写会继承浅色那行的混色值。 / Tokens: light is the default; the two dark blocks are identical (written twice for
-   want of preprocessing). Dark non-text tokens meet §9's ≥ 3:1
+   --warn——不写会继承浅色那行的混色值。#1431 把同病的红、绿一次清掉：--action-text（「需要动作」徽章、离线横幅、
+   新事项行里的「已超时」）和 --ok-text（派活结果行）照同样的做法派生，底和描边照旧混状态色；
+   test/console-contrast.test.ts 的扫描把「状态色文字 + 同色淡底」的规则全锁在 4.5:1。 / Tokens: light is the default; the
+   two dark blocks are identical (written twice for want of preprocessing). Dark non-text tokens meet §9's ≥ 3:1
    against --surface / --bg, so dividers sit a notch brighter than typical dark themes — intentional; light
    text tokens meet §8/§9's ≥ 4.5:1 against all five backgrounds (--surface / --bg / --surface-2 / the two
    color-mixed ones — #1077 moves --muted from #64748B to #586579, lifting the table header against
@@ -34,11 +36,16 @@ export function consoleStyle(): string {
    toward --fg (85% --warn); the inbox "reminder" badge and the write dialogs' consequence note (#1428) sit on
    the same pale amber ground, fall short of 4.5:1 the same way and take --warn-text for their text too, their
    ground and border still mixing --warn; dark --warn already clears 8.6:1 there, and both dark blocks point it
-   straight back at --warn — left out, they would inherit the light block's mixed value. */
+   straight back at --warn — left out, they would inherit the light block's mixed value. #1431 sweeps the red and
+   green cases the same way: --action-text (the "action" badge, the offline banner, the overdue mark on a new
+   inbox row) and --ok-text (the dispatch result line) are derived alike, their grounds and borders still mixing
+   the status color; the scan in test/console-contrast.test.ts locks every "status-color text on a pale ground of
+   the same color" rule at 4.5:1. */
 :root {
   --bg:#F8FAFC; --surface:#FFFFFF; --surface-2:#F1F5F9; --fg:#0F172A; --muted:#586579; --border:#E2E8F0; --border-strong:#CBD5E1;
   --action:#DC2626; --warn:#B45309; --running:#2563EB; --ok:#15803D; --idle:#64748B;
   --warn-text:color-mix(in srgb,var(--warn) 85%,var(--fg));
+  --action-text:color-mix(in srgb,var(--action) 85%,var(--fg)); --ok-text:color-mix(in srgb,var(--ok) 85%,var(--fg));
   --on-action:#FFFFFF; --focus:#2563EB;
   --chart-1:#2563EB; --chart-2:#0891B2; --chart-3:#7C3AED; --chart-4:#475569; --chart-5:#94A3B8;
   --type-bug:#DC2626; --type-feature:#2563EB; --type-design:#DB2777; --type-perf:#D97706; --type-other:#64748B;
@@ -51,6 +58,7 @@ export function consoleStyle(): string {
   --bg:#0B1220; --surface:#111A2B; --surface-2:#172235; --fg:#E2E8F0; --muted:#94A3B8; --border:#64748B; --border-strong:#74839C;
   --action:#F87171; --warn:#FBBF24; --running:#60A5FA; --ok:#4ADE80; --idle:#94A3B8;
   --warn-text:var(--warn);
+  --action-text:var(--action); --ok-text:var(--ok);
   --on-action:#0B1220; --focus:#60A5FA;
   --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#64748B;
   --type-bug:#F87171; --type-feature:#60A5FA; --type-design:#F472B6; --type-perf:#FBBF24; --type-other:#94A3B8;
@@ -62,6 +70,7 @@ export function consoleStyle(): string {
     --bg:#0B1220; --surface:#111A2B; --surface-2:#172235; --fg:#E2E8F0; --muted:#94A3B8; --border:#64748B; --border-strong:#74839C;
     --action:#F87171; --warn:#FBBF24; --running:#60A5FA; --ok:#4ADE80; --idle:#94A3B8;
     --warn-text:var(--warn);
+    --action-text:var(--action); --ok-text:var(--ok);
     --on-action:#0B1220; --focus:#60A5FA;
     --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#64748B;
     --type-bug:#F87171; --type-feature:#60A5FA; --type-design:#F472B6; --type-perf:#FBBF24; --type-other:#94A3B8;
@@ -245,15 +254,21 @@ main button:hover { background:var(--surface-2); }
 .inbox-row:not(.unread) .ib-dot { visibility:hidden; }
 .ib-main { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ib-wait { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; white-space:nowrap; }
-/* 超时（§1）：红字加时钟图标。 / Overdue (§1): red text with the clock icon. */
+/* 超时（§1）：红字加时钟图标。新事项行的底是 --action 14% 混 --surface（上面的 .ib-new），红字直接画上去浅色只有
+   3.89:1，所以在这块淡底上换成调深的 --action-text（#1431）；不在新事项行里的照旧用 --action。 / Overdue (§1): red
+   text with the clock icon. A new item's row carries a --action 14% mix into --surface (the .ib-new rule above),
+   where the red text as-is is only 3.89:1 in light, so on that pale ground it takes the darkened --action-text
+   (#1431); anywhere outside a new row it stays --action. */
 .ib-overdue { display:inline-flex; align-items:center; gap:4px; color:var(--action); font-weight:600; }
-/* 级别徽章（§2：底 10%、描边 30%；需要动作红，文字用 token 本身；提醒琥珀，文字用调深的 --warn-text——浅色 --warn
-   对这块淡琥珀底只有 4.39:1，#1428；图标走 currentColor、跟着文字一起变，底和描边照旧混 --warn）。 / Level badges
-   (§2: a 10% ground, a 30% border; action red with the token itself as text; reminders amber with the darkened
-   --warn-text as text — light --warn is only 4.39:1 on this pale amber ground (#1428); the icon follows the text
-   through currentColor, and the ground and border still mix --warn). */
+.inbox-row.ib-new .ib-overdue { color:var(--action-text); }
+/* 级别徽章（§2：底 10%、描边 30%）：文字都用往 --fg 调深的派生 token——需要动作红用 --action-text（浅色 --action 对这块
+   淡红底只有 4.13:1），提醒琥珀用 --warn-text（浅色 --warn 只有 4.39:1，#1428）；图标走 currentColor、跟着文字一起变，
+   底和描边照旧混各自的状态色。 / Level badges (§2: a 10% ground, a 30% border): the text takes the token darkened
+   toward --fg in both colors — action red in --action-text (light --action is only 4.13:1 on this pale red ground),
+   reminders amber in --warn-text (light --warn is only 4.39:1, #1428); the icon follows the text through
+   currentColor, and the ground and border still mix their own status color. */
 .ib-badge { display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 10px; border-radius:999px; border:1px solid; font-size:12px; white-space:nowrap; justify-self:start; }
-.ib-badge-act { color:var(--action); border-color:color-mix(in srgb,var(--action) 30%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
+.ib-badge-act { color:var(--action-text); border-color:color-mix(in srgb,var(--action) 30%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
 .ib-badge-rem { color:var(--warn-text); border-color:color-mix(in srgb,var(--warn) 30%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
 /* 主按钮（§1：需要动作实心——底 --fg、字 --bg；提醒描边沿用 main button 的外观）。 / The primary button (§1:
    solid at the action level — a --fg ground with --bg text; reminders keep the main button's outlined look). */
@@ -277,8 +292,13 @@ main button:disabled { opacity:.5; cursor:not-allowed; }
 .banner b { font-size:14px; }
 .banner p { margin:0; }
 .banner code { font:12px var(--mono); background:var(--surface-2); border:1px solid var(--border); border-radius:4px; padding:1px 6px; }
-.banner-offline { color:var(--action); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
-.banner-offline b { color:var(--action); }
+/* 离线横幅（#1431）：正文和加粗标题用调深的 --action-text——浅色 --action 直接画在这块淡红底上只有 4.13:1，里面的 code
+   继承文字色、画在 --surface-2 上只有 4.41:1；底和描边照旧混 --action。 / The offline banner (#1431): the text and
+   the bold title take the darkened --action-text — light --action painted straight on this pale red ground is only
+   4.13:1, and the code inside, inheriting it over --surface-2, is only 4.41:1; the ground and border still mix
+   --action. */
+.banner-offline { color:var(--action-text); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
+.banner-offline b { color:var(--action-text); }
 .banner-stale, .banner-warn { color:var(--warn-text); border-color:color-mix(in srgb,var(--warn) 40%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
 .banner-stale b { color:var(--warn-text); }
 /* 项目警告横幅（#1419）横排：图标在左、和首行文字上对齐（13px 正文的行高是 19.5px，16px 的图标下移 2px），文字区占满剩余宽度、
@@ -396,9 +416,12 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
 .dispatch-body { margin:0 0 12px; padding:8px 10px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); font:12px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:12rem; overflow:auto; }
 .dispatch-labels { margin:0 0 12px; font-size:13px; color:var(--muted); }
 .dispatch-label { display:inline-block; margin:0 6px 4px 0; padding:1px 8px; border:1px solid var(--border-strong); border-radius:10px; font-size:12px; color:var(--fg); overflow-wrap:anywhere; }
-/* 成功结果行用绿色（--ok），不借琥珀色 .dc-cons——那是警告的颜色（#1327 浏览器验收）。 / The success line
-   is green (--ok) rather than borrowing the amber .dc-cons, which is the warning colour (#1327 browser check). */
-.dispatch-result { margin:0 0 12px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--ok) 40%,transparent); border-radius:var(--r); background:color-mix(in srgb,var(--ok) 10%,var(--surface)); color:var(--ok); font-size:13px; overflow-wrap:anywhere; }
+/* 成功结果行用绿色，不借琥珀色 .dc-cons——那是警告的颜色（#1327 浏览器验收）。文字是调深的 --ok-text：它画在 --ok
+   10% 混 --surface 的淡绿底上，浅色 --ok 直接当文字只有 4.38:1（#1431）；底和描边照旧混 --ok。 / The success line
+   is green rather than borrowing the amber .dc-cons, which is the warning colour (#1327 browser check). Its text is
+   the darkened --ok-text: it sits on a --ok 10% mix into --surface where light --ok as text is only 4.38:1 (#1431);
+   the ground and border still mix --ok. */
+.dispatch-result { margin:0 0 12px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--ok) 40%,transparent); border-radius:var(--r); background:color-mix(in srgb,var(--ok) 10%,var(--surface)); color:var(--ok-text); font-size:13px; overflow-wrap:anywhere; }
 .dispatch-note { margin:0 0 12px; color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
 /* 窄屏：按钮换行不挤压（确认派活 / 取消两颗并列放不下时各占一行）。 / Narrow screens: the buttons wrap
    instead of squeezing (when "confirm" and "cancel" no longer fit side by side, each takes its own row). */
@@ -994,18 +1017,20 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .fc-cell-l { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .fc-card-cmd { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 /* 「当前项目 · 未登记」小标与登记命令（#1408 / #1409）：小标照 .fc-part 的琥珀做法（warn 变量：描边 40%、底 10% 混
-   surface、字用 warn），深色主题跟着变量走；它是卡片这个 flex 列的直接子项，align-self:flex-start 让它只占文字那么宽、
-   不被拉成整行。小标与登记命令都逐字符可换行——英文小标「Current project · not registered」和长路径在 390 宽的单列卡
-   里也要折行、不能把卡撑破（所以不像 .fc-part 那样 nowrap）。登记命令和启动命令同为 code 元素（等宽来自元素默认），
-   颜色字号照 .fc-card-cmd。 / The "current project · not registered" tag and the registration command (#1408 /
+   surface、字用调深的 --warn-text——浅色 --warn 直接画在这块淡琥珀底上只有 4.39:1，#1431；深色 --warn-text 就是 --warn，
+   配色不变），深色主题跟着变量走；它是卡片这个 flex 列的直接子项，align-self:flex-start 让它只占文字那么宽、不被拉成
+   整行。小标与登记命令都逐字符可换行——英文小标「Current project · not registered」和长路径在 390 宽的单列卡里也要
+   折行、不能把卡撑破（所以不像 .fc-part 那样 nowrap）。登记命令和启动命令同为 code 元素（等宽来自元素默认），颜色
+   字号照 .fc-card-cmd。 / The "current project · not registered" tag and the registration command (#1408 /
    #1409): the tag follows .fc-part's amber approach (the warn variable: a 40% border, a ground 10% into
-   surface, warn text), so the dark theme tracks the variables; it is a direct child of the card's flex column,
-   and align-self:flex-start keeps it as wide as its text instead of stretching it into a full row. Both the tag
-   and the registration command break anywhere — the English tag "Current project · not registered" and a long
-   path must wrap inside a 390-wide single-column card instead of bursting it (hence no nowrap, unlike
-   .fc-part). The registration command is a code element like the launch command (monospace by the element's
-   default), colored and sized after .fc-card-cmd. */
-.fc-unreg { align-self:flex-start; padding:0 6px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:8px; background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:12px; line-height:16px; overflow-wrap:anywhere; }
+   surface, the darkened --warn-text as text — light --warn painted straight on this pale amber ground is only
+   4.39:1, #1431; in dark --warn-text is --warn, so the colors stay), so the dark theme tracks the variables;
+   it is a direct child of the card's flex column, and align-self:flex-start keeps it as wide as its text
+   instead of stretching it into a full row. Both the tag and the registration command break anywhere — the
+   English tag "Current project · not registered" and a long path must wrap inside a 390-wide single-column
+   card instead of bursting it (hence no nowrap, unlike .fc-part). The registration command is a code element
+   like the launch command (monospace by the element's default), colored and sized after .fc-card-cmd. */
+.fc-unreg { align-self:flex-start; padding:0 6px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:8px; background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn-text); font-size:12px; line-height:16px; overflow-wrap:anywhere; }
 .fc-reg-cmd { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 /* 「打开控制台」链接与登录提示（#1382）：链接用链接色并带下划线——卡片整页只读、周围都是纯文字，光靠颜色认不出
    这是能点的；链接与提示都逐字符可换行——英文提示一句较长，在 390 宽的单列卡里要折行、不能把卡撑破。两行都是卡片
@@ -1019,14 +1044,12 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .fc-card-open-hint { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 /* 卡住票列表与数据时间（#1380）：列表去掉符号；整块逐字符可换行、最小宽 0——200 码点的标题、300 码点的原因在
    390 宽的单列卡里也要折行，不能把卡撑破；议题号与原因用 muted，和标题分得开；「不全」小标照 .ib-badge-rem 的
-   琥珀做法，不换行（劈成两行就认不出是一个标记）——描边和底相同，文字还用 --warn、没跟着 #1428 换成 --warn-text
-   （这里和上面 .fc-unreg 的浅色对比度同样不到 4.5:1，留给后续议题）。 / The stuck list and the data time
-   (#1380): the list drops its markers; the whole block breaks anywhere at a zero minimum width — a 200-code-point
-   title or 300-code-point reason must wrap even in a 390-wide single-column card instead of bursting it; the
-   issue number and the reason read muted to stand apart from the title; the "incomplete" tag follows .ib-badge-rem's
-   amber approach and never wraps (split over two lines it stops reading as one tag) — same border and ground, but
-   its text is still --warn and did not move to --warn-text with #1428 (here and in .fc-unreg above, light contrast
-   still falls short of 4.5:1; left for a later issue). */
+   琥珀做法，不换行（劈成两行就认不出是一个标记）——描边和底相同，文字同样用调深的 --warn-text（#1431）。 / The
+   stuck list and the data time (#1380): the list drops its markers; the whole block breaks anywhere at a zero
+   minimum width — a 200-code-point title or 300-code-point reason must wrap even in a 390-wide single-column
+   card instead of bursting it; the issue number and the reason read muted to stand apart from the title; the
+   "incomplete" tag follows .ib-badge-rem's amber approach and never wraps (split over two lines it stops reading
+   as one tag) — same border and ground, the darkened --warn-text as its text too (#1431). */
 .fc-stuck { display:flex; flex-direction:column; gap:2px; min-width:0; overflow-wrap:anywhere; }
 .fc-stuck-h { color:var(--muted); font-size:12px; }
 .fc-stuck-list { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:2px; min-width:0; }
@@ -1034,16 +1057,20 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .fc-stuck-reason { color:var(--muted); }
 .fc-stale { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .fc-stuck-more { color:var(--muted); font-size:12px; }
-.fc-part { display:inline-block; margin-left:6px; padding:0 6px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:8px; background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:12px; line-height:16px; white-space:nowrap; cursor:help; }
+.fc-part { display:inline-block; margin-left:6px; padding:0 6px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:8px; background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn-text); font-size:12px; line-height:16px; white-space:nowrap; cursor:help; }
 
 /* ---------- 运行环境页 CI 卡片（#1126）：刷新按钮推到卡头右侧（卡头是 flex，seg-ctl 同款做法）；排队超
    10 分钟的 PR 行整行标黄。 / The infra page's CI card (#1126): the refresh button pushes to the card head's
    right (the head is flex, the seg-ctl's own trick); a PR row queued past 10 minutes flags amber whole. ---------- */
 /* 排队超 10 分钟的行（服务端 warn 给的，ADR 0018）：--warn 的淡底整行标黄，行内等待格的「⚠」小标沿用
-   .stale-tag 的警告色——文字不只靠颜色。 / A row queued past 10 minutes (warned by the server, ADR 0018): a
-   pale --warn fill flags the whole row, the wait cell's ⚠ mark rides .stale-tag's warning color — text, never
-   color alone. */
+   .stale-tag 的警告色——文字不只靠颜色。这块淡琥珀底上的小标换成调深的 --warn-text（浅色 --warn 直接画上去只有
+   4.39:1，#1431）；.stale-tag 自己那条规则不动，别处的「⚠ 遗留」小标照旧。 / A row queued past 10 minutes
+   (warned by the server, ADR 0018): a pale --warn fill flags the whole row, the wait cell's ⚠ mark rides
+   .stale-tag's warning color — text, never color alone. On this pale amber ground the mark takes the darkened
+   --warn-text (light --warn painted straight on it is only 4.39:1, #1431); the .stale-tag rule itself is
+   untouched, and the "⚠ leftover" marks elsewhere stay as they were. */
 .ci-warn { background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
+.ci-warn .stale-tag { color:var(--warn-text); }
 
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */

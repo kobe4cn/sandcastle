@@ -6,7 +6,9 @@
 // 加按文字 4.5:1 的锁。#1423 再加两条：琥珀横幅（数据过期、项目警告）的正文画在它自己的淡琥珀底上（--warn
 // 混 --surface 的 color-mix），浅色文字 token --warn-text 对这块底 ≥ 4.5:1，深色两份块都把 --warn-text 指回
 // --warn、配色不变。#1428 的收件箱「提醒」徽章和写操作确认弹窗的后果说明同理（文字同样用 --warn-text），各对自己
-// 规则里的淡琥珀底算。比值按 WCAG 相对亮度公式算，失败时在断言消息里写 token 名和比值。
+// 规则里的淡琥珀底算。#1431 起不再一处一处补：文件末尾的扫描把 page-style.ts 里所有「状态色文字 + 同色淡底」的规则
+// （外加一张显式组合表——淡底在外层元素、文字在内层元素的两组）找出来，浅色、两份深色都按 4.5:1 锁，带状态色淡底的
+// 规则新增时没管到文字就红。比值按 WCAG 相对亮度公式算，失败时在断言消息里写 token 名和比值。
 // The console's token contrast (#1029 dark, #1077 light): parse the two dark token blocks and the light :root
 // block out of the page-style.ts source and lock three things — the two dark blocks are identical (no
 // preprocessing, so dark is written twice); dark per §9: non-text tokens ≥ 3:1 against --surface / --bg
@@ -18,8 +20,12 @@
 // text on their own pale amber background (a color-mix of --warn into --surface) — in light the text token
 // --warn-text must reach 4.5:1 against it, and in dark both blocks point --warn-text back at --warn so the
 // colors stay. #1428's inbox "reminder" badge and the write dialogs' consequence note follow suit (their text
-// is --warn-text too), each computed against the pale amber ground in its own rule. Ratios follow the WCAG
-// relative-luminance formula; assertion messages name the token and the ratio.
+// is --warn-text too), each computed against the pale amber ground in its own rule. Since #1431 the patching stops
+// being one spot at a time: the scan at the end of this file finds every "status-color text on a pale ground of
+// the same color" rule in page-style.ts (plus an explicit table for the two pairs where the ground is on an outer
+// element and the text on an inner one) and locks them at 4.5:1 in light and both darks, going red whenever a
+// status-tinted ground is added without its text being seen to. Ratios follow the WCAG relative-luminance
+// formula; assertion messages name the token and the ratio.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -239,16 +245,24 @@ describe("consoleStyle 深色 token 对比度", () => {
 const lightBlock = SRC.match(/:root\s*\{([^}]*)\}/)?.[1] ?? "";
 const light = tokens(lightBlock);
 
-/** 浅色 --warn-text 的实际色值：它是 color-mix 混出来的，两个 token 名和比例都从浅色块里取，不在测试里写死；不是
- * 这个写法就报错。 / The light --warn-text's real color: it is a color-mix, and both token names and the ratio
- * are read from the light block rather than hard-coded; an error when it isn't written that way. */
-const lightWarnText = (): string => {
-  const text = colorMix(lightBlock.match(/--warn-text:\s*([^;]+);/)?.[1] ?? "");
-  if (!text) throw new Error("浅色 --warn-text 不是 color-mix(in srgb,var(--x) N%,var(--y)) 的写法 / light --warn-text isn't written as color-mix(in srgb,var(--x) N%,var(--y))");
-  expect(light[text.from], `缺 token / missing token: --${text.from}`).toBeTruthy();
-  expect(light[text.to], `缺 token / missing token: --${text.to}`).toBeTruthy();
-  return mix(light[text.from], text.pct, light[text.to]);
-};
+/** 某一套主题下一个文字 token 画出来的色值：hex 的 token 查表（tokens() 只收 hex）；派生的 -text token 只看它在这一块
+ * 里的写法——color-mix 就按比例混出来（两个 token 名和比例都从块里取，不在测试里写死），var(--y) 就跟着指过去；别的写法、
+ * 或者这一块根本没定义（深色两份块不写自己的 -text 行会继承浅色块的混色值，深色外观跟着变）都报错。 / The color a
+ * text token paints under one theme: a hex token comes off the table (tokens() only collects hex); a derived -text
+ * token is read from its own block alone — a color-mix is mixed at its own ratio (both token names and the ratio come
+ * from the block, never hard-coded here), a var(--y) is followed; anything else, or no definition in this block at
+ * all (a dark block that omits its own -text line inherits the light block's mixed value and dark changes with
+ * it), is an error. */
+function textColor(block: string, theme: Record<string, string>, token: string): string {
+  const hex = theme[token];
+  if (hex) return hex;
+  const value = block.match(new RegExp(`--${token}:\\s*([^;]+);`))?.[1] ?? "";
+  const mixed = colorMix(value);
+  if (mixed) return mix(textColor(block, theme, mixed.from), mixed.pct, textColor(block, theme, mixed.to));
+  const ref = value.match(/^var\(--([a-z0-9-]+)\)$/);
+  if (ref) return textColor(block, theme, ref[1]);
+  throw new Error(`--${token} 在这一块里没有能算出色值的定义（只认 hex、color-mix、var(--y)；深色两份块都要写自己的 -text 行） / --${token} has no color-resolving definition in this block (hex, color-mix or var(--y) only; each dark block needs its own -text line)`);
+}
 
 describe("consoleStyle 浅色 token 对比度", () => {
   it("浅色文字 token 对 --surface 和 --bg 的对比度 ≥ 4.5:1 / light text tokens contrast ≥ 4.5:1 against --surface and --bg", () => {
@@ -320,10 +334,10 @@ describe("consoleStyle 浅色 token 对比度", () => {
     // 算的得是规则实际画的颜色：正文用 --warn-text，底色是规则自己的 color-mix。 / What gets computed must be
     // what the rule paints: the text is --warn-text, the background the rule's own color-mix.
     expect(AMBER_RULE).toContain("color:var(--warn-text);");
-    const textColor = lightWarnText();
+    const text = textColor(lightBlock, light, "warn-text");
     const bg = ruleBackground(AMBER_RULE, light);
-    expect(contrast(textColor, bg), `--warn-text ${textColor} 对 / vs banner background ${bg}: ${contrast(textColor, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(textColor, light["surface-2"]), `--warn-text ${textColor} 对 / vs --surface-2 ${light["surface-2"]}: ${contrast(textColor, light["surface-2"]).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(text, bg), `--warn-text ${text} 对 / vs banner background ${bg}: ${contrast(text, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(text, light["surface-2"]), `--warn-text ${text} 对 / vs --surface-2 ${light["surface-2"]}: ${contrast(text, light["surface-2"]).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
   });
 
   // #1428：收件箱「提醒」徽章（.ib-badge-rem）和写操作确认弹窗的后果说明（.dc-cons）与琥珀横幅同病——文字画在
@@ -337,11 +351,203 @@ describe("consoleStyle 浅色 token 对比度", () => {
   // and this test recomputes, going red under 4.5. Neither holds code on --surface-2, so unlike the banner there
   // is no extra --surface-2 lock.
   it("浅色收件箱「提醒」徽章与写操作后果说明的文字是 --warn-text，对各自淡琥珀底的对比度 ≥ 4.5:1 / light inbox reminder badge and write-dialog consequence note draw their text in --warn-text, contrasting ≥ 4.5:1 against their own pale amber grounds", () => {
-    const textColor = lightWarnText();
+    const text = textColor(lightBlock, light, "warn-text");
     for (const [name, rule] of AMBER_TEXT_RULES) {
       expect(rule, name).toContain("color:var(--warn-text);");
       const bg = ruleBackground(rule, light);
-      expect(contrast(textColor, bg), `${name}: --warn-text ${textColor} 对 / vs background ${bg}: ${contrast(textColor, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(text, bg), `${name}: --warn-text ${text} 对 / vs background ${bg}: ${contrast(text, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+// #1431：状态色文字 + 同色淡底的扫描。#1423、#1428 各修各的那几处琥珀文字，后面又冒出工厂页的 .fc-unreg / .fc-part——
+// 不再一处一处补：把 page-style.ts 的单行规则全扫一遍，文字色是状态色（或它的 -text 派生）、底是同一状态色按百分比混
+// --surface / --bg 的，连同「淡底在外层元素、文字在内层元素」的那两组（显式组合表，不从 DOM 推断），浅色、两份深色都
+// 按 4.5:1 算一遍；12px 的小字（徽章、小标）同样按 4.5:1，不用大字的 3:1。浅色状态色直接当文字画在同色淡底上都不到
+// 4.5:1（红 4.13、琥珀 4.39、绿 4.38），所以浅色用往 --fg 调深的 -text token，深色把它原样指回状态色、配色不变。
+// 比例（-text 的 85%、底的 10% / 14%）都从源码里取，不写死在测试里。
+// #1431: the "status-color text on a pale ground of the same color" scan. #1423 and #1428 each fixed their own
+// amber spots, and then the factory page's .fc-unreg / .fc-part turned up — so the patching stops: every
+// single-line rule in page-style.ts is scanned, and those whose text color is a status color (or its derived -text
+// token) sitting on a ground of the same status color mixed by a percentage into --surface / --bg — together with
+// the two pairs whose ground is on an outer element and the text on an inner one (an explicit table, nothing
+// inferred from the DOM) — are computed at 4.5:1 in light and both darks; 12px small text (badges, tags) is held
+// to the same 4.5:1 with no large-text 3:1. In light a status color used directly as text on its own pale ground
+// always falls short (red 4.13, amber 4.39, green 4.38), so light uses the -text tokens darkened toward --fg and
+// dark points them straight back at the status colors, colors unchanged. The ratios (85% for -text, 10% / 14% for
+// the grounds) are read from the source, never hard-coded in the test.
+
+/** page-style.ts 里的状态色：文字和淡底都从这五个里取（样式表里没有 --err / --accent）。 / The status colors in
+ * page-style.ts: both text and pale grounds come from these five (the sheet has no --err / --accent). */
+const STATUS: readonly string[] = ["action", "warn", "running", "ok", "idle"];
+/** 带状态色淡底、但上面不直接画状态色文字的规则（扫描只看规则自己的文字色，跨元素的继承靠组合表）：看板的卡住列、
+ * 已合并列——列头是前景色的列名和画在 --surface-2 小圆片上的 muted 数字，卡片自带 --surface 底。再添这样的淡底规则
+ * 要在这里登记，否则「都有着落」那条会红。 / Rules with a pale status ground but no status-color text painted
+ * directly on them (the scan reads only a rule's own text color; inheritance across elements goes through the combo
+ * table): the board's stuck and merged columns — the column head is an --fg name and a --muted count on a
+ * --surface-2 pill, and the cards carry their own --surface ground. Register any new ground of this kind here or the
+ * "every ground is accounted for" case goes red. */
+const TINTED_NO_STATUS_TEXT = [".board-col-stuck", ".board-col-merged"];
+
+interface Rule {
+  selector: string;
+  decls: string;
+}
+
+/** 去掉注释的样式源码里的全部单行规则 `选择器 { 声明 }`：行首缩进（媒体查询里嵌套的规则）不算进选择器；跨行的只有
+ * token 块、媒体查询和关键帧。 / Every single-line rule `selector { declarations }` in the comment-stripped
+ * stylesheet: leading indentation (rules nested in a media query) stays out of the selector; the only multi-line
+ * blocks are token blocks, media queries and keyframes. */
+function lineRules(): Rule[] {
+  const css = SRC.replace(/\/\*[\s\S]*?\*\//g, "");
+  return [...css.matchAll(/^[ \t]*([^\s{};@/][^{}\n]*?)[ \t]*\{([^{}\n]*)\}[ \t]*$/gm)].map((m) => ({ selector: m[1], decls: m[2] }));
+}
+
+/** 一条规则里某个属性的值：按分号拆声明，`border-color` 不会被当成 `color`。 / One property's value in a rule:
+ * declarations are split on semicolons, so `border-color` never passes for `color`. */
+const prop = (rule: Rule, name: string): string | undefined =>
+  rule.decls.split(";").map((d) => d.trim()).find((d) => d.startsWith(`${name}:`))?.slice(name.length + 1);
+
+/** 某一套主题里一个 token 的 hex；表里没有就报错。 / A token's hex under one theme; an error when the table lacks it. */
+const hexOf = (theme: Record<string, string>, name: string): string => {
+  const hex = theme[name];
+  if (!hex) throw new Error(`缺 token / missing token: --${name}`);
+  return hex;
+};
+
+/** 规则里当文字用的状态色 token：`color:var(--x)` 或派生的 `color:var(--x-text)`，x 是五个状态色之一；其他文字色
+ * （--fg、--muted…）和图标的 fill / stroke 不算。 / The status-color token a rule uses as text: `color:var(--x)` or
+ * the derived `color:var(--x-text)` with x one of the five status colors; other text colors (--fg, --muted…) and
+ * icon fills / strokes don't count. */
+function statusText(rule: Rule): string | undefined {
+  const token = prop(rule, "color")?.match(/^var\(--([a-z0-9-]+)\)$/)?.[1] ?? "";
+  return STATUS.includes(token.replace(/-text$/, "")) ? token : undefined;
+}
+
+/** 规则的「状态色淡底」：background 写成 color-mix(in srgb,var(--x) N%,var(--surface | --bg))，x 是五个状态色之一；状态色
+ * 混别的底色（--surface-2、transparent…）是扫描不会算的写法，直接报错，不当成「没有淡底」放过去。 / A rule's "pale
+ * status ground": a background written color-mix(in srgb,var(--x) N%,var(--surface | --bg)) with x one of the five
+ * status colors; a status color mixed into anything else (--surface-2, transparent…) is a form this scan can't
+ * compute, so it errors out instead of passing as "no ground". */
+function tint(rule: Rule): { status: string; from: string; pct: number; to: string } | undefined {
+  const bg = colorMix(prop(rule, "background") ?? "");
+  if (!bg || !STATUS.includes(bg.from)) return undefined;
+  if (!["surface", "bg"].includes(bg.to)) {
+    throw new Error(`${rule.selector} 的淡底混的不是 --surface / --bg，扫描没算它 / ${rule.selector}'s ground mixes into neither --surface nor --bg and is left unscanned`);
+  }
+  return { status: bg.from, ...bg };
+}
+
+describe("consoleStyle 状态色文字 + 同色淡底扫描（#1431）", () => {
+  /** 一条被扫到的配对：是哪里的文字、用哪个文字 token、画在哪块淡底上。 / One scanned pair: whose text, which text
+   * token, and on which ground. */
+  interface Pair {
+    label: string;
+    text: string;
+    ground: NonNullable<ReturnType<typeof tint>>;
+  }
+
+  const rules = lineRules();
+  const ruleOf = (selector: string): Rule => {
+    const rule = rules.find((r) => r.selector === selector);
+    if (!rule) throw new Error(`找不到规则 / rule not found: ${selector}`);
+    return rule;
+  };
+
+  /** 单条规则里配成对的：文字色是状态色或它的 -text 派生，底是同一状态色的淡底。 / The pairs inside single rules:
+   * the text color is a status color or its derived -text token, the ground a pale mix of that same status color. */
+  const scanned = (): Pair[] =>
+    rules.flatMap((rule) => {
+      const text = statusText(rule);
+      const ground = tint(rule);
+      return text && ground && text.replace(/-text$/, "") === ground.status ? [{ label: rule.selector, text, ground }] : [];
+    });
+
+  /** 「淡底在外层元素、状态色文字在内层元素」的组合表：单条规则的扫描看不到跨元素的继承，这里显式列——[淡底所在的规则,
+   * 内层元素平时得色的规则, 在淡底上给它换成同色 -text token 的组合规则]，文字色从组合规则身上取。不从 DOM 推断：再添
+   * 这样的组合就加一行。 / The combos whose ground sits on an outer element and the status-color text on an inner
+   * one: a single rule's scan can't see inheritance across elements, so they are listed explicitly — [the rule with
+   * the ground, the rule that normally colors the inner element, the combo rule that swaps in the same color's -text
+   * token on that ground], the text color read off the combo rule. Nothing is inferred from the DOM: add a row for
+   * each new combo of this kind. */
+  const COMBOS = [
+    ["收件箱新事项行里的「已超时」 / the overdue mark on a new inbox row", ".inbox-row.ib-new", ".ib-overdue", ".inbox-row.ib-new .ib-overdue"],
+    ["排队超 10 分钟的 CI 行里的「⚠」小标 / the ⚠ mark on a CI row queued past 10 minutes", ".ci-warn", ".stale-tag", ".ci-warn .stale-tag"],
+  ] as const;
+  const combos = (): Pair[] =>
+    COMBOS.map(([name, ground, inner, combo]) => {
+      const g = tint(ruleOf(ground));
+      const innerText = statusText(ruleOf(inner));
+      const text = statusText(ruleOf(combo));
+      if (!g || !innerText || !text || new Set([g.status, innerText.replace(/-text$/, ""), text.replace(/-text$/, "")]).size !== 1) {
+        throw new Error(`${name}：${ground} 的淡底、${inner} 的文字色、${combo} 的文字色得是同一个状态色 / ${name}: the ground on ${ground}, the text on ${inner} and the text on ${combo} must be the same status color`);
+      }
+      return { label: `${name}（${combo}）`, text, ground: g };
+    });
+  const items = (): Pair[] => [...scanned(), ...combos()];
+
+  /** 三套主题：浅色、手动钉成深色、跟随系统的深色。 / The three themes: light, the manual dark, the system-following dark. */
+  const THEMES = [
+    ["浅色 / light", lightBlock, light],
+    ["手动钉成深色 / the manual dark block", manualBlock, manual],
+    ["跟随系统的深色 / the system-following dark block", mediaBlock, media],
+  ] as const;
+
+  it("单条规则里配成对的至少 8 条，点名的五条都在、各用自己的 -text token / at least 8 pairs inside single rules, the five named rules each on their own -text token", () => {
+    const found = scanned();
+    expect(found.length).toBeGreaterThanOrEqual(8);
+    for (const [selector, token] of [
+      [".ib-badge-act", "action-text"],
+      [".banner-offline", "action-text"],
+      [".dispatch-result", "ok-text"],
+      [".fc-unreg", "warn-text"],
+      [".fc-part", "warn-text"],
+    ] as const) {
+      expect(found.find((pair) => pair.label === selector)?.text, selector).toBe(token);
+    }
+  });
+
+  // 防空扫的第二道：新添一条只有淡底的规则（文字色靠继承或内层元素）时，单条规则的扫描看不见它，这里逼着作者表态。
+  // / The second guard against an empty sweep: a new ground-only rule (text color inherited or on an inner element)
+  // is invisible to the single-rule scan, so this makes its author say where its text stands.
+  it("带状态色淡底的规则都有着落：自己和文字配成对、当了组合表的淡底，或登记为上面不画状态色文字 / every rule with a pale status ground is accounted for: paired with its own text, a combo's ground, or registered as carrying no status text", () => {
+    const grounded = rules.filter((rule) => tint(rule)).map((rule) => rule.selector);
+    const found = scanned();
+    expect(grounded.length).toBeGreaterThanOrEqual(found.length);
+    for (const selector of grounded) {
+      const settled = found.some((pair) => pair.label === selector) || COMBOS.some(([, ground]) => ground === selector) || TINTED_NO_STATUS_TEXT.includes(selector);
+      expect(settled, `${selector} 带状态色淡底，但扫描没管到它上面的文字：把文字换成同色的 -text token、加进组合表，或登记进 TINTED_NO_STATUS_TEXT / ${selector} paints a pale status ground but the scan never sees its text: move the text to the same color's -text token, add it to the combo table, or register it in TINTED_NO_STATUS_TEXT`).toBe(true);
+    }
+    for (const selector of TINTED_NO_STATUS_TEXT) {
+      expect(tint(ruleOf(selector)), `${selector} 不再是带状态色淡底的规则，从 TINTED_NO_STATUS_TEXT 里删掉 / ${selector} is no longer a rule with a pale status ground; drop it from TINTED_NO_STATUS_TEXT`).toBeTruthy();
+    }
+  });
+
+  it("状态色文字对同色淡底的对比度浅色、两份深色都 ≥ 4.5:1（12px 的小字同样按 4.5:1），对淡底里 code 的 --surface-2 也 ≥ 4.5:1 / status-color text contrasts ≥ 4.5:1 against its pale ground in light and both darks (12px small text held to 4.5:1 too), and against --surface-2 for code inside the ground", () => {
+    for (const [themeName, block, theme] of THEMES) {
+      for (const { label, text, ground } of items()) {
+        const fg = textColor(block, theme, text);
+        const backs = [["淡底 / ground", mix(hexOf(theme, ground.from), ground.pct, hexOf(theme, ground.to))], ["--surface-2", hexOf(theme, "surface-2")]] as const;
+        for (const [what, back] of backs) {
+          const ratio = contrast(fg, back);
+          expect(ratio, `${label}（${themeName}）：--${text} ${fg} 对 / vs ${what} ${back}: ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  // 深色配色不变：-text token 在深色两份块里都直接指回状态色。只在浅色块里定义、深色不写的话，深色会继承浅色那行的
+  // color-mix、拿深色 token 再混一遍——比值多半还是够的，所以上面那条算比值的红不了，得按原文锁。
+  // / Dark colors stay: in both dark blocks every -text token points straight back at its status color. Defined in
+  // the light block alone, dark would inherit that color-mix line and re-mix with the dark tokens — the ratio would
+  // most likely still clear, so the ratio case above couldn't go red; this one locks the raw text.
+  it("深色配色不变：扫描用到的每个派生文字 token，两份深色块都原样指回状态色 / dark colors are unchanged: every derived text token the scan uses is pointed straight back at its status color in both dark blocks", () => {
+    const derived = [...new Set(items().map((item) => item.text))].filter((token) => token.endsWith("-text")).sort();
+    expect(derived).toEqual(expect.arrayContaining(["action-text", "ok-text", "warn-text"]));
+    for (const token of derived) {
+      for (const [name, block] of [["手动钉成深色的块 / the manual dark block", manualBlock], ["跟随系统的深色块 / the system-following dark block", mediaBlock]] as const) {
+        expect(block, `${name}: --${token}`).toContain(`--${token}:var(--${token.replace(/-text$/, "")});`);
+      }
     }
   });
 });
