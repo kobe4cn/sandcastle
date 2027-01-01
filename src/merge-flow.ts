@@ -11,7 +11,7 @@ import type { Forge, ForgeIssue, ForgePr, MergeMethod, PrCheck } from "./forge.t
 import type { Messages } from "./i18n.ts";
 import { splitChildren } from "./guide.ts";
 import { freshSendBacks } from "./issue-lists.ts";
-import { type ChecksWait, isBranchProtectionError, waitForChecks } from "./merge-checks.ts";
+import { type ChecksWait, type ChecksWaitOptions, isBranchProtectionError, waitForChecks } from "./merge-checks.ts";
 import type { Project } from "./profile.ts";
 import { attempt } from "./shell.ts";
 import { t } from "./term.ts";
@@ -37,11 +37,21 @@ export type HumanMergeHold =
  * Dependencies of the merge finish. waitForChecks / sleep / log / warn default to the real ones; tests inject fakes.
  */
 export type MergeFlowDeps = {
-  forge: Pick<Forge, "prChecks" | "prMergeable" | "mergePr" | "commentPr">;
+  forge: Pick<Forge, "prChecks" | "prMergeable" | "mergePr" | "commentPr" | "requiredCheckNames">;
   mergeMethod: MergeMethod;
   mergeRequires: Project["mergeRequires"];
   M: Pick<Messages, "reasonChecksFailed" | "reasonChecksQuota" | "reasonChecksTimeout" | "reasonBranchProtection" | "reasonMergeFailed" | "rebaseMergeFailed" | "rebasedMerged" | "reasonMainBroken" | "reasonMainBrokenUnknown" | "reasonHumanMerge" | "reasonHumanMergeUnknown" | "reasonHumanMergePr" | "reasonHumanMergePrUnknown" | "reasonSendBack" | "reasonSendBackUnknown">;
   baseRef: string;
+  /**
+   * 目标分支的裸分支名（不带 `origin/`），required 模式下读分支保护的必需检查名单时用（#1425；forge.requiredCheckNames 的参数，
+   * 分支名不合法时它抛错、这一轮算还在跑）。baseRef 带 remote 前缀，不能直接给它。不给时读不了名单：提示一次，照旧只按
+   * PR 上已出现的必需检查判断（旧调用和旧测试不用改）。
+   * The target branch's bare name (no `origin/`), used to read branch protection's required-check list in the required mode (#1425; the
+   * argument of forge.requiredCheckNames, which throws on an illegal branch name and counts as still running that round). baseRef carries
+   * the remote prefix and can't be passed to it. Without it the list can't be read: a hint prints once and the PR's already-present
+   * required checks are judged as before (old callers and tests need no change).
+   */
+  baseBranch?: string;
   host: { release(): void; reacquire(): Promise<void> };
   ciWaiting: Set<string>;
   signalSlotFreed(): void;
@@ -358,10 +368,14 @@ function holdOf(issueId: string, pr: string, d: MergeFlowDeps): Hold | undefined
 }
 
 let warnedNoChecks = false; // forge 不支持查检查的警告只打一次 / warn only once that the forge can't list checks
+// required 模式读不到分支保护的必需检查名单的提示只打一次（#1425）；和上面那条分开，各打各的。
+// Warn only once that the required-check list can't be read in the required mode (#1425); separate from the one above, each prints on its own.
+let warnedNoProtection = false;
 
 /** 复位「只警告一次」的状态，供测试用。 / Reset the warn-once state, for tests. */
 export function resetMergeFlowWarnings() {
   warnedNoChecks = false;
+  warnedNoProtection = false;
 }
 
 const logOf = (d: MergeFlowDeps) => d.log ?? ((msg: string) => console.log(msg));
@@ -426,6 +440,39 @@ function conflictNote(pr: string, d: MergeFlowDeps): string {
 }
 
 /**
+ * required 模式下交给 waitForChecks 的名单读法（#1425）：每轮经 forge.requiredCheckNames 读目标分支的必需检查名单，名单里还没在
+ * PR 上出现的检查由 waitForChecks 补成 pending 一起等。读不到保护规则（null）时不补、提示一次；forge 没实现这个方法或没给
+ * baseBranch 时返回 undefined——照旧只按 PR 上已出现的必需检查判断，同样提示一次。读名单抛错原样抛给 waitForChecks（当这一轮
+ * 还在跑、下一轮重读，不当成放行）。只在 checks 为 "required" 时用；提示不拼分支名（PR 验收那份的分支名来自外部 PR）。
+ * The list reader handed to waitForChecks in the required mode (#1425): each round reads the target branch's required-check list through
+ * forge.requiredCheckNames, and waitForChecks adds the list's names not yet on the PR as pending to wait for. When the protection rules
+ * can't be read (null) nothing is added and a hint prints once; a forge without the method or without baseBranch returns undefined —
+ * the PR's already-present required checks are judged as before, with the same one-time hint. A list read error propagates to
+ * waitForChecks as is (still running this round, reread next round, never a pass). Only used when checks is "required"; the hint never
+ * includes the branch name (on the PR-acceptance path it comes from an external PR).
+ */
+function requiredNamesOf(d: MergeFlowDeps): ChecksWaitOptions["requiredNames"] {
+  if (d.mergeRequires.checks !== "required") return undefined;
+  const names = d.forge.requiredCheckNames;
+  const base = d.baseBranch;
+  if (!names || !base) {
+    if (!warnedNoProtection) {
+      warnedNoProtection = true;
+      warnOf(d)(t(`  ⚠ forge 读不到分支保护的必需检查名单，按 PR 上已出现的必需检查判断（mergeRequires.checks: "required"）`, `  ⚠ The forge can't read the branch protection's required-check list; judging by the required checks already on the PR (mergeRequires.checks: "required")`));
+    }
+    return undefined;
+  }
+  return () => {
+    const r = names.call(d.forge, base);
+    if (r === null && !warnedNoProtection) {
+      warnedNoProtection = true;
+      warnOf(d)(t(`  ⚠ 读不到目标分支的分支保护规则（没开保护或没有读保护规则的权限），按 PR 上已出现的必需检查判断（mergeRequires.checks: "required"）`, `  ⚠ Can't read the target branch's protection rules (not protected, or no permission to read them); judging by the required checks already on the PR (mergeRequires.checks: "required")`));
+    }
+    return r;
+  };
+}
+
+/**
  * 等 PR 上的 forge 检查：等的时候议题留在 running 里但不算空位，并放开宿主机锁；等完先移出 ciWaiting 再重新拿锁。
  * Wait for the forge checks on a PR: meanwhile the ticket stays in running but doesn't count as a slot, and the host lock is released; afterwards leave ciWaiting first, then take the lock again.
  */
@@ -435,8 +482,11 @@ export async function waitChecksOffSlot(issueId: string, pr: string, d: MergeFlo
   d.signalSlotFreed();
   d.host.release();
   logOf(d)(t(`  ⧗ #${issueId} 等 PR #${pr} 上的检查（最多 ${d.mergeRequires.timeoutMinutes} 分钟，不占空位）`, `  ⧗ #${issueId} waiting for checks on PR #${pr} (up to ${d.mergeRequires.timeoutMinutes} minute${d.mergeRequires.timeoutMinutes === 1 ? "" : "s"}, not holding a slot)`));
+  // required 模式按分支保护的名单等还没出现的必需检查（#1425）；读不到名单时提示一次、照旧按 PR 上已出现的必需检查判断。
+  // In the required mode the required checks not yet on the PR are waited for against branch protection's list (#1425); when the list can't be read, a hint prints once and the PR's already-present required checks are judged as before.
+  const requiredNames = requiredNamesOf(d);
   try {
-    const r = await (d.waitForChecks ?? waitForChecks)(d.forge, pr, d.mergeRequires);
+    const r = await (d.waitForChecks ?? waitForChecks)(d.forge, pr, d.mergeRequires, { requiredNames });
     if (r.ok && r.noChecks)
       logOf(d)(t(`  · #${issueId} 的 PR #${pr} 上没有检查（没有 CI），只按门槛合并`, `  · No checks on PR #${pr} for #${issueId} (no CI); merging on the gate alone`));
     return r;

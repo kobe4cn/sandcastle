@@ -1,9 +1,10 @@
 // merge-flow：合并收尾的编排（等检查、分支保护、rebase 补救、空位与锁的时序），依赖全部用假的。
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { classifyFailure, EXTERNAL_QUOTA_REASON } from "../src/events.ts";
 import type { ForgePr, PrCheck } from "../src/forge.ts";
 import { messages } from "../src/i18n.ts";
-import type { ChecksWait } from "../src/merge-checks.ts";
+import type { ChecksWait, ChecksWaitOptions } from "../src/merge-checks.ts";
 import { prHumanMergeHold } from "../src/merge-checks.ts";
 import { type MergeFlowDeps, humanMergeGate, humanMergeGateAsHost, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, pushAfterRebaseMark, resetMergeFlowWarnings, sendBackHold, sendBacksAsHost, waitChecksOffSlot } from "../src/merge-flow.ts";
 import { isForgeQuota, untilForgeQuota } from "../src/schedule-quota.ts";
@@ -1094,6 +1095,184 @@ describe("外部额度（#392）", () => {
   });
 });
 
+describe("required 模式按分支保护名单等还没出现的必需检查（#1425）", () => {
+  const args = { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => ok };
+  /** 读不到保护规则（null）时的提示。 / The hint when the protection rules can't be read (null). */
+  const WARN_UNREADABLE = `  ⚠ 读不到目标分支的分支保护规则（没开保护或没有读保护规则的权限），按 PR 上已出现的必需检查判断（mergeRequires.checks: "required"）`;
+  /** forge 读不了名单（没实现 requiredCheckNames，或没给目标分支名）时的提示。 / The hint when the forge can't read the list (no requiredCheckNames, or no target branch name). */
+  const WARN_UNSUPPORTED = `  ⚠ forge 读不到分支保护的必需检查名单，按 PR 上已出现的必需检查判断（mergeRequires.checks: "required"）`;
+
+  /** 给假依赖配上名单的读法：目标分支是 main，记下每次调用的 this 和分支名，按 rounds 回放（回放完后重复最后一个，Error 抛出）。 */
+  // Equips the fake deps with a list reader: the target branch is main, every call's this and branch name are recorded, rounds replay in order (the last repeats, Errors throw).
+  function withRequiredNames(f: ReturnType<typeof fakeDeps>, ...rounds: (string[] | null | Error)[]) {
+    const calls: unknown[][] = [];
+    f.d.baseBranch = "main";
+    f.d.forge.requiredCheckNames = function (this: unknown, base: string) {
+      calls.push([this, base]);
+      const r = rounds.length > 1 ? rounds.shift()! : rounds[0];
+      if (r instanceof Error) throw r;
+      return r;
+    };
+    return calls;
+  }
+
+  /** 把假 waitForChecks 换成记下第 4 个参数、回 ok 的版本。 / Replaces the fake waitForChecks with one that records its 4th argument and returns ok. */
+  function recordOpts(f: ReturnType<typeof fakeDeps>) {
+    const opts: (ChecksWaitOptions | undefined)[] = [];
+    f.d.waitForChecks = async (_forge, _pr, _req, o) => {
+      opts.push(o);
+      return ok;
+    };
+    return opts;
+  }
+
+  it("forge 能读名单：不提示，waitForChecks 收到的 requiredNames 以 forge 为 this、用裸分支名（不带 origin/）读名单", async () => {
+    const f = fakeDeps({ checks: "required" });
+    const calls = withRequiredNames(f, ["ci", "lint"]);
+    const opts = recordOpts(f);
+    await mergeWhenReady(args, f.d);
+    expect(f.warns).toEqual([]);
+    expect(opts).toHaveLength(1);
+    expect(opts[0]?.requiredNames?.()).toEqual(["ci", "lint"]);
+    expect(calls).toEqual([[f.d.forge, "main"]]);
+    expect(f.d.baseRef).toBe(BASE);
+  });
+
+  it("读到 null（没开保护 / 没权限）：每轮照样回 null，提示只在第一次打", async () => {
+    const f = fakeDeps({ checks: "required" });
+    withRequiredNames(f, null);
+    const opts = recordOpts(f);
+    await mergeWhenReady(args, f.d);
+    expect(f.warns).toEqual([]);
+    expect(opts[0]?.requiredNames?.()).toBeNull();
+    expect(f.warns).toEqual([WARN_UNREADABLE]);
+    expect(opts[0]?.requiredNames?.()).toBeNull();
+    // 同一轮里再读一次不重复提示 / A second read in the same wait doesn't hint again
+    expect(f.warns).toEqual([WARN_UNREADABLE]);
+  });
+
+  it("读到 null 的提示同一次运行只打一次（跨两次调用）", async () => {
+    const a = fakeDeps({ checks: "required" });
+    withRequiredNames(a, null);
+    const b = fakeDeps({ checks: "required" });
+    withRequiredNames(b, null);
+    const optsA = recordOpts(a);
+    const optsB = recordOpts(b);
+    await mergeWhenReady(args, a.d);
+    expect(optsA[0]?.requiredNames?.()).toBeNull();
+    // 第二次调用照样读、照样回 null，但提示不再打。 / The second call still reads and still gets null, but the hint doesn't print again.
+    await mergeWhenReady(args, b.d);
+    expect(optsB[0]?.requiredNames?.()).toBeNull();
+    expect(a.warns).toEqual([WARN_UNREADABLE]);
+    expect(b.warns).toEqual([]);
+  });
+
+  it("forge 没实现 requiredCheckNames：不传 requiredNames，提示只打一次（跨两次调用）", async () => {
+    const a = fakeDeps({ checks: "required" });
+    a.d.baseBranch = "main";
+    const b = fakeDeps({ checks: "required" });
+    b.d.baseBranch = "main";
+    const optsA = recordOpts(a);
+    const optsB = recordOpts(b);
+    await mergeWhenReady(args, a.d);
+    await mergeWhenReady(args, b.d);
+    expect(optsA[0]?.requiredNames).toBeUndefined();
+    expect(optsB[0]?.requiredNames).toBeUndefined();
+    expect(a.warns).toEqual([WARN_UNSUPPORTED]);
+    expect(b.warns).toEqual([]);
+  });
+
+  it("没给目标分支名（旧调用）：不读名单、不传 requiredNames，提示只打一次", async () => {
+    const f = fakeDeps({ checks: "required" });
+    const calls: unknown[] = [];
+    f.d.forge.requiredCheckNames = function (this: unknown) {
+      calls.push(this);
+      return ["ci"];
+    };
+    const opts = recordOpts(f);
+    await mergeWhenReady(args, f.d);
+    await mergeWhenReady(args, f.d);
+    expect(calls).toEqual([]);
+    expect(opts.map((o) => o?.requiredNames)).toEqual([undefined, undefined]);
+    expect(f.warns).toEqual([WARN_UNSUPPORTED]);
+  });
+
+  it("读名单抛错（网络、畸形返回）不是「读不到保护规则」：不打提示，交给 waitForChecks 当这一轮还在跑", async () => {
+    const f = fakeDeps({ checks: "required" });
+    withRequiredNames(f, new Error("network"), ["ci"]);
+    const opts = recordOpts(f);
+    await mergeWhenReady(args, f.d);
+    expect(f.warns).toEqual([]);
+    expect(() => opts[0]?.requiredNames?.()).toThrow("network");
+    expect(opts[0]?.requiredNames?.()).toEqual(["ci"]);
+  });
+
+  it("checks 为 all / none 时不读名单、不提示，waitForChecks 收到的 requiredNames 是 undefined", async () => {
+    for (const checks of ["all", "none"] as const) {
+      const f = fakeDeps({ checks });
+      const calls = withRequiredNames(f, ["ci"]);
+      const opts = recordOpts(f);
+      await mergeWhenReady(args, f.d);
+      expect(calls).toEqual([]);
+      expect(f.warns).toEqual([]);
+      expect(opts[0]?.requiredNames).toBeUndefined();
+    }
+  });
+
+  it("forge 没有 prChecks（GitLab）：只有原来那条警告，不重复提示", async () => {
+    const f = fakeDeps({ checks: "required", noPrChecks: true });
+    const calls = withRequiredNames(f, ["ci"]);
+    await mergeWhenReady(args, f.d);
+    expect(f.warns).toEqual([`  ⚠ forge 不支持查 PR 上的检查，按没有检查合并（mergeRequires.checks: "required"）`]);
+    expect(calls).toEqual([]);
+  });
+
+  it("用真的 waitForChecks：名单里还没出现的必需检查补成 pending，超时留给人的原因里列出它", async () => {
+    const f = fakeDeps({ checks: "required" });
+    f.d.mergeRequires = { checks: "required", timeoutMinutes: 0 };
+    // PR 上一个必需检查都还没有：没有名单时会走「没有检查、只按门槛合并」，有名单时等到超时留 PR。
+    // Not one required check on the PR yet: without the list this takes "no checks, merge on the gate alone"; with it the wait times out and the PR is left.
+    f.d.forge.prChecks = () => [];
+    withRequiredNames(f, ["ci", "lint"]);
+    f.d.waitForChecks = undefined;
+    expect(await mergeWhenReady(args, f.d)).toBe("left");
+    expect(f.left).toEqual([M.reasonChecksTimeout("- ci\n- lint", 0)]);
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(f.logs).not.toContain("  · #7 的 PR #42 上没有检查（没有 CI），只按门槛合并");
+  });
+
+  it("rebase 补救路径（mergeAfterPush）同样读名单", async () => {
+    const f = fakeDeps({ checks: "required" });
+    const calls = withRequiredNames(f, ["ci"]);
+    const opts = recordOpts(f);
+    await mergeAfterPush("7", "42", f.d);
+    expect(opts[0]?.requiredNames?.()).toEqual(["ci"]);
+    expect(calls).toEqual([[f.d.forge, "main"]]);
+    expect(f.warns).toEqual([]);
+  });
+
+  // main.ts 有顶层副作用、不能 import：两份 MergeFlowDeps 的接线靠源码盯（照 test/events.test.ts 的源码锁写法）。
+  // main.ts has top-level side effects and can't be imported: the two MergeFlowDeps wirings are watched through the source (like the source locks in test/events.test.ts).
+  it("main.ts 两份 MergeFlowDeps 都给裸分支名：议题落地用 issue.target（baseRef 是带 origin/ 的 targetRef），PR 验收用 c.base", () => {
+    const src = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+    const between = (from: string, to: string) => {
+      const start = src.indexOf(from);
+      if (start < 0) throw new Error(`main.ts 里找不到 ${from} / not found in main.ts`);
+      const end = src.indexOf(to, start);
+      if (end < 0) throw new Error(`main.ts 里找不到 ${to} / not found in main.ts`);
+      return src.slice(start, end);
+    };
+    const landing = between("const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({", "humanMergeHold: humanMergeGateAsHost({");
+    // 两行之间隔着注释。 / A comment sits between the two lines.
+    expect(landing).toMatch(/\n\s*baseRef: targetRef\(issue\),\n(?:\s*\/\/[^\n]*\n)*\s*baseBranch: issue\.target,\n/);
+    const accept = between("const deps: MergeFlowDeps = {", "验收会话没有可放开的宿主机锁语义");
+    expect(accept).toMatch(/baseRef: `\$\{REMOTE\}\/\$\{c\.base\}`,\n(?:\s*\/\/[^\n]*\n)*\s*baseBranch: c\.base,\n/);
+    // MergeFlowDeps 只在这两处构造：新增一处也要给裸分支名，否则按「forge 读不了名单」提示、不补检查。
+    // MergeFlowDeps is built in exactly these two places: a new one must pass the bare branch name too, or it hints "the forge can't read the list" and adds no checks.
+    expect(src.match(/MergeFlowDeps => \(\{|: MergeFlowDeps = \{/g)).toHaveLength(2);
+  });
+});
+
 describe("英文文案", () => {
   it("main-broken 挡合并：PR 评论的原因和终端那行都是英文", async () => {
     setTermLanguage("en", {});
@@ -1147,5 +1326,31 @@ describe("英文文案", () => {
     await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: noRebase }, f.d);
     expect(f.left).toEqual([en.reasonChecksQuota(`- build (https://ci/9): ${QUOTA_NOTE}`)]);
     expect(en.reasonChecksQuota("- x")).not.toMatch(/[一-鿿]/);
+  });
+
+  it("required 模式读不到必需检查名单：两种提示都是英文、不带中文", async () => {
+    setTermLanguage("en", {});
+    const en = messages("en");
+    const args = { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => ok };
+    const unreadable = fakeDeps({ checks: "required" });
+    unreadable.d.baseBranch = "main";
+    unreadable.d.forge.requiredCheckNames = () => null;
+    const opts: (ChecksWaitOptions | undefined)[] = [];
+    unreadable.d.waitForChecks = async (_forge, _pr, _req, o) => {
+      opts.push(o);
+      return ok;
+    };
+    await mergeWhenReady(args, unreadable.d);
+    expect(opts[0]?.requiredNames?.()).toBeNull();
+    expect(unreadable.warns).toEqual([
+      `  ⚠ Can't read the target branch's protection rules (not protected, or no permission to read them); judging by the required checks already on the PR (mergeRequires.checks: "required")`,
+    ]);
+    resetMergeFlowWarnings();
+    const unsupported = fakeDeps({ checks: "required" });
+    unsupported.d.baseBranch = "main";
+    await mergeWhenReady(args, unsupported.d);
+    expect(unsupported.warns).toEqual([
+      `  ⚠ The forge can't read the branch protection's required-check list; judging by the required checks already on the PR (mergeRequires.checks: "required")`,
+    ]);
   });
 });

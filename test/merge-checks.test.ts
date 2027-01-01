@@ -208,6 +208,160 @@ describe("waitForChecks", () => {
   });
 });
 
+/** required 模式的配置。 / The config of the required mode. */
+const required = { checks: "required" as const, timeoutMinutes: 30 };
+
+describe("waitForChecks：required 模式按分支保护名单等还没出现的必需检查（#1425）", () => {
+  /** 假的名单读法：记下每次调用，按顺序回放，回放完后重复最后一个；Error 会被抛出。 / A fake list reader: records every call, replays in order and repeats the last; Errors throw. */
+  function namesStub(...rounds: (string[] | null | Error)[]) {
+    let n = 0;
+    const read = () => {
+      n++;
+      const r = rounds.length > 1 ? rounds.shift()! : rounds[0];
+      if (r instanceof Error) throw r;
+      return r;
+    };
+    return { read, count: () => n };
+  }
+
+  it("名单里在 PR 上还没出现的检查按 pending 计入：PR 列表先空、再 pending、再 pass → ok，不触发「没有检查」也不查可合并状态", async () => {
+    const c = clock();
+    // PR 和目标分支「冲突」也照等：名单非空时不再走空列表那条（含冲突判断），等不到就超时留 PR。
+    // A "conflicting" PR waits too: a non-empty list never takes the empty-list route (conflict check included) and times out to a PR left open.
+    const forge = withMergeable(fakeForge([], [pending("ci")], [pass("ci")]), "conflicting");
+    const opts = { ...c, requiredNames: () => ["ci"] };
+    expect(await waitForChecks(forge, "7", required, opts)).toEqual({ ok: true });
+    expect(c.slept).toEqual([30_000, 30_000]);
+    expect(forge.mergeableCalls).toEqual([]);
+    expect(forge.calls).toEqual([["7", true], ["7", true], ["7", true]]);
+  });
+
+  it("名单里的检查一直没出现：等到超时，未完成列表里含还没出现的那几个（按名单顺序、去重）", async () => {
+    const c = clock();
+    const forge = fakeForge([]);
+    const r = await waitForChecks(forge, "7", { checks: "required", timeoutMinutes: 2 }, { ...c, requiredNames: () => ["ci", "lint", "ci"] });
+    expect(r).toEqual({ ok: false, why: "timeout", checks: [pending("ci"), pending("lint")] });
+    expect(c.now()).toBe(2 * 60_000);
+  });
+
+  it("名单里的检查出现了但失败：照常返回失败", async () => {
+    const c = clock();
+    const forge = fakeForge([pass("lint")], [pass("lint"), fail("ci")]);
+    expect(await waitForChecks(forge, "7", required, { ...c, requiredNames: () => ["ci"] })).toEqual({ ok: false, why: "fail", checks: [fail("ci")] });
+    expect(c.slept).toEqual([30_000]);
+  });
+
+  it("PR 上已有的检查原样保留、不重复补：名单里已通过的 lint 不补，不在名单里的 build 照样等", async () => {
+    const c = clock();
+    const forge = fakeForge([pass("lint"), pending("build")]);
+    // 第一轮 PR 上缺 ci，补成 pending（接在 PR 自己的检查后面）；lint 已在 PR 上，名单里重复出现也不补。
+    // Round one: ci is missing on the PR and is added as pending (after the PR's own checks); lint is already there, so its repeat on the list adds nothing.
+    expect(await waitForChecks(forge, "7", { checks: "required", timeoutMinutes: 1 }, { ...c, requiredNames: () => ["ci", "lint", "ci"] })).toEqual({
+      ok: false,
+      why: "timeout",
+      checks: [pending("build"), pending("ci")],
+    });
+  });
+
+  it("读名单抛错（网络、畸形返回）：这一轮按还在跑、下一轮重读，不当成放行", async () => {
+    const c = clock();
+    const forge = fakeForge([fail("ci")], [pass("ci")]);
+    const names = namesStub(new Error("network"), ["ci"]);
+    const r = await waitForChecks(forge, "7", required, { ...c, requiredNames: names.read });
+    // 第一轮 PR 上 ci 是失败的，但名单没读到：不当成「没有名单」照旧判失败，先等一轮；下一轮名单读到、ci 通过才 ok。
+    // Round one has ci failing on the PR, but the list didn't load: it isn't judged a failure as if there were no list, and waits a round; the next round reads the list and ci passes.
+    expect(r).toEqual({ ok: true });
+    expect(names.count()).toBe(2);
+    expect(forge.calls).toHaveLength(2);
+  });
+
+  it("读名单一直抛错到超时：timeout、不带 quota（不是外部额度）；抛的是 forge 限流时带 quota", async () => {
+    const c = clock();
+    const forge = fakeForge([pass("ci")]);
+    const always = () => {
+      throw new Error("network");
+    };
+    expect(await waitForChecks(forge, "7", { checks: "required", timeoutMinutes: 1 }, { ...c, requiredNames: always })).toEqual({ ok: false, why: "timeout", checks: [] });
+    const rate = Object.assign(new Error("gh failed"), { stderr: "API rate limit exceeded" });
+    expect(await waitForChecks(fakeForge([pass("ci")]), "7", { checks: "required", timeoutMinutes: 1 }, { ...clock(), requiredNames: () => { throw rate; } })).toEqual({
+      ok: false,
+      why: "timeout",
+      checks: [],
+      quota: "API rate limit exceeded",
+    });
+  });
+
+  it("读不到保护规则（null）：不补，PR 上为空时宽限期后当作没有 CI（原行为）", async () => {
+    const c = clock();
+    const forge = fakeForge([]);
+    expect(await waitForChecks(forge, "7", required, { ...c, requiredNames: () => null })).toEqual({ ok: true, noChecks: true });
+    expect(c.now()).toBe(60_000);
+  });
+
+  it("受保护但没要求检查（空名单）：PR 上为空时同样宽限期后当作没有 CI", async () => {
+    const c = clock();
+    expect(await waitForChecks(fakeForge([]), "7", required, { ...c, requiredNames: () => [] })).toEqual({ ok: true, noChecks: true });
+    expect(c.now()).toBe(60_000);
+  });
+
+  it("名字按原文严格比较：大小写、首尾空白不同都算还没出现", async () => {
+    const c = clock();
+    const forge = fakeForge([pass("CI"), pass(" lint")]);
+    expect(await waitForChecks(forge, "7", { checks: "required", timeoutMinutes: 1 }, { ...c, requiredNames: () => ["ci", "lint"] })).toEqual({ ok: false, why: "timeout", checks: [pending("ci"), pending("lint")] });
+  });
+
+  it("名单畸形（不是数组、元素不是字符串或是空白串）：当这一轮读失败，不算「没有必需检查」", async () => {
+    for (const bad of ["ci", ["ci", 1], [null], {}, [""], [" ", "\t\n"]] as unknown as string[][]) {
+      const c = clock();
+      const forge = fakeForge([]);
+      const read = () => bad;
+      expect(await waitForChecks(forge, "7", { checks: "required", timeoutMinutes: 1 }, { ...c, requiredNames: read })).toEqual({ ok: false, why: "timeout", checks: [] });
+    }
+  });
+
+  it("checks 为 all / none 或 forge 没有 prChecks 时不读名单", async () => {
+    const calls: number[] = [];
+    const read = (): string[] | null => {
+      calls.push(1);
+      return ["ci"];
+    };
+    const forge = fakeForge([fail("ci")]);
+    expect(await waitForChecks(forge, "7", all, { requiredNames: read })).toEqual({ ok: false, why: "fail", checks: [fail("ci")] });
+    expect(await waitForChecks(forge, "7", { checks: "none", timeoutMinutes: 30 }, { requiredNames: read })).toEqual({ ok: true });
+    expect(await waitForChecks({}, "7", required, { requiredNames: read })).toEqual({ ok: true });
+    expect(calls).toEqual([]);
+  });
+
+  it("名单名字里的控制字符、反斜杠、近形字符、孤立代理项、超长串都原样留着：按原文补成 pending、按原文匹配，不抛错、不改写", async () => {
+    const tab = "ci\tjob";
+    const ansi = "ci\u001b[31m\u001b[0m";
+    const lf = "a\rb\nc\u0085d";
+    const lone = "a\ud800b";
+    const long = "x".repeat(5_000);
+    const names = [tab, ansi, lf, "ci\\job", "сi", lone, long];
+    // 超时结果里原样带出这些名字（和 PrCheck.name 同口径，清洗在写入评论的那一层）。
+    // The timeout result carries these names as they are (the same rule as PrCheck.name; cleaning happens where the comment is written).
+    const c = clock();
+    const r = await waitForChecks(fakeForge([]), "7", { checks: "required", timeoutMinutes: 1 }, { ...c, requiredNames: () => names });
+    expect(r).toEqual({ ok: false, why: "timeout", checks: names.map((name) => ({ name, state: "pending" })) });
+    // PR 上有同名（原文相等）的检查才算出现；清洗过的名字对不上。 / A check counts as present only under the verbatim name; a cleaned name never matches.
+    const forge = fakeForge([pass(tab), pass("сi"), pass("ci job"), pass(ansi.replace(/\u001b\[\d+m/g, "")), pass(lf.replace(/[\r\n\u0085]/g, ""))]);
+    const still = await waitForChecks(forge, "7", { checks: "required", timeoutMinutes: 1 }, { ...clock(), requiredNames: () => [tab, ansi, lf, "сi", lone, long] });
+    expect(still).toEqual({ ok: false, why: "timeout", checks: [pending(ansi), pending(lf), pending(lone), pending(long)] });
+  });
+
+  it("名单每轮重读：等 CI 期间保护规则变了也跟得上", async () => {
+    const c = clock();
+    const forge = fakeForge([pending("ci")], [pass("ci")], [pass("ci"), pass("lint")]);
+    // 第二轮 PR 上没有 lint 而名单多了它：补成 pending 接着等，第三轮 lint 出现并结束才 ok。
+    // Round two: the PR has no lint while the list gained it; it's added as pending and the wait goes on, ok only once lint shows up and finishes in round three.
+    const names = namesStub(["ci"], ["ci", "lint"]);
+    expect(await waitForChecks(forge, "7", required, { ...c, requiredNames: names.read })).toEqual({ ok: true });
+    expect(names.count()).toBe(3);
+    expect(c.slept).toEqual([30_000, 30_000]);
+  });
+});
+
 describe("isBranchProtectionError", () => {
   it.each([
     ["X Pull request #12 is not mergeable: the base branch policy prohibits the merge.", true],
