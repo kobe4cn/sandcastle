@@ -3,7 +3,9 @@
 // ≥ 3:1（WCAG 1.4.11）、文字 token ≥ 4.5:1；浅色文字 token（含表头的 --muted 对 --surface-2）≥ 4.5:1，
 // 而 --border 是纯装饰分隔线（§8/§9 口径），浅色不按非文字 3:1 锁。#1344 起另有两条：type-* 五个类型圆点
 // 底色进非文字清单；--action / --warn / --running / --ok 四个语义色被看板统计与状态行当文字用，浅深两套都
-// 加按文字 4.5:1 的锁。比值按 WCAG 相对亮度公式算，失败时在断言消息里写 token 名和比值。
+// 加按文字 4.5:1 的锁。#1423 再加两条：琥珀横幅（数据过期、项目警告）的正文画在它自己的淡琥珀底上（--warn
+// 混 --surface 的 color-mix），浅色文字 token --warn-text 对这块底 ≥ 4.5:1，深色两份块都把 --warn-text 指回
+// --warn、配色不变。比值按 WCAG 相对亮度公式算，失败时在断言消息里写 token 名和比值。
 // The console's token contrast (#1029 dark, #1077 light): parse the two dark token blocks and the light :root
 // block out of the page-style.ts source and lock three things — the two dark blocks are identical (no
 // preprocessing, so dark is written twice); dark per §9: non-text tokens ≥ 3:1 against --surface / --bg
@@ -11,8 +13,11 @@
 // --surface-2) ≥ 4.5:1, while --border is a purely decorative separator (§8/§9 wording) so light locks no
 // non-text 3:1. Since #1344 two more locks apply: the five type-* dot backgrounds join the non-text list, and
 // --action / --warn / --running / --ok — used as text by the board counters and status lines — get a text-ratio
-// 4.5:1 lock in both themes. Ratios follow the WCAG relative-luminance formula; assertion messages name the
-// token and the ratio.
+// 4.5:1 lock in both themes. #1423 adds two more: the amber banners (stale data, project warnings) draw their
+// text on their own pale amber background (a color-mix of --warn into --surface) — in light the text token
+// --warn-text must reach 4.5:1 against it, and in dark both blocks point --warn-text back at --warn so the
+// colors stay. Ratios follow the WCAG relative-luminance formula; assertion messages name the token and the
+// ratio.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -26,8 +31,10 @@ function tokens(block: string): Record<string, string> {
   return out;
 }
 
-const manual = tokens(SRC.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)?.[1] ?? "");
-const media = tokens(SRC.match(/:root:not\(\[data-theme="light"\]\)\s*\{([^}]*)\}/)?.[1] ?? "");
+const manualBlock = SRC.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)?.[1] ?? "";
+const mediaBlock = SRC.match(/:root:not\(\[data-theme="light"\]\)\s*\{([^}]*)\}/)?.[1] ?? "";
+const manual = tokens(manualBlock);
+const media = tokens(mediaBlock);
 
 /** sRGB 通道转线性值。 / An sRGB channel to its linear value. */
 const linear = (v: number): number => {
@@ -49,6 +56,47 @@ const luminance = (hex: string): number => {
 const contrast = (a: string, b: string): number => {
   const [l1, l2] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (l1 + 0.05) / (l2 + 0.05);
+};
+
+/** hex 的三个通道（带不带前导 # 都行：tokens() 存的值不带）。 / A hex color's three channels (with or without
+ * the leading # — tokens() stores them without). */
+const channels = (hex: string): number[] => {
+  const n = hex.replace("#", "");
+  return [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16));
+};
+
+/** `color-mix(in srgb, A p%, B)` 的结果（#1423）：两边都不透明时就是 gamma 编码的通道值逐个线性插值，和浏览器
+ * 同口径；这里四舍五入回整数通道，误差不到半个通道，远小于 4.5 这条线上留的余量。 / The result of
+ * `color-mix(in srgb, A p%, B)` (#1423): with both sides opaque it's a per-channel linear interpolation of the
+ * gamma-encoded channels, the same arithmetic the browser does; rounding back to whole channels here is under
+ * half a channel of error, far below the margin kept above 4.5.
+ */
+function mix(a: string, pct: number, b: string): string {
+  const [ca, cb] = [channels(a), channels(b)];
+  return `#${ca.map((v, i) => Math.round(v * pct + cb[i] * (1 - pct)).toString(16).padStart(2, "0")).join("")}`.toUpperCase();
+}
+
+/** `color-mix(in srgb,var(--x) N%,var(--y))` 里的两个 token 名和比例（小数）；不是这个写法回 undefined。 /
+ * The two token names and the ratio (a fraction) in `color-mix(in srgb,var(--x) N%,var(--y))`; undefined when
+ * it isn't written that way. */
+function colorMix(decl: string): { from: string; pct: number; to: string } | undefined {
+  const m = decl.match(/color-mix\(in srgb,\s*var\(--([a-z0-9-]+)\)\s+([\d.]+)%,\s*var\(--([a-z0-9-]+)\)\s*\)/);
+  return m ? { from: m[1], pct: Number(m[2]) / 100, to: m[3] } : undefined;
+}
+
+/** 琥珀横幅（数据过期、项目警告）共用的那条配色规则（#1423）：正文画在规则自己的淡琥珀底上，底色的两个 token
+ * 和比例从这里取，不在测试里写死。 / The amber banners' (stale data, project warnings) one shared color rule
+ * (#1423): the text sits on the rule's own pale amber background, and the background's two tokens and ratio are
+ * read from here rather than hard-coded in a test. */
+const AMBER_RULE = SRC.match(/\.banner-stale, \.banner-warn \{([^}]*)\}/)?.[1] ?? "";
+
+/** 某一套主题的 token 表下，横幅的底色：底色的 color-mix 从共用规则里取，取不到就报错——算的必须就是页面上画的
+ * 那块底。 / The banner's background under one theme's token table: the background's color-mix is read from the
+ * shared rule and is an error when it can't be — what gets computed must be the background actually painted. */
+const bannerBackground = (theme: Record<string, string>): string => {
+  const bg = colorMix(AMBER_RULE.match(/background:\s*([^;]+);/)?.[1] ?? "");
+  if (!bg) throw new Error("琥珀横幅规则的背景不是 color-mix(in srgb,var(--x) N%,var(--y)) 的写法 / the amber banner rule's background isn't written as color-mix(in srgb,var(--x) N%,var(--y))");
+  return mix(theme[bg.from], bg.pct, theme[bg.to]);
 };
 
 /** §9 的非文字 / 文字 token 清单。type-* 是 #1344 的看板类型圆点底色（非文字）。 / §9's non-text and text
@@ -134,6 +182,20 @@ describe("consoleStyle 深色 token 对比度", () => {
       ).toBeGreaterThanOrEqual(4.5);
     }
   });
+
+  // #1423：深色横幅配色不变。两份深色块都把 --warn-text 直接指回 --warn——不写这一行会继承浅色块的混色值，深色
+  // 就跟着变；--warn 对同一块淡琥珀底本来就够。tokens() 只收 hex，所以这条按原文查。
+  // #1423: the dark banner colors stay. Both dark blocks point --warn-text straight back at --warn — left out,
+  // they would inherit the light block's mixed value and dark would change with it; --warn already clears the
+  // bar on the same pale amber background. tokens() only collects hex, so this one checks the raw text.
+  it("深色琥珀横幅配色不变：两份深色块的 --warn-text 都是 --warn，对横幅混色底的对比度 ≥ 4.5:1 / dark amber banner colors are unchanged: both dark blocks set --warn-text to --warn, which contrasts ≥ 4.5:1 against the banner's mixed background", () => {
+    for (const [name, block] of [["手动钉成深色的块 / the manual dark block", manualBlock], ["跟随系统的深色块 / the system-following dark block", mediaBlock]] as const) {
+      expect(block, name).toContain("--warn-text:var(--warn);");
+    }
+    const bg = bannerBackground(manual);
+    expect(contrast(manual["warn"], bg), `--warn ${manual["warn"]} 对 / vs banner background ${bg}: ${contrast(manual["warn"], bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(manual["warn"], manual["surface-2"]), `--warn ${manual["warn"]} 对 / vs --surface-2 ${manual["surface-2"]}: ${contrast(manual["warn"], manual["surface-2"]).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  });
 });
 
 // 浅色只有一份 :root 块：正则要求 :root 后紧跟空白和花括号，:root[data-theme="dark"] 与
@@ -144,7 +206,8 @@ describe("consoleStyle 深色 token 对比度", () => {
 // dark blocks (:root[data-theme="dark"] and :root:not([data-theme="light"])) don't match. Light locks no
 // non-text 3:1 — --border is 1.23:1 against --surface and 1.13:1 against --surface-2, a purely decorative
 // separator (docs/design/console.md §8/§9 wording); locking it would contradict the "light borders stay" decision.
-const light = tokens(SRC.match(/:root\s*\{([^}]*)\}/)?.[1] ?? "");
+const lightBlock = SRC.match(/:root\s*\{([^}]*)\}/)?.[1] ?? "";
+const light = tokens(lightBlock);
 
 describe("consoleStyle 浅色 token 对比度", () => {
   it("浅色文字 token 对 --surface 和 --bg 的对比度 ≥ 4.5:1 / light text tokens contrast ≥ 4.5:1 against --surface and --bg", () => {
@@ -203,5 +266,26 @@ describe("consoleStyle 浅色 token 对比度", () => {
         `--${name} ${hex} 对 / vs --surface-2 ${surface2}: ${contrast(hex, surface2).toFixed(2)}:1`,
       ).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  // #1423：琥珀横幅（数据过期、项目警告）的正文画在「--warn 混 --surface」的淡琥珀底上，浅色 --warn 直接当文字
+  // 只有 4.39:1，所以文字改用 --warn-text（--warn 往 --fg 调深）。两边的 token 名和比例都从源码里取：改了
+  // 混色比例这条测试跟着重算，掉到 4.5 以下就红。横幅里的 code 继承文字色、画在 --surface-2 上，一并锁。
+  // #1423: the amber banners (stale data, project warnings) draw their text on a pale amber background (--warn
+  // mixed into --surface); light --warn as text is only 4.39:1 there, so the text moves to --warn-text (--warn
+  // darkened toward --fg). Both token names and ratios come from the source: change a ratio and this test
+  // recomputes, going red under 4.5. The banner's code inherits the text color on --surface-2 and is locked too.
+  it("浅色琥珀横幅正文 --warn-text 对横幅混色底的对比度 ≥ 4.5:1 / light amber banner text --warn-text contrasts ≥ 4.5:1 against the banner's mixed background", () => {
+    // 算的得是规则实际画的颜色：正文用 --warn-text，底色是规则自己的 color-mix。 / What gets computed must be
+    // what the rule paints: the text is --warn-text, the background the rule's own color-mix.
+    expect(AMBER_RULE).toContain("color:var(--warn-text);");
+    const text = colorMix(lightBlock.match(/--warn-text:\s*([^;]+);/)?.[1] ?? "");
+    if (!text) throw new Error("浅色 --warn-text 不是 color-mix(in srgb,var(--x) N%,var(--y)) 的写法 / light --warn-text isn't written as color-mix(in srgb,var(--x) N%,var(--y))");
+    expect(light[text.from], `缺 token / missing token: --${text.from}`).toBeTruthy();
+    expect(light[text.to], `缺 token / missing token: --${text.to}`).toBeTruthy();
+    const textColor = mix(light[text.from], text.pct, light[text.to]);
+    const bg = bannerBackground(light);
+    expect(contrast(textColor, bg), `--warn-text ${textColor} 对 / vs banner background ${bg}: ${contrast(textColor, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(textColor, light["surface-2"]), `--warn-text ${textColor} 对 / vs --surface-2 ${light["surface-2"]}: ${contrast(textColor, light["surface-2"]).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
   });
 });
