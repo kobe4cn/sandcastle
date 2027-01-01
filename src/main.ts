@@ -147,7 +147,7 @@ import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, veri
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { entersPrep, heldByLabel, pruneSkips, skipOnce } from "./skip-log.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
+import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, recordFailedChecks, withMergeEvents } from "./events.ts";
 // 时间线的开工时刻与日志观测（#1200）：deliveryStartMs / readTimelineInput 是纯读取，console/ 不回导入 main.ts，无环。
 // The timeline's start moment and log observations (#1200): deliveryStartMs / readTimelineInput are pure reads, and
 // console/ never imports main.ts back, so no cycle.
@@ -2299,7 +2299,13 @@ function recordIssueFailure(
     evidence?: string;
     /** 同一条交付的同一种失败只记一次（#868 落地重跑）。 / Record this delivery's same failure only once (#868 landing reruns). */
     once?: boolean;
-    /** 检查失败留 PR 时的失败检查名（#1411）：只有 finishMerge 经 withMergeEvents 的留 PR 出口给。 / Failed check names when a failed check leaves the PR (#1411): only finishMerge's leave-PR exit via withMergeEvents passes them. */
+    /**
+     * 检查失败留 PR 时的失败检查名（#1411）：finishMerge 经 withMergeEvents 的 merge 阶段留 PR 出口给，rebase 补救路径
+     * （rebaseAndMerge 经 recordFailedChecks，#1413）force-push 后检查没通过的 rebase 阶段出口也给；其余留 PR 不带。
+     * Failed check names when a failed check leaves the PR (#1411): passed by finishMerge's merge-phase leave-PR exit via
+     * withMergeEvents, and by the rebase-phase exit of the rebase rescue path (rebaseAndMerge via recordFailedChecks, #1413)
+     * when the checks fail after the force-push; other leaves pass none.
+     */
     checks?: string[];
   },
 ): void {
@@ -3722,8 +3728,11 @@ const rebasePushDeps = (branch: string): RebasePushDeps => ({
  * The caller holds the host lock (withHost). Opening the sandbox, rebasing and running the gate happen with the lock released (like build, touching only this ticket's branch and worktree;
  * the ticket is still in running, so its files can't be claimed by new tickets; the ticket isn't closed, so cleanup won't remove its worktree); the lock is retaken before push and merge.
  * Meanwhile other tickets may merge into main first: then this merge fails and the PR is left open as usual.
+ * 返回值比 MergeResult 多一个可选的 checks：只有 push 之后等检查没通过而留 PR 时带失败检查名（#1413），见函数末尾。
+ * The return value adds one optional field to MergeResult, checks: carried only when the wait for checks after the push fails
+ * and the PR is left (#1413), see the end of the function.
  */
-async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = true): Promise<MergeResult> {
+async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = true): Promise<MergeResult & { checks?: string[] }> {
   if (isExternal(issue)) return { ok: false, reason: M.rebaseExternal(issue.branch) };
   host.release();
   let opened: Awaited<ReturnType<typeof sandcastle.createSandbox>> | undefined;
@@ -3922,8 +3931,26 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
       opened = undefined;
       tenants = [];
     }
-    // 等检查、再重试合并（merge-flow.ts）。 / Wait for checks, then retry the merge (merge-flow.ts).
-    return await mergeAfterPush(issue.id, pr, mergeDeps(issue, pr, host));
+    // 等检查、再重试合并（merge-flow.ts）。force-push 后检查没通过而留 PR 的，那条 rebase 阶段的事件带上失败的检查名（#1413）：
+    // 这条路径自己建 mergeDeps，捕获不到 finishMerge 给 mergeWhenReady 包的那份 forge（withMergeEvents），所以在这里另包——
+    // 每次进到这一步新建一份记录，untilAfterLimit 重跑也一样；merge-flow.ts 不改（ADR 0003），名字只附在返回值上，
+    // 由 finishMerge 的 rebase 闭包随事件记下。只有「没合并且没被挡下」时最近一轮才有失败的检查（mergeAfterPush 只调一次
+    // waitForChecks，有 fail 的那一轮当场判定返回）：超时、和目标分支冲突、held（main-broken / human-merge）、检查通过后
+    // 合并重试用尽或被分支保护挡下都是空；失败描述命中 CI 额度的也靠 failedCheckNames 回空。
+    // Wait for checks, then retry the merge (merge-flow.ts). When the checks fail after the force-push and the PR is left,
+    // that rebase-phase event carries the failed check names (#1413): this path builds its own mergeDeps and cannot capture
+    // the forge finishMerge wrapped for mergeWhenReady (withMergeEvents), so it wraps here instead — a fresh record each
+    // time this step is reached, untilAfterLimit reruns included; merge-flow.ts is untouched (ADR 0003), the names ride
+    // only on the return value, and finishMerge's rebase closure records them with the event. The latest round has failed
+    // checks only when the PR was not merged and nothing held it (mergeAfterPush calls waitForChecks once, and a round with
+    // a fail decides and returns at once): a timeout, a conflict with the base, a hold (main-broken / human-merge), and a
+    // leave after the checks passed — merge retries exhausted or blocked by branch protection — all read empty; a failure
+    // whose description hits CI billing is left empty by failedCheckNames too.
+    const deps = mergeDeps(issue, pr, host);
+    const rec = recordFailedChecks(deps.forge);
+    const r = await mergeAfterPush(issue.id, pr, { ...deps, forge: rec.forge });
+    if (!r.ok && !r.held && rec.failed().length > 0) return { ...r, checks: rec.failed() };
+    return r;
   } finally {
     // 删租户和关沙箱分开：沙箱没建成（saveDeliveryState、fetch 或 createSandbox 抛错）时也要删本次租户，
     // 这时只删租户、不调 isolation.cleanup，和 build / fullGateAt 建沙箱失败时一致；等检查前已删过的 tenants 已清空，不重删。
@@ -4857,10 +4884,13 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // A direct main-broken hold after the checks (merge-flow's holdOf) is policy too: withMergeEvents also wraps mainBrokenHold,
   // so a non-empty result (fail-closed included) makes leaveForHuman record merge / policy, matching held → policy on the rebase path (ADR 0007).
   // 检查失败留 PR 的那条事件带上失败的检查名（#1411）：withMergeEvents 包 forge.prChecks 记下最近一轮失败的检查，随 event 传进
-  // leaveForHuman；超时、held、冲突等其余出口的 event 不带 checks。
+  // leaveForHuman；超时、held、冲突等其余出口的 event 不带 checks。rebase 补救那条自己包（rebaseAndMerge 里，#1413）：
+  // force-push 后检查没通过时 rr 带 checks，随下面那条 rebase 事件记下；rebase 冲突、门槛失败等其余 rebase 失败的 rr 不带。
   // The event for a failed check leaving the PR carries the failed check names (#1411): withMergeEvents wraps forge.prChecks to
   // remember the latest round's failed checks and passes them along in event to leaveForHuman; the other exits (a timeout, held,
-  // a conflict) carry no checks.
+  // a conflict) carry no checks. The rebase recovery wraps on its own (inside rebaseAndMerge, #1413): when the checks fail after
+  // the force-push rr carries checks and they go down with the rebase event below; other rebase failures (a conflict, a failed
+  // gate) carry none.
   let rebaseEvent = false;
   // 等检查 / 合并的每个出口前再查一次议题状态（#1232）：落地入口查过没关，等 CI 期间人手动合并了 PR 或关了议题时，
   // mergePr 会失败、流程接着走 rebase 补救（开沙箱、可能 force-push），然后给已关闭的议题贴 pr-open、在已合并的
@@ -4888,7 +4918,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
       rebase: closed.rebase(async () => {
         const rr = await untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host), undefined, { comment: limitedComment(issue.id) });
         if (!rr.ok) {
-          recordIssueFailure(rr.reason, { issue: issue.id, phase: "rebase", class: mergeFailureClass(rr), notify: "leftForHuman" });
+          recordIssueFailure(rr.reason, { issue: issue.id, phase: "rebase", class: mergeFailureClass(rr), notify: "leftForHuman", checks: rr.checks });
           rebaseEvent = true;
         }
         return rr;
