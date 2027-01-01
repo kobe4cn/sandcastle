@@ -966,6 +966,20 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .fc-cell-n { font-size:14px; font-weight:600; }
 .fc-cell-l { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .fc-card-cmd { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+/* 「当前项目 · 未登记」小标与登记命令（#1408 / #1409）：小标照 .fc-part 的琥珀做法（warn 变量：描边 40%、底 10% 混
+   surface、字用 warn），深色主题跟着变量走；它是卡片这个 flex 列的直接子项，align-self:flex-start 让它只占文字那么宽、
+   不被拉成整行。小标与登记命令都逐字符可换行——英文小标「Current project · not registered」和长路径在 390 宽的单列卡
+   里也要折行、不能把卡撑破（所以不像 .fc-part 那样 nowrap）。登记命令和启动命令同为 code 元素（等宽来自元素默认），
+   颜色字号照 .fc-card-cmd。 / The "current project · not registered" tag and the registration command (#1408 /
+   #1409): the tag follows .fc-part's amber approach (the warn variable: a 40% border, a ground 10% into
+   surface, warn text), so the dark theme tracks the variables; it is a direct child of the card's flex column,
+   and align-self:flex-start keeps it as wide as its text instead of stretching it into a full row. Both the tag
+   and the registration command break anywhere — the English tag "Current project · not registered" and a long
+   path must wrap inside a 390-wide single-column card instead of bursting it (hence no nowrap, unlike
+   .fc-part). The registration command is a code element like the launch command (monospace by the element's
+   default), colored and sized after .fc-card-cmd. */
+.fc-unreg { align-self:flex-start; padding:0 6px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:8px; background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:12px; line-height:16px; overflow-wrap:anywhere; }
+.fc-reg-cmd { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 /* 「打开控制台」链接与登录提示（#1382）：链接用链接色并带下划线——卡片整页只读、周围都是纯文字，光靠颜色认不出
    这是能点的；链接与提示都逐字符可换行——英文提示一句较长，在 390 宽的单列卡里要折行、不能把卡撑破。两行都是卡片
    这个 flex 列的直接子项，宽度跟着卡走（卡自己 min-width:0），窄屏不需要另加 max-width。

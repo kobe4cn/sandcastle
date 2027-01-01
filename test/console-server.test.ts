@@ -6548,7 +6548,7 @@ describe("startConsole", () => {
     }
   });
 
-  it("工厂页骨架（#1322、#1380）：导航第八项、路由区块、五个合计格与「不全」小标、fc-* 中文文案齐全、区块只读没有按钮、g f 跳页进帮助、进路由按需拉取", () => {
+  it("工厂页骨架（#1322、#1380、#1409）：导航第八项、路由区块、五个合计格与「不全」小标、fc-* 中文文案齐全（含空登记说明与「当前项目 · 未登记」标记）、区块只读没有按钮、g f 跳页进帮助、进路由按需拉取", () => {
     const page = consolePage();
     // 导航项在趋势与运行环境之间（顺序数组三处锁：nav 本体、ROUTES、e2e 的导航用例）。 / The nav entry sits
     // between trends and infra (three order locks: the nav itself, ROUTES, and the e2e nav case).
@@ -6586,7 +6586,10 @@ describe("startConsole", () => {
       ["fc-err-notProject", "不是 sandpipe 项目"],
       ["fc-err-broken", "状态文件损坏"],
       ["fc-cmd", "cd {p} &amp;&amp; sandpipe ui"],
-      ["fc-empty-guide", "还没登记项目：运行 sandpipe projects add &lt;路径&gt;"],
+      ["fc-empty-guide", "工厂页汇总本机多个项目的进度"],
+      ["fc-empty-note", "要加其他项目，运行 sandpipe projects add &lt;路径&gt;。只有一个项目不用登记，登记与否不影响流水线。登记信息只保存在本机。"],
+      ["fc-unreg", "当前项目 · 未登记"],
+      ["fc-reg-cmd", "sandpipe projects add {p}"],
       ["fc-regfail", "登记文件读不出来"],
       ["fc-fail-msg", "工厂数据加载失败，稍后再试。"],
       ["fc-as-of", "数据时间"],
@@ -6647,6 +6650,13 @@ describe("startConsole", () => {
     expect(rule(".fc-card {")).toContain("border:1px solid");
     expect(rule(".fc-card-path {")).toContain("overflow-wrap:anywhere");
     expect(rule(".fc-card-cmd {")).toContain("overflow-wrap:anywhere");
+    // 样式（#1409）：「当前项目 · 未登记」小标与登记命令逐字符可换行——英文小标与长路径在 390 宽的单列卡里也要
+    // 折行、不撑破卡；小标用 warn 变量（深色主题自动跟随）。 / Styles (#1409): the "current project · not
+    // registered" tag and the registration command break anywhere — the English tag and a long path must wrap
+    // inside a 390-wide single-column card instead of bursting it; the tag rides the warn variable (dark theme follows).
+    expect(rule(".fc-unreg {")).toContain("overflow-wrap:anywhere");
+    expect(rule(".fc-unreg {")).toContain("var(--warn)");
+    expect(rule(".fc-reg-cmd {")).toContain("overflow-wrap:anywhere");
     // 样式（#1382）：「打开控制台」链接与登录提示逐字符可换行——英文提示在 390 宽的单列卡里也要折行、不撑破卡；
     // 链接用链接色、提示是 muted 小字。 / Styles (#1382): the "open console" link and its sign-in hint break
     // anywhere — the English hint must wrap inside a 390-wide single-column card instead of bursting it; the link
@@ -6682,7 +6692,7 @@ describe("startConsole", () => {
     }
   });
 
-  it("工厂页英文文案（#1322）：计数名、控制器三态、三种错误说明与空登记引导都是英文", () => {
+  it("工厂页英文文案（#1322、#1409）：计数名、控制器三态、三种错误说明、空登记说明与「当前项目 · 未登记」标记都是英文", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
       const page = consolePage();
@@ -6699,7 +6709,10 @@ describe("startConsole", () => {
         ["fc-err-notProject", "Not a sandpipe project"],
         ["fc-err-broken", "State files broken"],
         ["fc-cmd", "cd {p} &amp;&amp; sandpipe ui"],
-        ["fc-empty-guide", "No projects registered yet: run sandpipe projects add &lt;path&gt;"],
+        ["fc-empty-guide", "The factory page sums up progress across several projects on this machine"],
+        ["fc-empty-note", "To add another project, run sandpipe projects add &lt;path&gt;. A single project needs no registration, and registering never affects the pipeline. The registry is saved on this machine only."],
+        ["fc-unreg", "Current project · not registered"],
+        ["fc-reg-cmd", "sandpipe projects add {p}"],
         ["fc-regfail", "Can&#39;t read the project registry"],
         ["fc-fail-msg", "Factory data failed to load; try again later."],
         ["fc-as-of", "Data as of"],
@@ -6711,6 +6724,20 @@ describe("startConsole", () => {
       ] as const) {
         expect(page, id).toContain(`<span id="${id}" hidden>${en}</span>`);
       }
+      // #1409 的文案（空登记说明的标题与正文、「当前项目 · 未登记」标记）在英文页面里是英文：同 id 的隐藏 span 不带
+      // 中文版（页面脚本注释里本来就有中文说明文字，所以按 span 比对、不按整页搜中文）；#1322 那句旧引导整页不再出现。
+      // / The #1409 copy (the empty-registry note's title and body, the "current project · not registered" tag)
+      // is English on the English page: the same hidden spans never carry the Chinese version (the page script's
+      // comments hold Chinese prose anyway, so the check matches spans rather than searching the page for Chinese);
+      // #1322's old one-sentence guide is gone from the whole page.
+      for (const [id, zh] of [
+        ["fc-empty-guide", "工厂页汇总本机多个项目的进度"],
+        ["fc-empty-note", "要加其他项目，运行 sandpipe projects add &lt;路径&gt;。"],
+        ["fc-unreg", "当前项目 · 未登记"],
+      ] as const) {
+        expect(page, id).not.toContain(`<span id="${id}" hidden>${zh}`);
+      }
+      expect(page).not.toContain("还没登记项目：运行 sandpipe projects add");
       // 合计行的待审 / 卡住标签与「不全」小标内联英文（#1380）：小标默认隐藏，标题（悬停）说明合计只是已有数据的
       // 项目之和；#1323 的占位说明不再出现。 / The totals row's in-review / stuck labels and the "incomplete"
       // tag inline English (#1380): the tag is hidden by default, its hover title explains the totals sum only the
@@ -6732,7 +6759,7 @@ describe("startConsole", () => {
     }
   });
 
-  it("工厂页渲染（#1322、#1380）：fcNum / fcPct 的 null 与非有限数回 —、renderFactory 照 /api/factory 画合计与卡片、待审 / 卡住为 null 画 —、过期的卡标数据时间、卡住票列表只用 textContent（无原因写原因未知、坏条目跳过）、带合法 consoleUrl 的卡出「打开控制台」链接与登录提示而不带或不合法只画启动命令（#1382）、forgeIncomplete 出「不全」、错误卡只画错误说明、空登记与登记读不了进说明、bad shape 与拉取失败进失败行（连新两格与小标一起清）、守卫丢弃离开页面后的响应", async () => {
+  it("工厂页渲染（#1322、#1380）：fcNum / fcPct 的 null 与非有限数回 —、renderFactory 照 /api/factory 画合计与卡片、待审 / 卡住为 null 画 —、过期的卡标数据时间、卡住票列表只用 textContent（无原因写原因未知、坏条目跳过）、带合法 consoleUrl 的卡出「打开控制台」链接与登录提示而不带或不合法只画启动命令（#1382）、带 unregistered 的卡出「当前项目 · 未登记」标记与登记命令而错误卡只出标记、不是 true 什么都不画、路径里的特殊字符只成文字（#1409）、forgeIncomplete 出「不全」、错误卡只画错误说明、空登记出说明文字与登记读不了进说明、bad shape 与拉取失败进失败行（连新两格与小标一起清）、守卫丢弃离开页面后的响应", async () => {
     const page = consolePage();
     const grab = (name: string) => {
       const s = page.indexOf("function " + name + "(");
@@ -6795,7 +6822,10 @@ describe("startConsole", () => {
       other: "在别的机器",
       err: { missing: "路径不存在", notProject: "不是 sandpipe 项目", broken: "状态文件损坏" },
       cmd: "cd {p} && sandpipe ui",
-      emptyGuide: "还没登记项目：运行 sandpipe projects add <路径>",
+      emptyGuide: "工厂页汇总本机多个项目的进度",
+      emptyNote: "要加其他项目，运行 sandpipe projects add <路径>。只有一个项目不用登记，登记与否不影响流水线。登记信息只保存在本机。",
+      unreg: "当前项目 · 未登记",
+      regCmd: "sandpipe projects add {p}",
       regfail: "登记文件读不出来",
       fail: "工厂数据加载失败，稍后再试。",
       asOf: "数据时间",
@@ -6987,6 +7017,122 @@ describe("startConsole", () => {
     expect(cards3[1]!.kids[2].className).toContain("t-action");
     expect(cards3[1]!.kids[2].kids[0].kids[0].getAttribute("href")).toBe("#i-action");
     expect(cards3[1]!.kids[2].kids[1].textContent).toBe("未在跑");
+    // 后面各段共用的一张普通好卡（在跑、零数）。 / One plain good card (running, all zeros) shared by the sections below.
+    const plain = { name: "a", path: "/tmp/a", controller: "online", counts: { running: 1, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 };
+    // —— 「当前项目 · 未登记」标记与登记命令（#1408 / #1409）——
+    // 只认 unregistered === true（数据层只给当前项目没登记的那一张卡）：正常卡在路径下画小标、启动命令下再画一行登记
+    // 命令 sandpipe projects add <卡的 path>；错误卡（目录不存在 / 不是 sandpipe 项目）只画小标、不给登记命令（登记
+    // 一个不是 sandpipe 项目的目录没有意义）；不是 true（缺键、字符串、数字、对象、null）什么都不画。文字只经
+    // textContent——路径带标签、&、引号、反斜杠、控制字符、近形字符、超长串时原样成文字、不生出元素；fcOk 不看这个
+    // 字段，坏值不让整页进失败行。
+    // / —— The "current project · not registered" tag and the registration command (#1408 / #1409) ——
+    // Only unregistered === true counts (the data layer sets it on the one card of an unregistered current
+    // project): a normal card draws the tag under its path and the registration command sandpipe projects add
+    // <the card's path> under its launch command; an error card (a missing directory / not a sandpipe project) draws
+    // the tag only and no registration command (registering a non-sandpipe directory is pointless); anything but
+    // true (no key, a string, a number, an object, null) draws nothing. Text rides textContent only — a path with
+    // tags, ampersands, quotes, backslashes, control characters, look-alike characters or an overlong run turns into
+    // literal text and spawns no element; fcOk never looks at the field, so a bad value never sends the whole page
+    // into the failure line.
+    const draw = (projects: unknown[], extra: Record<string, unknown> = {}): FcEl[] => {
+      api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: false, totals: { running: 0, mergedToday: 0, revertRate: null }, projects, ...extra });
+      return doc.getElementById("fc-cards").kids;
+    };
+    const unregOf = (card: FcEl): FcEl | undefined => card.kids.find((k) => k.className === "fc-unreg");
+    const regOf = (card: FcEl): FcEl | undefined => card.kids.find((k) => k.className === "fc-reg-cmd");
+    // 正常卡：小标紧跟路径（在徽标与计数格之前）、是一行纯文字；登记命令是启动命令下面的一个 code 元素，命令里的
+    // 路径就是卡上的 path。 / A normal card: the tag sits right under the path (before the badge and the count
+    // cells) as one line of plain text; the registration command is a code element under the launch command and
+    // carries the card's own path.
+    const marked = draw([{ ...plain, path: "/tmp/current", unregistered: true }])[0]!;
+    expect(marked.className).toBe("fc-card");
+    expect(marked.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-unreg", "fc-ctl t-ok", "fc-grid", "fc-card-cmd", "fc-reg-cmd"]);
+    expect(marked.kids[2]!.tag).toBe("span");
+    expect(marked.kids[2]!.textContent).toBe("当前项目 · 未登记");
+    expect(marked.kids[2]!.kids).toHaveLength(0);
+    expect(marked.kids[5]!.textContent).toBe("cd /tmp/current && sandpipe ui");
+    expect(marked.kids[6]!.tag).toBe("code");
+    expect(marked.kids[6]!.textContent).toBe("sandpipe projects add /tmp/current");
+    expect(marked.kids[6]!.kids).toHaveLength(0);
+    expect(doc.getElementById("fc-fail").hidden).toBe(true);
+    // 带「打开控制台」链接时登记命令仍在最下面（链接 → 提示 → 启动命令 → 登记命令）。 / With the "open console"
+    // link the registration command still comes last (link → hint → launch command → registration command).
+    const markedOpen = draw([{ ...plain, path: "/tmp/current", unregistered: true, consoleUrl: "http://127.0.0.1:4567/" }])[0]!;
+    expect(markedOpen.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-unreg", "fc-ctl t-ok", "fc-grid", "fc-card-open", "fc-card-open-hint", "fc-card-cmd", "fc-reg-cmd"]);
+    expect(markedOpen.kids[8]!.textContent).toBe("sandpipe projects add /tmp/current");
+    // 路径里的特殊字符只成文字：标签、&、两种引号、反斜杠、控制字符（TAB / LF / CR / NUL）、双向控制符、近形字符、空串、
+    // 超长串，另有 String.replace 会当成替换模式的 $ 写法和路径自己带的 {p} 占位（所以用 split().join() 整串替换）——
+    // 标记与命令都是原样的一行文字，不生出 img / script 之类的元素，整页不进失败行。 / Special characters in the
+    // path stay text: tags, ampersands, both quotes, a backslash, control characters (TAB / LF / CR / NUL), a bidi
+    // control, look-alike characters, an empty string and an overlong run, plus the $ spellings String.replace would
+    // read as replacement patterns and a {p} placeholder inside the path itself (hence the whole-string
+    // split().join()) — the tag and the command are the same literal line, no img / script element ever appears, and
+    // the whole page stays out of the failure line.
+    const oddPaths = [
+      ["标签", "<img src=x onerror=alert(1)>"],
+      ["script 标签", "</code><script>alert(1)</script>"],
+      ["&", "/tmp/a&b"],
+      ["实体", "/tmp/&lt;img&gt;"],
+      ["双引号", '/tmp/a"b'],
+      ["单引号", "/tmp/a'b"],
+      ["反斜杠", "/tmp/a\\b"],
+      ["TAB", "/tmp/a\tb"],
+      ["LF", "/tmp/a\nb"],
+      ["CR", "/tmp/a\rb"],
+      ["NUL", "/tmp/a\0b"],
+      ["双向控制符", "/tmp/a\u202Eb"],
+      ["全角斜杠", "/tmp/ａ/ｂ"],
+      ["西里尔字母", "/tmp/с"],
+      ["$ 替换模式", "/tmp/$&$1$'"],
+      ["占位符本身", "/tmp/{p}"],
+      ["空串", ""],
+      ["超长串", `/${"x".repeat(5000)}`],
+    ] as const;
+    for (const [label, path] of oddPaths) {
+      const card = draw([{ ...plain, path, unregistered: true }])[0]!;
+      expect(unregOf(card)?.textContent, label).toBe("当前项目 · 未登记");
+      const reg = regOf(card);
+      expect(reg?.tag, label).toBe("code");
+      expect(reg?.textContent, label).toBe(`sandpipe projects add ${path}`);
+      expect(reg?.kids, label).toHaveLength(0);
+      expect(card.kids.map((k) => k.tag).join(","), label).not.toMatch(/img|script/);
+      expect(doc.getElementById("fc-fail").hidden, label).toBe(true);
+    }
+    // 错误卡（目录不存在 / 不是 sandpipe 项目 / 状态文件损坏）带标志：只多一个小标（路径下、错误说明前），不给登记
+    // 命令——登记一个不是 sandpipe 项目的目录没有意义。 / An error card (a missing directory / not a sandpipe
+    // project / broken state files) with the flag: only the tag is added (under the path, before the error note),
+    // no registration command — registering a non-sandpipe directory is pointless.
+    for (const error of ["missing", "notProject", "broken"] as const) {
+      const card = draw([{ ...plain, path: "/tmp/current", unregistered: true, error }])[0]!;
+      expect(card.className, error).toBe("fc-card fc-card-err");
+      expect(card.kids.map((k) => k.className), error).toEqual(["fc-card-name", "fc-card-path", "fc-unreg", "fc-card-errnote"]);
+      expect(unregOf(card)?.textContent, error).toBe("当前项目 · 未登记");
+      expect(regOf(card), error).toBeUndefined();
+      expect(card.kids.some((k) => k.className === "fc-card-cmd"), error).toBe(false);
+    }
+    // 不是 true：缺键、字符串（"true" / "yes"）、数字 1、对象、null——正常卡与错误卡都不画标记和登记命令，卡和没有
+    // 这个字段时一模一样，整页不进失败行（fcOk 不看这个字段）。 / Anything but true: no key, a string ("true" /
+    // "yes"), the number 1, an object, null — neither a normal card nor an error card draws the tag or the
+    // registration command, each card is exactly what it is without the field, and the whole page stays out of the
+    // failure line (fcOk never looks at the field).
+    const [noKey, noKeyErr] = draw([plain, { ...plain, path: "/tmp/e", error: "missing" }]);
+    expect(noKey!.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-ok", "fc-grid", "fc-card-cmd"]);
+    expect(unregOf(noKey!)).toBeUndefined();
+    expect(regOf(noKey!)).toBeUndefined();
+    expect(noKeyErr!.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-card-errnote"]);
+    for (const bad of [undefined, "true", "yes", 1, {}, null] as const) {
+      const [card, errCard] = draw([
+        { ...plain, unregistered: bad },
+        { ...plain, path: "/tmp/e", error: "missing", unregistered: bad },
+      ]);
+      expect(card!.kids.map((k) => k.className), String(bad)).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-ok", "fc-grid", "fc-card-cmd"]);
+      expect(unregOf(card!), String(bad)).toBeUndefined();
+      expect(regOf(card!), String(bad)).toBeUndefined();
+      expect(errCard!.kids.map((k) => k.className), String(bad)).toEqual(["fc-card-name", "fc-card-path", "fc-card-errnote"]);
+      expect(unregOf(errCard!), String(bad)).toBeUndefined();
+      expect(regOf(errCard!), String(bad)).toBeUndefined();
+      expect(doc.getElementById("fc-fail").hidden, String(bad)).toBe(true);
+    }
     // —— 「打开控制台」链接（#1382）—— / —— The "open console" link (#1382) ——
     // 卡带合法 consoleUrl（页面再校验 ^http://127\.0\.0\.1:\d{1,5}/$，只监听本机）：卡底出链接与登录提示，顺序是
     // 链接 → 提示 → 启动命令（命令照旧保留——链接打开的是没登录的页面，命令是另一条路）；href 原样、新标签页、
@@ -6995,7 +7141,6 @@ describe("startConsole", () => {
     // only): the card's foot gains the link and its sign-in hint, ordered link → hint → launch command (the command
     // stays — the link opens an unsigned-in page, the command is the other way in); href verbatim, a new tab, rel
     // carrying noopener noreferrer, text riding textContent only.
-    const plain = { name: "a", path: "/tmp/a", controller: "online", counts: { running: 1, mergedToday: 0, review: null, stuck: null }, stuckCards: null, revertRate: null, merged30: 0, reverted30: 0 };
     const withUrl = (consoleUrl: unknown, extra: Record<string, unknown> = {}): FcEl[] => {
       api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: false, totals: { running: 1, mergedToday: 0, revertRate: null }, projects: [{ ...plain, ...extra, consoleUrl }] });
       return doc.getElementById("fc-cards").kids;
@@ -7254,12 +7399,28 @@ describe("startConsole", () => {
     } finally {
       nowSpy.mockRestore();
     }
-    // 空登记：说明块显出来，标题是整句引导。 / An empty registry: the note shows with the guide sentence as its title.
+    // 空登记（#1409）：说明块显出来，标题一句（工厂页汇总本机多个项目的进度）、正文是登记说明（怎么加别的项目、
+    // 只有一个项目不用登记、登记与否不影响流水线、登记信息只保存在本机）；旧的一句引导不再出现。
+    // / An empty registry (#1409): the note shows with a one-line title (the factory page sums up this
+    // machine's projects) and the registration explanation as its body (how to add another project, a single
+    // project needs no registration, registering never affects the pipeline, the registry stays on this machine);
+    // the old one-sentence guide is gone.
     api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: true, totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });
     expect(doc.getElementById("fc-empty").hidden).toBe(false);
-    expect(doc.getElementById("fc-empty-title").textContent).toBe("还没登记项目：运行 sandpipe projects add <路径>");
-    expect(doc.getElementById("fc-empty-why").textContent).toBe("");
+    expect(doc.getElementById("fc-empty-title").textContent).toBe("工厂页汇总本机多个项目的进度");
+    expect(doc.getElementById("fc-empty-why").textContent).toBe("要加其他项目，运行 sandpipe projects add <路径>。只有一个项目不用登记，登记与否不影响流水线。登记信息只保存在本机。");
     expect(doc.getElementById("fc-cards").kids).toHaveLength(0);
+    // 空登记而当前项目没登记（#1408 之后的现状）：说明块和带标记的当前项目卡同屏——卡上有小标与登记命令，说明块
+    // 照出，合计照卡画。 / An empty registry with an unregistered current project (the state since #1408): the
+    // note and the flagged current project's card share the screen — the card carries the tag and the
+    // registration command, the note still shows and the totals follow the card.
+    draw([{ ...plain, path: "/tmp/current", unregistered: true }], { empty: true, totals: { running: 1, mergedToday: 0, revertRate: null } });
+    expect(doc.getElementById("fc-empty").hidden).toBe(false);
+    expect(doc.getElementById("fc-empty-title").textContent).toBe("工厂页汇总本机多个项目的进度");
+    expect(doc.getElementById("fc-cards").kids).toHaveLength(1);
+    expect(unregOf(doc.getElementById("fc-cards").kids[0]!)?.textContent).toBe("当前项目 · 未登记");
+    expect(regOf(doc.getElementById("fc-cards").kids[0]!)?.textContent).toBe("sandpipe projects add /tmp/current");
+    expect(t("fc-n-running")).toBe("1");
     // 登记文件本身读不了：标题换说明、原因行是服务端给的可打印错误（textContent）。 / The registry file itself
     // unreadable: the title swaps to the note, the reason line is the server's printable error (textContent).
     api.renderFactory({ at: "2026-12-30T12:00:00.000Z", empty: false, error: "EACCES: /x/y/projects.json", totals: { running: 0, mergedToday: 0, revertRate: null }, projects: [] });

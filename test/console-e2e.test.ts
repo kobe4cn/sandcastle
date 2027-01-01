@@ -35,6 +35,7 @@ import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
+import { canonical } from "../src/projects.ts";
 import { buildTodo } from "../src/todo.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -435,6 +436,22 @@ describe("控制台场景走通 e2e（#1009）", () => {
       const openHintRule = consoleStyle().split("\n").find((l) => l.startsWith(".fc-card-open-hint {")) ?? "";
       expect(openHintRule).toContain("overflow-wrap:anywhere");
       expect(narrowBlock).not.toContain("fc-card-open");
+      // 「当前项目 · 未登记」小标与登记命令（#1409）同样逐字符可换行：英文小标「Current project · not registered」和
+      // 带长路径的 sandpipe projects add <路径> 在 390 宽的单列卡里要折行、不能把卡撑破；小标是卡的直接子项、只占文字
+      // 那么宽（align-self:flex-start），颜色走 warn 变量。两条规则在窄屏块外、块内没有对它们的改写。
+      // / The "current project · not registered" tag and the registration command (#1409) break anywhere as well:
+      // the English tag "Current project · not registered" and sandpipe projects add <a long path> must wrap
+      // inside a 390px single-column card instead of bursting it; the tag is a direct child of the card only as
+      // wide as its text (align-self:flex-start), colored through the warn variable. Both rules live outside the
+      // narrow block and nothing inside rewrites them.
+      const unregRule = consoleStyle().split("\n").find((l) => l.startsWith(".fc-unreg {")) ?? "";
+      expect(unregRule).toContain("overflow-wrap:anywhere");
+      expect(unregRule).toContain("align-self:flex-start");
+      expect(unregRule).not.toContain("white-space:nowrap");
+      const regCmdRule = consoleStyle().split("\n").find((l) => l.startsWith(".fc-reg-cmd {")) ?? "";
+      expect(regCmdRule).toContain("overflow-wrap:anywhere");
+      expect(narrowBlock).not.toContain("fc-unreg");
+      expect(narrowBlock).not.toContain("fc-reg-cmd");
     };
     const root = tempDir();
     writeFreshLease(root);
@@ -1717,7 +1734,7 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
   /** 一棵假节点树里的全部标签名（数链接用）。 / Every tag name in a fake-node tree (for counting links). */
   const tagsOf = (e: PageEl): string[] => [e.tag, ...e.kids.flatMap(tagsOf)];
 
-  type Card = { name: string; path: string; error?: string; controller: string; forgeAt: string | null; consoleUrl?: string };
+  type Card = { name: string; path: string; error?: string; controller: string; counts: { running: number }; forgeAt: string | null; consoleUrl?: string; unregistered?: true };
   type FactoryApi = { empty: boolean; totals: { running: number; mergedToday: number; review: number | null; stuck: number | null; revertRate: number | null; forgeIncomplete: boolean }; projects: Card[] };
 
   /**
@@ -1811,7 +1828,7 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
   };
 
   /** 整个场景：夹具 → 真实 /api/factory → 真实页面脚本，中英各跑一遍（文案随语言）。 / The whole scene: fixtures → the real /api/factory → the real page script, once per language (the copy follows it). */
-  const expectJump = async (open: string, hint: string, asOf: string, more: string): Promise<void> => {
+  const expectJump = async (open: string, hint: string, asOf: string, more: string, unreg: string): Promise<void> => {
     const root = tempDir();
     seedConsoleDemo(root);
     const registry = seedFactoryDemo(root);
@@ -1830,13 +1847,23 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
     const f = JSON.parse(r.body) as FactoryApi;
     expect(f.empty).toBe(false);
     expect(f.projects).toHaveLength(3);
-    const a = f.projects.find((p) => p.path === root);
+    // 演示登记文件里只有 B、C（#1409 夹具）：A 是当前项目（控制台所在仓库）没登记的卡——路径是真实路径（canonical：
+    // 符号链接、/var 与 /private/var 回到同一个写法，macOS 的临时目录就经 /var）、带 unregistered、排最前；B、C 是登记里的
+    // 卡，没有这个键。 / The demo registry holds only B and C (the #1409 fixture): A is the current project's (the
+    // console's own repository) unregistered card — its path is the real one (canonical: a symlink, /var against
+    // /private/var, folds back to one spelling; macOS's temp directory sits behind /var), it carries unregistered
+    // and comes first; B and C are registered cards with no such key.
+    const real = canonical(root);
+    const a = f.projects.find((p) => p.path === real);
     expect(a).toBeDefined();
+    expect(f.projects[0]).toBe(a);
+    expect(a!.unregistered).toBe(true);
     expect(a!.consoleUrl).toBe(`http://127.0.0.1:${c.port}/`);
     const b = f.projects.find((p) => p.name === "demo-b");
     expect(b).toBeDefined();
     expect(b!.controller).toBe("offline");
     expect("consoleUrl" in b!).toBe(false);
+    expect("unregistered" in b!).toBe(false);
     // B 不带链接是因为「过期」而不是「没写」：记录文件在，端口是夹具写的那个。 / B lacks the link because its
     // record is stale, not missing: the file is there with the port the fixture wrote.
     const bRecord = JSON.parse(readFileSync(consoleRecordPath(join(root, "factory-demo-b")), "utf8")) as { port: number };
@@ -1844,6 +1871,7 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
     const broken = f.projects.find((p) => p.name === "demo-c");
     expect(broken).toBeDefined();
     expect(broken!.error).toBe("broken");
+    expect("unregistered" in broken!).toBe(false);
     expect(f.totals.running).toBe(3);
     expect(f.totals.revertRate).toBeCloseTo(0.375, 9);
     expect(f.totals.forgeIncomplete).toBe(true);
@@ -1863,32 +1891,45 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
       expect(k, name).toBeDefined();
       return k!;
     };
-    // A 卡：名字、路径、在线徽标、四格加回滚率、卡住票列表，然后是「打开控制台」链接（href 是数据层给的地址、新标签页、
-    // noopener noreferrer、文字只走 textContent）、紧跟着登录提示，启动命令照旧留在最下面。
-    // / A's card: name, path, the online badge, the four cells plus the revert rate, the stuck list, then the
-    // "open console" link (href is the data layer's address, new tab, noopener noreferrer, text through textContent
-    // only), the sign-in hint right under it and the launch command still last.
+    // A 卡：名字、路径、「当前项目 · 未登记」标记（#1409）、在线徽标、四格加回滚率、卡住票列表，然后是「打开控制台」链接
+    // （href 是数据层给的地址、新标签页、noopener noreferrer、文字只走 textContent）、紧跟着登录提示、启动命令，登记命令
+    // sandpipe projects add <真实路径> 在最下面（#1409）。
+    // / A's card: name, path, the "current project · not registered" tag (#1409), the online badge, the four cells
+    // plus the revert rate, the stuck list, then the "open console" link (href is the data layer's address, new
+    // tab, noopener noreferrer, text through textContent only), the sign-in hint right under it, the launch
+    // command and last the registration command sandpipe projects add <the real path> (#1409).
     const cardA = cardOf(a!.name);
     expect(cardA.className).toBe("fc-card");
-    expect(cardA.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-ctl t-ok", "fc-grid", "fc-stuck", "fc-card-open", "fc-card-open-hint", "fc-card-cmd"]);
-    expect(cardA.kids[1]!.textContent).toBe(root);
+    expect(cardA.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-unreg", "fc-ctl t-ok", "fc-grid", "fc-stuck", "fc-card-open", "fc-card-open-hint", "fc-card-cmd", "fc-reg-cmd"]);
+    expect(cardA.kids[1]!.textContent).toBe(real);
+    // 标记是一行纯文字（跟页面语言走）、不带子节点。 / The tag is one line of plain text (in the page's
+    // language) with no child node.
+    expect(cardA.kids[2]!.tag).toBe("span");
+    expect(cardA.kids[2]!.textContent).toBe(unreg);
+    expect(cardA.kids[2]!.kids).toHaveLength(0);
     // A 卡卡住 6、列表只列前 5 张（#1382 追加）：列表后一行 muted 小字「还有 1 张」/「1 more」。 / A's card: stuck 6
     // with only the first 5 listed (#1382 follow-up) — a muted "1 more" line follows the list.
-    const stuckBox = cardA.kids[4]!;
+    const stuckBox = cardA.kids[5]!;
     expect(stuckBox.kids.map((k) => k.className)).toEqual(["fc-stuck-h", "fc-stuck-list", "fc-stuck-more"]);
     expect(stuckBox.kids[1]!.kids).toHaveLength(5);
     expect(stuckBox.kids[2]!.textContent).toBe(more);
-    const link = cardA.kids[5]!;
+    const link = cardA.kids[6]!;
     expect(link.tag).toBe("a");
     expect(link.href).toBe(`http://127.0.0.1:${c.port}/`);
     expect(link.target).toBe("_blank");
     expect(link.rel).toBe("noopener noreferrer");
     expect(link.textContent).toBe(open);
     expect(link.kids).toHaveLength(0);
-    const hintEl = cardA.kids[6]!;
+    const hintEl = cardA.kids[7]!;
     expect(hintEl.tag).toBe("span");
     expect(hintEl.textContent).toBe(hint);
-    expect(cardA.kids[7]!.textContent).toBe(`cd ${root} && sandpipe ui`);
+    expect(cardA.kids[8]!.textContent).toBe(`cd ${real} && sandpipe ui`);
+    // 登记命令（#1409）：一个 code 元素，文字就是命令加卡上的真实路径（中英同一句），不带子节点。 / The
+    // registration command (#1409): a code element whose text is the command plus the card's real path (the same
+    // line in both languages), with no child node.
+    expect(cardA.kids[9]!.tag).toBe("code");
+    expect(cardA.kids[9]!.textContent).toBe(`sandpipe projects add ${real}`);
+    expect(cardA.kids[9]!.kids).toHaveLength(0);
     // B 卡（记录过期）：整棵卡里没有一个链接——控制器离线、数据时间一行、只有启动命令（对照：A 卡的整棵树里只有
     // 「打开控制台」那一个 a）。 / B's card (stale record): not one link in the whole card — the controller is
     // offline, there is a data-time line and only the launch command (against A's tree holding exactly one a, the
@@ -1904,6 +1945,15 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
     const cardC = cardOf("demo-c");
     expect(cardC.className).toBe("fc-card fc-card-err");
     expect(cardC.kids.map((k) => k.className)).toEqual(["fc-card-name", "fc-card-path", "fc-card-errnote"]);
+    // 三张卡里只有 A（当前项目未登记）带标记与登记命令，B、C 都没有（#1409）；登记不在时合计照样计入 A——「在做 3」
+    // 里 A 占 3、B 占 0。 / Of the three cards only A (the unregistered current project) carries the tag and the
+    // registration command, B and C neither (#1409); unregistered or not A still enters the totals — A holds 3 of
+    // the "3 running", B 0.
+    const withClass = (cls: string): string[] => cards.filter((x) => x.kids.some((k) => k.className === cls)).map((x) => x.kids[0]!.textContent);
+    expect(withClass("fc-unreg")).toEqual([a!.name]);
+    expect(withClass("fc-reg-cmd")).toEqual([a!.name]);
+    expect(a!.counts.running).toBe(3);
+    expect(b!.counts.running).toBe(0);
     // 整页没进失败行，合计五格照数据层给的画、「不全」小标亮。 / The page never lands in the failure line;
     // the five totals cells draw what the data layer handed over and the "incomplete" tag shows.
     expect(ui.el("fc-fail").hidden).toBe(true);
@@ -1919,14 +1969,14 @@ describe("工厂页跳到在跑的控制台整个场景 e2e（#1382）", () => {
     expect(cards.flatMap(stringsOf).some((s) => s.includes(token))).toBe(false);
   };
 
-  it("点项目卡跳到在跑的控制台：A 卡出「打开控制台」链接与登录提示、B 卡（记录过期）只有启动命令（#1382）", async () => {
-    await expectJump("打开控制台", "用该控制台终端打印的带 token 链接登录", "数据时间", "还有 1 张");
+  it("点项目卡跳到在跑的控制台：A 卡出「打开控制台」链接与登录提示、B 卡（记录过期）只有启动命令（#1382）；A 卡带「当前项目 · 未登记」标记与登记命令、B / C 不带且合计照常计入 A（#1409）", async () => {
+    await expectJump("打开控制台", "用该控制台终端打印的带 token 链接登录", "数据时间", "还有 1 张", "当前项目 · 未登记");
   });
 
-  it("点项目卡跳到在跑的控制台（英文页面）：A 卡链接写「Open console」、提示「Sign in with …」（#1382）", async () => {
+  it("点项目卡跳到在跑的控制台（英文页面）：A 卡链接写「Open console」、提示「Sign in with …」（#1382），标记写「Current project · not registered」（#1409）", async () => {
     setTermLanguage("en", {});
     try {
-      await expectJump("Open console", "Sign in with the token link printed in that console's terminal", "Data as of", "1 more");
+      await expectJump("Open console", "Sign in with the token link printed in that console's terminal", "Data as of", "1 more", "Current project · not registered");
     } finally {
       setTermLanguage("zh", {});
     }
