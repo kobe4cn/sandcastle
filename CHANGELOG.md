@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.11.1
+
+- 本版要点：修复分支保护下提前合并，增加门槛与 CI 不一致的提示，控制台首次使用与对比度打磨。**行为变化请留意**——
+  - `mergeRequires.checks: "required"` 会按分支保护的必需检查名单等待：名单里的检查在 PR 上还没出现时（例如 `needs` 其他 job 的聚合检查）按未完成等待，不再当成「没有检查」直接合并；合并被分支保护挡回、而必需检查还没结束时回去接着等（最多 3 次，总时长不超过 `timeoutMinutes`）；读不到保护规则（没开保护、没权限）时沿用原来的判断，打一行提示（#1415、#1424–#1426）。
+  - `sandpipe run` 启动和控制台总览页提示「项目有页面，但门槛没跑浏览器 e2e」；CI 检查失败留 PR 时事件里记下失败的检查名，总览页在最近 20 个流水线 PR 里「门槛过、CI 挂」至少 2 个且达到 20% 时提示跑 `sandpipe doctor` 核对（#1406、#1410–#1413）。
+  - 工厂页始终带当前项目的卡，没登记时标「当前项目 · 未登记」，空页写清登记的作用（只有一个项目不用登记）（#1407–#1409）。
+  - 控制台浅色主题下琥珀、红、绿三种状态色文字调深，正文对比度都达到 4.5:1；警告横幅用警告配色、图标与文字同行，总览队列表窄屏不再撑宽页面（#1419、#1423、#1428、#1431）。
+  - 已知限制：GitHub 限流（HTTP 403）时读不到分支保护，那一次退回原来的判断；GitLab merged results pipeline 仍见 #181。
+
+
 - 合并被分支保护挡回、而必需检查还没结束时回到等检查，不直接留给人（#1426，父议题 #1415 决定 3）：以前合并被分支保护挡回（报错含 `base branch policy prohibits the merge` 等）就直接留 PR，哪怕 `mergeRequires.checks: "required"` 下挡回的就是还没跑完的必需检查；#1425 之后名单里还没出现的必需检查也会等了，但名单读不到（或 forge 读不了名单）而 PR 上一个检查都没有时，仍是宽限 60 秒就试合并、被挡回直接留 PR。现在 `required` 模式下合并被挡回后先再单轮读一次必需检查（`src/merge-checks.ts` 新增 `pendingRequired`：PR 上的必需检查，加上名单里还没在 PR 上出现的，回还在跑的）——有还在跑的就回到等检查（`src/merge-flow.ts` 新增内部函数 `rewaitAfterProtection`，仍走 `waitChecksOffSlot`：议题不占空位、放开宿主机锁，终端打一行「被分支保护挡回，必需检查还没结束，回去等」），等到都通过再合并，合并前重查 main-broken、human-merge 标签和打回信号；直接合并（`mergeWhenReady`）和 rebase 补救里的重试（`mergeAfterPush`）都是这样，rebase 补救里被挡回的那次不算 3 次合并重试之一。整个等待过程和第一次等待共用一个截止时间：`MergeFlowDeps` 加可选的 `now`（时钟，默认 `Date.now`，原样传给 `waitForChecks`）、`ChecksWaitOptions` 加可选的 `deadlineAt`、`waitChecksOffSlot` 加可选的第 4 个参数，截止时间在第一次等待开始时按 `timeoutMinutes` 算下，回去等不重新计时（终端那行写的是还剩的分钟数）；到了截止时间还没跑完按超时留 PR（不再是分支保护那条原因），等的过程里检查失败按检查失败留 PR，评论、失败事件里的检查名同第一次等。回去等最多 3 次（每次都要在截止时间之内），之后再被挡回照旧按分支保护留 PR，不会无限循环。不回去等、照旧按分支保护留 PR 的情形：必需检查都结束了还被挡（挡的是审批等别的规则）、`checks` 不是 `"required"`、forge 没实现 `prChecks`、被挡回时已经过了截止时间、查检查或读名单本身出错（不猜，沿用旧行为）；读不到名单时只看 PR 上已出现的必需检查，一个都没有也照旧直接留 PR。`checks: "all"` / `"none"` 行为不变，`isBranchProtectionError` 的判定没有放宽。没有新增 `src/i18n.ts` 键。测试：`test/merge-checks.test.ts` 新增 `pendingRequired` 一组和 `deadlineAt` 两条，`test/merge-flow.test.ts` 新增「被分支保护挡回、必需检查还没结束时回去等检查」一组（`mergeWhenReady` / `mergeAfterPush` 各自的回去等、共用截止时间、超时 / 失败 / CI 额度 / forge 限流、重查 main-broken / human-merge、冲突走 rebase、最多 3 次、不回去等的各种情形、英文文案）和 #1415 场景的 e2e 三条（必需检查是聚合检查、开 PR 时还没创建：等到它出现并通过才合并；名单读不到：第一次合并被挡回 → 回去等 → 通过 → 合并；过了截止时间按超时留 PR），`test/events.test.ts` 的组合用例加一条（回去等之后留 PR 的，事件照样带得上失败的检查名；挡回后那一轮只读到失败而没有还在跑的、按分支保护留 PR 时也带上）。文档：`docs/internal/sandcastle.md` 合并条件、`docs/config.md` / `docs/config.zh-CN.md` 的 `mergeRequires` 行、ADR 0002 补充决定、DEVELOPMENT.md 结构表同步。（closes #1426）
 
 - `mergeRequires.checks: "required"` 时按分支保护的必需检查名单等还没出现的检查（#1425，父议题 #1415）：以前 `required` 模式下 PR 上一个必需检查都还没有时，宽限 60 秒就被当成「没有 CI」直接合并，保护规则要求的检查可能只是还没登记上。现在等检查的每一轮先经 forge 的 `requiredCheckNames`（#1424）读目标分支的必需检查名单，名单里在 PR 上还没出现的检查算「未完成」继续等，一直等到它出现并结束或 `timeoutMinutes` 到期（超时留 PR 的评论里列出还没出现的那些）；读名单抛错（网络、返回畸形、分支名不合法）当作这一轮还在跑、下一轮重读，不当成放行。读不到保护规则（目标分支没开保护、token 没权限）或 forge 读不了名单（GitLab、自定义 forge）时沿用原规则——只按 PR 上已出现的必需检查判断——并在终端打一行提示，每次运行只打一次。`checks: "all"` / `"none"` 行为不变。已知缺口：用 rulesets 配的必需检查不在名单里，这类检查仍只按 PR 上已出现的判断。改动在 `src/merge-checks.ts` 的 `waitForChecks`（`ChecksWaitOptions` 加可选 `requiredNames`）和 `src/merge-flow.ts` 的 `waitChecksOffSlot`（`MergeFlowDeps` 加可选 `baseBranch`，`main.ts` 两份依赖接线）。没有新增 `src/i18n.ts` 键。（closes #1425）
