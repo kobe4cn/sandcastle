@@ -3934,18 +3934,24 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // 等检查、再重试合并（merge-flow.ts）。force-push 后检查没通过而留 PR 的，那条 rebase 阶段的事件带上失败的检查名（#1413）：
     // 这条路径自己建 mergeDeps，捕获不到 finishMerge 给 mergeWhenReady 包的那份 forge（withMergeEvents），所以在这里另包——
     // 每次进到这一步新建一份记录，untilAfterLimit 重跑也一样；merge-flow.ts 不改（ADR 0003），名字只附在返回值上，
-    // 由 finishMerge 的 rebase 闭包随事件记下。只有「没合并且没被挡下」时最近一轮才有失败的检查（mergeAfterPush 只调一次
-    // waitForChecks，有 fail 的那一轮当场判定返回）：超时、和目标分支冲突、held（main-broken / human-merge）、检查通过后
-    // 合并重试用尽或被分支保护挡下都是空；失败描述命中 CI 额度的也靠 failedCheckNames 回空。
+    // 由 finishMerge 的 rebase 闭包随事件记下。只有「没合并且没被挡下」时最近一轮才有失败的检查（有 fail 的那一轮当场判定返回；
+    // 被分支保护挡回时可能回去再等，#1426——挡回之后 required 模式先再读一轮看必需检查有没有结束，同样经过这层包装：有还在跑的
+    // 就回去等、以回去等的那几轮为准，有失败而没有还在跑的不回去等、照旧按分支保护留 PR，这时带上那一轮读到的失败检查名）：
+    // 超时、和目标分支冲突、held（main-broken / human-merge）、检查通过后合并重试用尽或被分支保护挡下（必需检查里没有失败的）
+    // 都是空；失败描述命中 CI 额度的也靠 failedCheckNames 回空。
     // Wait for checks, then retry the merge (merge-flow.ts). When the checks fail after the force-push and the PR is left,
     // that rebase-phase event carries the failed check names (#1413): this path builds its own mergeDeps and cannot capture
     // the forge finishMerge wrapped for mergeWhenReady (withMergeEvents), so it wraps here instead — a fresh record each
     // time this step is reached, untilAfterLimit reruns included; merge-flow.ts is untouched (ADR 0003), the names ride
     // only on the return value, and finishMerge's rebase closure records them with the event. The latest round has failed
-    // checks only when the PR was not merged and nothing held it (mergeAfterPush calls waitForChecks once, and a round with
-    // a fail decides and returns at once): a timeout, a conflict with the base, a hold (main-broken / human-merge), and a
-    // leave after the checks passed — merge retries exhausted or blocked by branch protection — all read empty; a failure
-    // whose description hits CI billing is left empty by failedCheckNames too.
+    // checks only when the PR was not merged and nothing held it (a round with a fail decides and returns at once; when
+    // branch protection blocks the merge it may go back to waiting, #1426 — after a block the required mode first reads
+    // one more round to see whether a required check is unfinished, through this wrapper as well: with one still running
+    // it waits again and the resumed wait's rounds decide; with a failure and nothing running it doesn't wait and leaves
+    // the PR as branch protection as before, then carrying that round's failed check names): a timeout, a conflict with
+    // the base, a hold (main-broken / human-merge), and a leave after the checks passed — merge retries exhausted or
+    // blocked by branch protection with no failed required check — all read empty; a failure whose description hits CI
+    // billing is left empty by failedCheckNames too.
     const deps = mergeDeps(issue, pr, host);
     const rec = recordFailedChecks(deps.forge);
     const r = await mergeAfterPush(issue.id, pr, { ...deps, forge: rec.forge });

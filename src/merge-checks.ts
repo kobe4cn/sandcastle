@@ -63,6 +63,13 @@ export type ChecksWaitOptions = {
    * still return conflict. Not called for checks "all" / "none".
    */
   requiredNames?: () => string[] | null;
+  /**
+   * 截止时间（毫秒时间戳，和 now 同一个时钟；#1426）：给了就用它，不给按「开始等的时间 + timeoutMinutes」算。
+   * 合并被分支保护挡回后回去等检查时传第一次等待算下的截止时间，整个等待过程共用同一个期限，不重新计时。
+   * The deadline (ms timestamp, on the same clock as now; #1426): used when given, otherwise "when the wait started + timeoutMinutes".
+   * Passed when going back to waiting after a merge was blocked by branch protection, so the whole wait shares one deadline and never starts over.
+   */
+  deadlineAt?: number;
 };
 
 /**
@@ -93,7 +100,7 @@ export async function waitForChecks(
   const pollMs = opts.pollMs ?? 30_000;
   const emptyGraceMs = opts.emptyGraceMs ?? 60_000;
   const start = now();
-  const deadline = start + req.timeoutMinutes * 60_000;
+  const deadline = opts.deadlineAt ?? start + req.timeoutMinutes * 60_000;
   let pending: PrCheck[] = [];
   let conflictSeen = false; // 上一轮空列表时看到了冲突 / The previous empty-list round saw a conflict
   // 最近一轮 prChecks / requiredNames 报错的原文（写法照 forges/github.ts 的 prChecks）：超时且命中外部额度特征时随结果带出（#393）。
@@ -183,6 +190,32 @@ function withMissingRequired(checks: PrCheck[], names: string[]): PrCheck[] {
 }
 
 /**
+ * 合并被分支保护挡回之后的那一次单轮判断（#1426，父议题 #1415）：按 required 模式读 PR 上的必需检查，有名单时把名单里
+ * 还没出现的补成 pending（同 waitForChecks），回还在跑的（含补出来的），一个都没有回空数组——必需检查都结束了还被挡，
+ * 挡的是审批等别的规则，调用方照旧按分支保护留 PR。有失败的也照回还在跑的：回去等的第一轮就按失败判定，留 PR 的原因
+ * 走检查失败那条路，不会写成「被分支保护挡住」。prChecks 抛错、forge 没实现 prChecks、返回不是检查列表、名单畸形都抛错
+ * （名单那项是 withMissingRequired 的校验），不当作「没有没结束的检查」。只读一轮、不等待；补出来的 pending 没有 description，
+ * quotaChecks 不会命中。
+ * The one-round judgment after a merge was blocked by branch protection (#1426, parent #1415): reads the PR's required
+ * checks as in the required mode, adds the list's names not yet on the PR as pending when there's a list (as waitForChecks
+ * does), and returns the ones still running (added ones included), or an empty array when there are none — all required
+ * checks finished and it's still blocked means something else (reviews, ...) blocks, and the caller leaves the PR as a
+ * branch-protection case as before. With failures it still returns the running ones: the first round of the resumed wait
+ * decides on the failure, so the PR is left with the checks-failed reason, not "blocked by branch protection". A prChecks
+ * error, a forge without prChecks, a return that isn't a check list, or a malformed list (withMissingRequired's check)
+ * all throw and never count as "nothing unfinished". One round only, no waiting; an added pending has no description,
+ * so quotaChecks can't match it.
+ */
+export function pendingRequired(forge: Pick<Forge, "prChecks">, pr: string, requiredNames: string[] | null): PrCheck[] {
+  const read = forge.prChecks;
+  if (!read) throw new TypeError("prChecks: not implemented");
+  const raw = read.call(forge, pr, true);
+  if (!Array.isArray(raw)) throw new TypeError("prChecks: not an array");
+  const checks = requiredNames ? withMissingRequired(raw, requiredNames) : raw;
+  return checks.filter((c) => c.state === "pending");
+}
+
+/**
  * PR 是否和目标分支冲突；forge 没实现 prMergeable、查询抛错或平台还没算出来都算不冲突。
  * Whether the PR conflicts with its base; a forge without prMergeable, a query error, or a not-yet-computed state all count as no conflict.
  */
@@ -204,8 +237,13 @@ function prConflicts(forge: Pick<Forge, "prMergeable">, pr: string): boolean {
 const BRANCH_PROTECTION_RE = /base branch policy prohibits the merge|required status check|review is required|approving review|protected branch|glab: (?:401 Unauthorized|405 Method Not Allowed) \(HTTP 40[15]\)/i;
 
 /**
- * 合并失败的输出是不是分支保护挡住的（要求审批、必需检查、合并队列等）；只看报错文本，不查保护规则（那要 admin 权限）。
- * Whether a failed merge's output means branch protection blocked it (required reviews, required checks, merge queue, ...); judged from the error text only, without reading the rules (that needs admin rights).
+ * 合并失败的输出是不是分支保护挡住的（要求审批、必需检查、合并队列等）；挡没挡只看报错文本，不靠读保护规则（读保护规则要
+ * 管理员权限，经典 token 没有时是 404）。挡回之后 required 模式下再单轮查一次必需检查有没有没结束的（`pendingRequired`，
+ * #1426）：有就回去等检查，都结束了才按分支保护留给人。
+ * Whether a failed merge's output means branch protection blocked it (required reviews, required checks, merge queue, ...):
+ * judged from the error text only, without reading the rules (reading them needs admin rights; a classic token without them gets a 404).
+ * After a block the required mode runs one more round to see whether any required check is still unfinished (`pendingRequired`,
+ * #1426): if so it goes back to waiting for checks; only when they've all finished is the PR left for a human as a branch-protection case.
  */
 export function isBranchProtectionError(out: string): boolean {
   return BRANCH_PROTECTION_RE.test(out);
