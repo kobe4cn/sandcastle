@@ -28,6 +28,17 @@
 // A good card then reads the project's console run record (#1381, console-record.ts): only a valid record whose
 // pid is still alive carries consoleUrl (http://127.0.0.1:<port>/, no token); missing, corrupt, out of range or a
 // dead pid leaves the key out — never "broken", and no other field of the card moves.
+// 当前项目卡（#1408）：调用方给了 root（控制台所在仓库）时，总览里始终有这个项目的一张卡——登记文件为空、不存在、
+// 没登记它、或损坏都照出，数据和已登记项目的卡走同一个 cardFor；没登记时带 unregistered:true、排最前面、计入合计。
+// 同一个目录按 #1397 的真实路径口径判断（复用 projects.ts 的 sameProject：符号链接、/var 与 /private/var 算同一条）：
+// 已登记就只出登记里的那张、不带标志。判「未登记」在数据层（ADR 0018：控制台只画不判），页面只认这个字段。
+// The current project's card (#1408): when the caller passes root (the console's own repository) the overview
+// always carries one card for that project — an empty, missing, or corrupt registry, or one that never listed it,
+// still folds it through the same cardFor as a registered project; unregistered rides as unregistered:true, first
+// in the list, and inside the totals. "Same directory" follows #1397's real-path rule (reusing projects.ts's
+// sameProject: a symlink, or /var against /private/var, is one row): once registered, only the registered card
+// appears, without the flag. "Unregistered" is judged here in the data layer (ADR 0018: the console only draws)
+// and the page reads nothing but the field.
 import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
@@ -36,7 +47,7 @@ import type { LeaseDeps } from "../lease.ts";
 import { readLease } from "../lease.ts";
 import { pidAlive, runLockPath } from "../lifecycle.ts";
 import { readMerges } from "../metrics.ts";
-import { isSandpipeProject, type ProjectEntry } from "../projects.ts";
+import { canonical, isSandpipeProject, sameProject, type ProjectEntry } from "../projects.ts";
 import { QUEUE_JSON, readQueueSnapshot } from "../queue-snapshot.ts";
 import { readReverts, revertCounts } from "../reverts.ts";
 import { readConsoleUrl } from "./console-record.ts";
@@ -79,9 +90,17 @@ export type FactoryCard = {
   reverted30: number;
   /** 该项目的控制台在跑时的地址（#1381）：只有正常卡、且运行记录有效并 pid 存活时才带这个键；不带 token，登录仍要用那个控制台终端里打印的链接。 / That project's console address while it runs (#1381): present only on a good card whose run record is valid with a live pid; no token — signing in still takes the link printed in that console's terminal. */
   consoleUrl?: string;
+  /**
+   * 当前项目（控制台所在仓库）不在登记文件里（#1408）：只有这一张卡带，已登记的卡没有这个键——「未登记」在数据层
+   * 按 #1397 的真实路径口径判（ADR 0018：控制台只画不判），页面只认这个字段。
+   * The current project (the console's own repository) is not in the registry (#1408): only that one card carries
+   * it and a registered card has no such key — "unregistered" is judged here by #1397's real-path rule (ADR 0018:
+   * the console only draws) and the page reads nothing but the field.
+   */
+  unregistered?: true;
 };
 
-/** 一份工厂总览快照：empty 是登记表为空（没有项目可看），error 是登记文件本身读不了（ok:false 的可打印错误）。 / One factory-overview snapshot: empty means an empty registry (nothing to look at), error a registry file that cannot be read (readProjects' ok:false, with its printable error). */
+/** 一份工厂总览快照：empty 是登记表为空（给了 root 时当前项目卡照出，见 factoryFor），error 是登记文件本身读不了（ok:false 的可打印错误）。 / One factory-overview snapshot: empty means an empty registry (the current project's card still rides when root is given, see factoryFor), error a registry file that cannot be read (readProjects' ok:false, with its printable error). */
 export type Factory = {
   at: string;
   empty: boolean;
@@ -238,27 +257,23 @@ function forgeFor(snap: BoardForge | undefined, now: number, clean: (s: string, 
   };
 }
 
+/** 顶部合计的类型（Factory 的 totals）。 / The top totals' type (Factory's totals). */
+type Totals = Factory["totals"];
+
 /**
- * 登记表折成工厂总览：每个登记项目一张卡、逐项目单独 try（一张卡坏了不影响别的卡与合计）；合计是各好卡
- * 之和，回滚率是各项目 30 天分子分母相加后再除（比率不能先除后加），零合并 null。待审 / 卡住只加有数据的好
- * 卡：缺数据（快照缺失 / 损坏 / 过期）的好卡不进和、只把 forgeIncomplete 标成 true；一张有数据的都没有时两项
- * 是 null、不是 0。错卡本来就不计入合计，缺不缺都不看。登记文件读不了（ok:false）回 error 带可打印错误、
- * 没有卡；登记表为空回 empty:true。
- * Folds the registry into the factory overview: one card per registered project, each folded in its own try (one
- * broken card never touches the others or the totals); the totals are the good cards' sums, and the revert rate
- * sums each project's 30-day numerator and denominator before dividing (a rate cannot be divided first and summed
- * after), null with zero merges. Review / stuck sum only the good cards that carry data: a good card without it
- * (snapshot missing / corrupt / stale) stays out of the sum and only turns forgeIncomplete true; when not one card
- * carries data both read null, never 0. Errored cards were never part of the totals, so their lack is never
- * consulted. An unreadable registry file (ok:false) answers error with its printable message and no cards; an empty
- * registry answers empty:true.
+ * 各张卡折成顶部合计（登记正常、空表、登记 ok:false 三个分支共用）：只加好卡，错卡跳过；在做与今日合并直接相加，
+ * 回滚率是各项目 30 天分子分母相加后再除（比率不能先除后加），零合并 null。待审 / 卡住只加有数据的好卡：缺数据
+ * （快照缺失 / 损坏 / 过期）的好卡不进和、只把 forgeIncomplete 标成 true；一张有数据的都没有时两项是 null、不是 0。
+ * 错卡本来就不计入合计，缺不缺都不看。空数组回 emptyFactory 的那组合计（全 0、两项 null、不标不全）。
+ * Folds the cards into the top totals (shared by the three branches: a normal registry, an empty one, and ok:false):
+ * only good cards sum in and errored cards are skipped; running and merged today add up directly, and the revert
+ * rate sums each project's 30-day numerator and denominator before dividing (a rate cannot be divided first and
+ * summed after), null with zero merges. Review / stuck sum only the good cards that carry data: a good card without
+ * it (snapshot missing / corrupt / stale) stays out of the sum and only turns forgeIncomplete true; when not one
+ * card carries data both read null, never 0. Errored cards were never part of the totals, so their lack is never
+ * consulted. An empty array answers emptyFactory's own set of totals (all zeros, both null, not incomplete).
  */
-export function factoryFor(list: { ok: true; list: ProjectEntry[] } | { ok: false; error: string }, o: { now: number; maxBytes?: number; deps?: LeaseDeps }): Factory {
-  const base = emptyFactory(o.now);
-  if (!list.ok) return { ...base, empty: false, error: list.error };
-  if (list.list.length === 0) return base;
-  const localHost = o.deps?.hostname?.() ?? hostname();
-  const projects = list.list.map((entry) => cardFor(entry, { now: o.now, maxBytes: o.maxBytes, deps: o.deps, localHost }));
+function totalsFor(projects: FactoryCard[]): Totals {
   let running = 0;
   let mergedToday = 0;
   let merged30 = 0;
@@ -287,10 +302,72 @@ export function factoryFor(list: { ok: true; list: ProjectEntry[] } | { ok: fals
     }
   }
   // 一张有数据的好卡都没有：合计两项是 null，不冒充 0。 / Not one good card with data: both totals read null, never posing as 0.
-  return {
-    ...base,
-    empty: false,
-    totals: { running, mergedToday, review: forgeSeen ? review : null, stuck: forgeSeen ? stuck : null, revertRate: merged30 === 0 ? null : reverted30 / merged30, forgeIncomplete },
-    projects,
+  return { running, mergedToday, review: forgeSeen ? review : null, stuck: forgeSeen ? stuck : null, revertRate: merged30 === 0 ? null : reverted30 / merged30, forgeIncomplete };
+}
+
+/**
+ * 登记表折成工厂总览：每个登记项目一张卡、逐项目单独 try（一张卡坏了不影响别的卡与合计）；合计见 totalsFor。
+ * 登记文件读不了（ok:false）回 error 带可打印错误、没有卡；登记表为空回 empty:true。
+ * 给了 root（#1408，控制台所在仓库）时，当前项目的卡始终在：三个分支里只要登记表没有它（按 sameProject 的真实路径
+ * 口径找，#1397：符号链接、/var 与 /private/var 算同一个目录），就用它的真实路径另出一张卡、带 unregistered:true、
+ * 排最前面，好卡照常计入合计；登记了就只出登记里的那一张、不带标志（只认绝对路径的登记项；旧登记文件里同一个
+ * 目录存成两条的，也只出第一条，不重复计入合计——去重只管当前项目，别的项目的重复登记不动）。
+ * ok:false 时 error 的口径不变，当前项目卡另外照出；空表时 empty 照旧是 true（说明块和当前项目卡同时出现）。
+ * 当前项目卡和已登记的卡走同一个 cardFor，目录不存在 / 不是 sandpipe 项目时同样只把它自己标错。
+ * 没给 root 时行为完全不变。
+ * Folds the registry into the factory overview: one card per registered project, each folded in its own try (one
+ * broken card never touches the others or the totals); the totals see totalsFor. An unreadable registry file
+ * (ok:false) answers error with its printable message and no cards; an empty registry answers empty:true.
+ * With root given (#1408, the console's own repository) the current project's card is always there: in all three
+ * branches, whenever the registry lacks it (looked up by sameProject's real-path rule, #1397: a symlink, or /var
+ * against /private/var, is one directory), one more card folds from its real path with unregistered:true, first in
+ * the list, and a good card enters the totals as usual; once registered only the registered card appears, without
+ * the flag (absolute rows only; a pre-#1397 registry holding the same directory twice also folds just its first row
+ * and is not counted twice — the dedupe covers only the current project and leaves other projects' duplicate rows
+ * alone). On ok:false error keeps its wording and the current project's card rides anyway; on an empty registry
+ * empty stays true (the explanation block and the current project's card show together). The current project's card
+ * takes the same cardFor as a registered one, so a missing directory or a non-sandpipe one likewise marks only its
+ * own card. Without root nothing changes at all.
+ */
+export function factoryFor(list: { ok: true; list: ProjectEntry[] } | { ok: false; error: string }, o: { now: number; maxBytes?: number; deps?: LeaseDeps; root?: string }): Factory {
+  const base = emptyFactory(o.now);
+  // 主机名只在真要出卡时取（空表、ok:false 且没给 root 时不调注入的 hostname，和之前一样）。
+  // The hostname is read only when a card really folds (an empty registry or ok:false without root never calls the injected hostname, as before).
+  let localHost: string | undefined;
+  const fold = (entry: ProjectEntry): FactoryCard => {
+    localHost ??= o.deps?.hostname?.() ?? hostname();
+    return cardFor(entry, { now: o.now, maxBytes: o.maxBytes, deps: o.deps, localHost });
   };
+  // 当前项目没登记时的那张卡：用真实路径出（符号链接、/var 都回到真实写法），带标志。
+  // The card for an unregistered current project: folded from the real path (symlinks and /var resolve back), with the flag.
+  const unregisteredCard = (root: string): FactoryCard => ({ ...fold({ path: canonical(root) }), unregistered: true });
+  if (!list.ok) {
+    if (o.root === undefined) return { ...base, empty: false, error: list.error };
+    const projects = [unregisteredCard(o.root)];
+    return { ...base, empty: false, error: list.error, totals: totalsFor(projects), projects };
+  }
+  if (list.list.length === 0) {
+    if (o.root === undefined) return base;
+    const projects = [unregisteredCard(o.root)];
+    // empty 照旧是 true：登记表确实为空，说明块和当前项目卡同时出现。 / empty stays true: the registry really is empty, and the explanation block and the current project's card show together.
+    return { ...base, totals: totalsFor(projects), projects };
+  }
+  const projects: FactoryCard[] = [];
+  let registered = false;
+  for (const entry of list.list) {
+    // 只认绝对路径的登记项：相对路径在 cardFor 里只会标 missing（出不了好卡），手工编辑的相对写法就算 resolve 后
+    // 落在 root 上，也不能顶掉当前项目真正的那张卡。 / Only absolute rows count: a relative path can only fold
+    // to missing in cardFor (never a good card), so a hand-edited relative spelling that resolves onto root must
+    // not push the current project's real card out.
+    if (o.root !== undefined && isAbsolute(entry.path) && sameProject(entry.path, o.root)) {
+      // 登记里有当前项目：第一张照常出、不带标志；同一个目录的重复登记（#1397 之前的旧文件）不再出第二张。
+      // The registry holds the current project: the first row folds as usual without the flag; a duplicate row for
+      // the same directory (a pre-#1397 file) folds no second card.
+      if (registered) continue;
+      registered = true;
+    }
+    projects.push(fold(entry));
+  }
+  if (o.root !== undefined && !registered) projects.unshift(unregisteredCard(o.root));
+  return { ...base, empty: false, totals: totalsFor(projects), projects };
 }

@@ -230,15 +230,20 @@ describe("startConsole", () => {
       return (JSON.parse(await r.text()) as { projects: Card[] }).projects;
     };
     const live = await cards();
-    expect(live).toHaveLength(1);
-    expect(live[0]).toMatchObject({ path: project, consoleUrl: `http://127.0.0.1:${running.port}/` });
+    // 看数据这台控制台开在一个没登记的普通目录上：它自己的卡（#1408，notProject 错卡、带 unregistered）排最前面，
+    // 登记的项目跟在后面；这个用例只看项目那张。 / The viewing console runs from a plain, unregistered directory:
+    // its own card (#1408, a notProject errored card with unregistered) rides first and the registered project
+    // follows; this case reads only the project's card.
+    expect(live).toHaveLength(2);
+    expect(live[0]).toMatchObject({ unregistered: true, error: "notProject" });
+    expect(live[1]).toMatchObject({ path: project, consoleUrl: `http://127.0.0.1:${running.port}/` });
     // consoleUrl 不带 token：登录仍要用那个控制台自己打印的链接。 / consoleUrl carries no token: signing in still
     // takes the link that console itself printed.
     expect(JSON.stringify(live)).not.toContain(new URL(running.url).searchParams.get("token")!);
     await running.close();
     const after = await cards();
-    expect("consoleUrl" in after[0]).toBe(false);
-    expect(after[0]).toEqual({ ...live[0], consoleUrl: undefined });
+    expect("consoleUrl" in after[1]).toBe(false);
+    expect(after[1]).toEqual({ ...live[1], consoleUrl: undefined });
   });
 
   it("favicon：凭 cookie 访问 /favicon.ico 回 200 的 SVG，无 cookie 仍 401；页面 head 带内联 data URI 图标（#1025 验收标准 3）", async () => {
