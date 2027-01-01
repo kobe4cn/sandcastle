@@ -614,8 +614,7 @@ const CHECK_NAME_CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 function failedCheckNames(checks: unknown): string[] {
   const items: (Record<string, unknown> | null)[] = Array.isArray(checks) ? checks.map(fields) : [];
   const failed = items.filter((c): c is Record<string, unknown> => c !== null && c.state === "fail");
-  const quota = failed.length > 0 && items.some((c) => typeof c?.description === "string" && EXTERNAL_QUOTA.test(c.description));
-  if (quota) return [];
+  if (failed.some((c) => typeof c.description === "string" && EXTERNAL_QUOTA.test(c.description))) return [];
   return failed.flatMap((c): string[] => {
     if (typeof c.name !== "string") return [];
     const clean = redactKnown(stripVTControlCharacters(c.name).replace(CHECK_NAME_CONTROL, ""));
