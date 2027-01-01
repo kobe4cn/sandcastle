@@ -7,7 +7,7 @@ import { describe, expect, it, beforeEach } from "vitest";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { claimMarker, claimant } from "../src/claim.ts";
 import { detectProject } from "../src/detect.ts";
-import { type Check, diagnose, formatChecks, gitlabRunnerCheck, type Runner } from "../src/doctor.ts";
+import { type Check, diagnose, e2eGateWarning, formatChecks, gitlabRunnerCheck, type Runner } from "../src/doctor.ts";
 import { githubForge } from "../src/forges/github.ts";
 import { gitlabForge } from "../src/forges/gitlab.ts";
 import { buildImageArgs, containerfileHash, IMAGE_LABEL } from "../src/lifecycle.ts";
@@ -280,6 +280,12 @@ function readyRepo() {
   writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
   return root;
 }
+/** 把 readyRepo 生成的 gate 里的 e2e 命令换掉（replacement 为空即去掉），模拟门槛没跑 e2e / 用别的写法跑。 / Swaps the e2e command out of the gate readyRepo generated (an empty replacement drops it): the gate without e2e, or running it another way. */
+const gateWithoutE2e = (root: string, replacement = "") => {
+  const config = join(root, ".sandcastle/sandcastle.config.ts");
+  writeFileSync(config, readFileSync(config, "utf8").replace(" && pnpm test:e2e", replacement ? ` && ${replacement}` : ""));
+  return root;
+};
 const check = (checks: Check[], name: string) => checks.find((c) => c.name === name);
 const allLabels = Object.values(DEFAULT_LABELS);
 
@@ -649,12 +655,6 @@ describe("diagnose：测试命令输出", () => {
 
 describe("diagnose：浏览器 e2e", () => {
   const run = (root: string) => diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
-  /** 把 readyRepo 生成的 gate 里的 e2e 命令换掉（replacement 为空即去掉），模拟门槛没跑 e2e / 用别的写法跑。 */
-  const gateWithoutE2e = (root: string, replacement = "") => {
-    const config = join(root, ".sandcastle/sandcastle.config.ts");
-    writeFileSync(config, readFileSync(config, "utf8").replace(" && pnpm test:e2e", replacement ? ` && ${replacement}` : ""));
-    return root;
-  };
 
   it("有网页界面、门槛没跑 e2e：警告，说明接法并指向 config 文档", async () => {
     expect(check(await run(gateWithoutE2e(readyRepo())), "浏览器 e2e")).toMatchObject({
@@ -684,6 +684,15 @@ describe("diagnose：浏览器 e2e", () => {
     expect(check(await run(root), "浏览器 e2e")).toBeUndefined();
   });
 
+  it("gate.script 返回的不是字符串：跳过这一项，不报错", async () => {
+    // gate.script 是用户代码，类型上声明回字符串、运行时未必：取不到文本就跳过，和抛错一个口径（#1410）。
+    // gate.script is user code: it declares a string return but needn't be one at runtime; no text means skip, same as a throw (#1410).
+    const root = readyRepo();
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace(/script: \(\) => ".*",/, "script: () => undefined,"));
+    expect(check(await run(root), "浏览器 e2e")).toBeUndefined();
+  });
+
   it("英文文案：警告说明接法并指向英文 config 文档", async () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));
@@ -694,6 +703,118 @@ describe("diagnose：浏览器 e2e", () => {
       level: "warn",
       detail: expect.stringMatching(/browser e2e[\s\S]*gate\.script[\s\S]*gate\.services[\s\S]*docs\/config\.md/),
     });
+  });
+});
+
+describe("e2eGateWarning：项目有页面但门槛没跑浏览器 e2e（#1410）", () => {
+  /** 最小项目：门槛脚本由用例给，默认不配 browser.pagePaths。 / A minimal project: the gate script comes from the case, browser.pagePaths unset by default. */
+  const proj = (script: () => string, pagePaths: RegExp[] = []) => ({ browser: { pagePaths }, gate: { script } });
+  const webUi = { webUi: true, commands: { e2e: "pnpm test:e2e" } };
+  const noPages = { webUi: false, commands: { e2e: "pnpm test:e2e" } };
+  /** 照 main.ts 启动警告的写法拼出要打的那一行：warn 是 ⚠ 加文案，其余结论没有这一行（main.ts 的接线另有源码用例）。 / The line main.ts's startup warning prints: ⚠ plus the text on warn, nothing otherwise (main.ts's wiring has its own source case). */
+  const startupLines = (project: Parameters<typeof e2eGateWarning>[0], facts: Parameters<typeof e2eGateWarning>[1]): string[] => {
+    const gate = e2eGateWarning(project, facts);
+    return gate.kind === "warn" ? [`⚠ ${gate.text}`] : [];
+  };
+  const diagnoseIn = (root: string) => diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+
+  // 文案跟着终端语言走：前面的用例可能把语言留在了英文。 / The text follows the terminal language, which earlier cases may have left as English.
+  beforeEach(() => setTermLanguage("zh", {}));
+
+  it("有网页界面、门槛没跑 e2e：warn；run 启动打的一行（⚠ 加文案）与 doctor「浏览器 e2e」一项的 detail 逐字一致（验收标准 1）", async () => {
+    const gate = e2eGateWarning(proj(() => "pnpm install && pnpm test"), webUi);
+    expect(gate).toMatchObject({ kind: "warn" });
+    expect(gate.kind === "warn" && gate.text).toMatch(/^项目有页面，但门槛没跑浏览器 e2e：改坏页面时拦不住。/);
+    const doctorWarn = check(await diagnoseIn(gateWithoutE2e(readyRepo())), "浏览器 e2e");
+    expect(doctorWarn?.level).toBe("warn");
+    expect(startupLines(proj(() => "pnpm install && pnpm test"), webUi)).toEqual([`⚠ ${doctorWarn?.detail}`]);
+  });
+
+  it("只配了 browser.pagePaths、没探测到网页界面：也算有页面，照常警告", () => {
+    expect(e2eGateWarning(proj(() => "pnpm test", [/\.tsx$/]), noPages)).toMatchObject({ kind: "warn" });
+    expect(e2eGateWarning(proj(() => "pnpm test"), noPages)).toEqual({ kind: "skip" });
+  });
+
+  it("门槛跑了 e2e（脚本里有 playwright，或接了探测到的 e2e 命令）：ok，run 启动没有这一行（验收标准 1）", () => {
+    for (const script of ["pnpm exec playwright test", "pnpm test && pnpm test:e2e"]) {
+      expect(e2eGateWarning(proj(() => script), webUi)).toEqual({ kind: "ok" });
+      expect(startupLines(proj(() => script), webUi)).toEqual([]);
+    }
+  });
+
+  it("没有页面：skip，run 启动没有这一行（验收标准 1）", () => {
+    expect(e2eGateWarning(proj(() => "pnpm test"), noPages)).toEqual({ kind: "skip" });
+    expect(startupLines(proj(() => "pnpm test"), noPages)).toEqual([]);
+  });
+
+  it("gate.script 抛错：skip，不冒成警告也不往外抛，run 启动没有这一行（验收标准 1）", () => {
+    const broken = proj(() => {
+      throw new Error("配置读不了");
+    });
+    expect(e2eGateWarning(broken, webUi)).toEqual({ kind: "skip" });
+    expect(startupLines(broken, webUi)).toEqual([]);
+  });
+
+  it("gate.script 返回的不是字符串（undefined、null、对象、数组、String 对象）：skip，不冒成警告也不往外抛，run 启动没有这一行", () => {
+    // 类型上声明回字符串、运行时未必是：取不到文本按跳过，和抛错一个口径。 / A declared string return needn't be one at runtime: no text is a skip, same as a throw.
+    for (const bad of [undefined, null, {}, ["pnpm exec playwright test"], new String("pnpm exec playwright test")]) {
+      const project = proj(() => bad as unknown as string, [/\.tsx$/]);
+      expect(e2eGateWarning(project, webUi)).toEqual({ kind: "skip" });
+      expect(startupLines(project, webUi)).toEqual([]);
+    }
+  });
+
+  it("门槛文本带控制字符、反斜杠、近形字符或超长：按原样匹配——近形的 playwright（西里尔字母）不算跑了 e2e，真的 playwright 夹在超长文本里也算", () => {
+    // 门槛文本只拿去匹配、不打印：匹配只认 ASCII 的 playwright，近形字符拼出来的不算跑了 e2e（回 warn，不放行）。
+    // The gate text is only matched on, never printed: the match accepts ASCII playwright only, so one spelled with
+    // a look-alike character doesn't count as e2e (warn, not a pass).
+    const near = `pnpm test && playwr${"і"} test`;
+    expect(e2eGateWarning(proj(() => near), webUi)).toMatchObject({ kind: "warn" });
+    const weird = "pnpm\tinstall\r\n\u0000\" ' \\" + "x".repeat(200_000);
+    expect(e2eGateWarning(proj(() => weird), webUi)).toMatchObject({ kind: "warn" });
+    expect(e2eGateWarning(proj(() => `${weird} && pnpm exec playwright test`), webUi)).toEqual({ kind: "ok" });
+  });
+
+  it("项目配置读不到（project 为 undefined）：skip", () => {
+    expect(e2eGateWarning(undefined, webUi)).toEqual({ kind: "skip" });
+  });
+
+  it("英文文案：warn 的文案与 doctor 英文版的 detail 逐字一致，整句不出现中文（验收标准 1）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace("  autoMerge: false,", "  autoMerge: false,\n  browser: { pagePaths: [/\\.tsx$/] },"));
+    // 这个夹具是英文项目：doctor 的检查项名和文案都是英文。
+    const doctorWarn = check(await diagnoseIn(root), "Browser e2e");
+    expect(doctorWarn?.level).toBe("warn");
+    setTermLanguage("en", {});
+    try {
+      const gate = e2eGateWarning(proj(() => "uv run pytest"), webUi);
+      const text = gate.kind === "warn" ? gate.text : "";
+      expect(text).toMatch(/^The project has pages but the gate runs no browser e2e: /);
+      expect(text).not.toMatch(/[一-鿿]/);
+      expect(text).toBe(doctorWarn?.detail);
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("run 启动警告接线（验收标准 1）：main.ts 引 e2eGateWarning，探测结果存进变量、detectProject 只跑一次，warn 时打一行 ⚠ 加文案，排在浏览器验收那条启动警告之后", () => {
+    // main.ts 有顶层副作用、不能 import：接线靠源码盯。
+    // main.ts has top-level side effects and can't be imported: the wiring is watched through its source.
+    const src = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+    expect(src).toContain('import { e2eGateWarning } from "./doctor.ts";');
+    expect(src.match(/detectProject\(process\.cwd\(\)\)/g)).toHaveLength(1);
+    const setupAt = src.indexOf('console.warn(`⚠ ${browserSetupWarning(manual("config", termLanguage()))}`);');
+    expect(setupAt).toBeGreaterThan(0);
+    const e2e = src.match(/const (\w+) = e2eGateWarning\(project, (\w+)\);\nif \(\1\.kind === "warn"\) console\.warn\(`⚠ \$\{\1\.text\}`\);/);
+    if (e2e === null) throw new Error("main.ts 里没有 e2eGateWarning 的启动警告 / no e2eGateWarning startup warning in main.ts");
+    expect(e2e.index).toBeGreaterThan(setupAt);
+    // 两条启动警告共用同一次探测：存探测结果的变量声明在浏览器验收那条警告之前。 / Both startup warnings share one detection: the variable holding it is declared before the browser-check warning.
+    const detect = `const ${e2e[2]} = detectProject(process.cwd());`;
+    const detectAt = src.indexOf(detect);
+    expect(detectAt).toBeGreaterThan(0);
+    expect(detectAt).toBeLessThan(setupAt);
   });
 });
 

@@ -191,6 +191,7 @@ import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./s
 import { trackContainer } from "./sandbox/podman.ts";
 import { createTenants, dropTenants, ensureServices, execStdin, foreignServiceContainers, foreignServiceError, hasDeclaredServices, listServiceContainers, podmanRun, repoHash6, staleServiceContainers, type RunningServices, type Tenant } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
+import { e2eGateWarning } from "./doctor.ts";
 import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem, type DiskResult } from "./preflight.ts";
 import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
@@ -7901,8 +7902,15 @@ for (const d of hostDiskProblems()) {
 }
 // 项目有页面（探测到网页界面或配了 browser.pagePaths）却没配浏览器验收：启动就警告，不等改页面的议题留 PR 才发现。
 // The project has pages (a detected web UI or browser.pagePaths set) but no browser check configured: warn at startup rather than when a page-changing ticket's PR is left open.
-if ((project.browser.pagePaths.length > 0 || detectProject(process.cwd()).webUi) && !DOC.hasBrowser)
+const facts = detectProject(process.cwd());
+if ((project.browser.pagePaths.length > 0 || facts.webUi) && !DOC.hasBrowser)
   console.warn(`⚠ ${browserSetupWarning(manual("config", termLanguage()))}`);
+// 项目有页面但门槛没跑浏览器 e2e（#1410）：和 doctor 的「浏览器 e2e」一项同一个函数、同一句文案（文案里带手册路径，所以放在
+// setTermLanguage 之后）。只提醒，不是 enforce 模式的确认项；门槛跑了 e2e、没有页面、gate.script 抛错或回的不是字符串时没有这一行。
+// Pages without browser e2e in the gate (#1410): the same function and text as doctor's "Browser e2e" row (the text carries the manual path, so this sits after
+// setTermLanguage). A reminder only, not an enforce-mode confirmation; no line when the gate runs e2e, there are no pages, or gate.script throws or returns no string.
+const e2e = e2eGateWarning(project, facts);
+if (e2e.kind === "warn") console.warn(`⚠ ${e2e.text}`);
 /** 打一行删掉了哪些孤儿容器。 / Print one line naming the orphan containers removed. */
 function reportOrphans(removed: string[]) {
   if (removed.length === 0) return;

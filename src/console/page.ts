@@ -147,6 +147,10 @@ try {
 <p>${label("实时连接已断开超过 10 秒，页面不再自动刷新；重连后会恢复。", "The live feed has been down for over 10 seconds and the page stops auto-refreshing; it recovers on reconnect.")}</p>
 </div>
 </div>
+<div class="banner" id="banner-warnings" role="status" hidden>
+<svg class="i" aria-hidden="true"><use href="#i-warn"/></svg>
+<div id="banner-warnings-body"></div>
+</div>
 <div id="skeleton" role="status" aria-label="${label("加载中", "Loading")}">
 <div class="sk-row"></div>
 <div class="sk-row"></div>
@@ -5532,7 +5536,34 @@ document.getElementById("log-more").addEventListener("click", resumeLog);
 // long since the lease's last heartbeat (approximated by the heartbeatAt-to-snapshot gap, "no lease" without
 // one), how old the data is, that writes queue into the request file, and the start command; tickAgo raises and
 // lowers the "data stale" one by how long SSE has been down.
+// 项目警告横幅（#1410）也在这里收放：文案来自帧的 warnings（服务端启动时算好，和 doctor 同一句），每帧核对。
+// The project warning banner (#1410) is raised and lowered here too: its text comes from the frame's warnings
+// (computed once at startup on the server, the same sentence as doctor's), checked on every frame.
 function renderBanners(snap) {
+  // 只认非空字符串，逐条画成一段，只用 createElement + textContent（ADR 0020）；和已画的一样就不动——role="status"
+  // 是播报区，每 2 秒重画会让读屏反复念；没有可画的就藏起来。
+  // Only non-empty strings count, one paragraph each, createElement + textContent only (ADR 0020); when it matches
+  // what's drawn nothing is touched — role="status" is an announcement region, and redrawing every 2 seconds would
+  // make screen readers repeat it; hidden when there's nothing to draw.
+  var warns = Array.isArray(snap.warnings)
+    ? snap.warnings.filter(function (w) {
+        return typeof w === "string" && w.trim() !== "";
+      })
+    : [];
+  var warnBox = document.getElementById("banner-warnings");
+  var warnBody = document.getElementById("banner-warnings-body");
+  var drawn = warnBody.children;
+  var same = drawn.length === warns.length;
+  for (var wi = 0; same && wi < warns.length; wi++) same = drawn[wi].textContent === warns[wi];
+  if (!same) {
+    warnBody.textContent = "";
+    warns.forEach(function (w) {
+      var p = document.createElement("p");
+      p.textContent = w;
+      warnBody.appendChild(p);
+    });
+  }
+  warnBox.hidden = warns.length === 0;
   var off = snap.controller === "offline";
   document.getElementById("banner-offline").hidden = !off;
   if (!off) return;

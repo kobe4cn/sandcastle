@@ -82,6 +82,8 @@ import { newToken } from "../sandbox/preview.ts";
 import { gatherTodoInput, type StuckMark } from "../todo.ts";
 import { setTermLanguage, t } from "../term.ts";
 import { flagValue } from "../cli-args.ts";
+import { e2eGateWarning } from "../doctor.ts";
+import { detectProject } from "../detect.ts";
 
 /** SSE 推送间隔。 / The SSE push interval. */
 const SSE_INTERVAL_MS = 2_000;
@@ -193,6 +195,27 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
   }));
 
 /**
+ * 控制台的启动警告（#1410）：项目有页面但门槛没跑浏览器 e2e 那句，和 doctor 的「浏览器 e2e」一项、sandpipe run 的启动警告
+ * 同一个函数（e2eGateWarning）、同一句文案，总览页顶部画成横幅。ui() 启动时算一次交给 startConsole，不进每 2 秒的快照。
+ * 文案取当前终端语言（ui() 先按项目配置设好）。算不出结论就当没有警告、不往外抛：探测只读本地文件，但目录没了会抛；
+ * gate.script 是用户代码，抛错在 e2eGateWarning 里算 skip——控制台不因为一句提醒起不来。
+ * The console's startup warnings (#1410): the pages-without-browser-e2e line from the same function as doctor's
+ * "Browser e2e" row and sandpipe run's startup warning (e2eGateWarning), the same text, drawn as a banner atop
+ * the overview. ui() computes it once at startup and hands it to startConsole; never in the 2-second snapshot.
+ * The text is in the current terminal language (ui() sets it from the project config first). No verdict counts as
+ * no warning and nothing is thrown out: detection only reads local files but throws on a missing directory, and
+ * gate.script is user code whose throw e2eGateWarning counts as a skip — a reminder never keeps the console from starting.
+ */
+export function startupWarnings(project: Project, root: string): string[] {
+  try {
+    const gate = e2eGateWarning(project, detectProject(root));
+    return gate.kind === "warn" ? [gate.text] : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。todo 传待办面板（ui 建，测试传假的）时快照带上
  * 它的缓存 state——只读缓存，绝不在这里碰平台；deps 同款带依赖面板的缓存（#1066）；不传时不带对应键，行为和
  * 原来一样。now 只注入 nonce 表的时钟（测试验过期用）。快照另带 board 字段（#1302）：boardFor 把在跑交付、
@@ -219,6 +242,9 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * 接线（loadProject(undefined, { fresh: true }) 再 boardRules 过控制台脱敏）：每次请求都重读配置，改了配置
  * 刷新页面就跟着变；不传时接口回 503——fail-closed，不能让页面把「没接上」读成「没有规则」。
  * 两处同源，不会出现帧说开、接口说关。
+ * #1410 起另有可选 warnings（启动警告，字符串数组）：ui() 读到项目配置后用 startupWarnings 算一次交进来（项目有页面
+ * 但门槛没跑浏览器 e2e 那句，和 doctor 同一个函数），每帧原样带在 warnings 键里、整串照旧过脱敏——只在启动时探测一次，
+ * 不进每 2 秒的快照；不传时是空数组，总览页不出警告横幅。
  * 返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
  * （测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、
  * 清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
@@ -257,13 +283,18 @@ const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySe
  * rules derived from the project config. The closure is wired in ui() (loadProject(undefined, { fresh: true })
  * then boardRules over the console's redactor): the config re-reads on every request, so a rewrite follows on
  * refresh; without rules the endpoint answers 503 — fail-closed, the page must not read "unwired" as "no rules".
+ * #1410 adds the optional warnings (startup warnings, an array of strings): ui() computes them once with
+ * startupWarnings after reading the project config (the pages-without-browser-e2e line, the same function as
+ * doctor's) and hands them in; every frame carries them verbatim under the warnings key, the whole string redacted
+ * as usual — detection runs once at startup, never in the 2-second snapshot; absent, it's an empty array and the
+ * overview shows no warning banner.
  * Returns the link printed for the user (the token shows up only
  * there), the
  * address and port actually bound, the live SSE count (tests watch it to check disconnect cleanup) and close();
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string; rules?: () => Promise<BoardRule[]> }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; pollIntervalMs?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[]; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig; projectsFile?: string; dispatchOnRemote?: boolean; dispatchHost?: string; onlyEnv?: string; rules?: () => Promise<BoardRule[]>; warnings?: string[] }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -328,6 +359,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     return redact(
       JSON.stringify({
         ...snap,
+        // 启动警告（#1410）：ui() 启动时算好的字符串数组，每帧原样带（整串照旧过脱敏）；没传是空数组。
+        // Startup warnings (#1410): the array of strings ui() computed at startup, carried verbatim by every frame
+        // (the whole string redacted as usual); an empty array when absent.
+        warnings: o.warnings ?? [],
         board: boardFor({
           running: snap.running,
           queue: snap.queue,
@@ -1287,6 +1322,12 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // unreadable config makes the closure throw, the endpoint answers 502 (fail-closed), and the server still
   // starts.
   const rules = (): Promise<BoardRule[]> => loadProject(undefined, { fresh: true }).then((p) => boardRules(p, consoleRedactor(root)));
+  // 启动警告（#1410）：项目有页面但门槛没跑浏览器 e2e 那句（startupWarnings，和 doctor 同一个函数），读到项目配置后算一次
+  // 交给 startConsole，每帧带在 warnings 键里、总览页画成横幅。读不到项目时保持空数组，不出横幅。
+  // Startup warnings (#1410): the pages-without-browser-e2e line (startupWarnings, the same function as doctor's),
+  // computed once after the project config loads and handed to startConsole; every frame carries it under the
+  // warnings key and the overview draws it as a banner. An empty array with the project unreadable, so no banner.
+  let warnings: string[] = [];
   try {
     const project = await loadOnce();
     maxParallel = project.maxParallel ?? null;
@@ -1297,6 +1338,11 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     notify = project.notify.targets;
     infra = { backend: backendOf(project), podman: podmanTimed };
     ci = { forge: project.forge.name, checks: project.mergeRequires.checks };
+    // 警告文案走 t()：语言按项目配置再设一次，不依赖 todoPanelFor 设过的那次排在前面（#1410）。
+    // The warning text goes through t(): the language is set from the project config once more, not relying on
+    // todoPanelFor's earlier set having come first (#1410).
+    setTermLanguage(project.language);
+    warnings = startupWarnings(project, root);
     // 一句话派活的远程开关（#1326）：项目配置的 console.dispatchOnRemote，启动时定死（配置不会中途换）；
     // 读不到项目时保持 undefined，startConsole 按关（false）算——fail-closed。
     // One-line dispatch's remote switch (#1326): the project config's console.dispatchOnRemote, fixed at startup
@@ -1316,13 +1362,15 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     };
   } catch {
     // 配置读不到或身份取不到：maxParallel 保持 null、pollIntervalMs 保持 undefined（阈值按兜底周期算）、manage
-    // 缺省（这些路由回 503）、dispatchOnRemote 保持 undefined（派活按关算，#1326），服务照常起。
+    // 缺省（这些路由回 503）、dispatchOnRemote 保持 undefined（派活按关算，#1326），服务照常起；配置读不到时
+    // warnings 也保持空数组（不出警告横幅，#1410）。
     // Config unreadable or the identity unreadable: maxParallel stays null, pollIntervalMs stays undefined (the
     // threshold works off the fallback period), manage stays absent (those routes answer 503), dispatchOnRemote
-    // stays undefined (dispatch counts as off, #1326), the server still starts.
+    // stays undefined (dispatch counts as off, #1326), the server still starts; with the config unreadable
+    // warnings stays an empty array too (no warning banner, #1410).
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, pollIntervalMs, manage, notify, infra, ci, dispatchOnRemote, rules });
+    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, pollIntervalMs, manage, notify, infra, ci, dispatchOnRemote, rules, warnings });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.
