@@ -179,9 +179,11 @@ export interface ProjectProfile {
   autoMerge?: boolean;
   /**
    * 合并条件是门槛 + forge 检查。checks："all" 等 PR 上所有检查（默认），"required" 只等分支保护要求的，
-   * "none" 只看门槛（CI 不可靠或门槛已覆盖 CI 时用）；PR 上没有检查时不阻塞。timeoutMinutes 是最多等多久，默认 30。
+   * "none" 只看门槛（CI 不可靠或门槛已覆盖 CI 时用）；PR 上没有检查时不阻塞（"required" 下读得到分支保护的必需检查名单时，
+   * 名单里还没在 PR 上出现的检查算未完成、继续等，#1425）。timeoutMinutes 是最多等多久，默认 30。
    * Merging requires the gate plus forge checks. checks: "all" waits for every check on the PR (default), "required" only for those required by branch protection,
-   * "none" looks at the gate only (for unreliable CI or when the gate already covers CI); a PR without checks isn't blocked. timeoutMinutes is how long to wait at most, default 30.
+   * "none" looks at the gate only (for unreliable CI or when the gate already covers CI); a PR without checks isn't blocked (under "required", when branch
+   * protection's required-check list can be read, a listed check not yet on the PR counts as unfinished and is waited for, #1425). timeoutMinutes is how long to wait at most, default 30.
    */
   mergeRequires?: { checks?: "none" | "required" | "all"; timeoutMinutes?: number };
   /**

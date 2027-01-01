@@ -4168,6 +4168,9 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   mergeRequires: project.mergeRequires,
   M,
   baseRef: targetRef(issue),
+  // required 模式读分支保护的必需检查名单要裸分支名（#1425）：baseRef 是带 origin/ 的 targetRef，不能直接给它。
+  // Reading branch protection's required-check list in the required mode takes the bare branch name (#1425): baseRef is targetRef with the origin/ prefix and can't be passed to it.
+  baseBranch: issue.target,
   host,
   ciWaiting,
   signalSlotFreed,
@@ -6053,6 +6056,9 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
             mergeRequires: project.mergeRequires,
             M,
             baseRef: `${REMOTE}/${c.base}`,
+            // 同上（#1425）：base 来自外部 PR，分支名不合法时 requiredCheckNames 抛错、这一轮算还在跑，到超时留 PR（fail-closed）。
+            // As above (#1425): base comes from an external PR; an illegal branch name makes requiredCheckNames throw, the round counts as still running, and the PR is left at the timeout (fail-closed).
+            baseBranch: c.base,
             // 验收会话没有可放开的宿主机锁语义（等 CI 期间空位照占，decided 第 4 条），两端都空操作。
             // The acceptance session has no host-lock semantics to release (the slot stays held while CI runs,
             // decision 4); both ends are no-ops.
