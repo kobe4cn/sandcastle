@@ -15,9 +15,11 @@
 // the redacted first line of the error or the tail of stderr.
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { checkReasonText } from "./artifacts.ts";
 import { BudgetExceeded } from "./budget.ts";
 import { deliveryTimestamp } from "./delivery-state.ts";
+import type { Forge } from "./forge.ts";
 import { agentAuthReason, errorLine, sandboxGoneLine, serviceDownContainer, spotReclaimedLine, TRANSIENT } from "./lifecycle.ts";
 import type { NotifyEvent } from "./notify.ts";
 import { redactKnown } from "./redact.ts";
@@ -63,6 +65,17 @@ export type FailureEvent = {
   profile?: string;
   /** 限额的恢复时间（ISO，#636）；认不出重置时间时是估算，不写。 / The limit's recovery time (ISO, #636); an estimate when the reset time was unreadable, absent then. */
   until?: string;
+  /**
+   * 检查失败留 PR 时失败的检查名（#1411）：只有 merge 阶段的检查失败事件带。名字来自 forge、不可信，写端已清洗——
+   * 剥控制字符、脱敏、每个截到 100 字、最多 10 个；读端只校验是字符串数组。超时、main-broken / human-merge 挡下、
+   * 冲突等非检查失败的留 PR 不带；失败描述命中外部额度（CI 额度）的也不带。
+   * Names of the checks that failed when a failed check leaves the PR (#1411): only the merge-phase check-failure event
+   * carries it. The names come from the forge and are untrusted, sanitized on the way in — control characters stripped,
+   * redacted, each cut to 100 chars, at most 10; the read side only checks for an array of strings. A leave from a timeout,
+   * a main-broken / human-merge hold, a conflict or any other non-check failure carries none; neither does a failure
+   * whose description hits the external quota (CI billing).
+   */
+  checks?: string[];
 };
 
 // 人工取消：Ctrl-C / SIGTERM 走进程退出，但取消传播途中信号名或 abort 原因可能落进错误文本或 stderr。
@@ -315,15 +328,18 @@ const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "ob
 
 /**
  * 事件行的校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一；可选的 evidence / profile / until 是字符串、
- * exitCode 是有限数字、artifacts 是每项 manifestPath / sha 都是字符串的数组（外部输入先校验再用，不合格整行跳过）。
+ * exitCode 是有限数字、artifacts 是每项 manifestPath / sha 都是字符串的数组、checks 是字符串数组（外部输入先校验再用，
+ * 不合格整行跳过；#1411 之前的旧行没有 checks，照常读——ADR 0013）。
  * An event line's check: an object, string at / phase / reason, and one of FAILURE_CLASSES; the optional evidence / profile /
- * until a string, exitCode a finite number, artifacts an array whose items all carry string manifestPath / sha (validate
- * external input before use; a failing line is skipped whole).
+ * until a string, exitCode a finite number, artifacts an array whose items all carry string manifestPath / sha, checks an
+ * array of strings (validate external input before use; a failing line is skipped whole; lines from before #1411 have no
+ * checks and read as before — ADR 0013).
  */
 function isFailureEvent(v: unknown): v is FailureEvent {
   const s = fields(v);
   if (s === null || !isStr(s.at) || !isStr(s.phase) || !isStr(s.reason)) return false;
   if (!(FAILURE_CLASSES as readonly unknown[]).includes(s.class)) return false;
+  if (s.checks !== undefined && !(Array.isArray(s.checks) && s.checks.every(isStr))) return false;
   if (s.evidence !== undefined && !isStr(s.evidence)) return false;
   if (s.profile !== undefined && !isStr(s.profile)) return false;
   if (s.until !== undefined && !isStr(s.until)) return false;
@@ -496,6 +512,8 @@ export function failureEventFor(
     profile?: string;
     until?: string;
     evidence?: string;
+    /** 失败检查名（#1411）：检查失败留 PR 的出口传，其余出口不给。 / Failed check names (#1411): passed by the check-failure leave-PR exit, absent everywhere else. */
+    checks?: string[];
   },
 ): FailureEvent {
   const cls = classifyFailure(e, { phase: ctx.phase, stderr: ctx.stderr, exitCode: ctx.exitCode });
@@ -517,6 +535,7 @@ export function failureEventFor(
     notify: ctx.notify,
     profile: ctx.profile,
     until: ctx.until,
+    checks: ctx.checks,
   };
 }
 
@@ -558,29 +577,101 @@ export function landLeaveEvent(verdict: string | undefined, gateOk = true): { ph
   return { phase: "land" };
 }
 
+/** 事件里最多带几个失败检查名（#1411）。 / At most how many failed check names an event carries (#1411). */
+const CHECK_NAMES_MAX = 10;
+/** 单个检查名最多留几个字，按码点算（#1411）。 / The most characters, counted by code points, kept per check name (#1411). */
+const CHECK_NAME_MAX_CHARS = 100;
+/**
+ * 检查名里要剥掉的字符：控制字符（C0 / C1 / DEL，制表、换行也在内——事件的这个字段是单行的）、行段分隔符，以及全部
+ * 格式字符——双向与隔离控制符之外，零宽字符、BOM、软连字符也都看不见，留着既能藏东西，也能夹进一个登记过的秘密
+ * 里把它拆散、躲过脱敏。比 console/redact.ts 的 CONTROL_RE 多剥零宽那一段，是有意的；不引那边：那个模块带着看板的重依赖。
+ * The characters stripped from a check name: control characters (C0 / C1 / DEL, tab and newlines included — this event
+ * field is single-line), line / paragraph separators, and every format character — besides the bidi and isolating
+ * controls, zero-width characters, the BOM and the soft hyphen are all invisible too, and left in they can hide things or
+ * be slipped inside a registered secret to split it and dodge redaction. Stripping the zero-width range goes beyond
+ * CONTROL_RE in console/redact.ts on purpose; that module isn't imported: it carries the board's heavy dependencies.
+ */
+const CHECK_NAME_CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * 从一轮检查里挑出失败检查名，清洗到能写进事件（#1411）。只看 state 为 fail 的项——同 merge-checks 的 checksVerdict
+ * 「有 fail 就算 fail」，但不引那个函数：merge-checks 值依赖本文件的 EXTERNAL_QUOTA，反过来引值会成环（#1200）。
+ * 有失败项的一轮里任何一项的 description 命中外部额度（EXTERNAL_QUOTA）时一个都不带——口径同 merge-flow 的 quotaChecks，
+ * 那种留 PR 是额度问题、不是检查没过。名字来自 forge、不可信：先剥 ANSI 转义和上面这些字符，再脱敏，最后按码点截到
+ * CHECK_NAME_MAX_CHARS——先剥再脱敏，夹着转义或不可见字符的秘密拼回整段才会被换掉；先脱敏再截，跨在截断点上的秘密
+ * 不会剩半截；清洗后为空的跳过，最多 CHECK_NAMES_MAX 个、按 forge 给的顺序、不去重。forge 的返回畸形（不是数组、项不是对象、名字不是字符串）时回空，返回值本身原样交给 merge-checks。
+ * Pick the failed check names out of one round of checks, sanitized for the event (#1411). Only state "fail" items count — the
+ * same "any fail means fail" rule as checksVerdict in merge-checks, without importing it: merge-checks value-imports
+ * EXTERNAL_QUOTA from this file, so importing back would form a cycle (#1200). In a round with a failed item, any item's
+ * description hitting the external quota (EXTERNAL_QUOTA) means none are carried — the same rule as merge-flow's
+ * quotaChecks, since that leave is a quota problem rather than a failing check. Names come from the forge and are untrusted:
+ * ANSI escapes and the characters above are stripped first, then the name is redacted, then clipped to CHECK_NAME_MAX_CHARS
+ * code points — strip before redacting so a secret split by escapes or invisible characters is whole again when it is
+ * replaced, and redact before clipping so a secret straddling the cut leaves no half behind; names that come out empty are skipped, at most
+ * CHECK_NAMES_MAX, in the forge's order, not de-duplicated. A malformed forge return (not an array, non-object items, a
+ * non-string name) yields none; the return value itself goes back to merge-checks untouched.
+ */
+function failedCheckNames(checks: unknown): string[] {
+  const items: (Record<string, unknown> | null)[] = Array.isArray(checks) ? checks.map(fields) : [];
+  const failed = items.filter((c): c is Record<string, unknown> => c !== null && c.state === "fail");
+  const quota = failed.length > 0 && items.some((c) => typeof c?.description === "string" && EXTERNAL_QUOTA.test(c.description));
+  if (quota) return [];
+  return failed.flatMap((c): string[] => {
+    if (typeof c.name !== "string") return [];
+    const clean = redactKnown(stripVTControlCharacters(c.name).replace(CHECK_NAME_CONTROL, ""));
+    const name = Array.from(clean).slice(0, CHECK_NAME_MAX_CHARS).join("");
+    return name === "" ? [] : [name];
+  }).slice(0, CHECK_NAMES_MAX);
+}
+
 /**
  * 给 finishMerge 传给 mergeWhenReady 的 deps 包上事件（S09b，#274；merge-flow.ts 不能改，ADR 0003）：mainBrokenHold /
  * humanMergeHold 返回非空（有 main-broken 议题、议题带 human-merge 标签，或列议题 / 读标签出错的 fail-closed）时记下 held，
  * 随后的 leaveForHuman 记 merge / policy（ADR 0007，和 rebase 补救里 held 经 mergeFailureClass 归 policy 一致，
  * human-merge 同口径 #641）；rebase 闭包已记过事件（rebaseRecorded）时传 null，一次失败一条事件；其余留 PR 记 merge
- * 阶段、类别交给分类器。
+ * 阶段、类别交给分类器。检查失败留 PR 的那条事件带失败检查名（#1411）：forge.prChecks 有实现时换成一层 Proxy，原函数照原
+ * forge 为 this 调用、参数和返回值原样，只是每调一次记下这一轮失败的检查名（见 failedCheckNames；merge-checks 的
+ * checksVerdict 在 try 外面跑，这层包装不能抛也不能改它的输入）。上面两条分支优先、都不带名字；其余留 PR 时最近一轮有失败的
+ * 检查就带上 checks，没有（超时、检查已通过后因别的缘故留 PR、mergeRequires.checks 为 none 或 forge 没实现 prChecks）就不带。
  * Wrap the deps finishMerge hands mergeWhenReady with events (S09b, #274; merge-flow.ts can't change, ADR 0003): a non-empty
  * mainBrokenHold / humanMergeHold (an open main-broken ticket, the ticket's human-merge label, or the fail-closed listing /
  * label-read error) marks it held, and the following leaveForHuman records merge / policy (ADR 0007, matching held → policy
  * via mergeFailureClass on the rebase path; human-merge takes the same route, #641); when the rebase closure already
  * recorded one (rebaseRecorded) it passes null — one failure, one event; other leave-PR exits record the merge phase
- * with the class left to the classifier.
+ * with the class left to the classifier. The event for a failed check leaving the PR carries the failed check names (#1411):
+ * when forge.prChecks is implemented it is swapped for a Proxy layer — the original still runs with the original forge as
+ * this, arguments and return value untouched — that only remembers the round's failed check names on each call (see
+ * failedCheckNames; merge-checks runs checksVerdict outside its try, so this layer must neither throw nor alter what it is
+ * given). The two branches above come first and carry no names; on the other leave-PR exits the latest round's failed checks
+ * go out as checks, and without any (a timeout, a leave for another reason after the checks passed, mergeRequires.checks
+ * "none" or a forge without prChecks) the field is absent.
  */
-export function withMergeEvents<D extends { leaveForHuman(reason: string): void; mainBrokenHold?(): unknown; humanMergeHold?(): unknown }>(
+export function withMergeEvents<D extends { forge: Pick<Forge, "prChecks">; leaveForHuman(reason: string): void; mainBrokenHold?(): unknown; humanMergeHold?(): unknown }>(
   d: D,
-  leave: (reason: string, event: { phase: string; class?: FailureClass } | null) => void,
+  leave: (reason: string, event: { phase: string; class?: FailureClass; checks?: string[] } | null) => void,
   rebaseRecorded: () => boolean,
 ): D {
   let held = false;
+  // 最近一轮检查里失败的检查名：forge.prChecks 每调一次重算，抛错的这一轮算空。
+  // Failed check names from the latest round: recomputed on every forge.prChecks call; a round that throws counts as none.
+  let failed: string[] = [];
+  const forge = d.forge;
+  // 只在原方法存在时包（可选方法靠「存在与否」判断，没有就原样传下去）；Proxy 上其余属性原样读。
+  // Wrapped only when the original exists (optional methods are judged by presence; otherwise the forge passes through as is); every other property reads through the Proxy unchanged.
+  const recording = (orig: NonNullable<D["forge"]["prChecks"]>): D["forge"] => {
+    const prChecks: NonNullable<D["forge"]["prChecks"]> = (id, requiredOnly) => {
+      failed = [];
+      const checks = orig.call(forge, id, requiredOnly);
+      failed = failedCheckNames(checks);
+      return checks;
+    };
+    return new Proxy(forge, { get: (target, prop) => (prop === "prChecks" ? prChecks : Reflect.get(target, prop)) });
+  };
   const hold = d.mainBrokenHold;
   const humanHold = d.humanMergeHold;
   return {
     ...d,
+    forge: forge.prChecks ? recording(forge.prChecks) : forge,
     mainBrokenHold:
       hold &&
       (() => {
@@ -598,6 +689,7 @@ export function withMergeEvents<D extends { leaveForHuman(reason: string): void;
     leaveForHuman: (reason: string) => {
       if (rebaseRecorded()) leave(reason, null);
       else if (held) leave(reason, { phase: "merge", class: "policy" });
+      else if (failed.length > 0) leave(reason, { phase: "merge", checks: failed });
       else leave(reason, { phase: "merge" });
     },
   };

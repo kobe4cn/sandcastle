@@ -9,6 +9,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
 import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, gateFailureEvidence, landLeaveEvent, MAX_BYTES, mergeFailureClass, readEvents, REASON, failureRecorded, reasonText, withMergeEvents } from "../src/events.ts";
+import type { Forge, PrCheck } from "../src/forge.ts";
+import { type MergeFlowDeps, mergeWhenReady } from "../src/merge-flow.ts";
 import { messages } from "../src/i18n.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -369,6 +371,38 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     expect(readEvents(root)).toHaveLength(1);
   });
 
+  it("readEvents 认得带 checks（失败检查名）的事件行；checks 不是字符串数组的整行跳过，旧事件行（没有该字段）照常读（#1411，ADR 0013）", () => {
+    const root = tempDir();
+    appendEvent({ at: "2026-11-29T00:00:00.000Z", issue: "1411", phase: "merge", class: "unknown", reason: "no signal", checks: ["ci", "e2e"] }, root);
+    const read = readEvents(root);
+    expect(read).toHaveLength(1);
+    expect(read[0].checks).toEqual(["ci", "e2e"]);
+    // 手写行：合格的 checks 是字符串数组（空数组也算）；不合格的整行不认（isFailureEvent 不导出，经 readEvents 测）——
+    // 不是数组（字符串、对象、null）、数组里有非字符串（数字、null、嵌套数组、对象）；没有这个字段的旧行照读。
+    // Hand-written lines: a valid checks is an array of strings (an empty one included); anything else drops the whole
+    // line (isFailureEvent isn't exported; tested via readEvents) — not an array (a string, an object, null), or an array
+    // holding a non-string (a number, null, a nested array, an object); an old line without the field reads as before.
+    const file = join(root, EVENTS_FILE);
+    const line = (at: string, checks?: unknown) => JSON.stringify({ at, issue: "1411", phase: "merge", class: "unknown", reason: "no signal", ...(checks === undefined ? {} : { checks }) });
+    const bad = ["x", [1], ["ci", null], [["ci"]], [{ name: "ci" }], null, { 0: "ci", length: 1 }, "ci,e2e"];
+    writeFileSync(file, `${readFileSync(file, "utf8")}${line("2026-11-29T01:00:00.000Z", [])}\n${line("2026-11-29T02:00:00.000Z")}\n${bad.map((c) => line("2026-11-29T03:00:00.000Z", c)).join("\n")}\n`);
+    const again = readEvents(root);
+    expect(again.map((e) => e.at)).toEqual(["2026-11-29T00:00:00.000Z", "2026-11-29T01:00:00.000Z", "2026-11-29T02:00:00.000Z"]);
+    expect(again.map((e) => e.checks)).toEqual([["ci", "e2e"], [], undefined]);
+    // 元素只校验类型：超长字符串、空串、带控制字符的都是合法的字符串（清洗在写端，读端只校验类型）。
+    // The elements are only type-checked: an over-long, empty or control-character string is still a string (the write side sanitizes, the read side validates types).
+    appendEvent({ at: "2026-11-29T04:00:00.000Z", phase: "merge", class: "unknown", reason: "no signal", checks: ["", "x".repeat(100_000), "\u0000\n", "проверка"] }, root);
+    expect(readEvents(root)[3].checks).toEqual(["", "x".repeat(100_000), "\u0000\n", "проверка"]);
+  });
+
+  it("failureEventFor 的 ctx 带 checks 时透传，没给时事件序列化后没有这个字段（#1411）", () => {
+    const ev = failureEventFor("PR #8 上的检查没通过：- ci", { issue: "1411", phase: "merge", checks: ["ci", "e2e"] });
+    expect(ev.checks).toEqual(["ci", "e2e"]);
+    const plain = failureEventFor("PR #8 上的检查超时没跑完", { issue: "1411", phase: "merge" });
+    expect(plain.checks).toBeUndefined();
+    expect(Object.hasOwn(JSON.parse(JSON.stringify(plain)), "checks")).toBe(false);
+  });
+
   it("readEvents 超过 maxBytes 只读末尾：半行丢掉、整行保留，不当作没有（#1046）", () => {
     const root = tempDir();
     const file = join(root, EVENTS_FILE);
@@ -414,7 +448,7 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     };
     let events: FailureEvent[] = [];
     let holdResult: { blocker: number } | { error: string } | undefined = { blocker: 9 };
-    const base = { leaveForHuman: (_: string) => {}, mainBrokenHold: () => holdResult, other: 1 };
+    const base = { forge: {}, leaveForHuman: (_: string) => {}, mainBrokenHold: () => holdResult, other: 1 };
     let rebaseRecorded = false;
     // merge-flow 的 holdOf：先查 hold，再留 PR / merge-flow's holdOf: look up the hold, then leave the PR
     let d = withMergeEvents(base, leave, () => rebaseRecorded);
@@ -453,7 +487,7 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     };
     let events: FailureEvent[] = [];
     let humanResult: { label: string } | { error: string } | undefined = { label: "sandcastle:human-merge" };
-    const base = { leaveForHuman: (_: string) => {}, mainBrokenHold: () => undefined, humanMergeHold: () => humanResult };
+    const base = { forge: {}, leaveForHuman: (_: string) => {}, mainBrokenHold: () => undefined, humanMergeHold: () => humanResult };
     // merge-flow 的 holdOf：先查 human-merge，再留 PR / merge-flow's holdOf: the human-merge lookup first, then leave the PR
     let d = withMergeEvents(base, leave, () => false);
     expect(d.humanMergeHold()).toEqual({ label: "sandcastle:human-merge" });
@@ -474,6 +508,307 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     d.humanMergeHold();
     d.leaveForHuman("PR #8 上的检查没通过：- ci (https://example)");
     expect(events[0]).toMatchObject({ phase: "merge", class: "unknown" });
+  });
+});
+
+// 检查失败留 PR 的事件带失败检查名（#1411）：名字来自 forge、不可信，withMergeEvents 在包 forge.prChecks 时记下最近一轮失败的
+// 检查、清洗后随 merge 事件交给 leave。held / rebase 已记过两条分支原样不变。
+// A failed check leaving the PR carries the failed check names (#1411): the names come from the forge and are untrusted;
+// withMergeEvents remembers the latest round's failures while wrapping forge.prChecks and hands them, sanitized, to leave
+// with the merge event. The held / rebase-already-recorded branches are unchanged.
+describe("withMergeEvents：检查失败留 PR 的事件带失败检查名（#1411）", () => {
+  type LeaveEvent = { phase: string; class?: FailureClass; checks?: string[] } | null;
+  /** 记下 leave 收到的 event，并照 main.ts 的出口经 failureEventFor + appendEvent 写进临时目录：写端清洗、脱敏、读端校验整条链都走到。 */
+  // Records the event leave receives and, like main.ts's exit, writes it through failureEventFor + appendEvent into a temp dir: the write-side sanitizing, redaction and read-side validation all run.
+  function recorder() {
+    const root = tempDir();
+    const out = { root, got: [] as LeaveEvent[], lines: [] as FailureEvent[] };
+    const leave = (reason: string, event: LeaveEvent) => {
+      out.got.push(event);
+      if (event !== null) appendEvent(failureEventFor(reason, { issue: "10", phase: event.phase, class: event.class, checks: event.checks, notify: "leftForHuman" }), root);
+      out.lines = readEvents(root);
+    };
+    return { root, out, leave };
+  }
+  const noop = (_: string) => {};
+
+  it("prChecks 回两条 fail、一条 pass、一条 pending：留 PR 的事件 checks 只有 fail 的两个名字；包装后的 prChecks 里 this 还是原 forge，参数和返回值原样", () => {
+    const seen: unknown[] = [];
+    const round: PrCheck[] = [
+      { name: "ci", state: "fail", link: "https://example.test/ci", description: "AssertionError: expected 1 to be 2" },
+      { name: "lint", state: "pass" },
+      { name: "e2e", state: "fail" },
+      { name: "typecheck", state: "pending" },
+    ];
+    const forge = {
+      owner: "orig",
+      prChecks(this: unknown, id: string, requiredOnly: boolean): PrCheck[] {
+        seen.push([this === forge, id, requiredOnly]);
+        return round;
+      },
+    };
+    const { leave, out } = recorder();
+    const d = withMergeEvents({ forge, leaveForHuman: noop, other: 1 }, leave, () => false);
+    // merge-checks 的调法：forge.prChecks(id, requiredOnly) / called the way merge-checks calls it: forge.prChecks(id, requiredOnly)
+    expect(d.forge.prChecks!("8", true)).toBe(round);
+    expect(seen).toEqual([[true, "8", true]]);
+    // forge 上的其他字段、deps 上的其他依赖照旧能读到 / the forge's other fields and the deps' other entries still read as before
+    expect(d.forge.owner).toBe("orig");
+    expect(d.other).toBe(1);
+    expect(d.forge.prChecks).toHaveLength(2);
+    expect(out.got).toEqual([]);
+    d.leaveForHuman("PR #8 上的检查没通过：- ci (https://example.test/ci)\n- e2e");
+    expect(out.got).toEqual([{ phase: "merge", checks: ["ci", "e2e"] }]);
+    expect(out.lines).toHaveLength(1);
+    expect(out.lines[0]).toMatchObject({ issue: "10", phase: "merge", class: "unknown", notify: "leftForHuman", checks: ["ci", "e2e"] });
+    // 描述不进事件：只有名字（链接本来就在 reason 文案里）/ the description stays out of the event: names only (links are part of the reason text anyway)
+    expect(JSON.stringify(out.lines[0])).not.toContain("AssertionError");
+  });
+
+  it("检查名里的控制字符（C0 / C1 / DEL、行段分隔符、双向控制符、零宽字符、ANSI 转义）剥掉；超长的截到 100 字（按码点，不劈 emoji）；20 个失败最多带 10 个", () => {
+    const round: PrCheck[] = [
+      { name: "ci\u0000\u001b[31m\b\tname\r\n", state: "fail" },
+      { name: "\u202Eevil\u2066(job)\u2069 \u0085 x\u2028y\u2029\u200E\u200F", state: "fail" },
+      // 零宽字符、BOM、软连字符也看不见：同样剥掉 / zero-width characters, the BOM and the soft hyphen are invisible too: stripped the same way
+      { name: "a\u200Bb\u200Cc\u200Dd\u2060e\uFEFFf\u00ADg", state: "fail" },
+      { name: "x".repeat(99) + "🧪🧪", state: "fail" },
+      { name: "проверка ﬁｃｉ", state: "fail" },
+      ...Array.from({ length: 15 }, (_, i): PrCheck => ({ name: `job ${i}`, state: "fail" })),
+    ];
+    const { leave, out } = recorder();
+    const d = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => round }, leaveForHuman: noop }, leave, () => false);
+    d.forge.prChecks!("8", false);
+    d.leaveForHuman("PR #8 上的检查没通过");
+    expect(out.got).toEqual([{
+      phase: "merge",
+      checks: ["ciname", "evil(job)  xy", "abcdefg", "x".repeat(99) + "🧪", "проверка ﬁｃｉ", "job 0", "job 1", "job 2", "job 3", "job 4"],
+    }]);
+    expect(out.lines[0].checks).toHaveLength(10);
+    // 恰好 100 个码点：原样；101 个的截到 100 / exactly 100 code points: kept whole; 101 are clipped to 100
+    const exact = "z".repeat(100);
+    // 引号、反斜杠、孤立代理项原样留着（不是控制字符），写盘再读回不走样 / quotes, backslashes and a lone surrogate stay (they aren't control characters) and survive the round trip through the file
+    const odd = 'quote"back\\slash\ud800';
+    const d2 = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: exact, state: "fail" }, { name: "z".repeat(101), state: "fail" }, { name: odd, state: "fail" }] }, leaveForHuman: noop }, leave, () => false);
+    out.got.length = 0;
+    d2.forge.prChecks!("8", false);
+    d2.leaveForHuman("PR #8 上的检查没通过");
+    expect(out.got).toEqual([{ phase: "merge", checks: [exact, "z".repeat(100), odd] }]);
+    // 同一个 recorder 的第二条事件 / the recorder's second event
+    expect(out.lines[1].checks).toEqual([exact, "z".repeat(100), odd]);
+  });
+
+  it("夹着 ANSI 转义或零宽字符的秘密先拼回整段再脱敏；清洗后一个字都不剩的检查名不带", () => {
+    registerSecret("ansi-hush-value");
+    registerSecret("zw-hush-value");
+    const round: PrCheck[] = [
+      { name: "ansi-\u001b[31mhush-value", state: "fail" },
+      { name: "zw-\u200Bhush\u2060-value", state: "fail" },
+      { name: "\u0000\t\u200B\uFEFF", state: "fail" },
+      { name: "\u001b[0m", state: "fail" },
+    ];
+    const { leave, out, root } = recorder();
+    const d = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => round }, leaveForHuman: noop }, leave, () => false);
+    d.forge.prChecks!("8", false);
+    d.leaveForHuman("PR #8 上的检查没通过");
+    expect(out.got).toEqual([{ phase: "merge", checks: ["***", "***"] }]);
+    expect(readFileSync(join(root, EVENTS_FILE), "utf8")).not.toContain("hush");
+    // 只剩控制字符的失败检查：没有名字可带，就不带这个字段 / a failed check whose name is nothing but control characters: no name to carry, so the field is absent
+    const bare = recorder();
+    const d2 = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "\u0000\t\n", state: "fail" }, { name: "\u2028", state: "pending" }] }, leaveForHuman: noop }, bare.leave, () => false);
+    d2.forge.prChecks!("8", false);
+    d2.leaveForHuman("PR #8 上的检查没通过");
+    expect(bare.out.got).toStrictEqual([{ phase: "merge" }]);
+  });
+
+  it("登记过的秘密先脱敏再截断：跨在截断点上的秘密不会剩下半截写进 events.jsonl", () => {
+    registerSecret("hunter2secret");
+    const round: PrCheck[] = [
+      { name: "token=hunter2secret", state: "fail" },
+      // 92 + 13 = 105 个码点：秘密跨在 100 字的截断点上，先截就会剩下 hunter2s / 92 + 13 = 105 code points: the secret straddles the 100-char cut, so clipping first would leave hunter2s behind
+      { name: "y".repeat(92) + "hunter2secret", state: "fail" },
+    ];
+    const { leave, out, root } = recorder();
+    const d = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => round }, leaveForHuman: noop }, leave, () => false);
+    d.forge.prChecks!("8", false);
+    d.leaveForHuman("PR #8 上的检查没通过：token=hunter2secret");
+    expect(out.got).toEqual([{ phase: "merge", checks: ["token=***", "y".repeat(92) + "***"] }]);
+    const text = readFileSync(join(root, EVENTS_FILE), "utf8");
+    expect(text).not.toContain("hunter2");
+    expect(text).toContain('"checks":["token=***","' + "y".repeat(92) + '***"]');
+  });
+
+  it("失败检查的 description 命中外部额度（CI 额度，EXTERNAL_QUOTA）时一个都不带；只有名字像额度字样、description 不命中的照带（口径同 merge-flow 的 quotaChecks）", () => {
+    for (const description of [
+      "The job was not started because recent account payments have failed or your spending limit needs to be increased",
+      "API rate limit exceeded for 140.82.115.6. (But here's the good news: Authenticated requests get a higher rate limit.)",
+      "secondary rate limit\nplease wait",
+      "RATE_LIMIT",
+    ]) {
+      const { leave, out } = recorder();
+      const d = withMergeEvents({
+        forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "build", state: "fail", description }, { name: "test", state: "fail" }, { name: "lint", state: "fail", description: "tests failed" }] },
+        leaveForHuman: noop,
+      }, leave, () => false);
+      d.forge.prChecks!("8", false);
+      d.leaveForHuman("检查被 CI 额度挡住");
+      expect(out.got, description).toStrictEqual([{ phase: "merge" }]);
+      expect(out.lines[0].checks, description).toBeUndefined();
+    }
+    // 同一轮里通过的检查带额度字样也算：merge-flow 就按额度留 PR（quotaChecks 看的是整轮）/ a passing check's quota wording in the same failed round counts too: merge-flow leaves that PR as a quota case (quotaChecks reads the whole round)
+    const mixed = recorder();
+    const dm = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "build", state: "fail", description: "tests failed" }, { name: "test", state: "pass", description: "spending limit reached" }] }, leaveForHuman: noop }, mixed.leave, () => false);
+    dm.forge.prChecks!("8", false);
+    dm.leaveForHuman("检查被 CI 额度挡住");
+    expect(mixed.out.got).toStrictEqual([{ phase: "merge" }]);
+    // 没有失败项时额度字样不起作用：本来就不带 / quota wording without a failed item changes nothing: nothing is carried anyway
+    const pendingQuota = recorder();
+    const dp = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "build", state: "pending", description: "rate limit exceeded" }] }, leaveForHuman: noop }, pendingQuota.leave, () => false);
+    dp.forge.prChecks!("8", false);
+    dp.leaveForHuman("PR #8 上的检查超时没跑完");
+    expect(pendingQuota.out.got).toStrictEqual([{ phase: "merge" }]);
+    // description 不是字符串或是 undefined：不算命中 / a non-string or missing description: no quota hit
+    const clean = recorder();
+    const dc = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "build", state: "fail", description: undefined }, { name: "test", state: "fail" }] }, leaveForHuman: noop }, clean.leave, () => false);
+    dc.forge.prChecks!("8", false);
+    dc.leaveForHuman("PR #8 上的检查没通过");
+    expect(clean.out.got).toStrictEqual([{ phase: "merge", checks: ["build", "test"] }]);
+    // 名字像、description 不命中：和 merge-flow 一样只看 description / a quota-like name with a clean description: like merge-flow, only the description is read
+    const rec2 = recorder();
+    const d2 = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "API rate limit exceeded", state: "fail" }] }, leaveForHuman: noop }, rec2.leave, () => false);
+    d2.forge.prChecks!("8", false);
+    d2.leaveForHuman("PR #8 上的检查没通过");
+    expect(rec2.out.got).toStrictEqual([{ phase: "merge", checks: ["API rate limit exceeded"] }]);
+  });
+
+  it("main-broken / human-merge 挡下（held）时不带，哪怕之前有失败的检查；最后一轮是 pass 或 pending（超时留 PR）时不带；rebase 已记过时照旧传 null", () => {
+    let round: PrCheck[] = [{ name: "ci", state: "fail" }];
+    let hold: { blocker: number } | undefined;
+    const { leave, out } = recorder();
+    let rebaseRecorded = false;
+    const d = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => round }, leaveForHuman: noop, mainBrokenHold: () => hold, humanMergeHold: () => undefined }, leave, () => rebaseRecorded);
+    // 同一个实例，先失败一轮、再在跑一轮（超时留 PR）：记下的名字清掉 / same instance: a failed round, then a still-running round (a timeout leave): the remembered names clear
+    round = [{ name: "ci", state: "fail" }];
+    d.forge.prChecks!("8", false);
+    round = [{ name: "ci", state: "pending" }];
+    d.forge.prChecks!("8", false);
+    d.mainBrokenHold!();
+    d.leaveForHuman("PR #8 上的检查超时没跑完");
+    expect(out.got).toStrictEqual([{ phase: "merge" }]);
+    // 这一轮全过（之后因别的原因留 PR）同样不带 / all green this round (left later for another reason): none either
+    round = [{ name: "ci", state: "pass" }];
+    d.forge.prChecks!("8", false);
+    d.leaveForHuman("PR #8 被分支保护挡住");
+    expect(out.got[1]).toStrictEqual({ phase: "merge" });
+    // rebase 补救已记过事件：照旧传 null，哪怕这一轮有失败 / the rebase recovery already recorded one: still null, even with a failed round
+    round = [{ name: "ci", state: "fail" }];
+    rebaseRecorded = true;
+    d.forge.prChecks!("8", false);
+    d.leaveForHuman("合并失败");
+    expect(out.got[2]).toBeNull();
+    // 写盘的两条都没有 checks 键 / neither written line has a checks key
+    expect(out.lines).toHaveLength(2);
+    expect(out.lines.every((e) => !Object.hasOwn(e, "checks"))).toBe(true);
+    // 这轮刚失败、随后被 main-broken 挡下：held 优先，不带 checks / a failed round, then a main-broken hold: held wins, no checks
+    rebaseRecorded = false;
+    hold = { blocker: 9 };
+    d.mainBrokenHold!();
+    d.leaveForHuman("#9 main 兜底测试失败，等它修好");
+    expect(out.got[3]).toStrictEqual({ phase: "merge", class: "policy" });
+    // human-merge 挡下同理 / a human-merge hold, same thing
+    const human = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => [{ name: "ci", state: "fail" }] }, leaveForHuman: noop, humanMergeHold: () => ({ label: "needs-human-merge" }) }, leave, () => false);
+    human.forge.prChecks!("8", false);
+    human.humanMergeHold!();
+    human.leaveForHuman("PR #8 带着人工合并标签");
+    expect(out.got[4]).toStrictEqual({ phase: "merge", class: "policy" });
+  });
+
+  it("forge 没有 prChecks 时 forge 原样传下去（可选方法靠「存在与否」判断）、事件不带；prChecks 抛错原样抛、这一轮不留上一轮的检查名；返回畸形列表时原样交回下游、不带", () => {
+    const { leave, out } = recorder();
+    const inner: Pick<Forge, "prChecks"> = {};
+    const noChecks = withMergeEvents({ forge: inner, leaveForHuman: noop }, leave, () => false);
+    expect(noChecks.forge).toBe(inner);
+    expect("prChecks" in noChecks.forge).toBe(false);
+    expect(noChecks.forge.prChecks).toBeUndefined();
+    noChecks.leaveForHuman("PR #8 被分支保护挡住");
+    expect(out.got).toStrictEqual([{ phase: "merge" }]);
+    // 抛错 / a throw
+    // 假 forge 故意违反 PrCheck[] 的返回类型（转一下类型只为编译过）：真 forge 走网络，返回什么都有可能
+    // The fake forge breaks the PrCheck[] return type on purpose (the cast only makes it compile): a real forge reads off the wire, so anything can come back
+    out.got.length = 0;
+    let round: unknown = [{ name: "ci", state: "fail" }];
+    const d = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => { if (round instanceof Error) throw round; return round as PrCheck[]; } }, leaveForHuman: noop }, leave, () => false);
+    d.forge.prChecks!("8", false);
+    expect(out.got).toEqual([]);
+    round = new Error("gh: 502");
+    expect(() => d.forge.prChecks!("8", false)).toThrow("gh: 502");
+    d.leaveForHuman("列 main-broken 议题出错");
+    expect(out.got).toStrictEqual([{ phase: "merge" }]);
+    // 畸形返回：非数组、项不是对象、名字不是字符串、名字是空串——不带，返回值同一个引用交给 merge-checks 照旧处理
+    // Malformed returns: a non-array, a non-object item, a non-string name, an empty name — none carried, and the same reference goes back for merge-checks to handle as before
+    for (const bad of [undefined, null, "ci", [{ state: "fail" }], [null, { name: 5, state: "fail" }], [{ name: "", state: "fail" }], { length: 1, 0: { name: "ci", state: "fail" } }, [{ name: "ci", state: "FAILED" }]]) {
+      out.got.length = 0;
+      round = bad;
+      const rec = recorder();
+      const dd = withMergeEvents({ forge: { prChecks: (_id: string, _requiredOnly: boolean) => { if (round instanceof Error) throw round; return round as PrCheck[]; } }, leaveForHuman: noop }, rec.leave, () => false);
+      dd.forge.prChecks!("8", false);
+      dd.leaveForHuman("PR #8 上的检查没通过");
+      expect(rec.out.got, JSON.stringify(bad)).toStrictEqual([{ phase: "merge" }]);
+    }
+  });
+
+  // 组合行为用例：真的 mergeWhenReady + 真的 waitForChecks（不注入）+ withMergeEvents——检查失败留 PR时 leave 收到失败检查名；
+  // 检查超时、通过后被 main-broken 挡下、rebase 补救失败都不带。
+  // A composed behaviour case: the real mergeWhenReady + the real waitForChecks (not injected) + withMergeEvents — a failed check
+  // leaves the PR with the failed check names; a timeout, a main-broken hold after a pass and a failed rebase recovery carry none.
+  function mergeFlowDeps(prChecks: NonNullable<Forge["prChecks"]>, holds: { mainBrokenHold?: MergeFlowDeps["mainBrokenHold"] }): { d: MergeFlowDeps; merged: string[] } {
+    const merged: string[] = [];
+    return {
+      merged,
+      d: {
+        forge: { prChecks, mergePr: (pr) => { merged.push(pr); throw new Error("merge failed"); }, commentPr: () => {} },
+        mergeMethod: "squash",
+        mergeRequires: { checks: "all", timeoutMinutes: 0 },
+        M: messages("zh"),
+        baseRef: "main",
+        host: { release: () => {}, reacquire: async () => {} },
+        ciWaiting: new Set<string>(),
+        signalSlotFreed: () => {},
+        leaveForHuman: noop,
+        log: () => {},
+        warn: () => {},
+        ...(holds.mainBrokenHold ? { mainBrokenHold: holds.mainBrokenHold } : {}),
+      },
+    };
+  }
+  const run = (d: MergeFlowDeps, leave: (reason: string, event: LeaveEvent) => void, rebaseOk = false) =>
+    mergeWhenReady(
+      { issueId: "10", pr: "8", chainOk: true, brokenOut: "迁移链断了。", rebase: async () => (rebaseOk ? { ok: true } : { ok: false as const, reason: "rebase 失败" }) },
+      withMergeEvents(d, leave, () => false),
+    );
+
+  it("组合：真的 mergeWhenReady + waitForChecks，检查失败留 PR 时 leave 收到失败检查名，不合并、不 rebase", async () => {
+    setTermLanguage("zh", {});
+    const { leave, out } = recorder();
+    const { d, merged } = mergeFlowDeps((_id, requiredOnly) => [{ name: requiredOnly ? "ci (required)" : "ci", state: "fail" }, { name: "lint", state: "pass" }], {});
+    expect(await run(d, leave)).toBe("left");
+    expect(out.got).toStrictEqual([{ phase: "merge", checks: ["ci"] }]);
+    expect(merged).toEqual([]);
+  });
+
+  it("组合：检查超时、通过后被 main-broken 挡下、rebase 补救失败留 PR 时都不带 checks", async () => {
+    setTermLanguage("zh", {});
+    // 超时（timeoutMinutes 0：第一轮还在跑就到点） / a timeout (timeoutMinutes 0: the first still-running round is past the deadline)
+    const timeout = recorder();
+    expect(await run(mergeFlowDeps(() => [{ name: "ci", state: "pending" }], {}).d, timeout.leave)).toBe("left");
+    expect(timeout.out.got).toStrictEqual([{ phase: "merge" }]);
+    // 通过后被 main-broken 挡下 / held by main-broken after a pass
+    const held = recorder();
+    expect(await run(mergeFlowDeps(() => [{ name: "ci", state: "pass" }], { mainBrokenHold: () => ({ blocker: 9 }) }).d, held.leave)).toBe("left");
+    expect(held.out.got).toStrictEqual([{ phase: "merge", class: "policy" }]);
+    // 通过、合并失败、rebase 补救失败 / passed, merge failed, rebase recovery failed
+    const rebased = recorder();
+    expect(await run(mergeFlowDeps(() => [{ name: "ci", state: "pass" }], {}).d, rebased.leave)).toBe("left");
+    expect(rebased.out.got).toStrictEqual([{ phase: "merge" }]);
   });
 });
 
@@ -690,5 +1025,27 @@ describe("gateFailureEvidence（#923 门槛真失败的证据）", () => {
     expect(ev).toBeDefined();
     expect(ev).not.toContain("gate-tail-hush");
     expect(ev).toContain("***");
+  });
+});
+
+describe("main.ts 接线（#1411）", () => {
+  const src = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  /** 取一个顶层函数的源码：从签名那一行到列 0 的右花括号（函数体里的花括号都缩进）。 / One top-level function's source: from its signature line to the column-0 closing brace (braces in the body are indented). */
+  const fn = (signature: string): string => {
+    const start = src.indexOf(signature);
+    if (start < 0) throw new Error(`main.ts 里找不到 ${signature} / not found in main.ts`);
+    return src.slice(start, src.indexOf("\n}\n", start));
+  };
+
+  it("finishMerge 的留 PR 出口：withMergeEvents 给的 checks 经 leaveForHuman 交给 recordIssueFailure、再进 failureEventFor；接线的调用形状不变", () => {
+    const leave = fn("function leaveForHuman(issue: Issue, pr: string, reason: string, event:");
+    expect(leave).toMatch(/event: \{ phase: string; class\?: FailureClass; reason\?: string; checks\?: string\[\] \} \| null/);
+    expect(leave).toMatch(/if \(event !== null\) recordIssueFailure\(reason, \{[^}]*\bchecks: event\.checks \}\);/);
+    const record = fn("function recordIssueFailure(");
+    expect(record).toContain("checks?: string[];");
+    expect(record).toMatch(/failureEventFor\(e, \{[^}]*\bchecks: ctx\.checks,?\s*\}\);/);
+    // main.ts 有顶层副作用、不能 import：接线靠源码盯——mergeDeps 的 forge 交给 withMergeEvents，leave 经 closed.leave 接到 leaveForHuman
+    // main.ts has top-level side effects and can't be imported: the wiring is watched through its source — mergeDeps's forge goes to withMergeEvents, leave reaches leaveForHuman through closed.leave
+    expect(src).toMatch(/withMergeEvents\(mergeDeps\(issue, pr, host\), closed\.leave\(\(reason, event\) => leaveForHuman\(issue, pr, reason, event, /);
   });
 });
