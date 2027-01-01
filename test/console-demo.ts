@@ -115,6 +115,13 @@ export const SANDBOX_STOP = [
 ].join("\n");
 /** 沙箱出错议题的评论列表：宿主机写的一条停评论。 / The sandbox-error issue's comment list: one stop comment by the host. */
 export const sandboxComments = (): ForgeComment[] => [{ body: SANDBOX_STOP, author: { login: HOST_LOGIN, bot: false } }];
+/**
+ * 演示的待分诊议题号与标题（#1428 浏览器验收：收件箱「提醒」徽章的那一行——needs-triage 归提醒级；只在 triage 开关
+ * 下加入）。 / The demo's needs-triage issue number and title (#1428's browser check: the row behind the inbox
+ * "reminder" badge — needs-triage sits at reminder level; it joins only under the triage switch).
+ */
+export const TRIAGE_ISSUE = "1215";
+export const TRIAGE_TITLE = "新议题的作者没有写权限，等人确认";
 
 /** 1001 的评审摘要（reviewed 标记里的 summary，#1304）：演示的 pr-open 行带它进待办快照。 / Issue 1001's review summary (the summary in the reviewed marker, #1304): the demo's pr-open row carries it into the to-do snapshot. */
 export const REVIEWED_SUMMARY = "实现与验收说明一致，受保护路径已放行。";
@@ -136,7 +143,7 @@ const prOpenComments = (): ForgeComment[] => [
  * prints one line to stdout (the demo uses this: after a decision or an allow on the page the log shows the
  * comment body and the labels).
  */
-export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean; sandbox?: boolean }) => {
+export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean; sandbox?: boolean; triage?: boolean }) => {
   // 第二个开着的议题 #960 不带待办四类标签（不进待办面板），只让设置页的勾选列表有两行以上（#1058 评审意见 1）。
   // / The second open issue #960 carries none of the four to-do labels (stays out of the to-do panel); it only gives
   // the settings checklist more than one row (review note 1 on #1058).
@@ -151,8 +158,13 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean; sandbox
   if (o.sandbox === true) {
     labelsByIssue.set(Number(SANDBOX_ISSUE), [DEFAULT_LABELS.stuck]);
   }
+  // 待分诊议题（#1428）同样只在 triage 开关下加入：直接写死，待办里就多一条提醒级的行，默认待办的断言（demo/e2e）
+  // 变红。 / The needs-triage issue (#1428) likewise joins only under the triage switch — hardcoding it would add
+  // a reminder-level to-do row and redden the default to-do assertions (demo/e2e).
+  if (o.triage === true) labelsByIssue.set(Number(TRIAGE_ISSUE), [DEFAULT_LABELS.needsTriage]);
   const titles = new Map<number, string>([[960, "设置页勾选列表‮每个议题单独占一行"], [Number(PR_OPEN_ISSUE), "放行弹窗的演示议题"]]);
   if (o.sandbox === true) titles.set(Number(SANDBOX_ISSUE), SANDBOX_TITLE);
+  if (o.triage === true) titles.set(Number(TRIAGE_ISSUE), TRIAGE_TITLE);
   // 议题正文按号给（#1059 评审意见 7）：等审议题带 Protected 声明，其余正文为空。 / Issue bodies keyed by number
   // (review note 7 on #1059): the awaiting-review issue declares Protected paths, the rest have empty bodies.
   const bodies = new Map<number, string>([[Number(PR_OPEN_ISSUE), PR_OPEN_BODY]]);
@@ -1000,14 +1012,15 @@ export const seedFactoryDemo = (base: string): string => {
  * startConsole，负责 close 面板与服务。 / One set of in-process demo deps: the echoing fake forge, the to-do panel
  * (refreshed once by hand after construction) and the decide deps assembled like ui()'s (viewer is the host login,
  * agentLogin the agent login, refresh wired to the panel). The caller seeds with seedConsoleDemo, starts with
- * startConsole and closes the panel and the server.
+ * startConsole and closes the panel and the server. `triage` (#1428) adds the needs-triage ticket to the fake
+ * forge for --triage; left out, the fixture is unchanged.
  */
-export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoState; refresh(): void; close(): void }; manage: ManageDeps } => {
+export const demoDeps = (root: string, o: { triage?: boolean } = {}): { forge: Forge; todo: { state(): TodoState; refresh(): void; close(): void }; manage: ManageDeps } => {
   // sandbox 开关（#1220）：出错停下的卡住议题 1103 只进演示档。卡住标记照 ui() 的组装从磁盘读（latestStuck +
   // 最近事件阶段），演示文件由 seedConsoleDemo 落盘。 / The sandbox switch (#1220): the error-stopped stuck issue
   // 1103 joins the demo deps only. The stuck mark is read from disk like ui()'s assembly (latestStuck + the last
   // event's phase); the demo files are seeded by seedConsoleDemo.
-  const { forge } = makeForge({ comments: commentsFor(), echo: true, sandbox: true });
+  const { forge } = makeForge({ comments: commentsFor(), echo: true, sandbox: true, triage: o.triage === true });
   const redact = consoleRedactor(root);
   const todo = todoPanel({
     gather: gatherFor(forge),
@@ -1274,8 +1287,8 @@ export const demoCi = (kind: DemoCiKind, now: () => number = Date.now, root: str
   return { forge: kind.startsWith("gitlab") ? "gitlab" : "github", checks: "required", run, now };
 };
 
-// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] [--warnings] [--queue-ended] ——
-// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] [--warnings] [--queue-ended] ——
+// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] [--warnings] [--queue-ended] [--triage] ——
+// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] [--ci <档 / mode>] [--gh-fail] [--merged-drain [<毫秒 / ms>]] [--warnings] [--queue-ended] [--triage] ——
 
 /** 端口默认 5190（PROJECT.md 的浏览器验收步骤写死它）；--url-file 默认 /tmp/console-url。 / The port defaults to 5190 (the PROJECT.md browser steps pin it); --url-file defaults to /tmp/console-url. */
 const DEFAULT_PORT = 5190;
@@ -1334,7 +1347,10 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // page's multi-project registry (#1322): passed to startConsole's projectsFile explicitly, XDG_CONFIG_HOME
   // untouched.
   const factoryRegistry = seedFactoryDemo(root);
-  const { forge, todo, manage } = demoDeps(root);
+  // --triage（#1428 浏览器验收）：假 forge 里多一张带 needs-triage 标签的议题，收件箱才有「提醒」级的行、徽章才画得
+  // 出来；不带开关时夹具不变。 / --triage (#1428's browser check): the fake forge gains one needs-triage ticket, so
+  // the inbox has a reminder-level row and its badge gets drawn; without the switch the fixture is unchanged.
+  const { forge, todo, manage } = demoDeps(root, { triage: args.includes("--triage") });
   // 「沙箱与服务」（#1121）的假 podman：两个沙箱容器（一个挂议题 953 的 worktree、一个只挂仓库内目录，
   // 议题列写「非议题沙箱」）加三个共享服务——postgres 没配健康检查（演示「未配置健康检查」）、redis 健康
   // （healthy）、minio 启动中（starting），健康列的三种文案各有一行可看（#1230）；输出照 podman ps -a /
