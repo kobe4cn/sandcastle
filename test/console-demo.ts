@@ -912,6 +912,8 @@ export const DEMO_STALE_CONSOLE_PORT = 4567;
  * 在 45 分钟前（过期），都要在 seedConsoleDemo 之后调——A 的 .env 由它落盘，快照里标题的假秘密才认得。
  * 控制台运行记录（#1382）：A 的记录由控制台自己监听成功后写（root 就是 base，不用在这里写）→ 卡带
  * consoleUrl、出「打开控制台」链接；B 写一份 pid 已退出的过期记录 → 不带 consoleUrl、只画启动命令。
+ * 登记表（#1409）只写 B、C：A 不登记，数据层把它当「当前项目 · 未登记」卡（unregistered: true）排在最前、
+ * 照常计入合计 → 工厂页的 A 卡带标记与登记命令。
  * / Seeds the factory page's multi-project fixtures (#1322) inside the demo root: the demo root itself is project
  * A (running deliveries plus the trend fixtures' merge records and seedConsoleDemo's fresh lease → running /
  * online), while B and C are created inside base and cleaned up with the temp root — B carries only merge and
@@ -923,6 +925,9 @@ export const DEMO_STALE_CONSOLE_PORT = 4567;
  * Console run records (#1382): A's is written by the console itself once listening (root is base, nothing to write
  * here) → its card carries consoleUrl and draws the "open console" link; B gets a stale record with an exited pid
  * → no consoleUrl, only the launch command.
+ * The registry (#1409) lists only B and C: A stays unregistered, so the data layer adds it as the "current project ·
+ * not registered" card (unregistered: true) first in line and counted in the totals → the factory page's A card
+ * carries the marker and the registration command.
  */
 export const seedFactoryDemo = (base: string): string => {
   const agoIso = (h: number): string => new Date(Date.now() - h * HOUR_MS).toISOString();
@@ -976,10 +981,15 @@ export const seedFactoryDemo = (base: string): string => {
   mkdirSync(join(c, ".sandcastle", "logs"), { recursive: true });
   writeFileSync(join(c, ".sandcastle", CONFIG_FILE), "// 工厂演示项目 C\n");
   writeFileSync(runLockPath(c), "不是 JSON 的垃圾 / garbage, not JSON");
-  // 登记表：A 不带名字（显示目录名）、B、C 带名字。 / The registry: A carries no name (the directory name
-  // shows), B and C carry names.
+  // 登记表只写 B、C（带名字）：A 不登记（#1409）——演示 root 就是控制台开在的目录，数据层把它当「当前项目 ·
+  // 未登记」卡（unregistered: true、路径取真实路径）排在 B、C 前面并照常计入合计，工厂页的 A 卡因此带着标记与
+  // 登记命令。A 的名字照旧是目录名，不用登记表给。 / The registry lists only B and C (named): A stays
+  // unregistered (#1409) — the demo root is the directory the console was started in, so the data layer adds it as
+  // the "current project · not registered" card (unregistered: true, real path) ahead of B and C and counts it in
+  // the totals; the factory page's A card therefore carries the marker and the registration command. A's name is
+  // still its directory name, with no need for the registry to supply it.
   const registry = join(base, ".sandcastle", "factory-projects.json");
-  writeFileSync(registry, `${JSON.stringify([{ path: base }, { path: b, name: "demo-b" }, { path: c, name: "demo-c" }])}\n`);
+  writeFileSync(registry, `${JSON.stringify([{ path: b, name: "demo-b" }, { path: c, name: "demo-c" }])}\n`);
   return registry;
 };
 

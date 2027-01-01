@@ -33,6 +33,7 @@ import type { BoardForgeCard } from "../src/board-forge.ts";
 import { MERGES_FILE, readMerges } from "../src/metrics.ts";
 import { boardSandbox, boardWorld, BOARD_BD, type MotionEl } from "./console-dom.ts";
 import { consoleRecordPath } from "../src/console/console-record.ts";
+import { canonical } from "../src/projects.ts";
 // 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
 // / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
 const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
@@ -847,16 +848,19 @@ describe("控制台演示启动器（#1062）", () => {
   });
 
   // —— 工厂页（#1322）：演示登记 3 个项目（A = 演示 root、B 只有合并与回滚、C 的 run.lock 坏）→ /api/factory
-  // 出 3 张卡：损坏卡只影响自己（数字全 0、不进合计）、合计只含 A+B；登记为空 → empty:true，页面带空登记
-  // 的引导文字 span。待审 / 卡住两个数出自工厂快照（#1380 夹具：A 新鲜、B 过期），卡住票列表、数据时间与合计
-  // 的「不全」锁在下一个用例。页面级（溢出、重叠）留给浏览器验收。
+  // 出 3 张卡：损坏卡只影响自己（数字全 0、不进合计）、合计只含 A+B；A 不登记（#1409 夹具）→ 它是「当前项目 ·
+  // 未登记」卡：带 unregistered:true、路径取真实路径、排最前，B、C 没有这个键。登记为空 → empty:true，页面带
+  // 空登记说明 span（标一句、正文一段）。待审 / 卡住两个数出自工厂快照（#1380 夹具：A 新鲜、B 过期），卡住票
+  // 列表、数据时间与合计的「不全」锁在下一个用例。页面级（溢出、重叠）留给浏览器验收。
   // —— The factory page (#1322): the demo registry holds 3 projects (A = the demo root, B merges-and-reverts
   // only, C with a broken run.lock) → /api/factory answers 3 cards: the broken card touches only itself (all
-  // zeros, out of the totals), the totals carry A+B only; an empty registry → empty:true and the page carries
-  // the empty-registry guide span. The in-review / stuck numbers come from the factory snapshot (the #1380
+  // zeros, out of the totals), the totals carry A+B only; A is left unregistered (the #1409 fixture) → it is the
+  // "current project · not registered" card: unregistered:true, real path, first in line, while B and C carry no
+  // such key. An empty registry → empty:true and the page carries the empty-registry note spans (a one-line
+  // title and a body paragraph). The in-review / stuck numbers come from the factory snapshot (the #1380
   // fixture: A fresh, B stale); the stuck list, the data time and the totals' "incomplete" are locked by the next
   // case. Page-level checks (overflow, overlap) stay with the browser check.
-  it("演示页面带工厂区块（#1322）：三张项目卡、损坏卡只影响自己、合计只含 A+B、空登记出引导文字", async () => {
+  it("演示页面带工厂区块（#1322、#1409）：三张项目卡、A 是未登记的当前项目卡（unregistered:true、真实路径、排最前）、损坏卡只影响自己、合计只含 A+B、空登记出说明文字", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
     const registry = seedFactoryDemo(root);
@@ -875,7 +879,7 @@ describe("控制台演示启动器（#1062）", () => {
     // /api/factory：三张卡。 / /api/factory: three cards.
     const r = await rawApi(c.port, "/api/factory", { cookie });
     expect(r.status).toBe(200);
-    const f = JSON.parse(r.body) as { empty: boolean; totals: { running: number; mergedToday: number; revertRate: number | null }; projects: { name: string; path: string; error?: string; controller: string; counts: { running: number; mergedToday: number; review: number | null; stuck: number | null }; revertRate: number | null; consoleUrl?: string }[] };
+    const f = JSON.parse(r.body) as { empty: boolean; totals: { running: number; mergedToday: number; revertRate: number | null }; projects: { name: string; path: string; error?: string; controller: string; counts: { running: number; mergedToday: number; review: number | null; stuck: number | null }; revertRate: number | null; consoleUrl?: string; unregistered?: true }[] };
     expect(f.empty).toBe(false);
     expect(f.projects).toHaveLength(3);
     const byName = (name: string): (typeof f.projects)[number] => {
@@ -883,11 +887,17 @@ describe("控制台演示启动器（#1062）", () => {
       expect(card, name).toBeDefined();
       return card!;
     };
-    // A（演示 root，无名字 → 目录名开头）：在跑 3（258、1001 与 #1376 加的 1346）、在线、有合并与回滚率。
-    // / A (the demo root, no name → the directory name's prefix): 3 running (258, 1001 and #1376's 1346),
-    // online, with merges and a revert rate.
-    const a = f.projects.find((p) => p.path === root);
+    // A（演示 root，不在登记表里 → 名字是目录名）：在跑 3（258、1001 与 #1376 加的 1346）、在线、有合并与回滚率。
+    // / A (the demo root, absent from the registry → its name is the directory name): 3 running (258, 1001 and
+    // #1376's 1346), online, with merges and a revert rate.
+    const a = f.projects.find((p) => p.path === canonical(root));
     expect(a).toBeDefined();
+    // A 没登记（#1409）：卡的路径是真实路径（canonical，#1397 的口径）、带 unregistered:true、排最前；登记了的
+    // B、C 没有这个键。 / A is unregistered (#1409): its card is found by the real path (canonical, #1397's rule),
+    // carries unregistered:true and sits first in line; the registered B and C carry no such key.
+    expect(a!.unregistered).toBe(true);
+    expect(f.projects[0]).toBe(a);
+    expect(f.projects.map((p) => p.name)).toEqual([a!.name, "demo-b", "demo-c"]);
     expect(a!.name.startsWith("sandpipe-console-demo-")).toBe(true);
     expect(a!.error).toBeUndefined();
     expect(a!.controller).toBe("online");
@@ -926,6 +936,8 @@ describe("控制台演示启动器（#1062）", () => {
     expect(Number.isSafeInteger(bRecord.pid)).toBe(true);
     expect(bRecord.pid).not.toBe(process.pid);
     expect("consoleUrl" in b).toBe(false);
+    // B、C 在登记表里：没有 unregistered 键。 / B and C sit in the registry: no unregistered key.
+    expect("unregistered" in b).toBe(false);
     // 整个响应里带 consoleUrl 的只有 A 一张卡。 / Across the whole response only A's card carries consoleUrl.
     expect(f.projects.filter((p) => "consoleUrl" in p).map((p) => p.name)).toEqual([a!.name]);
     expect(f.projects.find((p) => p.name === "demo-c" && "consoleUrl" in p)).toBeUndefined();
@@ -935,6 +947,7 @@ describe("控制台演示启动器（#1062）", () => {
     // C：run.lock 坏 → broken 卡，数字全 0。 / C: broken run.lock → a broken card, all numbers zero.
     const broken = byName("demo-c");
     expect(broken.error).toBe("broken");
+    expect("unregistered" in broken).toBe(false);
     expect(broken.counts).toEqual({ running: 0, mergedToday: 0, review: null, stuck: null });
     expect(broken.revertRate).toBeNull();
     // 合计只含 A+B：在做 3（A 的 3 + B 的 0）、回滚率 (2+1)/(6+2)=0.375，损坏的 C 不进来。
@@ -985,7 +998,9 @@ describe("控制台演示启动器（#1062）", () => {
     // A：快照是夹具落盘的那一刻（真实时钟，夹具调用前后各取一次 now 夹住它）；两个数照快照出。
     // / A: the snapshot dates to the instant the fixture wrote it (the real clock, bracketed by a now taken
     // either side of the fixture call); both numbers follow the snapshot.
-    const a = byPath(root);
+    // A 没登记（#1409 夹具）→ 卡的路径是真实路径，要拿 canonical(root) 找。 / A is unregistered (the #1409
+    // fixture) → its card rides the real path, so it is looked up by canonical(root).
+    const a = byPath(canonical(root));
     expect(a.error).toBeUndefined();
     expect(a.counts.running).toBe(3);
     expect(a.counts.review).toBe(DEMO_FORGE_REVIEW);
@@ -1032,10 +1047,16 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
-  // —— 工厂页（#1322）空登记：登记文件是空数组 → /api/factory 回 empty:true，页面带引导文字 span（中文页面）。
+  // —— 工厂页（#1322）空登记：登记文件是空数组 → /api/factory 回 empty:true，页面带空登记说明 span（中文页面；
+  // #1409 起说明是「一句标题 + 一段正文」）。#1408 / #1409：给了 root，说明块之外还照出一张未登记的当前项目卡
+  // （unregistered:true、真实路径），页面带「当前项目 · 未登记」标记与登记命令（带 {p} 占位）的 span，旧的
+  // 「还没登记项目：运行 …」文案不再出现。
   // —— The factory page's (#1322) empty registry: an empty-array registry file → /api/factory answers empty:true
-  // and the page carries the guide-text span (the zh page).
-  it("工厂页空登记（#1322）：/api/factory 回 empty:true、页面带引导文字 span", async () => {
+  // and the page carries the empty-registry note spans (the zh page; since #1409 the note is "one-line title plus a
+  // body paragraph"). #1408 / #1409: with root given, an unregistered current-project card rides beside the note
+  // (unregistered:true, real path), the page carries the "current project · not registered" marker and the
+  // registration command span (a {p} placeholder inside), and the old "no project registered yet: run …" copy is gone.
+  it("工厂页空登记（#1322、#1409）：/api/factory 回 empty:true 与未登记的当前项目卡、页面带说明文字与「当前项目 · 未登记」标记、登记命令 span", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
     const { todo, manage } = demoDeps(root);
@@ -1044,9 +1065,26 @@ describe("控制台演示启动器（#1062）", () => {
     const cookie = await cookieFor(c);
     const r = await rawApi(c.port, "/api/factory", { cookie });
     expect(r.status).toBe(200);
-    expect(JSON.parse(r.body).empty).toBe(true);
+    const f = JSON.parse(r.body) as { empty: boolean; error?: string; projects: { path: string; unregistered?: true }[] };
+    // 空表照旧 empty:true，另外带着那张未登记的当前项目卡（#1408）。 / An empty registry still answers
+    // empty:true, plus the unregistered current-project card (#1408).
+    expect(f.empty).toBe(true);
+    expect(f.error).toBeUndefined();
+    expect(f.projects).toHaveLength(1);
+    expect(f.projects[0]!.path).toBe(canonical(root));
+    expect(f.projects[0]!.unregistered).toBe(true);
     const page = await rawApi(c.port, "/", { cookie });
-    expect(page.body).toContain('<span id="fc-empty-guide" hidden>还没登记项目：运行 sandpipe projects add &lt;路径&gt;</span>');
+    // 说明块：标题一句、正文一段（三句连写，< > 照 escapeHtml 转成实体）。 / The note block: a one-line title
+    // and a body paragraph (three sentences run together; < > escaped to entities by escapeHtml).
+    expect(page.body).toContain('<span id="fc-empty-guide" hidden>工厂页汇总本机多个项目的进度</span>');
+    expect(page.body).toContain('<span id="fc-empty-note" hidden>要加其他项目，运行 sandpipe projects add &lt;路径&gt;。只有一个项目不用登记，登记与否不影响流水线。登记信息只保存在本机。</span>');
+    // 标记与登记命令：命令里的路径是 {p} 占位，页面画卡时才换成数据层给的真实路径。 / The marker and the
+    // registration command: the command's path is a {p} placeholder, swapped for the data layer's real path when
+    // the page draws a card.
+    expect(page.body).toContain('<span id="fc-unreg" hidden>当前项目 · 未登记</span>');
+    expect(page.body).toContain('<span id="fc-reg-cmd" hidden>sandpipe projects add {p}</span>');
+    // 旧的引导文案不再出现。 / The old guide copy no longer appears.
+    expect(page.body).not.toContain("还没登记项目：运行 sandpipe projects add");
     todo.close();
   });
 

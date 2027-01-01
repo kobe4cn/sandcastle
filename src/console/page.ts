@@ -477,13 +477,14 @@ an aria-label and their own data table. -->
 <!-- 工厂页（#1322，§5）的骨架：五个合计格（在做、今日合并、回滚率 30 天、待审、卡住，数字全由 renderFactory
 填）；待审 / 卡住来自各项目的工厂快照（#1380），有的项目缺数据时「卡住」格里显一个默认隐藏的「不全」小标（title
 说明合计只是已有的项目之和）；卡片列表（每个登记项目一张卡，渲染与判定全在数据层 factoryFor，#1321，本页只画）；
-失败行（拉取失败时显示）；空登记的引导块（默认隐藏）。数据由 loadFactory 拉 /api/factory 后填。
+失败行（拉取失败时显示）；空登记的说明块（默认隐藏，#1409 起是一句标题加一段登记说明）。数据由 loadFactory 拉 /api/factory 后填。
 / The factory page's (#1322, §5) skeleton: five totals cells (in flight, merged today, 30-day revert rate, in
 review and stuck — every number filled by renderFactory); in-review / stuck come from each project's factory
 snapshot (#1380), and when some project lacks the data a hidden-by-default "incomplete" tag shows inside the
 "stuck" cell (its title explains the totals sum only the projects that have it); the card list (one card per
 registered project; all rendering and judging happens in the data layer factoryFor, #1321, and this page only
-draws); the failure line (shown when the fetch fails); and the empty-registry guide (hidden by default).
+draws); the failure line (shown when the fetch fails); and the empty-registry note (hidden by default; since
+#1409 a one-line title plus a paragraph on registering).
 loadFactory fills it from /api/factory. -->
 <div class="fc-stats">
 <span class="fc-stat"><span class="fc-stat-n" id="fc-n-running">—</span><span class="fc-stat-l">${label("在做", "In progress")}</span></span>
@@ -791,13 +792,16 @@ hence the -title / -text suffixes on the group headings, the over-limit note and
 <span id="lx-dlg-title" hidden>${label("修改后采纳", "Adopt as edited")}</span>
 <span id="lx-dlg-cons-text" hidden>${label("保存会把文本框里的内容写进 .sandcastle/lessons.md，作为以后会话的项目经验规则。", "Saving writes the textbox's content into .sandcastle/lessons.md as a project lesson for coming sessions.")}</span>
 <span id="lx-dlg-save-text" hidden>${label("保存", "Save")}</span>
-<!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记引导与登记文件读不了、加载失败，
-以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」，和「打开控制台」
-链接与登录提示（#1382）。
+<!-- 工厂页（#1322）的文案：卡上五个计数名、控制器三态、三种错误说明、启动命令、空登记说明的标题与正文（#1409：标题一句、
+正文讲怎么加别的项目）、登记文件读不了、加载失败，以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的
+标题行、没有原因时的「原因未知」，和「打开控制台」链接与登录提示（#1382）；当前项目没登记的卡上的「当前项目 · 未登记」
+标记与登记命令（#1409）。
 / The factory page's (#1322) copy: the five count names on the cards, the controller's three states, the three error
-notes, the launch command, the empty-registry guide, the unreadable registry and the load failure, plus the review /
-stuck side texts (#1380): the stale card's data time, the stuck list's heading and "reason unknown", and the "open
-console" link with its sign-in hint (#1382). -->
+notes, the launch command, the empty-registry note's title and body (#1409: a one-line title, a body on adding
+another project), the unreadable registry and the load failure, plus the review / stuck side texts (#1380): the
+stale card's data time, the stuck list's heading and "reason unknown", and the "open console" link with its
+sign-in hint (#1382); the "current project · not registered" tag and the registration command on an unregistered
+current project's card (#1409). -->
 <span id="fc-c-running" hidden>${label("在做", "In progress")}</span>
 <span id="fc-c-merged" hidden>${label("今日合并", "Merged today")}</span>
 <span id="fc-c-review" hidden>${label("待审", "In review")}</span>
@@ -810,7 +814,10 @@ console" link with its sign-in hint (#1382). -->
 <span id="fc-err-notProject" hidden>${label("不是 sandpipe 项目", "Not a sandpipe project")}</span>
 <span id="fc-err-broken" hidden>${label("状态文件损坏", "State files broken")}</span>
 <span id="fc-cmd" hidden>${label("cd {p} && sandpipe ui", "cd {p} && sandpipe ui")}</span>
-<span id="fc-empty-guide" hidden>${label("还没登记项目：运行 sandpipe projects add <路径>", "No projects registered yet: run sandpipe projects add <path>")}</span>
+<span id="fc-unreg" hidden>${label("当前项目 · 未登记", "Current project · not registered")}</span>
+<span id="fc-reg-cmd" hidden>${label("sandpipe projects add {p}", "sandpipe projects add {p}")}</span>
+<span id="fc-empty-guide" hidden>${label("工厂页汇总本机多个项目的进度", "The factory page sums up progress across several projects on this machine")}</span>
+<span id="fc-empty-note" hidden>${label("要加其他项目，运行 sandpipe projects add <路径>。只有一个项目不用登记，登记与否不影响流水线。登记信息只保存在本机。", "To add another project, run sandpipe projects add <path>. A single project needs no registration, and registering never affects the pipeline. The registry is saved on this machine only.")}</span>
 <span id="fc-regfail" hidden>${label("登记文件读不出来", "Can't read the project registry")}</span>
 <span id="fc-fail-msg" hidden>${label("工厂数据加载失败，稍后再试。", "Factory data failed to load; try again later.")}</span>
 <span id="fc-as-of" hidden>${label("数据时间", "Data as of")}</span>
@@ -1667,16 +1674,20 @@ var LX = {
   dlgSave: label("lx-dlg-save-text")
 };
 // 工厂页（#1322）的文案包：五个计数名（卡的格子用）、控制器三态、三种错误说明（err 用无原型对象——错误码
-// 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、空登记引导与登记文件读不了、加载失败，
-// 以及待审 / 卡住的附属文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」；再加「打开
-// 控制台」链接与登录提示（#1382）。合计行的「不全」小标是静态文字，照合计行其他标签由服务端语言直接内联，不进这里。
+// 来自服务端响应，__proto__ / constructor 这类键读不出继承值）、启动命令、「当前项目 · 未登记」标记与登记命令（#1409，
+// 登记命令照启动命令用 {p} 占位）、空登记说明的标题与正文（#1409）与登记文件读不了、加载失败，以及待审 / 卡住的附属
+// 文字（#1380）：过期卡的数据时间、卡住票列表的标题行、没有原因时的「原因未知」；再加「打开控制台」链接与登录提示
+// （#1382）。合计行的「不全」小标是静态文字，照合计行其他标签由服务端语言直接内联，不进这里。字面量里不能出现 };
+// ——e2e 测试靠它截取这一段。
 // / The factory page's (#1322) copy bundle: the five count names (the cards' cells), the controller's three
 // states, the three error notes (err is a prototype-less object — the code comes from the server's response, and
-// __proto__ / constructor-like keys must not read inherited values), the launch command, the empty-registry
-// guide, the unreadable registry and the load failure, plus the review / stuck side texts (#1380): the stale
-// card's data time, the stuck list's heading and "reason unknown", and the "open console" link with its sign-in
-// hint (#1382). The totals row's "incomplete" tag is static text inlined in the server's language like the row's
-// other labels, so it stays out of here.
+// __proto__ / constructor-like keys must not read inherited values), the launch command, the "current project ·
+// not registered" tag and the registration command (#1409, the command using the launch command's {p}
+// placeholder), the empty-registry note's title and body (#1409), the unreadable registry and the load failure,
+// plus the review / stuck side texts (#1380): the stale card's data time, the stuck list's heading and "reason
+// unknown", and the "open console" link with its sign-in hint (#1382). The totals row's "incomplete" tag is
+// static text inlined in the server's language like the row's other labels, so it stays out of here. The literal
+// must never contain }; — the e2e test slices it at that.
 var FC = {
   c: { running: label("fc-c-running"), merged: label("fc-c-merged"), review: label("fc-c-review"), stuck: label("fc-c-stuck"), revert: label("fc-c-revert") },
   on: label("fc-on"),
@@ -1684,7 +1695,10 @@ var FC = {
   other: label("fc-other"),
   err: Object.assign(Object.create(null), { missing: label("fc-err-missing"), notProject: label("fc-err-notProject"), broken: label("fc-err-broken") }),
   cmd: label("fc-cmd"),
+  unreg: label("fc-unreg"),
+  regCmd: label("fc-reg-cmd"),
   emptyGuide: label("fc-empty-guide"),
+  emptyNote: label("fc-empty-note"),
   regfail: label("fc-regfail"),
   fail: label("fc-fail-msg"),
   asOf: label("fc-as-of"),
@@ -6935,6 +6949,20 @@ function fcCard(p) {
   ph.className = "fc-card-path";
   ph.textContent = p.path;
   card.appendChild(ph);
+  // 「当前项目 · 未登记」标记（#1408 / #1409）：数据层在当前项目（控制台所在仓库）没登记时给那张卡带 unregistered:true，
+  // 这里只认严格的 true——缺键、字符串、数字都什么都不画（已登记的卡没有这个键）。标记画在路径下面，错误卡也画
+  // （页面如实反映数据，ADR 0018 只画不判），只走 textContent（ADR 0020）。
+  // / The "current project · not registered" tag (#1408 / #1409): the data layer flags the current project's card
+  // (the console's own repository) with unregistered:true while it is not registered, and only a strict true
+  // counts here — a missing key, a string or a number draws nothing (a registered card has no such key). The tag
+  // sits under the path, on an error card too (the page mirrors the data, ADR 0018: it only draws), riding
+  // textContent only (ADR 0020).
+  if (p.unregistered === true) {
+    var unreg = document.createElement("span");
+    unreg.className = "fc-unreg";
+    unreg.textContent = FC.unreg;
+    card.appendChild(unreg);
+  }
   if (p.error) {
     // 错误卡：只画错误说明（认识的码走隐藏 span 的映射，认不出的原样写——服务端文本，textContent 兜住）。
     // / An error card draws only its error note (a known code rides the hidden spans' mapping, an unknown
@@ -7089,6 +7117,22 @@ function fcCard(p) {
   cmd.className = "fc-card-cmd";
   cmd.textContent = FC.cmd.split("{p}").join(p.path);
   card.appendChild(cmd);
+  // 登记命令（#1409）：带标记的正常卡在启动命令下面再画一行可复制的 sandpipe projects add <卡的 path>。路径就是卡上的
+  // path——数据层给的真实路径，已剥控制字符、按码点截到 200，整串响应也过了控制台脱敏，和上面启动命令同一口径；
+  // 照 {p} 占位替换、只走 textContent，路径里的 < & 之类的字符只会是文字。错误卡在上面已经 return，登记一个不是
+  // sandpipe 项目的目录没有意义，不给命令。
+  // / The registration command (#1409): a flagged normal card draws one more copyable line under its launch
+  // command, sandpipe projects add <the card's path>. The path is the card's own path — the real path from the
+  // data layer, already stripped of control characters and clipped to 200 code points, with the whole response
+  // passing the console's redaction too, the same terms as the launch command above; the {p} placeholder is
+  // replaced and text rides textContent only, so a < or & inside a path is nothing but text. An error card has
+  // already returned above — registering a non-sandpipe directory is pointless, so it gets no command.
+  if (p.unregistered === true) {
+    var reg = document.createElement("code");
+    reg.className = "fc-reg-cmd";
+    reg.textContent = FC.regCmd.split("{p}").join(p.path);
+    card.appendChild(reg);
+  }
   return card;
 }
 // 整页进失败行（形状判不过与 fetch 失败共用）：清掉上一次画的卡片与合计五格、藏起说明块与「不全」小标，只留
@@ -7132,13 +7176,18 @@ function renderFactory(data) {
   wrap.textContent = "";
   var i;
   for (i = 0; i < data.projects.length; i++) wrap.appendChild(fcCard(data.projects[i]));
-  // 空登记与登记文件读不了共用说明块：标题换文案，原因行放服务端给的可打印错误（textContent）。
-  // / An empty registry and an unreadable registry share the note block: the title swaps copy and the reason
-  // line holds the server's printable error (textContent).
+  // 空登记与登记文件读不了共用说明块。空登记（#1409 起说明块和当前项目卡同屏）：标题一句、正文是一段说明——要加别的
+  // 项目运行登记命令，只有一个项目不用登记、登记与否不影响流水线、登记信息只保存在本机；登记文件读不了：标题换文案、
+  // 原因行放服务端给的可打印错误。两行都只走 textContent。
+  // / An empty registry and an unreadable registry share the note block. Empty registry (since #1409 the note and
+  // the current project's card share the screen): a one-line title and an explanatory body — run the
+  // registration command to add another project, a single project needs no registration, registering never
+  // affects the pipeline, the registry stays on this machine. Unreadable registry: the title swaps copy and the
+  // reason line holds the server's printable error. Both lines ride textContent only.
   var empty = document.getElementById("fc-empty");
   empty.hidden = !(data.empty || data.error);
   document.getElementById("fc-empty-title").textContent = data.error ? FC.regfail : FC.emptyGuide;
-  document.getElementById("fc-empty-why").textContent = data.error ? String(data.error) : "";
+  document.getElementById("fc-empty-why").textContent = data.error ? String(data.error) : FC.emptyNote;
   document.getElementById("fc-fail").hidden = true;
 }
 function loadFactory() {
