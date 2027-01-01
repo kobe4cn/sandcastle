@@ -11061,13 +11061,18 @@ describe("startConsole", () => {
     // skeleton: the warning banner carries the banner-warn modifier, the icon and the text box its direct children
     // (the child selectors below rely on that).
     expect(page).toContain('<div class="banner banner-warn" id="banner-warnings" role="status" hidden>\n<svg class="i" aria-hidden="true"><use href="#i-warn"/></svg>\n<div id="banner-warnings-body"></div>\n</div>');
-    // 配色与数据过期横幅共用一条规则：--warn 的文字、40% 边框、10% 背景，浅色 / 深色都取各自的 --warn（不新增颜色变量）。 /
-    // The colors share one rule with the stale-data banner: --warn text, a 40% border and a 10% background, taking
-    // each theme's own --warn (no new color token).
+    // 配色与数据过期横幅共用一条规则：正文用 --warn-text，40% 边框、10% 背景仍混 --warn（琥珀底照旧）。#1423 起
+    // --warn-text 是独立的文字色 token：浅色往 --fg 调深，深色原样指回 --warn，--warn 本身不动——按主题色值算
+    // 对比度的锁在 console-contrast.test.ts。 / The colors share one rule with the stale-data banner: text in
+    // --warn-text, while the 40% border and 10% background still mix --warn (the amber background stays). Since
+    // #1423 --warn-text is its own text-color token: light darkens it toward --fg, dark points it back at --warn,
+    // and --warn itself is untouched — the lock that computes the ratio from theme values is in
+    // console-contrast.test.ts.
     const colored = style.split("\n").find((l) => l.startsWith(".banner-stale, .banner-warn {")) ?? "";
-    expect(colored).toContain("color:var(--warn);");
+    expect(colored).toContain("color:var(--warn-text);");
     expect(colored).toContain("border-color:color-mix(in srgb,var(--warn) 40%,transparent);");
     expect(colored).toContain("background:color-mix(in srgb,var(--warn) 10%,var(--surface));");
+    // --warn 本身两个主题的值都没变。 / --warn itself keeps its value in both themes.
     expect(style).toContain("--warn:#B45309;");
     expect(style).toContain("--warn:#FBBF24;");
     // 图标固定宽度、颜色跟 --warn。 / The icon keeps a fixed width and takes --warn.
@@ -11082,12 +11087,15 @@ describe("startConsole", () => {
     // 顺序锁：横排与 .banner 的纵排同优先级，排在它后面才盖得住。 / Order lock: the row rule ties .banner's column
     // rule on specificity, so it only wins from later in the sheet.
     expect(style.indexOf(".banner-warn { flex-direction:row")).toBeGreaterThan(style.indexOf(".banner { display:flex; flex-direction:column;"));
-    // 其余横幅不动：.banner 本身仍纵排，离线红横幅、数据过期横幅的配色规则原样，没有跟着改横排。 / The other
-    // banners stay as they were: .banner itself still stacks, the offline and stale banners' color rules are
-    // untouched and neither switches to a row.
+    // 其余横幅不动：.banner 本身仍纵排，离线红横幅的两条配色规则原样（正文和加粗标题仍是 --action，#1423 没碰
+    // 它），数据过期横幅的加粗标题跟正文同用 --warn-text，都没有改横排。 / The other banners stay as they were:
+    // .banner itself still stacks, the offline banner's two color rules are untouched (text and bold title still
+    // --action, #1423 leaves it alone), the stale banner's bold title follows its text in --warn-text, and
+    // neither switches to a row.
     expect(style).toContain(".banner { display:flex; flex-direction:column; gap:2px; padding:12px 16px; margin:0 0 16px; border:1px solid; border-radius:8px; font-size:13px; }");
     expect(style).toContain(".banner-offline { color:var(--action); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }");
-    expect(style).toContain(".banner-stale b { color:var(--warn); }");
+    expect(style).toContain(".banner-offline b { color:var(--action); }");
+    expect(style).toContain(".banner-stale b { color:var(--warn-text); }");
     for (const line of style.split("\n").filter((l) => l.startsWith(".banner"))) {
       expect(line.includes("flex-direction:row")).toBe(line.startsWith(".banner-warn {"));
     }

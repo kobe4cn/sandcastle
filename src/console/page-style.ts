@@ -19,16 +19,23 @@ export function consoleStyle(): string {
 /* token：浅色是默认，深色两份内容相同（不用预处理就得写两遍）。深色非文字 token 按 §9 对 --surface / --bg
    ≥ 3:1，分隔线因此比常见深色主题亮一档，是有意的；浅色文字 token 按 §8/§9 对五种底（--surface / --bg /
    --surface-2 / 两种混色底）都 ≥ 4.5:1（#1077 把 --muted 从 #64748B 调到 #586579，表头对 --surface-2 从
-   4.34 提到 5.40），--border 属纯装饰分隔线、不按非文字 3:1 要求。 / Tokens: light is the default; the two
-   dark blocks are identical (written twice for want of preprocessing). Dark non-text tokens meet §9's ≥ 3:1
+   4.34 提到 5.40），--border 属纯装饰分隔线、不按非文字 3:1 要求。琥珀横幅的正文另有一个派生 token
+   --warn-text（#1423）：它画在 --warn 10% 混 --surface 的淡琥珀底上，浅色 --warn 直接当文字只有 4.39:1，所以
+   往 --fg 调深（85% --warn）；深色 --warn 对这块底本来就有 8.6:1，两份深色块把它原样指回 --warn——不写会
+   继承浅色那行的混色值。 / Tokens: light is the default; the two dark blocks are identical (written twice for
+   want of preprocessing). Dark non-text tokens meet §9's ≥ 3:1
    against --surface / --bg, so dividers sit a notch brighter than typical dark themes — intentional; light
    text tokens meet §8/§9's ≥ 4.5:1 against all five backgrounds (--surface / --bg / --surface-2 / the two
    color-mixed ones — #1077 moves --muted from #64748B to #586579, lifting the table header against
    --surface-2 from 4.34 to 5.40), while --border is a purely decorative separator outside the non-text 3:1
-   requirement. */
+   requirement. --warn-text is a derived token for the amber banners' text (#1423): it sits on a pale amber
+   background (--warn mixed 10% into --surface) where light --warn as text is only 4.39:1, so light darkens it
+   toward --fg (85% --warn); dark --warn already clears 8.6:1 there, and both dark blocks point it straight
+   back at --warn — left out, they would inherit the light block's mixed value. */
 :root {
   --bg:#F8FAFC; --surface:#FFFFFF; --surface-2:#F1F5F9; --fg:#0F172A; --muted:#586579; --border:#E2E8F0; --border-strong:#CBD5E1;
   --action:#DC2626; --warn:#B45309; --running:#2563EB; --ok:#15803D; --idle:#64748B;
+  --warn-text:color-mix(in srgb,var(--warn) 85%,var(--fg));
   --on-action:#FFFFFF; --focus:#2563EB;
   --chart-1:#2563EB; --chart-2:#0891B2; --chart-3:#7C3AED; --chart-4:#475569; --chart-5:#94A3B8;
   --type-bug:#DC2626; --type-feature:#2563EB; --type-design:#DB2777; --type-perf:#D97706; --type-other:#64748B;
@@ -40,6 +47,7 @@ export function consoleStyle(): string {
 :root[data-theme="dark"] {
   --bg:#0B1220; --surface:#111A2B; --surface-2:#172235; --fg:#E2E8F0; --muted:#94A3B8; --border:#64748B; --border-strong:#74839C;
   --action:#F87171; --warn:#FBBF24; --running:#60A5FA; --ok:#4ADE80; --idle:#94A3B8;
+  --warn-text:var(--warn);
   --on-action:#0B1220; --focus:#60A5FA;
   --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#64748B;
   --type-bug:#F87171; --type-feature:#60A5FA; --type-design:#F472B6; --type-perf:#FBBF24; --type-other:#94A3B8;
@@ -50,6 +58,7 @@ export function consoleStyle(): string {
   :root:not([data-theme="light"]) {
     --bg:#0B1220; --surface:#111A2B; --surface-2:#172235; --fg:#E2E8F0; --muted:#94A3B8; --border:#64748B; --border-strong:#74839C;
     --action:#F87171; --warn:#FBBF24; --running:#60A5FA; --ok:#4ADE80; --idle:#94A3B8;
+    --warn-text:var(--warn);
     --on-action:#0B1220; --focus:#60A5FA;
     --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#64748B;
     --type-bug:#F87171; --type-feature:#60A5FA; --type-design:#F472B6; --type-perf:#FBBF24; --type-other:#94A3B8;
@@ -264,8 +273,8 @@ main button:disabled { opacity:.5; cursor:not-allowed; }
 .banner code { font:12px var(--mono); background:var(--surface-2); border:1px solid var(--border); border-radius:4px; padding:1px 6px; }
 .banner-offline { color:var(--action); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
 .banner-offline b { color:var(--action); }
-.banner-stale, .banner-warn { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 40%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
-.banner-stale b { color:var(--warn); }
+.banner-stale, .banner-warn { color:var(--warn-text); border-color:color-mix(in srgb,var(--warn) 40%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
+.banner-stale b { color:var(--warn-text); }
 /* 项目警告横幅（#1419）横排：图标在左、和首行文字上对齐（13px 正文的行高是 19.5px，16px 的图标下移 2px），文字区占满剩余宽度、
    放不下的长词就地折行，多条警告每条一段。只给这一条改：.banner、离线与数据过期横幅照旧纵排（图标单独一行）。 / The
    project warning banner (#1419) lays out as a row: the icon sits left, top-aligned with the first line (the 13px
